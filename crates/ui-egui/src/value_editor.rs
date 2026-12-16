@@ -449,7 +449,7 @@ fn edit_number(ui: &mut egui::Ui, n: &mut Number, label: egui::Id, width: f32) -
 }
 
 /// Short number lists (positions, rotations, scales) on one row with coloured axis letters.
-fn edit_vector(ui: &mut egui::Ui, items: &mut [Value], width: f32) -> Outcome {
+pub(crate) fn edit_vector(ui: &mut egui::Ui, items: &mut [Value], width: f32) -> Outcome {
     let t = theme::tokens(ui);
     let colors = [t.axis_x, t.axis_y, t.axis_z, t.text_muted];
     let count = items.len() as f32;
@@ -575,7 +575,7 @@ fn is_color(key: &str, value: &Value) -> bool {
         && matches!(value, Value::Array(items) if (3..=4).contains(&items.len()) && items.iter().all(|v| v.as_f64().is_some_and(|x| (0.0..=1.0).contains(&x))))
 }
 
-fn edit_color(ui: &mut egui::Ui, value: &mut Value, label: egui::Id, width: f32) -> Outcome {
+pub(crate) fn edit_color(ui: &mut egui::Ui, value: &mut Value, label: egui::Id, width: f32) -> Outcome {
     let Value::Array(items) = value else { return Outcome::default() };
     let channels: Vec<f32> = items.iter().map(|v| v.as_f64().unwrap_or(0.0) as f32).collect();
     let has_alpha = channels.len() == 4;
@@ -1098,7 +1098,7 @@ pub(crate) fn range_share(value: f64, (low, high): (f64, f64)) -> f32 {
 /// filled to where the value sits in the range. Dragging keeps to the range; a typed value does
 /// too unless the range is `overridable`. A value past its range fills the bar (or leaves it
 /// empty) and says it is past its range on hover and to screen readers.
-fn ranged_field(ui: &mut egui::Ui, width: f32, n: &mut f64, (low, high): (f64, f64), overridable: bool, whole: bool) -> egui::Response {
+pub(crate) fn ranged_field(ui: &mut egui::Ui, width: f32, n: &mut f64, (low, high): (f64, f64), overridable: bool, whole: bool) -> egui::Response {
     // The bar goes under the field: its place is kept before the field is drawn.
     let slot = ui.painter().add(egui::Shape::Noop);
     let response = ui

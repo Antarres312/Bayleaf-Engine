@@ -1073,6 +1073,15 @@ What a larger 3D scene needs to stay fast and look finished.
   code, so the engine's modules and plugins add nodes the same way. Selecting a node shows all its
   settings in the Inspector, with the same editors as components, undo and several nodes at once;
   the card keeps a short form. Changes go through `graph.*` commands. Details in `docs/plugins.md`.
+  (Done: kinds as data with ranges, units, file kinds, search words, a per-node version (graph
+  version 17) and upgrade; `bayleaf_graph::register` and `registered` build a domain's catalog with
+  the sets modules register, the Splines nodes moving there with their compile step; a module's
+  nodes are kept and reported when it is off; `check_kinds` and a compile of each kind alone run
+  over every catalog; `graph.catalog` describes it all and `graph.nodes.set` sets several nodes in
+  one step; the Inspector shows the selected nodes' settings with mixed values and Show in Graph.
+  Left: compile hooks for added kinds in materials, animation states and behaviour trees, which
+  take only their own kinds so far; the Inspector edits settings, not unlinked input values, which
+  stay on the card.)
 - **Third-party plugins** (decided in `docs/plugins.md`). A plugin is a Rust crate written against
   `bayleaf-plugin-api`, which the engine's own modules move onto too (Terrain first, as the test
   that the API is complete). In the editor it runs isolated as WebAssembly (no rebuild, reloads

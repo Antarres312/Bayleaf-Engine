@@ -497,6 +497,65 @@ fn agent_commands_are_confined_and_the_users_own_commands_are_not() {
     std::fs::remove_dir_all(&base).ok();
 }
 
+/// The Inspector shows the nodes selected in the Graph panel: one node's settings, edited through
+/// commands; nodes of one kind set together in one undo step, with a setting they differ in said
+/// to be mixed; nodes of several kinds not edited together; and Show in Graph selects them again.
+#[test]
+fn the_inspector_edits_the_settings_of_the_selected_graph_nodes_alone_or_together() {
+    let mut harness = graph_harness("behaviour");
+    let add = |harness: &mut Harness<'static, Editor>, kind: &str, x: i32| {
+        harness.state_mut().dispatch("graph.node.add", &json!({ "kind": kind, "position": [x, 300] }), None).unwrap()["node"].as_u64().unwrap() as u32
+    };
+    let (a, b, wait) = (add(&mut harness, "sight", 40), add(&mut harness, "sight", 280), add(&mut harness, "wait", 520));
+    harness.state_mut().dispatch("graph.node.set", &json!({ "node": b, "name": "what", "value": "Enemy" }), None).unwrap();
+    harness.run();
+    harness.get_by_label("Fit All").click();
+    harness.run();
+    let named = |harness: &Harness<'static, Editor>, node: u32| graph(harness).value(node, "what").cloned();
+
+    // One node: its settings, from the kind's description, with the unit after a number.
+    harness.get_by_label_contains(&format!("Sight node {a}")).click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Show in Graph").is_some(), "the Inspector shows the node");
+    assert!(harness.query_all_by_label("units").next().is_some(), "Range is in units");
+    harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Named").focus();
+    harness.run();
+    harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Named").type_text("Guard");
+    harness.run();
+    assert!(named(&harness, a).and_then(|v| v.as_str().map(str::to_owned)).is_some_and(|v| v.contains("Guard")), "{:?}", named(&harness, a));
+    assert_eq!(named(&harness, b), Some(json!("Enemy")), "the other node is left as it was");
+    let a_named = named(&harness, a);
+
+    // Two of one kind: they differ in Named, and a change sets both in one undo step.
+    harness.get_by_label_contains(&format!("Sight node {b}")).click_modifiers(egui::Modifiers::COMMAND);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Sight × 2").is_some(), "the heading says how many");
+    harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Named: mixed values").focus();
+    harness.run();
+    harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Named: mixed values").type_text("Door");
+    harness.run();
+    assert_eq!((named(&harness, a), named(&harness, b)), (Some(json!("Door")), Some(json!("Door"))));
+    harness.check_accessibility();
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!((named(&harness, a), named(&harness, b)), (a_named, Some(json!("Enemy"))), "one step undoes both");
+
+    // Nodes of two kinds are not edited together.
+    harness.get_by_label_contains(&format!("Wait node {wait}")).click_modifiers(egui::Modifiers::COMMAND);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Select nodes of one kind to edit their settings together.").is_some());
+    assert!(harness.query_by_role_and_label(egui::accesskit::Role::TextInput, "Named").is_none());
+
+    // Show in Graph selects them in the Graph panel; selecting an object shows the object again.
+    harness.get_by_label("Show in Graph").click();
+    harness.run();
+    assert_eq!(harness.state().graph_view.selected, [a, b, wait]);
+    create_named(&mut harness, "Lamp");
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Show in Graph").is_none(), "the object took the Inspector back");
+    harness.check_accessibility();
+}
+
 fn graph_harness(domain: &str) -> Harness<'static, Editor> {
     let mut harness = harness();
     harness.state_mut().dispatch("graph.new", &json!({ "domain": domain }), None);

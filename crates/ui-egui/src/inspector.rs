@@ -61,6 +61,10 @@ struct ScriptCard {
 }
 
 pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
+    // Nodes selected in the Graph panel since an object or a file was.
+    if crate::node_inspector::show(editor, ui) {
+        return;
+    }
     if editor.selected.is_some() {
         editor.inspected_file = None;
     } else if editor.inspected_file.is_some() {

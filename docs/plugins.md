@@ -106,3 +106,12 @@ the engine's own modules, need a framework for adding nodes:
   change its nodes without breaking saved graphs.
 - **Tested once for all.** The every-node tests (each kind compiles, survives hostile values, saves
   and reads back) run over whatever the catalog holds, plugin kinds included.
+
+Built in 0.6.0 (`docs/graphs.md`, "Node kinds as data"): `bayleaf_graph::register` takes a `KindSet`
+(domain, owning module, kinds as `NodeDef` data, and the domain's compile hook, type-erased so each
+domain gives its own); `registered` builds the catalog with every set, and the engine registers its
+modules' sets at start. The Splines module's nodes are the first to come this way. Only visual
+scripts have a compile hook for added kinds yet (`bayleaf_script::visual::KindStep`: a value or an
+action written as WebAssembly text through `KindCompiler`); materials, animation states and behaviour
+trees still compile only their own kinds, so a set for them is refused until they have one. The
+plugin API will wrap `register`, with a plugin's id as the owner.

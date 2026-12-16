@@ -79,7 +79,7 @@ pub(crate) struct GraphView {
     /// While a behaviour tree plays: each node's mark (running, or what it gave last), by node id.
     marks: HashMap<u32, crate::behaviour_panel::Mark>,
     /// The selected nodes; Ctrl + click adds or takes one out.
-    selected: Vec<u32>,
+    pub(crate) selected: Vec<u32>,
     /// A link being dragged with the mouse.
     drag: Option<PinPick>,
     /// A link started from the keyboard, waiting for its second pin.
@@ -143,16 +143,13 @@ struct SearchChoices {
     /// The project's enums, and those Enum Value nodes name, read (or why they cannot be).
     enum_files: Vec<String>,
     enums: Vec<(String, Result<bayleaf_engine::scene::enums::EnumList, String>)>,
-    /// The project's files of each kind a node's file setting names, by the setting's name (one
-    /// of [`FILE_SETTINGS`]), for the settings the graph's nodes have.
+    /// The project's files each file setting of the graph's nodes can name (the extensions its
+    /// description gives), by the setting's name; and `data` for Data File's input.
     files: Vec<(&'static str, Vec<String>)>,
 }
 
-/// The settings that name a file of the project, by the kind of file: a node chooses them from
-/// the project's files of that kind, in a searchable popup.
-const FILE_SETTINGS: [&str; 5] = ["scene", "prefab", "shape", "sound", "image"];
-
-/// Whether `path` is a file the file setting `setting` (one of [`FILE_SETTINGS`]) can name.
+/// Whether `path` is a file of the kind the file input named after `setting` (one of
+/// [`FILE_PINS`]) takes.
 fn file_setting_takes(setting: &str, path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     let extension = lower.rsplit_once('.').map_or("", |(_, e)| e);
@@ -166,8 +163,8 @@ fn file_setting_takes(setting: &str, path: &str) -> bool {
     }
 }
 
-/// The text inputs that name a file, by node kind and pin, with the file setting (one of
-/// [`FILE_SETTINGS`]) whose kind of file they take: a file of that kind dropped on one fills it.
+/// The text inputs that name a file, by node kind and pin, with the kind of file they take (as
+/// [`file_setting_takes`] names it): a file of that kind dropped on one fills it.
 const FILE_PINS: [(&str, &str, &str); 3] = [("spawn", "file", "prefab"), ("playSoundAt", "file", "sound"), ("setSpriteImage", "file", "image")];
 
 /// The file setting whose kind of file the input `pin` of a `kind` node takes, when it names a file.
@@ -477,6 +474,14 @@ fn tree_scripts(editor: &Editor) -> Vec<String> {
     out
 }
 
+impl GraphView {
+    /// Selects `nodes`, giving the first keyboard focus and bringing it into view next frame.
+    pub(crate) fn select(&mut self, nodes: &[u32]) {
+        self.selected = nodes.to_vec();
+        self.focus_node = nodes.first().copied();
+    }
+}
+
 impl Default for GraphView {
     fn default() -> Self {
         Self {
@@ -638,6 +643,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
         return;
     };
     let mut view = std::mem::take(&mut editor.graph_view);
+    let selected_before = view.selected.clone();
     // Where the panel is this frame, so a press elsewhere hands the keys back to the rest of the editor.
     view.panel_rect = Some(ui.max_rect());
     let key = (doc.graph.domain.clone(), doc.path.clone());
@@ -659,20 +665,14 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
         |kind: &str| SEARCH_KINDS.contains(&kind) || TYPED_KINDS.iter().any(|(k, _)| *k == kind) || matches!(kind, "callFunction" | "runFunction");
     view.search = if doc.graph.nodes.iter().any(|n| reads_scripts(&n.kind)) { SearchChoices::gather(editor) } else { SearchChoices::default() };
     // The project's files each file setting of the graph's nodes can name, from the whole project.
-    let has_setting = |name: &str| doc.graph.nodes.iter().any(|n| catalog.nodes.iter().any(|d| d.kind == n.kind && d.settings.iter().any(|s| s.name == name)));
     if doc.graph.nodes.iter().any(|n| n.kind == "dataFile") {
         view.search.files.push(("data", editor.project.data_files()));
     }
-    for setting in FILE_SETTINGS {
-        if has_setting(setting) {
-            let files = match setting {
-                "scene" => editor.project.scene_files(),
-                "prefab" => editor.project.prefab_files(),
-                "shape" => editor.project.shape_files(),
-                "sound" => editor.project.sound_files(),
-                _ => editor.project.image_files(),
-            };
-            view.search.files.push((setting, files));
+    // Each file setting offers the project's files of the kinds its description gives.
+    let file_settings = doc.graph.nodes.iter().filter_map(|n| catalog.def_of(n)).flat_map(|d| d.settings.iter()).filter(|s| !s.files.is_empty());
+    for setting in file_settings {
+        if !view.search.files.iter().any(|(name, _)| *name == setting.name) {
+            view.search.files.push((setting.name, editor.project.files_with(setting.files)));
         }
     }
     if doc.graph.nodes.iter().any(|n| n.kind == "enumValue") {
@@ -757,6 +757,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
     drop::offer_pending(editor, &mut view, canvas_rect);
     add_menu(editor, ui.ctx(), &doc.graph, catalog, &mut view);
     drop::menu(editor, ui.ctx(), &mut view);
+    // The Inspector shows the nodes selected here, as it shows objects selected in the scene.
+    if view.selected != selected_before {
+        crate::node_inspector::follow(editor, doc.id, &view.selected);
+    }
     editor.graph_view = view;
 }
 
@@ -2199,7 +2203,9 @@ fn setting_row(
         }
         SettingKind::Text(default) | SettingKind::Name(default) => {
             // A file setting chooses one of the project's files of its kind, searched in a popup.
-            if let Some((_, files)) = lists.search.files.iter().find(|(name, _)| *name == setting.name) {
+            if !setting.files.is_empty()
+                && let Some((_, files)) = lists.search.files.iter().find(|(name, _)| *name == setting.name)
+            {
                 file_setting(ui, node, setting, files, field, requests);
                 return;
             }
@@ -2805,12 +2811,12 @@ fn file_input(ui: &mut egui::Ui, (node, def): (&Node, &NodeDef), pin: &PinDef, f
     }
 }
 
-/// A node's setting that names a file of the project (one of [`FILE_SETTINGS`]): None or one of
+/// A node's setting that names a file of the project (its description gives the file kinds): None or one of
 /// `files`, the project's files of its kind.
 fn file_setting(ui: &mut egui::Ui, node: &Node, setting: &bayleaf_engine::graph::SettingDef, files: &[String], field: Rect, requests: &mut Requests) {
     let current = node.values.get(setting.name).and_then(Value::as_str).unwrap_or_default().to_owned();
     let choice = crate::asset_picker::Choice { current: &current, files, none: Some("None"), no_files: "No files of this kind in the project." };
-    let (response, chosen) = file_field(ui, ("file setting", node.id, setting.name), &choice, |path| file_setting_takes(setting.name, path), field);
+    let (response, chosen) = file_field(ui, ("file setting", node.id, setting.name), &choice, |path| setting.takes_file(path), field);
     // Named as the setting; the field's value is the file chosen.
     labelled(ui, &response, &crate::i18n::tf("{setting} of node {id}", &[("setting", tl(setting.label)), ("id", &node.id.to_string())]));
     if let Some(path) = chosen {
@@ -3135,6 +3141,7 @@ pub(crate) fn clipboard_keys(editor: &mut Editor, copy: bool, cut: bool, paste: 
         return;
     }
     let mut view = std::mem::take(&mut editor.graph_view);
+    let selected_before = view.selected.clone();
     if copy || cut {
         copy_nodes(editor, &view);
     }
@@ -3152,6 +3159,11 @@ pub(crate) fn clipboard_keys(editor: &mut Editor, copy: bool, cut: bool, paste: 
     }
     if duplicate {
         duplicate_nodes(editor, &mut view);
+    }
+    if view.selected != selected_before
+        && let Some(graph) = editor.session.graph().map(|g| g.id)
+    {
+        crate::node_inspector::follow(editor, graph, &view.selected);
     }
     editor.graph_view = view;
 }

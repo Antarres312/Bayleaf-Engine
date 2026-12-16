@@ -40,6 +40,27 @@ What can only be known when compiling (a math node that turns out to be a vector
 input) is reported as a problem on that node. The editor lists problems under the canvas, and
 `graph.get` returns them.
 
+### Node kinds as data
+
+Each node kind is described as data (`NodeDef` in `crates/graph`): its pins (name, type, default),
+its settings (`SettingDef`: a type with its default, and for an editor the range a number keeps to,
+the unit it is shown in, and the extensions of the files a text setting names), its category and
+search words (the Add Node search finds them), how its pins follow its settings (`variant`), and a
+version with an upgrade step. A node keeps the version of its kind it was made at; opening a graph
+runs the kind's upgrade on older nodes, and a node newer than the engine knows is refused. The
+compile step stays code, per domain.
+
+A domain's catalog is its own kinds plus those modules register into it while the engine starts
+(`bayleaf_graph::register` with a `KindSet`: the domain, the owning module, the kinds and, for
+visual scripts, a `KindStep` that compiles them; `registered` gives the catalog with them). The
+Splines module's Point on Spline and Spline Length come this way. A kind's id may not clash with
+the domain's or another module's. When the project turns a module off, its kinds are not offered,
+`graph.node.add` refuses them, and nodes of them already in a graph are kept and reported as
+problems (as components of a module that is off are) until it is on again. `check_kinds` runs the
+checks every kind passes (it is described well, a node of it saves and reads back, and hostile values
+are refused or kept valid); the engine runs them, and compiles each kind alone, over every domain's
+catalog with the modules' kinds in it.
+
 ## Files
 
 Pretty JSON:
@@ -578,7 +599,7 @@ a graph's step makes that graph the one in use again. Closing a graph takes its 
 
 | Command | Params | Undo |
 |---|---|---|
-| `graph.catalog` | `{domain}` | no |
+| `graph.catalog` | `{domain}`: every kind with its pins, its settings (`kind` with the default, and `range`, `unit` and `files` where set), its category, search words, version, the module that added it and whether the project has that module `off` | no |
 | `graph.new` | `{domain}`: a new graph, then in use | no |
 | `graph.open` | `{path}`: opens it, or brings it forward when it is open; a value kept for an input that no longer fits the input's type is dropped, said in `warnings`, and the graph is then unsaved | no |
 | `graph.save` | `{path?}` | no |
@@ -590,6 +611,7 @@ a graph's step makes that graph the one in use again. Closing a graph takes its 
 | `graph.node.remove` | `{node}` | yes |
 | `graph.node.move` | `{node, position}` | yes |
 | `graph.node.set` | `{node, name, value}` (`null` restores the default) | yes |
+| `graph.nodes.set` | `{nodes: [id], name, value}`: the same value on every node named, one undo step; all or none (a refusal names the node) | yes |
 | `graph.link.add` | `{from: {node, pin}, to: {node, pin}}` | yes |
 | `graph.link.remove` | `{node, pin}`: every link at that pin | yes |
 | `graph.node.copy` | `{nodes: [id]}`, returns `{text}`: the nodes and the links between them | no |
@@ -635,6 +657,7 @@ steps. Automation file access to graphs is confined like any other file (`docs/a
 | Move a node | Drag its title | Tab to its title, then the arrow keys (Shift: finer) |
 | Delete a node | Right-click its title, Delete Node | Tab to its title, then Delete |
 | Select several nodes | Ctrl + click their titles | |
+| Edit every setting of the selected nodes | Select them: the Inspector shows their settings, set together when they are of one kind; Show in Graph brings them back into view | |
 | Copy, cut, paste, duplicate | Right-click a title, Copy or Duplicate | Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+D |
 | Add a comment | Add Comment (around the selected nodes) | Add Comment, type the text, Enter |
 | Move a comment and its nodes | Drag its title | Tab to its title, then the arrow keys |

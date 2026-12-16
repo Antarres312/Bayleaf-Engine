@@ -521,6 +521,18 @@ impl ProjectView {
             .collect()
     }
 
+    /// Every file in the project whose extension is one of `extensions` (lower case, without the
+    /// dot), as paths relative to the project folder: what a node's file setting may name.
+    pub(crate) fn files_with(&self, extensions: &[&str]) -> Vec<String> {
+        let Some(root) = &self.root else { return Vec::new() };
+        let fits = |path: &Path| path.extension().and_then(|e| e.to_str()).is_some_and(|e| extensions.contains(&e.to_ascii_lowercase().as_str()));
+        let mut files: Vec<String> =
+            self.tree.values().flatten().filter(|e| fits(&e.path) && e.path.starts_with(root)).map(|e| relative_path(root, &e.path)).collect();
+        files.sort();
+        files.dedup();
+        files
+    }
+
     fn files_of(&self, kinds: &[Kind]) -> Vec<String> {
         let Some(root) = &self.root else { return Vec::new() };
         let mut files: Vec<String> =
