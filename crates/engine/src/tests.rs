@@ -7227,3 +7227,45 @@ fn graph_types_lists_a_type_s_own_nodes_and_node_add_makes_one_with_its_values()
     let refused = json!({"from": {"node": point_light["node"], "pin": "component"}, "to": {"node": made["node"], "pin": height["input"]}});
     assert!(registry.execute(&mut session, "graph.link.add", &refused).is_err(), "a Point Light is no Character");
 }
+
+/// `scene.render` with overlays draws a physics shape's lines over the picture: one in front of a
+/// wall as it is, one behind the wall fainter, and says how many parts showed in each look.
+#[test]
+fn a_rendered_collider_behind_a_wall_is_drawn_fainter_than_one_in_front_of_it() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-hidden-overlays-{}", std::process::id()));
+    std::fs::create_dir_all(&base).unwrap();
+    let transform = |position: [f32; 3], scale: [f32; 3]| json!({"position": position, "rotation": [0, 0, 0], "scale": scale});
+    let wall = json!({"model": "shapes/Cube.glb", "color": [0.5, 0.5, 0.5, 1], "metallic": 0, "roughness": 0.8});
+    create(&registry, &mut session, json!({"name": "Wall", "components": {"mesh": wall, "transform": transform([0.0; 3], [8.0, 8.0, 0.2])}}));
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    // In front of the wall, in the top half of the picture; behind it, in the bottom half.
+    create(&registry, &mut session, json!({"name": "Front", "components": {"collider": collider, "transform": transform([0.0, 1.0, 1.5], [1.0; 3])}}));
+    create(&registry, &mut session, json!({"name": "Behind", "components": {"collider": collider, "transform": transform([0.0, -1.2, -2.0], [1.0; 3])}}));
+    let lens = json!({"projection": "perspective", "fov": 50, "size": 5, "near": 0.1, "far": 100});
+    let camera = create(&registry, &mut session, json!({"name": "Camera", "components": {"camera": lens, "transform": transform([0.0, 0.0, 6.0], [1.0; 3])}}));
+    let png = base.join("overlays.png");
+    let params = json!({"path": png, "width": 160, "height": 160, "camera": camera, "overlays": true});
+    let result = match registry.execute(&mut session, "scene.render", &params) {
+        Ok(result) => result,
+        Err(e) if std::env::var_os("BAYLEAF_GPU_REQUIRED").is_none() => return eprintln!("no GPU, skipped: {e}"),
+        Err(e) => panic!("{e}"),
+    };
+    assert!(result["overlays"]["seen"].as_u64().unwrap() > 0 && result["overlays"]["hidden"].as_u64().unwrap() > 0, "{result}");
+    let image = bayleaf_render::assets::load_image(&png).unwrap();
+    // How much greener than grey each half's lines are on average, and how many pixels they take:
+    // the physics shapes' colour, which lines crossing each other strengthen at their corners.
+    let green = |rows: std::ops::Range<u32>| {
+        let greens: Vec<i32> = rows
+            .flat_map(|y| (0..image.width).map(move |x| (y * image.width + x) as usize * 4))
+            .map(|at| i32::from(image.rgba[at + 1]) - (i32::from(image.rgba[at]) + i32::from(image.rgba[at + 2])) / 2)
+            .filter(|g| *g > 8)
+            .collect();
+        (greens.iter().sum::<i32>() / greens.len().max(1) as i32, greens.len())
+    };
+    let ((front, _), (behind, pixels)) = (green(0..image.height / 2), green(image.height / 2..image.height));
+    assert!(pixels > 20, "the shape behind the wall still shows: {pixels} pixels");
+    assert!(front > behind * 3 / 2, "the shape in front is drawn brighter than the one behind: {front} against {behind}");
+    std::fs::remove_dir_all(&base).ok();
+}

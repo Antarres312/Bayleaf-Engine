@@ -37,7 +37,8 @@ pub(crate) fn this_frame(editor: &mut Editor, ctx: &egui::Context) -> Arc<Vec<Dr
     Arc::clone(&editor.script_drawings.drawn)
 }
 
-/// Paints `drawn` as `projector` sees the world, inside `clip`.
+/// Paints `drawn` as `projector` sees the world, inside `clip`: lines and points a surface covers
+/// in the covered look ([`crate::overlay`]); text always as drawn, so it stays readable.
 pub(crate) fn paint(ui: &egui::Ui, drawn: &[Drawn], projector: &Projector, clip: egui::Rect) {
     let painter = ui.painter().with_clip_rect(clip);
     let t = theme::tokens(ui);
@@ -47,11 +48,7 @@ pub(crate) fn paint(ui: &egui::Ui, drawn: &[Drawn], projector: &Projector, clip:
         let [r, g, b, a] = d.color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
         let color = Color32::from_rgba_unmultiplied(r, g, b, a);
         let stroke = Stroke::new(LINE, color);
-        let line = |from: Vec3, to: Vec3| {
-            if let (Some(a), Some(b)) = (projector.project(from), projector.project(to)) {
-                painter.line_segment([a, b], stroke);
-            }
-        };
+        let line = |from: Vec3, to: Vec3| crate::overlay::line(&painter, projector, (from, to), stroke);
         match &d.shape {
             Shape::Line { from, to } => line(at(*from), at(*to)),
             Shape::Ray { from, direction } => line(at(*from), at(*from) + Vec3::from(*direction)),
@@ -62,8 +59,9 @@ pub(crate) fn paint(ui: &egui::Ui, drawn: &[Drawn], projector: &Projector, clip:
                     let back = (a - b).normalized() * HEAD;
                     if back.is_finite() {
                         let side = vec2(-back.y, back.x) * 0.5;
-                        painter.line_segment([b, b + back + side], stroke);
-                        painter.line_segment([b, b + back - side], stroke);
+                        let hidden = projector.covered(to);
+                        crate::overlay::screen_line(&painter, [b, b + back + side], stroke, hidden);
+                        crate::overlay::screen_line(&painter, [b, b + back - side], stroke, hidden);
                     }
                 }
             }
@@ -90,11 +88,7 @@ pub(crate) fn paint(ui: &egui::Ui, drawn: &[Drawn], projector: &Projector, clip:
                 let u = n.any_orthonormal_vector();
                 circle(&line, at(*center), u * *radius, n.cross(u) * *radius);
             }
-            Shape::Point { at: p, size } => {
-                if let Some(p) = projector.project(at(*p)) {
-                    painter.circle_filled(p, size * 0.5, color);
-                }
-            }
+            Shape::Point { at: p, size } => crate::overlay::dot(&painter, projector, at(*p), size * 0.5, (color, Stroke::NONE)),
             Shape::Text { at: p, text } => {
                 if let Some(p) = projector.project(at(*p)) {
                     label(&painter, p, (text, font.clone()), color, t);

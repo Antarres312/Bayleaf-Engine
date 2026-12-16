@@ -70,7 +70,7 @@
     "label": "Render Image…",
     "menu": "",
     "shortcut": "",
-    "params": "{path?, width?, height?, camera?, view?, mode?, grid?, time?}; writes a PNG, or without a path returns it as {png: base64} (at most 2048 on a side), with the scene's particles and interfaces. camera: an object with a camera component; view: the name of a Scene view camera the scene keeps (scene.view.list); default: the first camera in the scene, else a view framing every object. mode: how the shapes are drawn, as the Scene view's palette offers: lit (default), unlit, wireframe, litWireframe, normals or lighting (all but the lit ones without post-processing). time: the moment drawn, in seconds (0 to 600); default: the game's while it plays, else 0",
+    "params": "{path?, width?, height?, camera?, view?, mode?, grid?, time?, overlays?}; writes a PNG, or without a path returns it as {png: base64} (at most 2048 on a side), with the scene's particles and interfaces. camera: an object with a camera component; view: the name of a Scene view camera the scene keeps (scene.view.list); default: the first camera in the scene, else a view framing every object. mode: how the shapes are drawn, as the Scene view's palette offers: lit (default), unlit, wireframe, litWireframe, normals or lighting (all but the lit ones without post-processing). time: the moment drawn, in seconds (0 to 600); default: the game's while it plays, else 0. overlays: true draws every physics shape's lines and every point and spot light's reach over the picture, as the Scene view draws them, the parts behind a surface fainter and dashed, and returns how many parts showed in each look as {overlays: {seen, hidden}}",
     "prompt": "none",
     "enabled": true
   },

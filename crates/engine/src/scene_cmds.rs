@@ -64,13 +64,15 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Render Image…",
             menu: "",
             shortcut: "",
-            params: "{path?, width?, height?, camera?, view?, mode?, grid?, time?}; writes a PNG, or without a path returns it as {png: base64} \
+            params: "{path?, width?, height?, camera?, view?, mode?, grid?, time?, overlays?}; writes a PNG, or without a path returns it as {png: base64} \
                      (at most 2048 on a side), with the scene's particles and interfaces. camera: an object with a camera \
                      component; view: the name of a Scene view camera the scene keeps (scene.view.list); default: the \
                      first camera in the scene, else a view framing every object. mode: how the shapes are drawn, as the \
                      Scene view's palette offers: lit (default), unlit, wireframe, litWireframe, normals or lighting (all \
                      but the lit ones without post-processing). time: the moment drawn, in seconds (0 to 600); default: \
-                     the game's while it plays, else 0",
+                     the game's while it plays, else 0. overlays: true draws every physics shape's lines and every point and spot \
+                     light's reach over the picture, as the Scene view draws them, the parts behind a surface fainter and \
+                     dashed, and returns how many parts showed in each look as {overlays: {seen, hidden}}",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -434,6 +436,8 @@ struct RenderParams {
     grid: bool,
     #[serde(default)]
     time: Option<f64>,
+    #[serde(default)]
+    overlays: bool,
 }
 
 /// Latest moment `scene.render` draws, in seconds: the particles are run up to it.
@@ -551,20 +555,66 @@ pub(crate) fn scene_render(session: &mut Session, params: &Value) -> Result<Valu
     if samples != graphics.samples() {
         warnings.push(format!("this GPU cannot draw {} samples a pixel, so the picture has {samples}", graphics.samples()));
     }
-    let mut image = gpu.render_with_samples(&frame, p.width, p.height, samples).map_err(|e| CommandError::Failed(e.to_string()))?;
+    let (mut image, drawn) = if p.overlays {
+        let (mut image, depth) = gpu.render_with_depth(&frame, p.width, p.height, samples).map_err(|e| CommandError::Failed(e.to_string()))?;
+        let lines = overlay_lines(session, &mut cache, frame.camera.origin);
+        let drawn = bayleaf_render::overlay::draw_lines(&mut image, &frame.camera, Some(&depth), &lines);
+        (image, Some(json!({ "seen": drawn.seen, "hidden": drawn.hidden })))
+    } else {
+        (gpu.render_with_samples(&frame, p.width, p.height, samples).map_err(|e| CommandError::Failed(e.to_string()))?, None)
+    };
     if let Some(layer) = screen {
         over(&mut image.pixels, &layer);
     }
     match path {
         Some(path) => {
             image.write_png(&path).map_err(|e| CommandError::Failed(e.to_string()))?;
-            Ok(json!({ "path": path, "width": p.width, "height": p.height, "time": time, "camera": source, "mode": mode.key(), "warnings": warnings }))
+            let mut result =
+                json!({ "path": path, "width": p.width, "height": p.height, "time": time, "camera": source, "mode": mode.key(), "warnings": warnings });
+            if let Some(drawn) = drawn {
+                result["overlays"] = drawn;
+            }
+            Ok(result)
         }
         None => {
             let png = image.png_bytes().map_err(|e| CommandError::Failed(e.to_string()))?;
-            Ok(json!({ "png": base64(&png), "width": p.width, "height": p.height, "time": time, "camera": source, "mode": mode.key(), "warnings": warnings }))
+            let mut result =
+                json!({ "png": base64(&png), "width": p.width, "height": p.height, "time": time, "camera": source, "mode": mode.key(), "warnings": warnings });
+            if let Some(drawn) = drawn {
+                result["overlays"] = drawn;
+            }
+            Ok(result)
         }
     }
+}
+
+/// Every physics shape's lines and every point and spot light's reach, measured from `origin`, in
+/// the colours a picture without the editor draws them in. A Mesh or Convex collider's model is
+/// read only where the session may read.
+fn overlay_lines(
+    session: &Session,
+    cache: &mut bayleaf_render::assets::AssetCache,
+    origin: bayleaf_core::math::DVec3,
+) -> Vec<bayleaf_render::overlay::OverlayLine> {
+    use bayleaf_render::overlay::{COLLIDER_COLOR, REACH_COLOR, TRIGGER_COLOR, collider_wire, light_reach};
+    let scene = &session.scene;
+    let base = session.script_dir();
+    let mut model_box = |c: &bayleaf_scene::components::Collider, mesh: Option<&bayleaf_scene::components::Mesh>| {
+        let path = session.allowed(&base.join(c.model_path(mesh)?), crate::confine::Access::Read).ok()?;
+        let model = cache.model_node(&path, c.model_node(mesh)).ok()?;
+        let (lo, hi) = (bayleaf_core::math::Vec3::from(model.min), bayleaf_core::math::Vec3::from(model.max));
+        Some((hi - lo, (lo + hi) * 0.5))
+    };
+    let mut lines = Vec::new();
+    for (id, world) in scene.world_matrices() {
+        if let Some(wire) = collider_wire(scene, id, world, &mut model_box) {
+            lines.extend(wire.overlay_lines(origin, if wire.trigger { TRIGGER_COLOR } else { COLLIDER_COLOR }, 2.0));
+        }
+        if let Some(wire) = light_reach(scene, id, world) {
+            lines.extend(wire.overlay_lines(origin, REACH_COLOR, 2.0));
+        }
+    }
+    lines
 }
 
 /// The scene's particles `time` seconds after the start, run in small steps from it.

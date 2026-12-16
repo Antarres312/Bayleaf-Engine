@@ -308,24 +308,29 @@ fn paint(ui: &egui::Ui, clip: Rect, projector: &Projector, editor: &Editor, id: 
     let m = projector.relative(world);
     let t = theme::tokens(ui);
     let painter = ui.painter().with_clip_rect(clip);
-    let at = |g: Grip| projector.project(m.transform_point3(face.point(g)));
-    let corners: Option<Vec<Pos2>> = [(-1, -1), (1, -1), (1, 1), (-1, 1)].into_iter().map(|(x, y)| at(Grip { x, y })).collect();
-    if let Some(corners) = corners {
-        let edge = if lit == Some(Grip::INSIDE) { t.accent } else { t.axis_y };
-        painter.add(egui::Shape::closed_line(corners, Stroke::new(1.5, edge)));
+    let world_at = |g: Grip| m.transform_point3(face.point(g));
+    let mut outline: Vec<Vec3> = [(-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1)].into_iter().map(|(x, y)| world_at(Grip { x, y })).collect();
+    if lit == Some(Grip::INSIDE) {
+        // The face held or under the pointer shows whole.
+        let corners: Option<Vec<Pos2>> = outline.drain(..).map(|p| projector.project(p)).collect();
+        if let Some(corners) = corners {
+            painter.add(egui::Shape::line(corners, Stroke::new(1.5, t.accent)));
+        }
+    } else {
+        crate::overlay::path(&painter, projector, &outline, Stroke::new(1.5, t.axis_y));
     }
     for grip in Grip::all() {
-        let Some(p) = at(grip) else { continue };
+        let Some(p) = projector.project(world_at(grip)) else { continue };
         let on = lit == Some(grip);
         let size = if on { 10.0 } else { 8.0 };
-        let fill = if on { t.accent } else { t.panel };
-        painter.rect(
-            Rect::from_center_size(p, vec2(size, size)),
-            1.0,
-            fill,
-            Stroke::new(1.5, if on { t.backdrop } else { t.axis_y }),
-            egui::StrokeKind::Outside,
-        );
+        // A grip behind a surface is hollow and fainter, unless it is held or under the pointer.
+        let hidden = crate::overlay::hidden_mark(projector, world_at(grip), on);
+        let (fill, edge) = if hidden {
+            crate::overlay::mark(t.axis_y, Stroke::new(1.5, t.axis_y), true)
+        } else {
+            (if on { t.accent } else { t.panel }, Stroke::new(1.5, if on { t.backdrop } else { t.axis_y }))
+        };
+        painter.rect(Rect::from_center_size(p, vec2(size, size)), 1.0, fill, edge, egui::StrokeKind::Outside);
     }
 }
 
