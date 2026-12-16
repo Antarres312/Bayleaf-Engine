@@ -598,6 +598,12 @@ What comes after M11 (M12 onwards) is in `docs/roadmap.md`.
 - Positions are double precision in the scene, world matrices, scripts and the editor's handles; the
   GPU gets single-precision numbers measured from the camera, so worlds far larger than 10 km render
   without jitter. Physics is single precision by default (faster) or double (Project Settings).
-- Undo stores whole-scene snapshots, kept as compact JSON within a budget (500 steps, 256 MiB; the
-  oldest go first). Very large scenes will still want per-command inverse operations.
+- Undo for very large scenes: answered in M17. A scene step keeps how the objects, components,
+  hierarchy places and settings its command touched were before it (the scene records each the
+  first time an edit touches it), not a snapshot of the whole scene, so its size follows the edit:
+  a transform set in a 30,000-object scene keeps about 200 bytes. This is the inverse of every
+  command without a hand-written inverse for each. Changes made between commands (prefab copies
+  following their file, moved files mended) join the neighbouring steps, so undo and redo give back
+  the exact scene. The budget stays (500 steps, 256 MiB; the oldest go first); graphs, timelines and
+  height maps keep their whole document per step.
 - How the guest SDK for languages other than Rust is distributed.
