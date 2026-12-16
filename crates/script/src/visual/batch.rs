@@ -58,8 +58,17 @@ impl Layout {
 
     /// The module's functions and exports for running many objects: each slot's state at `base`
     /// onwards, the heap after the last slot; `init`, `start`, `update` and `message` are the code of
-    /// those events (`message` is empty when the script takes no messages).
-    pub(super) fn exports(&self, base: u32, init: Option<&str>, start: &str, update: &str, message: Option<&str>) -> String {
+    /// those events (`message` is empty when the script takes no messages); `answers` the body of
+    /// `bayleaf_call_slot` and its locals, when other scripts can call its functions.
+    pub(super) fn exports(
+        &self,
+        base: u32,
+        init: Option<&str>,
+        start: &str,
+        update: &str,
+        message: Option<&str>,
+        answers: Option<&(String, String)>,
+    ) -> String {
         let size = self.size;
         let mut out = String::new();
         let _ = writeln!(out, "  (global $slots (mut i32) (i32.const 0))");
@@ -168,6 +177,12 @@ impl Layout {
             let _ = writeln!(
                 out,
                 "  (func (export \"bayleaf_message_slot\") (param $k i32) (param $value f32)\n    (call $slot_load (local.get $k))\n{forget}{fresh}    (global.set $message (local.get $value))\n{message}    (call $slot_save (local.get $k)))"
+            );
+        }
+        if let Some((locals, body)) = answers {
+            let _ = writeln!(
+                out,
+                "  (func (export \"bayleaf_call_slot\") (param $k i32) (param $f i32) (result i32){locals}\n    (call $slot_load (local.get $k))\n{forget}{fresh}{body}    (call $slot_save (local.get $k))\n    (local.get $done))"
             );
         }
         out

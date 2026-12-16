@@ -1458,7 +1458,7 @@
     "label": "List Script Functions",
     "menu": "",
     "shortcut": "",
-    "params": "{script?, object?}: the functions scripts let others call: the named script's (its bases' too), else those of the scripts on the object (what a behaviour tree's Run Function on it calls), else every project script's. Each {script, name, inputs, outputs, invoke, tree}: invoke when Call Function calls it through a component (graph.node.set script, then function, fills the node's inputs), tree when Run Function does",
+    "params": "{script?, object?}: the functions scripts let others call: the named script's (its bases' too), else those of the scripts on the object (what a behaviour tree's Run Function on it calls), else every project script's. Each {script, name, inputs, outputs, invoke, tree}: invoke when Call Function calls it through a component (graph.node.set script, then function, fills the node's inputs and outputs, which it gives back at once with Called), tree when Run Function does",
     "prompt": "none",
     "enabled": true
   },

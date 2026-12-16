@@ -206,12 +206,13 @@ pub fn functions(session: &Session, script: Option<&str>, object: Option<bayleaf
 pub struct CalledFunction {
     /// The scripts the called one derives from, nearest first.
     pub bases: Vec<String>,
-    /// The function's inputs as the script declares them (`name:type`).
+    /// The function's inputs and outputs as the script declares them (`name:type`).
     pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
 }
 
 /// Call Function naming a function of another script (`script`): the script's line of bases, and
-/// the function's inputs as that script declares them. Nothing when the script cannot be read
+/// the function's inputs and outputs as that script declares them. Nothing when the script cannot be read
 /// (a Rust script not built yet), so the node keeps what it has; an error when it can be and does
 /// not declare the function.
 pub fn called_function(session: &Session, script: &str, function: &str) -> Result<Option<CalledFunction>, String> {
@@ -230,5 +231,5 @@ pub fn called_function(session: &Session, script: &str, function: &str) -> Resul
     if !called.invoke {
         return Err(format!("{}'s {function} is not called through a component", found.name));
     }
-    Ok(Some(CalledFunction { bases: bases_of(&scripts, &found.name), inputs: called.inputs.clone() }))
+    Ok(Some(CalledFunction { bases: bases_of(&scripts, &found.name), inputs: called.inputs.clone(), outputs: called.outputs.clone() }))
 }

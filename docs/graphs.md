@@ -473,14 +473,20 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   a Health variable, As Health), its Function list holds the functions that script, and the
   scripts it derives from, let others call; choosing one names the script (`script`, with its
   `bases`) and the node takes the function's inputs. A component of any type linked lists every
-  script's. The function then runs on that component after this step: the node sends it the
-  message `invoke:` and the function's name, with its inputs as the message's values, and goes on
-  at once. What such a function gives back stays with it, so the node has no outputs, and its
-  inputs are single values (no lists, maps or components). A visual script lets others call each
-  of its functions whose inputs are single values, and lists them in its description
+  script's. The function then runs on that component at once, nested in this script's step, and
+  the node goes on when it ends: its outputs are what the function gave back (a text copied into
+  this script), and **Called** says whether it ran. A component that is none or gone, or a script
+  that does not answer the function, gives Called false and zeros. The called function sees the
+  objects as the step began, and what it changes happens after the step, as for any script. Calls
+  nest 16 deep; a call into a script already running further up the chain (this one, say) stops
+  this script, as does a function that faults, and the console names the chain. Its inputs and
+  outputs are single values (no lists, maps or components). A visual script lets others call each
+  of its functions whose inputs and outputs are single values, and lists them in its description
   (`"functions"`, `docs/script-abi.md`); `graph.functions` lists them for agents, and
-  `graph.node.set` naming the script and then the function fills in the node's inputs. A Call
-  Function naming a script with nothing linked calls the one on this object.
+  `graph.node.set` naming the script and then the function fills in the node's inputs and outputs.
+  A Call Function naming a script with nothing linked calls the one on this object. A script that
+  calls others' functions runs alone when a step runs on several threads. A Call Function from an
+  older file, which had no outputs, gains Called; choosing its function again gives it the outputs.
 - **Events** are named happenings an object's scripts answer, triggered by other scripts, by the
   interface or by the script itself. An event has a name and typed values (the types of variables)
   and is declared in the script that answers it (graph version 7, `events`). Its **On Event** node

@@ -809,6 +809,22 @@ const MAX_REQUESTS_PER_CALL: usize = 64;
 const MAX_MESSAGES_PER_CALL: usize = 64;
 /// Longest message name, in bytes.
 pub const MAX_MESSAGE_NAME: usize = 64;
+/// How deep calls of other scripts' functions (`call_function`) may nest: a call made while this
+/// many are running faults, and the console names the chain.
+pub const MAX_CALL_DEPTH: usize = 16;
+/// Most calls of other scripts' functions one call the host makes into a script (an update, a
+/// message, a start) may make, nested ones included, so a loop of calls cannot hold up the step.
+pub const MAX_CALLS_PER_CALL: u32 = 1024;
+/// What `call_function` answers: the function ran and its outputs were written.
+pub const CALL_DONE: i32 = 1;
+/// The component is none, its object is gone, or its script does not run (or not yet).
+pub const CALL_NO_COMPONENT: i32 = 0;
+/// The component's script declares no function of that name that others may call.
+pub const CALL_NO_FUNCTION: i32 = -1;
+/// The script declares the function, but its module takes no calls (built before `bayleaf_call`).
+pub const CALL_NOT_CALLABLE: i32 = -2;
+/// Calls do not run here: a drawing event changes nothing.
+pub const CALL_NOT_HERE: i32 = -3;
 /// Most objects one script keeps with `object_ref`.
 pub const MAX_OBJECT_REFS: usize = 4096;
 /// `send`'s handle for every object.
@@ -1456,6 +1472,29 @@ struct HostState<L> {
     /// What this store records for a watched file (one whose module has trace points); `None`
     /// while it is not watched.
     debug: Option<Box<DebugRecord>>,
+    /// The scripts whose functions `call_function` can run now, as the host last listed them
+    /// (each runtime's own list, see `host::Callees`).
+    callees: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    /// Which store this is, so a call into a store already running is refused.
+    store_key: usize,
+    /// While this store answers a call from another script: the calls running above it, the first
+    /// the host's (empty otherwise).
+    chain: Vec<CallLink>,
+    /// Calls of other scripts' functions this call may still make (see [`MAX_CALLS_PER_CALL`]).
+    calls_left: u32,
+    /// What the function this store answers gave back (`call_return`).
+    call_outputs: Option<Vec<EventArg>>,
+    /// What the last `call_function` of this store gave back, as written, for `call_text`.
+    call_results: Vec<EventArg>,
+    /// Log lines of the scripts this store's calls called, and its own written before them, in order.
+    nested_logs: Vec<LogLine>,
+}
+
+/// One call running above a nested one: the store it runs in, and how the console names it.
+#[derive(Clone, Debug)]
+struct CallLink {
+    store: usize,
+    label: String,
 }
 
 /// Bytes of one object's entry in a frame (`frame_get`, `frame_set`): its transform (nine `f32`),
@@ -1742,6 +1781,13 @@ impl<L> HostState<L> {
             deferred: Vec::new(),
             draw: drawing::Pad::default(),
             debug: None,
+            callees: None,
+            store_key: 0,
+            chain: Vec::new(),
+            calls_left: MAX_CALLS_PER_CALL,
+            call_outputs: None,
+            call_results: Vec::new(),
+            nested_logs: Vec::new(),
         }
     }
 
@@ -1930,9 +1976,9 @@ pub struct DeclaredEvent {
 }
 
 /// A function a script lets others call (`"functions"` in its description): its name, inputs and
-/// outputs as `name:type`, whether another script calls it through its component (the message
-/// `invoke:` and the name, its inputs as the message's values) and whether a behaviour tree's Run
-/// Function does (the message `call:` and the name).
+/// outputs as `name:type`, whether another script calls it through its component (`invoke`: the
+/// host runs it at once through `bayleaf_call`, see `call_function`) and whether a behaviour
+/// tree's Run Function does (the message `call:` and the name).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeclaredFunction {
     pub name: String,
