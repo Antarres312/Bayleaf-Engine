@@ -1002,8 +1002,11 @@ impl Renderer {
             }
         }
         let mut drawn: Drawn = (0, 0);
-        // Screen reflections need the shapes' surfaces drawn again, into buffers of their own.
+        // Screen reflections and ambient occlusion need the shapes' surfaces drawn again, into
+        // buffers of their own.
         let reflecting = shown && frame.post.reflections > 0.0 && frame.mode.fills();
+        let occluding = shown && frame.post.occlusion > 0.0 && frame.mode.fills();
+        let surfaced = reflecting || occluding;
         {
             let shared = Shared { frame, globals: &self.globals_group, instances: &self.instances, meshes: &self.meshes, images: &self.texture_groups };
             for (path, placed) in self.paths.iter().zip(&placed) {
@@ -1056,7 +1059,7 @@ impl Renderer {
             }
             self.wires.draw(&mut pass, frame, &self.meshes, &ordered, &mut drawn);
             drop(pass);
-            if reflecting {
+            if surfaced {
                 let surfaces = target.surfaces(device);
                 let light = self.paths.iter().find_map(|p| p.light_group()).unwrap_or(&self.light_group);
                 let white = self.texture_groups.get(&([0; TEXTURE_SLOTS], 0, 0));
@@ -1087,7 +1090,14 @@ impl Renderer {
         } else {
             target.hdr_view()
         };
-        self.post.run(device, queue, &mut encoder, (target, scene), &self.globals_group, &frame.post);
+        let kept = if occluding {
+            let surfaces = target.surfaces(device);
+            self.post.occlude(device, queue, &mut encoder, (target, surfaces), &self.globals_group, &frame.post);
+            Some(&surfaces.kept)
+        } else {
+            None
+        };
+        self.post.run(device, queue, &mut encoder, (target, scene, kept), &self.globals_group, &frame.post);
         if !selected.is_empty() {
             self.outline(device, &mut encoder, target, &selected);
         }

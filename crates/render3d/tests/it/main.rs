@@ -2818,6 +2818,20 @@ fn a_flat_mirror_floor_shows_what_is_off_the_picture_and_nothing_below_it() {
 /// the faces reflect the sky, and the floor's reflection fills the faces' lower part, up to where
 /// its rays leave the picture.
 fn close_mirror_frame(checker: bool) -> bayleaf_render::Frame {
+    let eye = Vec3::new(0.0, 2.2, 4.0);
+    let pitch = (-12.0f32).to_radians();
+    mirror_frame(checker, CameraView::look_at(eye, eye + Vec3::new(0.0, pitch.sin(), -pitch.cos()), 35.0, 16.0 / 9.0))
+}
+
+/// The scene of [`close_mirror_frame`] seen from further back and higher, so the mirror cube is
+/// small and what it reflects is far.
+fn wide_mirror_frame() -> bayleaf_render::Frame {
+    let eye = Vec3::new(0.0, 3.2, 10.0);
+    let pitch = (-14.0f32).to_radians();
+    mirror_frame(true, CameraView::look_at(eye, eye + Vec3::new(0.0, pitch.sin(), -pitch.cos()), 55.0, 16.0 / 9.0))
+}
+
+fn mirror_frame(checker: bool, camera: CameraView) -> bayleaf_render::Frame {
     let mut scene = Scene::new();
     let env = json!({"skyColor": [0.25, 0.45, 0.85], "horizonColor": [0.7, 0.78, 0.88], "groundColor": [0.25, 0.22, 0.2], "ambient": 1, "showSky": true});
     object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
@@ -2836,9 +2850,6 @@ fn close_mirror_frame(checker: bool) -> bayleaf_render::Frame {
     put(&mut scene, [0.9, 0.08, 0.08, 1.0], 0.0, 0.6, [3.2, 0.75, -3.0], 0.0, [1.5; 3]);
     put(&mut scene, [0.1, 0.8, 0.15, 1.0], 0.0, 0.6, [-3.2, 0.75, -3.0], 0.0, [1.5; 3]);
     object(&mut scene, "directionalLight", json!({"color": [1, 0.96, 0.9], "intensity": 3}), [0.0; 3], [-40.0, -35.0, 0.0]);
-    let eye = Vec3::new(0.0, 2.2, 4.0);
-    let pitch = (-12.0f32).to_radians();
-    let camera = CameraView::look_at(eye, eye + Vec3::new(0.0, pitch.sin(), -pitch.cos()), 35.0, 16.0 / 9.0);
     let mut frame = extract(&scene, camera, OPTIONS);
     screen_reflections(&mut frame);
     frame
@@ -2873,6 +2884,47 @@ fn a_cube_s_reflection_in_a_mirror_keeps_a_straight_top_edge() {
     assert!(worst <= 2, "the top edge of the reflected cube steps by {worst} rows between neighbouring columns: {tops:?}");
 }
 
+/// How far down from `top` the edge where green ends lies in column `x` of `image`, to a fraction
+/// of a pixel: the green share of each row (0 to 1, by how much greener than red it is against
+/// `full`, the green of the middle) summed down to `bottom`, taken from the rows in all.
+fn green_edge(image: &bayleaf_render::Image, x: u32, top: u32, bottom: u32, full: f32) -> f32 {
+    let green = |p: [u8; 4]| ((f32::from(p[1]) - f32::from(p[0])) / full).clamp(0.0, 1.0);
+    let rows = (top..bottom).map(|y| green(image.pixel(x, y).unwrap())).sum::<f32>();
+    (bottom - top) as f32 - rows
+}
+
+#[test]
+fn a_far_cube_s_reflection_in_a_small_mirror_keeps_a_smooth_straight_edge() {
+    let Some(gpu) = gpu() else { return };
+    let frame = wide_mirror_frame();
+    let image = gpu.render(&frame, CLOSE_SIZE.0, CLOSE_SIZE.1).unwrap();
+    // The green cube's top edge as the mirror cube's front left face shows it: a line across a
+    // few dozen columns, whose height in each column (to a fraction of a pixel, from how green
+    // the pixels across it are) goes along a straight line, without notches.
+    let (middle, middle_y) = close_pixel(&frame, Vec3::new(-0.75, 0.9, -2.25));
+    let full = {
+        let p = image.pixel(middle, middle_y).unwrap();
+        assert!(u32::from(p[1]) > u32::from(p[0]) + 40, "the mirror shows the green cube at {middle}, {middle_y}: {p:?}");
+        f32::from(p[1]) - f32::from(p[0])
+    };
+    let greenish = |y: u32| {
+        let p = image.pixel(middle, y).unwrap();
+        f32::from(p[1]) - f32::from(p[0]) > full * 0.5
+    };
+    let edge = (0..middle_y).rev().find(|&y| !greenish(y)).unwrap_or(0);
+    let (top, bottom) = (edge.saturating_sub(8), edge + 8);
+    let columns: Vec<u32> = (middle - 10..middle + 10).collect();
+    let edges: Vec<f32> = columns.iter().map(|&x| green_edge(&image, x, top, bottom, full)).collect();
+    // Fit a straight line and see how far the edge strays from it.
+    let n = edges.len() as f32;
+    let mean_x = (n - 1.0) / 2.0;
+    let mean_y = edges.iter().sum::<f32>() / n;
+    let slope = edges.iter().enumerate().map(|(i, e)| (i as f32 - mean_x) * (e - mean_y)).sum::<f32>()
+        / edges.iter().enumerate().map(|(i, _)| (i as f32 - mean_x).powi(2)).sum::<f32>();
+    let worst = edges.iter().enumerate().map(|(i, e)| (e - (mean_y + slope * (i as f32 - mean_x))).abs()).fold(0.0, f32::max);
+    assert!(worst < 0.35, "the reflected edge strays {worst} pixels from a straight line: {edges:?}");
+}
+
 #[test]
 fn a_mirror_s_reflection_of_the_floor_has_no_stray_pixels() {
     let Some(gpu) = gpu() else { return };
@@ -2895,6 +2947,47 @@ fn a_mirror_s_reflection_of_the_floor_has_no_stray_pixels() {
     assert!(stray.len() <= 4, "pixels much darker or brighter than all four neighbours: {} of them, {:?}", stray.len(), &stray[..stray.len().min(12)]);
 }
 
+/// The pixels in `xs` by `ys` much darker or brighter (by more than `by`, red, green and blue
+/// summed) than all four of their neighbours.
+fn stray_pixels(image: &bayleaf_render::Image, xs: std::ops::Range<u32>, ys: std::ops::Range<u32>, by: i64) -> Vec<(u32, u32)> {
+    let bright = |x: u32, y: u32| brightness(image.pixel(x, y).unwrap()) as i64;
+    let mut stray = Vec::new();
+    for y in ys {
+        for x in xs.clone() {
+            let here = bright(x, y);
+            let others = [bright(x - 1, y), bright(x + 1, y), bright(x, y - 1), bright(x, y + 1)];
+            if others.iter().all(|&o| here > o + by) || others.iter().all(|&o| here + by < o) {
+                stray.push((x, y));
+            }
+        }
+    }
+    stray
+}
+
+#[test]
+fn ambient_occlusion_leaves_a_mirror_s_reflection_free_of_grain() {
+    let Some(gpu) = gpu() else { return };
+    let plain = close_mirror_frame(true);
+    let mut occluded = plain.clone();
+    occluded.post.occlusion = 1.0;
+    occluded.post.occlusion_radius = 0.5;
+    // The whole of the mirror cube as it shows.
+    let (left, right) = (close_pixel(&plain, Vec3::new(-1.3, 1.0, -2.0)).0, close_pixel(&plain, Vec3::new(1.3, 1.0, -2.0)).0);
+    let (top, bottom) = (close_pixel(&plain, Vec3::new(0.0, 2.0, -3.0)).1, close_pixel(&plain, Vec3::new(0.0, 0.0, -1.6)).1);
+    let count = |frame: &bayleaf_render::Frame| {
+        let image = gpu.render(frame, CLOSE_SIZE.0, CLOSE_SIZE.1).unwrap();
+        stray_pixels(&image, left..right, top..bottom, 30)
+    };
+    let (without, with) = (count(&plain), count(&occluded));
+    assert!(
+        with.len() <= without.len() + 2,
+        "occlusion adds grain to the mirror: {} stray pixels with it, {} without; {:?}",
+        with.len(),
+        without.len(),
+        &with[..with.len().min(12)]
+    );
+}
+
 #[test]
 fn a_mirror_s_reflection_fades_where_its_rays_leave_the_picture() {
     let Some(gpu) = gpu() else { return };
@@ -2912,4 +3005,33 @@ fn a_mirror_s_reflection_fades_where_its_rays_leave_the_picture() {
     let steepest = column.windows(2).map(|w| (w[0] - w[1]).abs()).max().unwrap_or(0);
     assert!(between >= 16, "the change takes {between} rows: {column:?}");
     assert!(steepest <= (from - to) / 10, "no row changes by more than a tenth of it at once: {steepest}, {column:?}");
+}
+
+#[test]
+fn fine_antialiasing_blends_only_the_colours_that_meet_at_a_pixel() {
+    // Where a tile seam ends against the mirror's outline, averaging along the seam must not carry
+    // the red reflection beside it out onto the floor: each pixel stays within the colours around
+    // it in the picture without antialiasing.
+    let Some(gpu) = gpu() else { return };
+    let mut frame = close_mirror_frame(true);
+    let plain = gpu.render(&frame, CLOSE_SIZE.0, CLOSE_SIZE.1).unwrap();
+    frame.post.antialiasing = bayleaf_scene::post::Antialiasing::Fine;
+    let smoothed = gpu.render(&frame, CLOSE_SIZE.0, CLOSE_SIZE.1).unwrap();
+    let changed = smoothed.pixels.iter().zip(&plain.pixels).filter(|(a, b)| a.abs_diff(**b) > 4).count();
+    assert!(changed > 0, "antialiasing softens edges");
+    let mut strays = Vec::new();
+    for y in 1..CLOSE_SIZE.1 - 1 {
+        for x in 1..CLOSE_SIZE.0 - 1 {
+            let p = smoothed.pixel(x, y).unwrap();
+            let outside = (0..3).any(|c| {
+                let around: Vec<u8> = (y - 1..=y + 1).flat_map(|v| (x - 1..=x + 1).map(move |u| (u, v))).map(|(u, v)| plain.pixel(u, v).unwrap()[c]).collect();
+                let (low, high) = (*around.iter().min().unwrap(), *around.iter().max().unwrap());
+                p[c] + 12 < low || p[c] > high.saturating_add(12)
+            });
+            if outside {
+                strays.push((x, y));
+            }
+        }
+    }
+    assert!(strays.is_empty(), "{} pixels take a colour from further than their neighbours: {:?}", strays.len(), &strays[..strays.len().min(12)]);
 }

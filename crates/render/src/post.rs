@@ -3,6 +3,10 @@
 //! exposure, tone mapping, colour adjustments, vignette, depth fog, ambient occlusion and
 //! antialiasing. With [`PostSettings::default`] the picture is the scene's colour, clamped.
 //!
+//! Ambient occlusion is worked out before that (`shaders/openness.wgsl`) from what the shapes'
+//! surface pass wrote ([`SurfaceBuffers`]): how open each point is, blurred over its own surface,
+//! as how much of each pixel's colour stays; it darkens only the light from all around.
+//!
 //! Screen reflections come first (`shaders/ssr.wgsl`): from the scene's colour and what the shapes'
 //! surface pass wrote ([`SurfaceBuffers`]) into a colour of their own, which the other effects then
 //! read in place of the scene's. Their rays walk a pyramid of the picture's nearest depths and read
@@ -160,12 +164,19 @@ pub(crate) struct SurfaceBuffers {
     color_levels: Vec<wgpu::TextureView>,
     /// What the rays found (`fs_trace`).
     traced: wgpu::TextureView,
+    /// How open each point is (`fs_open`), and how much of each pixel's colour stays once
+    /// occlusion darkens it (`fs_open_blur`).
+    opened: wgpu::TextureView,
+    pub(crate) kept: wgpu::TextureView,
     /// The scene's colour with the reflections.
     pub(crate) out: wgpu::TextureView,
 }
 
 /// The formats of [`SurfaceBuffers`]' three colours, in the order the surface pass writes them.
 pub const SURFACE_FORMATS: [wgpu::TextureFormat; 3] = [HDR_FORMAT, HDR_FORMAT, wgpu::TextureFormat::Rgba8Unorm];
+
+/// The format of the occlusion's pictures: one number from 0 to 1 a pixel.
+const OPEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 /// Most levels of the depth pyramid (cells up to 2048 pixels a side) and of the blurred colours.
 const NEAREST_LEVELS: u32 = 12;
@@ -201,6 +212,8 @@ impl SurfaceBuffers {
             color_all: color.create_view(&wgpu::TextureViewDescriptor::default()),
             color,
             traced: make("bayleaf reflection rays", HDR_FORMAT),
+            opened: make("bayleaf openness", OPEN_FORMAT),
+            kept: make("bayleaf occlusion", OPEN_FORMAT),
             out: make("bayleaf reflected colour", HDR_FORMAT),
         }
     }
@@ -294,6 +307,75 @@ impl Reflect {
     }
 }
 
+/// Ambient occlusion's passes: how open each point is (`fs_open`), then that blurred over its own
+/// surface as how much of each pixel's colour stays (`fs_open_blur`).
+struct Occlude {
+    layout: wgpu::BindGroupLayout,
+    open: wgpu::RenderPipeline,
+    blur: wgpu::RenderPipeline,
+    params: wgpu::Buffer,
+}
+
+impl Occlude {
+    fn new(device: &wgpu::Device, globals_layout: &wgpu::BindGroupLayout) -> Self {
+        let plain = |binding| texture_entry(binding, wgpu::TextureSampleType::Float { filterable: false }, false);
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bayleaf occlusion layout"),
+            entries: &[
+                plain(0),
+                plain(1),
+                plain(2),
+                plain(3),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+            ],
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("bayleaf occlusion shader"),
+            source: wgpu::ShaderSource::Wgsl(crate::gpu::with_common(include_str!("shaders/openness.wgsl")).into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("bayleaf occlusion pipeline layout"),
+            bind_group_layouts: &[Some(globals_layout), Some(&layout)],
+            immediate_size: 0,
+        });
+        let make = |entry: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_full"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: OPEN_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("bayleaf occlusion params"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self { layout, open: make("fs_open"), blur: make("fs_open_blur"), params }
+    }
+}
+
 /// The most steps a screen reflection's ray takes through the depth pyramid for a Quality of
 /// `steps` (`bayleaf_scene::post::ScreenReflections::steps`) in a picture `height` pixels tall:
 /// each step crosses a cell of any size, but a ray that skims a surface crosses it a pixel at a
@@ -362,6 +444,9 @@ pub(crate) struct Post {
     /// The lookup image on the GPU and the id of the image it is (a 1-pixel stand-in while there is none).
     lookup: (u64, wgpu::Texture, wgpu::TextureView),
     reflect: Reflect,
+    occlude: Occlude,
+    /// Bound in place of the occlusion when there is none: every pixel's colour stays.
+    all_kept: (wgpu::Texture, wgpu::TextureView),
 }
 
 /// Id of the stand-in lookup texture.
@@ -381,6 +466,22 @@ fn stand_in_lookup(device: &wgpu::Device) -> (u64, wgpu::Texture, wgpu::TextureV
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     (NO_LOOKUP, texture, view)
+}
+
+/// A 1-pixel occlusion, which [`Post::run`] fills to keep all of the colour.
+fn stand_in_occlusion(device: &wgpu::Device) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("bayleaf no occlusion"),
+        size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: OPEN_FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    (texture, view)
 }
 
 /// A lookup image as a texture whose samples are its stored numbers (sRGB values, blended as they are).
@@ -440,6 +541,7 @@ impl Post {
                     count: None,
                 },
                 texture_entry(5, float, false),
+                texture_entry(6, wgpu::TextureSampleType::Float { filterable: false }, false),
             ],
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -498,6 +600,8 @@ impl Post {
             params,
             lookup: stand_in_lookup(device),
             reflect: Reflect::new(device, globals_layout),
+            occlude: Occlude::new(device, globals_layout),
+            all_kept: stand_in_occlusion(device),
         }
     }
 
@@ -557,7 +661,48 @@ impl Post {
         Self::pass(encoder, &surfaces.out, true, &reflect.resolve, globals, &group(&surfaces.traced));
     }
 
-    fn group(&self, device: &wgpu::Device, source: &wgpu::TextureView, bloom: &wgpu::TextureView, depth: &wgpu::TextureView) -> wgpu::BindGroup {
+    /// Ambient occlusion: how much of each pixel's colour stays, into `surfaces.kept`, as `settings`
+    /// say: how open each point is, then that blurred over its own surface.
+    pub(crate) fn occlude(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        (target, surfaces): (&RenderTarget, &SurfaceBuffers),
+        globals: &wgpu::BindGroup,
+        settings: &PostSettings,
+    ) {
+        let occlude = &self.occlude;
+        let finite = |v: f32, fallback: f32| if v.is_finite() { v } else { fallback };
+        let (width, height) = target.size();
+        let params = [finite(settings.occlusion, 0.0).clamp(0.0, 1.0), finite(settings.occlusion_radius, 0.5).max(0.01), width as f32, height as f32];
+        queue.write_buffer(&occlude.params, 0, bytemuck::cast_slice(&params));
+        let group = |opened: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bayleaf occlusion group"),
+                layout: &occlude.layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&surfaces.depth) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&surfaces.normal) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&surfaces.weight) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(opened) },
+                    wgpu::BindGroupEntry { binding: 4, resource: occlude.params.as_entire_binding() },
+                ],
+            })
+        };
+        // The first pass binds the blurred picture, which it does not read, where the blur reads
+        // the openness.
+        Self::pass(encoder, &surfaces.opened, true, &occlude.open, globals, &group(&surfaces.kept));
+        Self::pass(encoder, &surfaces.kept, true, &occlude.blur, globals, &group(&surfaces.opened));
+    }
+
+    fn group(
+        &self,
+        device: &wgpu::Device,
+        source: &wgpu::TextureView,
+        bloom: &wgpu::TextureView,
+        (depth, kept): (&wgpu::TextureView, &wgpu::TextureView),
+    ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("bayleaf post group"),
             layout: &self.layout,
@@ -568,6 +713,7 @@ impl Post {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 wgpu::BindGroupEntry { binding: 4, resource: self.params.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.lookup.2) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(kept) },
             ],
         })
     }
@@ -601,18 +747,31 @@ impl Post {
     }
 
     /// Makes the target's displayed picture from its high-range colour (`scene`: the target's own,
-    /// or with screen reflections), as `settings` say.
+    /// or with screen reflections), as `settings` say, with ambient occlusion's `kept` (from
+    /// [`Post::occlude`]) when there is one.
     pub(crate) fn run(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        (target, scene): (&RenderTarget, &wgpu::TextureView),
+        (target, scene, kept): (&RenderTarget, &wgpu::TextureView, Option<&wgpu::TextureView>),
         globals: &wgpu::BindGroup,
         settings: &PostSettings,
     ) {
         let (width, height) = target.size();
-        queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&PostRaw::of(settings, width, height)));
+        let mut raw = PostRaw::of(settings, width, height);
+        if kept.is_none() {
+            raw.c[2] = 0.0;
+        }
+        queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&raw));
+        queue.write_texture(
+            self.all_kept.0.as_image_copy(),
+            &[255],
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(1), rows_per_image: Some(1) },
+            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        );
+        let kept = kept.unwrap_or(&self.all_kept.1);
+        let depth = (target.depth_view(), kept);
         if let Some(image) = settings.lookup.as_deref().filter(|i| lookup_steps(i).is_some())
             && image.id != self.lookup.0
         {
@@ -621,14 +780,14 @@ impl Post {
         let bloom = target.bloom_views();
         if settings.bloom > 0.0 {
             // Bright parts into the first half-size picture, down the chain, then back up, adding.
-            Self::pass(encoder, &bloom[0], true, &self.bright, globals, &self.group(device, scene, &bloom[1], target.depth_view()));
+            Self::pass(encoder, &bloom[0], true, &self.bright, globals, &self.group(device, scene, &bloom[1], depth));
             for level in 1..bloom.len() {
-                Self::pass(encoder, &bloom[level], true, &self.down, globals, &self.group(device, &bloom[level - 1], scene, target.depth_view()));
+                Self::pass(encoder, &bloom[level], true, &self.down, globals, &self.group(device, &bloom[level - 1], scene, depth));
             }
             for level in (0..bloom.len() - 1).rev() {
-                Self::pass(encoder, &bloom[level], false, &self.up, globals, &self.group(device, &bloom[level + 1], scene, target.depth_view()));
+                Self::pass(encoder, &bloom[level], false, &self.up, globals, &self.group(device, &bloom[level + 1], scene, depth));
             }
         }
-        Self::pass(encoder, target.view(), true, &self.finish, globals, &self.group(device, scene, &bloom[0], target.depth_view()));
+        Self::pass(encoder, target.view(), true, &self.finish, globals, &self.group(device, scene, &bloom[0], depth));
     }
 }

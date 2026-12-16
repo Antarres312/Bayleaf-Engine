@@ -2,9 +2,8 @@
 // display. With every effect off it is the colour as drawn, clamped.
 //
 // Tone mapping is the filmic curve fitted by Narkowicz (2015) to the ACES reference transform;
-// ambient occlusion samples the half sphere above each point (its surface's normal worked out
-// from the depth around it) and counts the samples that the visible surface hides; antialiasing finds
-// edges by the brightness of the neighbours and blends across them.
+// ambient occlusion is worked out before (openness.wgsl) as how much of each pixel's colour stays;
+// antialiasing finds edges by the brightness of the neighbours and blends across them.
 
 struct Post {
     // x: exposure, y: tone mapping (1 on), z: bloom strength, w: bloom threshold
@@ -29,6 +28,8 @@ struct Post {
 @group(1) @binding(4) var<uniform> post: Post;
 // N squares of N by N side by side: blue picks the square, red runs across it and green down it.
 @group(1) @binding(5) var lookup: texture_2d<f32>;
+// How much of each pixel's colour stays where ambient occlusion darkens it (see openness.wgsl).
+@group(1) @binding(6) var occlusion_kept: texture_2d<f32>;
 
 struct FullOut {
     @builtin(position) clip: vec4<f32>,
@@ -111,92 +112,32 @@ fn world_at(uv: vec2<f32>, depth: f32) -> vec3<f32> {
     return w.xyz / w.w;
 }
 
-// The surface's normal at `uv` (a point `here`), from the points of the pixels beside it: on each
-// axis the nearer neighbour, so an edge behind or in front does not bend it. It faces the eye.
-fn normal_at(uv: vec2<f32>, here: vec3<f32>) -> vec3<f32> {
-    let px = post.d.yz;
-    let right = world_at(uv + vec2<f32>(px.x, 0.0), depth_at(uv + vec2<f32>(px.x, 0.0)));
-    let left = world_at(uv - vec2<f32>(px.x, 0.0), depth_at(uv - vec2<f32>(px.x, 0.0)));
-    let down = world_at(uv + vec2<f32>(0.0, px.y), depth_at(uv + vec2<f32>(0.0, px.y)));
-    let up = world_at(uv - vec2<f32>(0.0, px.y), depth_at(uv - vec2<f32>(0.0, px.y)));
-    let across = select(here - left, right - here, distance(right, here) < distance(here, left));
-    let along = select(here - up, down - here, distance(down, here) < distance(here, up));
-    var n = normalize(cross(along, across));
-    if (dot(n, globals.camera_pos.xyz - here) < 0.0) {
-        n = -n;
-    }
-    return n;
-}
-
-// Where world point `p` shows: its uv on the screen, and its distance from the eye.
-fn on_screen(p: vec3<f32>) -> vec3<f32> {
-    let clip = globals.view_proj * vec4<f32>(p, 1.0);
-    let ndc = clip.xy / max(clip.w, 1e-6);
-    return vec3<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, distance(p, globals.camera_pos.xyz));
-}
-
-// A number from 0 to 1 that changes from pixel to pixel, to turn each pixel's samples differently.
-fn pixel_noise(uv: vec2<f32>) -> f32 {
-    let p = floor(uv / post.d.yz);
-    return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
-}
-
-// How open the point at `uv` is: 1 open, less where surfaces nearby hide the half sphere above it
-// (a corner where a wall meets the floor, a crease, the ground under a low shape).
-fn openness(uv: vec2<f32>, depth: f32) -> f32 {
-    let here = world_at(uv, depth);
-    let n = normal_at(uv, here);
-    let side = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.9);
-    let t = normalize(cross(side, n));
-    let b = cross(n, t);
-    let radius = post.c.w;
-    let turn = pixel_noise(uv) * 6.2831853;
-    // Lifted a little off the surface, so it does not hide itself.
-    let start = here + n * radius * 0.03;
-    let distance_here = distance(here, globals.camera_pos.xyz);
-    var blocked = 0.0;
-    for (var i = 0; i < 16; i = i + 1) {
-        let k = (f32(i) + 0.5) / 16.0;
-        // Spread over the half sphere: round it by the golden angle, from low to high.
-        let angle = f32(i) * 2.39996 + turn;
-        let height = 0.1 + 0.9 * fract(k * 7.0);
-        let flat_part = sqrt(1.0 - height * height);
-        let direction = t * (cos(angle) * flat_part) + b * (sin(angle) * flat_part) + n * height;
-        // Nearer samples count more often: closer surfaces darken more.
-        let reach = radius * mix(0.15, 1.0, k * k);
-        let sample = start + direction * reach;
-        let seen = on_screen(sample);
-        if (any(seen.xy < vec2<f32>(0.0)) || any(seen.xy > vec2<f32>(1.0))) {
-            continue;
-        }
-        let d = depth_at(seen.xy);
-        if (d >= 1.0) {
-            continue;
-        }
-        let surface = distance(world_at(seen.xy, d), globals.camera_pos.xyz);
-        // The visible surface there stands in front of the sample, and not far in front of this
-        // point (a shape far nearer the eye casts no occlusion here).
-        if (surface < seen.z - radius * 0.02) {
-            blocked = blocked + smoothstep(0.0, 1.0, radius / max(abs(distance_here - surface), 1e-4));
-        }
-    }
-    return 1.0 - post.c.z * clamp(blocked / 16.0 * 1.5, 0.0, 1.0);
-}
-
 // The finished colour of the scene at `uv` (between pixels, filtered).
 fn graded_at(uv: vec2<f32>) -> vec3<f32> {
     return graded(textureSampleLevel(scene_color, post_sampler, uv, 0.0).rgb, uv);
 }
 
+// Whether `c` lies within the colours from `low` to `high`, each channel on its own.
+fn within(c: vec3<f32>, low: vec3<f32>, high: vec3<f32>) -> bool {
+    let slack = vec3<f32>(1.0 / 64.0);
+    return all(c >= low - slack) && all(c <= high + slack);
+}
+
 // Fine antialiasing: where the brightness of the diagonal neighbours differs enough to be an edge,
 // the colour is averaged along the edge's own direction (worked out from those neighbours), a
-// little and further; the further average is kept unless it strays past the neighbours' range.
+// little and further; the further average is kept unless it strays past the neighbours' range,
+// and neither is kept where its colour does: where another edge ends against this one, the
+// average along it would carry that edge's colour a few pixels past it.
 fn fine_edges(uv: vec2<f32>, here: vec3<f32>) -> vec3<f32> {
     let px = post.d.yz;
-    let nw = luma(graded_at(uv + vec2<f32>(-px.x, -px.y)));
-    let ne = luma(graded_at(uv + vec2<f32>(px.x, -px.y)));
-    let sw = luma(graded_at(uv + vec2<f32>(-px.x, px.y)));
-    let se = luma(graded_at(uv + vec2<f32>(px.x, px.y)));
+    let nw_color = graded_at(uv + vec2<f32>(-px.x, -px.y));
+    let ne_color = graded_at(uv + vec2<f32>(px.x, -px.y));
+    let sw_color = graded_at(uv + vec2<f32>(-px.x, px.y));
+    let se_color = graded_at(uv + vec2<f32>(px.x, px.y));
+    let nw = luma(nw_color);
+    let ne = luma(ne_color);
+    let sw = luma(sw_color);
+    let se = luma(se_color);
     let m = luma(here);
     let low = min(m, min(min(nw, ne), min(sw, se)));
     let high = max(m, max(max(nw, ne), max(sw, se)));
@@ -209,11 +150,16 @@ fn fine_edges(uv: vec2<f32>, here: vec3<f32>) -> vec3<f32> {
     along = clamp(along * scale, vec2<f32>(-8.0), vec2<f32>(8.0)) * px;
     let near = 0.5 * (graded_at(uv + along * (1.0 / 3.0 - 0.5)) + graded_at(uv + along * (2.0 / 3.0 - 0.5)));
     let far = near * 0.5 + 0.25 * (graded_at(uv - along * 0.5) + graded_at(uv + along * 0.5));
+    let lowest = min(here, min(min(nw_color, ne_color), min(sw_color, se_color)));
+    let highest = max(here, max(max(nw_color, ne_color), max(sw_color, se_color)));
     let far_luma = luma(far);
-    if (far_luma < low || far_luma > high) {
+    if (far_luma >= low && far_luma <= high && within(far, lowest, highest)) {
+        return far;
+    }
+    if (within(near, lowest, highest)) {
         return near;
     }
-    return far;
+    return here;
 }
 
 @fragment
@@ -223,7 +169,9 @@ fn fs_post(in: FullOut) -> @location(0) vec4<f32> {
     let depth = depth_at(uv);
     if (depth < 1.0) {
         if (post.c.z > 0.0) {
-            hdr = vec4<f32>(hdr.rgb * openness(uv, depth), hdr.a);
+            let size = vec2<f32>(textureDimensions(occlusion_kept));
+            let p = clamp(vec2<i32>(uv * size), vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
+            hdr = vec4<f32>(hdr.rgb * textureLoad(occlusion_kept, p, 0).r, hdr.a);
         }
         if (post.fog.w > 0.0) {
             let d = distance(world_at(uv, depth), globals.camera_pos.xyz);

@@ -214,9 +214,17 @@ fn trace(start: vec3<f32>, r: vec3<f32>, reach: f32) -> vec4<f32> {
             let before = dot(normal, world_at(enter.xy / size, enter.z) - piece);
             let after = dot(normal, world_at(leave.xy / size, leave.z) - piece);
             if (before >= 0.0 && after < 0.0) {
-                let crossed = s0 + d * mix(t, t_out, before / (before - after));
-                let along = distance(world_at(crossed.xy / size, crossed.z), start);
-                return vec4<f32>(crossed.xy / size, along, sure_of(t / t_end, f32(i) / f32(steps)));
+                // Where exactly the ray meets the piece's plane, so neighbouring rays meet
+                // neighbouring points and a reflected edge stays as smooth as it is drawn.
+                var along = distance(world_at((s0.xy + d.xy * mix(t, t_out, before / (before - after))) / size, mix(enter.z, leave.z, before / (before - after))), start);
+                let slant = dot(r, normal);
+                if (slant < -1e-4) {
+                    along = dot(piece - start, normal) / slant;
+                }
+                let clip = globals.view_proj * vec4<f32>(start + r * along, 1.0);
+                let met = clip.xy / max(clip.w, 1e-6);
+                let uv = clamp(vec2<f32>(met.x * 0.5 + 0.5, 0.5 - met.y * 0.5), (cell - vec2<f32>(0.5)) / size, (cell + vec2<f32>(1.5)) / size);
+                return vec4<f32>(uv, along, sure_of(t / t_end, f32(i) / f32(steps)));
             }
         }
         // Else it meets it when it lies just behind it; deeper, it passed behind it, and goes on.
@@ -265,7 +273,6 @@ fn fs_trace(in: FullOut) -> @location(0) vec4<f32> {
     let pos = world_at(in.uv, depth);
     let n = normalize(surface.xyz);
     let v = normalize(eye - pos);
-    let reach = reflect_info.a.y;
     // Lifted off the surface a little, so the ray does not meet the surface it leaves.
     let start = pos + n * (0.005 + distance(pos, eye) * 0.002);
     // A mirror sends one ray; rougher surfaces more, spread as they spread light.
@@ -273,7 +280,6 @@ fn fs_trace(in: FullOut) -> @location(0) vec4<f32> {
     if (roughness >= SMOOTH) {
         rays = clamp(u32(ceil(roughness / ROUGHEST * f32(MOST_RAYS))), 2u, MOST_RAYS);
     }
-    let levels = reflect_info.b.z;
     var sum = vec4<f32>(0.0);
     for (var ray = 0u; ray < rays; ray = ray + 1u) {
         var r = reflect(-v, n);
@@ -284,18 +290,68 @@ fn fs_trace(in: FullOut) -> @location(0) vec4<f32> {
                 r = spread;
             }
         }
-        let hit = trace(start, r, reach);
-        if (hit.w <= 0.0) {
-            continue;
-        }
-        // Blurred as wide as the cone of this ray's share of the surface's spread is where it met.
-        let cone = roughness * roughness * hit.z / max(distance(pos, eye), 1e-3) * picture_size().y * 0.25 / sqrt(f32(rays));
-        let color = textureSampleLevel(scene_color, color_sampler, hit.xy, clamp(log2(max(cone, 1.0)), 0.0, levels - 1.0)).rgb;
-        let border = min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y));
-        let sure = hit.w * smoothstep(0.0, 0.06, border) * (1.0 - smoothstep(0.75, 1.0, hit.z / reach)) * (1.0 - smoothstep(0.6, 0.95, dot(r, v)));
-        sum = sum + vec4<f32>(color * sure, sure);
+        sum = sum + ray_meets(start, r, v, roughness * roughness / sqrt(f32(rays)));
     }
     return sum / f32(rays);
+}
+
+// What a ray from `start` along `r` (leaving a surface seen along `-v`) meets: rgb its colour times
+// how sure it is, a how sure. Its colour is blurred as wide as its cone (`cone` wide a unit along
+// it; 0 for a mirror's ray) is where it met.
+fn ray_meets(start: vec3<f32>, r: vec3<f32>, v: vec3<f32>, cone: f32) -> vec4<f32> {
+    let reach = reflect_info.a.y;
+    let hit = trace(start, r, reach);
+    if (hit.w <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let pixels = cone * hit.z / max(distance(start, globals.camera_pos.xyz), 1e-3) * picture_size().y * 0.25;
+    let color = textureSampleLevel(scene_color, color_sampler, hit.xy, clamp(log2(max(pixels, 1.0)), 0.0, reflect_info.b.z - 1.0)).rgb;
+    let border = min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y));
+    let sure = hit.w * smoothstep(0.0, 0.06, border) * (1.0 - smoothstep(0.75, 1.0, hit.z / reach)) * (1.0 - smoothstep(0.6, 0.95, dot(r, v)));
+    return vec4<f32>(color * sure, sure);
+}
+
+// Where a mirror's rays meet the edge of something (what neighbouring pixels' rays found differs
+// sharply), one ray a pixel draws that edge in steps; there eight rays from across the pixel, each
+// from where its part of the pixel shows the surface's plane, give it smooth edges, as a
+// picture's several samples a pixel do.
+fn reflection_edge(at: vec2<i32>, found: vec4<f32>) -> bool {
+    let size = vec2<i32>(textureDimensions(traced));
+    let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let here = dot(found.rgb, luma);
+    let around = array<vec2<i32>, 4>(vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1));
+    for (var k = 0; k < 4; k = k + 1) {
+        let p = clamp(at + around[k], vec2<i32>(0), size - vec2<i32>(1));
+        let other = textureLoad(traced, p, 0);
+        let there = dot(other.rgb, luma);
+        if (abs(there - here) > 0.02 + 0.1 * max(there, here) || abs(other.a - found.a) > 0.2) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn across_pixel(at: vec2<i32>, pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    let eye = globals.camera_pos.xyz;
+    let size = picture_size();
+    // Spread so that no two share a row or a column (sixteenths of a pixel from its middle).
+    let offsets = array<vec2<f32>, 8>(
+        vec2<f32>(1.0, -3.0), vec2<f32>(-1.0, 3.0), vec2<f32>(5.0, 1.0), vec2<f32>(-3.0, -5.0),
+        vec2<f32>(-5.0, 5.0), vec2<f32>(-7.0, -1.0), vec2<f32>(3.0, 7.0), vec2<f32>(7.0, -7.0),
+    );
+    var sum = vec4<f32>(0.0);
+    for (var k = 0; k < 8; k = k + 1) {
+        let uv = (vec2<f32>(at) + vec2<f32>(0.5) + offsets[k] / 16.0) / size;
+        let toward = normalize(world_at(uv, 0.5) - eye);
+        let facing = dot(toward, n);
+        var point = pos;
+        if (abs(facing) > 1e-4) {
+            point = eye + toward * (dot(pos - eye, n) / facing);
+        }
+        let start = point + n * (0.005 + distance(point, eye) * 0.002);
+        sum = sum + ray_meets(start, reflect(toward, n), -toward, 0.0);
+    }
+    return sum * 0.125;
 }
 
 // Whether the pixel at `p` has a surface screen reflections show in: its own drawn reflection
@@ -351,11 +407,14 @@ fn fs_resolve(in: FullOut) -> @location(0) vec4<f32> {
             if (total > 0.0) {
                 found = sum / total;
             }
+        } else if (reflection_edge(at, found)) {
+            let depth = textureLoad(scene_depth, at, 0).x;
+            found = across_pixel(at, world_at(in.uv, depth), normalize(surface.xyz));
         }
         out = out + change_at(at, found) * edge.share;
     }
     // At an outline, the rest of the pixel is the neighbouring shape's, whose reflection changes too.
-    if (edge.share < 1.0 && reflects(edge.other)) {
+    if (edge.share < 1.0 && any(edge.other != at) && reflects(edge.other)) {
         out = out + change_at(edge.other, textureLoad(traced, edge.other, 0)) * (1.0 - edge.share);
     }
     return vec4<f32>(max(out, vec3<f32>(0.0)), here.a);
@@ -371,9 +430,11 @@ struct Outline {
 // The picture is drawn with several samples a pixel and the surface buffers with one, so at a
 // shape's outline the pixel's colour (`here`) is part shape, part what lies beside it, and each
 // part's reflection changes only by its share. The share is taken from the colours of a neighbour
-// on the same surface and one on another (of each, the one least like the pixel, so a neighbour
-// that is itself part one and part the other is passed over): how far the pixel's colour lies from
-// the other's toward the same one's.
+// on the same surface and one on another: of all such pairs, the one whose colours the pixel's
+// lies nearest between (so where the colour beside the shape changes too, at a corner, the
+// neighbour it is actually blended with), and of those nearly as near, the pair furthest apart
+// (so a neighbour that is itself part one and part the other is passed over); the share is how
+// far the pixel's colour lies from the other's toward the same one's.
 fn outline(at: vec2<i32>, here: vec3<f32>, facing_here: vec3<f32>, uv: vec2<f32>) -> Outline {
     var result = Outline(1.0, at);
     let own = textureLoad(scene_depth, at, 0).x;
@@ -384,47 +445,66 @@ fn outline(at: vec2<i32>, here: vec3<f32>, facing_here: vec3<f32>, uv: vec2<f32>
     let size = vec2<i32>(textureDimensions(scene_depth));
     let eye = globals.camera_pos.xyz;
     let depth = distance(world_at(uv, own), eye);
-    var same = vec3<f32>(0.0);
-    var other = vec3<f32>(0.0);
-    var same_far = -1.0;
-    var other_far = -1.0;
     let around = array<vec2<i32>, 8>(
         vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1),
         vec2<i32>(1, 1), vec2<i32>(-1, -1), vec2<i32>(1, -1), vec2<i32>(-1, 1),
     );
+    var colors: array<vec3<f32>, 8>;
+    var alike: array<bool, 8>;
+    var inside: array<bool, 8>;
+    var any_other = false;
+    var any_same = false;
     for (var k = 0; k < 8; k = k + 1) {
         let p = at + around[k];
-        if (any(p < vec2<i32>(0)) || any(p >= size)) {
+        inside[k] = all(p >= vec2<i32>(0)) && all(p < size);
+        if (!inside[k]) {
             continue;
         }
         let shown = textureLoad(scene_depth, p, 0).x;
         let facing = textureLoad(surface_normal, p, 0).xyz;
         let puv = (vec2<f32>(p) + vec2<f32>(0.5)) / vec2<f32>(size);
         let apart = abs(distance(world_at(puv, shown), eye) - depth) / max(depth, 1e-3);
-        let alike = shown < 1.0 && dot(normalize(facing + vec3<f32>(1e-6)), n) > 0.9 && apart < 0.03;
-        let color = textureLoad(scene_color, p, 0).rgb;
-        let far = dot(color - here, color - here);
-        if (alike && far > same_far) {
-            same = color;
-            same_far = far;
-        } else if (!alike && far > other_far) {
-            other = color;
-            other_far = far;
-            result.other = p;
+        alike[k] = shown < 1.0 && dot(normalize(facing + vec3<f32>(1e-6)), n) > 0.9 && apart < 0.03;
+        colors[k] = textureLoad(scene_color, p, 0).rgb;
+        any_same = any_same || alike[k];
+        any_other = any_other || !alike[k];
+    }
+    if (!any_other) {
+        return result;
+    }
+    if (!any_same) {
+        result.share = 0.5;
+        for (var k = 0; k < 8; k = k + 1) {
+            if (inside[k] && !alike[k]) {
+                result.other = at + around[k];
+                break;
+            }
+        }
+        return result;
+    }
+    var best = 1e30;
+    var best_length = 0.0;
+    for (var i = 0; i < 8; i = i + 1) {
+        if (!inside[i] || !alike[i]) {
+            continue;
+        }
+        for (var j = 0; j < 8; j = j + 1) {
+            if (!inside[j] || alike[j]) {
+                continue;
+            }
+            let span = colors[i] - colors[j];
+            let length2 = dot(span, span);
+            let t = select(1.0, clamp(dot(here - colors[j], span) / length2, 0.0, 1.0), length2 > 1e-6);
+            let off = here - (colors[j] + span * t);
+            // How far off the pair the pixel's colour lies, for how far apart the pair is.
+            let score = dot(off, off) / max(length2, 1e-6);
+            if (score < best - 1e-3 || (score < best + 1e-3 && length2 > best_length)) {
+                best = min(best, score);
+                best_length = length2;
+                result.share = t;
+                result.other = at + around[j];
+            }
         }
     }
-    if (other_far < 0.0) {
-        return result;
-    }
-    if (same_far < 0.0) {
-        result.share = 0.5;
-        return result;
-    }
-    let span = same - other;
-    let length2 = dot(span, span);
-    if (length2 < 1e-4) {
-        return result;
-    }
-    result.share = clamp(dot(here - other, span) / length2, 0.0, 1.0);
     return result;
 }

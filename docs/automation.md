@@ -353,11 +353,14 @@ picture's pixels through them: over a copy's pixel at once where the ray stays i
 everything in it, a pixel at a time near a surface (after McGuire and Mara 2014, "Efficient GPU
 Screen-Space Ray Tracing", and Uludag 2014, "Hi-Z Screen-Space Cone-Traced Reflections"). Each
 pixel it comes to is taken as a small flat piece of surface across its normal, and the ray meets
-it where it passes from the piece's front to its back; failing that, a shape whose front lies just
+it exactly where it crosses the piece's plane; failing that, a shape whose front lies just
 in front of the ray, within a thickness that grows with its distance, counts too. So contact
 reflections are sharp, a mirror shows no stripes, and surfaces seen at a slant (a cube's top) are
-met along a straight edge. At a shape's outline, where the picture's pixel is part one shape and
-part another, each part's reflection changes by its share of the pixel, so outlines show no dots. Rougher surfaces follow two to four rays spread by their
+met along a straight edge. Where a mirror's neighbouring rays find sharply different colours (an
+edge in what it reflects), the pixel sends eight rays from across itself, so reflected edges are
+smoothed as the picture's own are. At a shape's outline, where the picture's pixel is part one shape and
+part another, each part's reflection changes by its share of the pixel (from the colours of the
+neighbours on each side it lies between), so outlines show no dots. Rougher surfaces follow two to four rays spread by their
 roughness, read a blurred copy of the picture as wide as their spread, and are smoothed with their
 neighbours of the same surface, so one picture (`scene.render`) is already settled; nothing is
 carried over from frame to frame. They fade out toward the picture's edges, for what a ray meets near
@@ -530,11 +533,13 @@ variant cannot be opened on top of it. The base's files are checked against the 
 A post-processing asset (`.bpost`) says what a camera does to the drawn picture: `toneMapping`
 (`enabled`, `exposure`), `bloom` (`enabled`, `strength`, `threshold`), `color` (`enabled`, `contrast`,
 `saturation`, `lookup`, `lookupStrength`), `vignette` (`enabled`, `strength`, `smoothness`), `depthFog` (`enabled`, `color`,
-`start`, `end`), `occlusion` (`enabled`, `strength`, `radius`), `reflections` (screen reflections:
+`start`, `end`), `occlusion` (`enabled`, `strength`, `radius`: ambient occlusion, worked out from the
+shapes' surfaces and blurred over each surface, darkens only the light from all around, the diffuse
+part and a surface's reflection as much as it is rough, so mirrors and the light of lights stay), `reflections` (screen reflections:
 `enabled`, `intensity` 0 to 1, `maxDistance` 0.1 to 1000 world units, `steps` 4 to 128, how far a ray
 may search; post-processing version 4, off in older files; see Reflection Volumes below) and `antialiasing` (`off`, `fast`: each
 pixel blended with its neighbours where they differ sharply, or `fine`: along each edge's direction,
-sub-pixel steps too; post-processing version 3, where `true` and `false` still read as fast and off). `post.get`
+sub-pixel steps too, never past the colours around the pixel; post-processing version 3, where `true` and `false` still read as fast and off). `post.get`
 (`{path}`) reads one and `post.set` (`{path, post}`) writes it, inside the write roots; `asset.create`
 with kind `postProcessing` makes one. `scene.settings.set` takes `postProcessing` (the scene's asset),
 a Camera component's `postProcessing` field names its own (used by the Game view, the player and
