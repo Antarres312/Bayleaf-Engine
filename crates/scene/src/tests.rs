@@ -604,7 +604,7 @@ lines"
 fn rewrite(path: &std::path::Path) -> Option<String> {
     let refused = || "refused\n".to_owned();
     let text = match path.extension().and_then(|e| e.to_str())? {
-        "bscene" => Scene::load(path).map(|s| format!("{}\n", serde_json::to_string_pretty(&s.to_doc()).unwrap_or_default())).unwrap_or_else(|_| refused()),
+        "bscene" => Scene::load(path).map(|s| s.to_text()).unwrap_or_else(|_| refused()),
         "blight" => crate::lighting::Lighting::load(path).map(|l| l.to_text()).unwrap_or_else(|_| refused()),
         "bpost" => crate::post::PostProcessing::load(path).map(|p| p.to_text()).unwrap_or_else(|_| refused()),
         "bbake" => crate::baked::BakedLight::load(path).map(|b| b.to_text()).unwrap_or_else(|_| refused()),

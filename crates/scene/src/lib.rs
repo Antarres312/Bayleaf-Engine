@@ -13,6 +13,7 @@ pub mod doc;
 pub mod enums;
 pub mod inspector;
 pub mod lighting;
+pub mod merge;
 pub mod plural;
 pub mod post;
 pub mod registry;
@@ -630,14 +631,28 @@ impl Scene {
 
     pub fn load(path: &Path) -> Result<Self, SceneError> {
         let text = bayleaf_core::files::read_to_string(path).map_err(|e| SceneError::Io(format!("cannot read {}: {e}", path.display())))?;
-        let scene_doc: SceneDoc = serde_json::from_str(&text).map_err(|e| SceneError::Format(e.to_string()))?;
+        Self::from_text(&text)
+    }
+
+    /// Reads a scene file's text. A file with conflicts a merge left is refused: they are mended
+    /// first ([`merge`]).
+    pub fn from_text(text: &str) -> Result<Self, SceneError> {
+        let file = doc::read_text(text).map_err(SceneError::Format)?;
+        if !file.conflicts.is_empty() {
+            return Err(SceneError::Format(merge::still_conflicted(file.conflicts.len())));
+        }
+        let scene_doc: SceneDoc = serde_json::from_value(file.value).map_err(|e| SceneError::Format(e.to_string()))?;
         Self::from_doc(&scene_doc)
+    }
+
+    /// The scene as its file holds it ([`doc::file_text`]).
+    pub fn to_text(&self) -> String {
+        self.to_doc().to_text()
     }
 
     /// Writes the scene to `path` through a temporary file, so a failed write keeps the old file.
     pub fn save(&self, path: &Path) -> Result<(), SceneError> {
-        let mut text = serde_json::to_string_pretty(&self.to_doc()).map_err(|e| SceneError::Internal(e.to_string()))?;
-        text.push('\n');
+        let text = self.to_text();
         let tmp = path.with_extension("bscene.tmp");
         std::fs::write(&tmp, text).map_err(|e| SceneError::Io(format!("cannot write {}: {e}", tmp.display())))?;
         std::fs::rename(&tmp, path).map_err(|e| SceneError::Io(format!("cannot replace {}: {e}", path.display())))
