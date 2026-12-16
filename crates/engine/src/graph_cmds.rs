@@ -109,12 +109,16 @@ fn has_graph(session: &Session) -> Result<(), crate::Message> {
 }
 
 pub(crate) fn spec(id: &'static str, label: &'static str, params: &'static str, mutates: Mutates, run: crate::RunFn) -> CommandSpec {
-    let enabled: crate::EnabledFn =
-        if id.starts_with("graph.node.") || id.starts_with("graph.link.") || id.starts_with("graph.comment.") || matches!(id, "graph.save") {
-            has_graph
-        } else {
-            always
-        };
+    let enabled: crate::EnabledFn = if id.starts_with("graph.node.")
+        || id.starts_with("graph.nodes.")
+        || id.starts_with("graph.link.")
+        || id.starts_with("graph.comment.")
+        || matches!(id, "graph.save")
+    {
+        has_graph
+    } else {
+        always
+    };
     CommandSpec { id, label, menu: "", shortcut: "", params, prompt: Prompt::None, mutates, enabled, run }
 }
 

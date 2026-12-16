@@ -22,7 +22,7 @@ mod members;
 pub use fields::{AS_KIND, BUILTIN, COMPONENTS, ComponentNodes, builtin_named, component_of, named_component_type, script_fields};
 pub use members::{ACTIONS, FIELD_KINDS, TypeNode, type_nodes};
 mod registered;
-pub use registered::{Expr, KindCompiler, KindStep};
+pub use registered::{ActionStep, Expr, KindCompiler, KindStep, ValueStep};
 mod typed;
 pub use typed::{INTERFACE_KINDS, PROPERTY_KINDS, VARIABLE_KINDS, interface_text, item_type, item_value, named_type, node_type, unified_of};
 

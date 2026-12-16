@@ -13,14 +13,20 @@ use bayleaf_graph::Problem;
 
 use super::{Compiler, Val, as_bool, as_float, as_vec};
 
+/// What one of a kind's outputs gives: the node, the output's name.
+pub type ValueStep = fn(&mut KindCompiler<'_, '_>, u32, &str) -> Result<Expr, Problem>;
+
+/// What running a kind's node does, as WebAssembly instructions: the node.
+pub type ActionStep = fn(&mut KindCompiler<'_, '_>, u32) -> Result<String, Problem>;
+
 /// How a registered kind compiles in visual scripts.
 pub struct KindStep {
     /// What one of its outputs gives (the node, the output's name); `None` for a kind without
     /// value outputs.
-    pub value: Option<fn(&mut KindCompiler<'_, '_>, u32, &str) -> Result<Expr, Problem>>,
+    pub value: Option<ValueStep>,
     /// What running it does, as WebAssembly instructions (the node); the actions linked to its
     /// Then output run after them. `None` for a kind that is not an action.
-    pub action: Option<fn(&mut KindCompiler<'_, '_>, u32) -> Result<String, Problem>>,
+    pub action: Option<ActionStep>,
 }
 
 /// A value as WebAssembly text that leaves it on the stack.
