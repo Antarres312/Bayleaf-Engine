@@ -77,7 +77,13 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
         spec("graph.catalog", "Graph Node Kinds", "{domain: \"material\" | \"script\" | \"animation\" | \"behaviour\"}", Mutates::No, graph_catalog),
         spec("graph.new", "New Graph", "{domain: \"material\" | \"script\" | \"animation\" | \"behaviour\"}", Mutates::No, graph_new),
-        spec("graph.open", "Open Graph", "{path} (.bmaterial, .bscript, .banim or .bbehaviour)", Mutates::No, graph_open),
+        spec(
+            "graph.open",
+            "Open Graph",
+            "{path} (.bmaterial, .bscript, .banim or .bbehaviour): returns what graph.get does, with {warnings} when values kept for inputs that no longer fit the input's type were dropped to open it (the graph is then unsaved)",
+            Mutates::No,
+            graph_open,
+        ),
         spec("graph.save", "Save Graph", "{path?} (needed for a graph that has no file yet)", Mutates::No, graph_save),
         spec(
             "graph.close",
@@ -689,9 +695,16 @@ fn graph_open(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         return graph_get(session, &Value::Null);
     }
     let text = std::fs::read_to_string(&path).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?;
-    let graph = Graph::from_json(&text, catalog).map_err(|e| CommandError::Said(crate::msg!("{path}: {e}", path = path.display(), e = e)))?;
-    session.add_graph(GraphDoc { id: 0, graph, path: Some(path), dirty: false });
-    graph_get(session, &Value::Null)
+    let (graph, dropped) =
+        Graph::from_json_mending(&text, catalog).map_err(|e| CommandError::Said(crate::msg!("{path}: {e}", path = path.display(), e = e)))?;
+    // Values that no longer fit their input were dropped to open it: the graph differs from its file.
+    let dirty = !dropped.is_empty();
+    session.add_graph(GraphDoc { id: 0, graph, path: Some(path), dirty });
+    let mut opened = graph_get(session, &Value::Null)?;
+    if dirty {
+        opened["warnings"] = json!(dropped);
+    }
+    Ok(opened)
 }
 
 #[derive(Deserialize)]
