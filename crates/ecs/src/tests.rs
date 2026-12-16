@@ -100,3 +100,28 @@ fn schedule_runs_systems_in_order() {
     // Integration sees the doubled velocity only if it runs second.
     assert!(world.get::<Position>(e).unwrap().0 > 2.0);
 }
+
+#[test]
+fn pairs_are_changed_in_place_across_archetypes_and_a_type_never_pairs_with_itself() {
+    let mut world = World::new();
+    let both = world.spawn().unwrap();
+    world.insert(both, Position(1.0)).unwrap();
+    world.insert(both, Velocity(2.0)).unwrap();
+    let labelled = world.spawn().unwrap();
+    world.insert(labelled, Position(10.0)).unwrap();
+    world.insert(labelled, Velocity(1.0)).unwrap();
+    world.insert(labelled, Label("x")).unwrap();
+    let alone = world.spawn().unwrap();
+    world.insert(alone, Position(5.0)).unwrap();
+    world.each_pair_mut::<Position, Velocity>(|_, p, v| {
+        p.0 += v.0;
+        v.0 = 0.0;
+    });
+    assert_eq!(world.get::<Position>(both), Some(&Position(3.0)));
+    assert_eq!(world.get::<Position>(labelled), Some(&Position(11.0)), "another archetype with both is reached too");
+    assert_eq!(world.get::<Velocity>(labelled), Some(&Velocity(0.0)));
+    assert_eq!(world.get::<Position>(alone), Some(&Position(5.0)), "an entity without the pair is left alone");
+    let mut called = false;
+    world.each_pair_mut::<Position, Position>(|_, _, _| called = true);
+    assert!(!called);
+}

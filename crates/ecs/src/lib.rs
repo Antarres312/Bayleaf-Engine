@@ -252,6 +252,27 @@ impl World {
             .flatten()
     }
 
+    /// Calls `f` for every entity that has both an `A` and a `B`, with mutable access to both, in
+    /// place. Nothing is called when `A` and `B` are the same type.
+    pub fn each_pair_mut<A: Component, B: Component>(&mut self, mut f: impl FnMut(Entity, &mut A, &mut B)) {
+        let (a, b) = (TypeId::of::<A>(), TypeId::of::<B>());
+        if a == b {
+            return;
+        }
+        for archetype in &mut self.archetypes {
+            let entities = &archetype.entities;
+            let [Some(first), Some(second)] = archetype.columns.get_disjoint_mut([&a, &b]) else { continue };
+            let (Some(first), Some(second)) =
+                (first.as_any_mut().downcast_mut::<TypedColumn<A>>(), second.as_any_mut().downcast_mut::<TypedColumn<B>>())
+            else {
+                continue;
+            };
+            for ((entity, x), y) in entities.iter().zip(first.0.iter_mut()).zip(second.0.iter_mut()) {
+                f(*entity, x, y);
+            }
+        }
+    }
+
     /// Whether this build can run systems and queries on a thread pool (the `parallel` feature,
     /// not on WebAssembly).
     pub const PARALLEL_AVAILABLE: bool = pool::AVAILABLE;

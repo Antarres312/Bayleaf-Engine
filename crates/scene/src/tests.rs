@@ -950,3 +950,49 @@ fn arabic_hebrew_and_their_scripts_read_from_the_right_and_others_do_not() {
         assert!(!crate::text::right_to_left(code), "{code}");
     }
 }
+
+#[test]
+fn a_plugin_component_no_type_stands_for_is_kept_as_written_through_files_and_undo() {
+    let (mut scene, [a, ..]) = tree();
+    let key = "test.keptOnly.wobble";
+    let value = json!({"amount": 2.5, "mode": "soft"});
+    scene.add_plugin_component(a, key, value.clone()).unwrap();
+    assert!(scene.add_plugin_component(a, key, json!({})).is_err(), "an object has a component once");
+    assert!(scene.add_plugin_component(a, "nodots", json!({})).is_err(), "only dotted plugin keys are kept this way");
+    assert!(scene.components(a).unwrap().iter().any(|(name, v)| *name == key && *v == value));
+    // Read back from a file without the plugin's code.
+    let doc = scene.to_doc();
+    let again = Scene::from_doc(&serde_json::from_str::<SceneDoc>(&serde_json::to_string(&doc).unwrap()).unwrap()).unwrap();
+    assert_eq!(again.component(a, key).unwrap(), value, "a scene file keeps it as written");
+    assert_eq!(again.to_doc(), doc);
+    // Changed and removed while recording, then taken back.
+    scene.record_changes();
+    scene.set_component(a, key, json!({"amount": 9})).unwrap();
+    scene.remove_component(a, key).unwrap();
+    assert!(!scene.has_component(a, key));
+    let changes = scene.take_changes().unwrap();
+    scene.undo_changes(&changes).unwrap();
+    assert_eq!(scene.component(a, key).unwrap(), value, "undo brings it back as it was");
+    assert!(matches!(scene.component(a, "test.keptOnly.other"), Err(SceneError::MissingComponent { .. })));
+}
+
+#[test]
+fn a_plugin_component_of_a_registered_type_is_stored_as_that_type() {
+    #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(default)]
+    struct Spin {
+        speed: f64,
+    }
+    let key = "test.typed.spin";
+    crate::registry::register_native(crate::registry::ComponentKind::of_value::<Spin>(key, "Spin", "Test/Spin")).unwrap();
+    assert!(crate::registry::register_native(crate::registry::ComponentKind::of_value::<Spin>("spin", "Spin", "")).is_err(), "a plugin's key has the plugin's id");
+    let mut scene = Scene::new();
+    let a = scene.create_object(None, "A").unwrap();
+    scene.add_component(a, key).unwrap();
+    scene.set_component(a, key, json!({"speed": 3.0})).unwrap();
+    assert_eq!(scene.get::<Spin>(a), Some(&Spin { speed: 3.0 }), "systems reach it as itself");
+    let doc = scene.to_doc();
+    let again = Scene::from_doc(&doc).unwrap();
+    assert_eq!(again.get::<Spin>(a), Some(&Spin { speed: 3.0 }));
+    assert!(scene.set_component(a, key, json!({"speed": "fast"})).is_err(), "a value of the wrong shape is refused");
+}

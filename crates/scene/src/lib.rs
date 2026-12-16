@@ -36,7 +36,7 @@ use serde_json::Value;
 
 use components::{Name, Transform};
 use doc::{ObjectDoc, SceneDoc};
-use registry::ComponentRegistry;
+use registry::{ComponentRegistry, PluginComponents, intern, is_plugin_key};
 
 /// Most objects one paste may add.
 pub const MAX_IMPORT: usize = 100_000;
@@ -240,6 +240,28 @@ impl Scene {
     /// The ECS world, for systems that read component data directly.
     pub fn world(&self) -> &World {
         &self.world
+    }
+
+    /// The ECS world to change component data in place: the systems of plugins built into the
+    /// program, which reach it without copies (`docs/plugins.md`). The caller says which objects'
+    /// transforms it wrote ([`Scene::transforms_moved`]) and whether anything else changed
+    /// ([`Scene::note_changed`]); it does not add or remove objects or components.
+    pub fn world_mut(&mut self) -> &mut World {
+        &mut self.world
+    }
+
+    /// Records that the transforms of `ids` were written in place, through [`Scene::world_mut`].
+    pub fn transforms_moved(&mut self, ids: impl IntoIterator<Item = StableId>) {
+        for id in ids {
+            self.touch(id);
+            self.transform_written(id);
+        }
+    }
+
+    /// Records that components other than transforms were changed in place, through
+    /// [`Scene::world_mut`].
+    pub fn note_changed(&mut self) {
+        self.structure += 1;
     }
 
     /// A number that changes whenever anything but a transform does: an object comes or goes, is
@@ -455,19 +477,51 @@ impl Scene {
     /// The components `id` carries, as `(name, label)` in inspector order, without reading their values.
     pub fn component_kinds(&self, id: StableId) -> Vec<(&'static str, &'static str)> {
         let Ok(entity) = self.entity(id) else { return Vec::new() };
-        self.registry.kinds().iter().filter(|k| k.has(&self.world, entity)).map(|k| (k.name, k.label)).collect()
+        let mut kinds: Vec<(&'static str, &'static str)> = self.registry.kinds().iter().filter(|k| k.has(&self.world, entity)).map(|k| (k.name, k.label)).collect();
+        // A plugin's component kept as written is named by its key until the plugin says more.
+        kinds.extend(self.plugin_components(entity).map(|kept| kept.0.keys().map(|key| (intern(key), intern(key))).collect::<Vec<_>>()).unwrap_or_default());
+        kinds
     }
 
     /// Components of `id` as `(name, value)` in inspector order.
     pub fn components(&self, id: StableId) -> Result<Vec<(&'static str, Value)>, SceneError> {
         let entity = self.entity(id)?;
-        Ok(self.registry.kinds().iter().filter_map(|k| k.get(&self.world, entity).map(|v| (k.name, v))).collect())
+        let mut values: Vec<(&'static str, Value)> = self.registry.kinds().iter().filter_map(|k| k.get(&self.world, entity).map(|v| (k.name, v))).collect();
+        if let Some(kept) = self.plugin_components(entity) {
+            values.extend(kept.0.iter().map(|(key, value)| (intern(key), value.clone())));
+        }
+        Ok(values)
     }
 
     pub fn component(&self, id: StableId, component: &str) -> Result<Value, SceneError> {
         let entity = self.entity(id)?;
-        let kind = self.registry.find(component).ok_or_else(|| SceneError::UnknownComponent(component.to_owned()))?;
-        kind.get(&self.world, entity).ok_or_else(|| SceneError::MissingComponent { object: id, component: component.to_owned() })
+        let missing = || SceneError::MissingComponent { object: id, component: component.to_owned() };
+        match self.registry.find(component) {
+            Some(kind) => kind.get(&self.world, entity).ok_or_else(missing),
+            None if is_plugin_key(component) => self.plugin_components(entity).and_then(|kept| kept.0.get(component)).cloned().ok_or_else(missing),
+            None => Err(SceneError::UnknownComponent(component.to_owned())),
+        }
+    }
+
+    /// Whether `id` has the component `component`, the engine's or a plugin's.
+    pub fn has_component(&self, id: StableId, component: &str) -> bool {
+        self.component(id, component).is_ok()
+    }
+
+    /// Adds a plugin's component that no registered type stands for, with `value`, kept as
+    /// written (the engine checks it against the plugin's description first).
+    pub fn add_plugin_component(&mut self, id: StableId, key: &str, value: Value) -> Result<(), SceneError> {
+        if self.registry.find(key).is_some() || !is_plugin_key(key) {
+            return Err(SceneError::UnknownComponent(key.to_owned()));
+        }
+        if self.has_component(id, key) {
+            return Err(SceneError::DuplicateComponent { object: id, component: key.to_owned() });
+        }
+        self.write_component(id, key, value)
+    }
+
+    fn plugin_components(&self, entity: Entity) -> Option<&PluginComponents> {
+        self.world.get::<PluginComponents>(entity).filter(|kept| !kept.0.is_empty())
     }
 
     /// Replaces the value of a component the object already has.
@@ -489,6 +543,17 @@ impl Scene {
 
     pub fn remove_component(&mut self, id: StableId, component: &str) -> Result<(), SceneError> {
         let entity = self.entity(id)?;
+        if self.registry.find(component).is_none() && is_plugin_key(component) {
+            if !self.has_component(id, component) {
+                return Err(SceneError::MissingComponent { object: id, component: component.to_owned() });
+            }
+            self.touch(id);
+            self.structure += 1;
+            if let Some(kept) = self.world.get_mut::<PluginComponents>(entity) {
+                kept.0.remove(component);
+            }
+            return Ok(());
+        }
         let kind = *self.registry.find(component).ok_or_else(|| SceneError::UnknownComponent(component.to_owned()))?;
         if !kind.removable {
             return Err(SceneError::NotRemovable(component.to_owned()));
@@ -676,6 +741,14 @@ impl Scene {
 
     fn write_component(&mut self, id: StableId, component: &str, value: Value) -> Result<(), SceneError> {
         let entity = self.entity(id)?;
+        if self.registry.find(component).is_none() && is_plugin_key(component) {
+            // A plugin's component no registered type stands for: kept as written.
+            self.touch(id);
+            self.structure += 1;
+            let mut kept = self.world.get::<PluginComponents>(entity).cloned().unwrap_or_default();
+            kept.0.insert(component.to_owned(), value);
+            return self.world.insert(entity, kept).map_err(|e| SceneError::Internal(e.to_string()));
+        }
         let kind = *self.registry.find(component).ok_or_else(|| SceneError::UnknownComponent(component.to_owned()))?;
         self.touch(id);
         if kind.name != <Transform as components::SceneComponent>::NAME {

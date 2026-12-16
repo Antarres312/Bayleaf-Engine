@@ -6714,6 +6714,7 @@ name = "xtask"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "bayleaf-core",
  "serde_json",
  "toml 0.9.12+spec-1.1.0",
 ]
