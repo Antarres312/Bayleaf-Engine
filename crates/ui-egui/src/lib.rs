@@ -43,6 +43,7 @@ mod inspector;
 pub mod interface_picture;
 mod interface_view;
 mod markdown_view;
+mod merge_window;
 mod modules_window;
 mod new_project_window;
 mod number;
@@ -204,6 +205,8 @@ pub struct Editor {
     pub(crate) new_project_window: Option<new_project_window::NewProjectWindow>,
     /// The Modules window, while it is open.
     pub(crate) modules_window: Option<modules_window::ModulesWindow>,
+    /// The Mend Merge Conflicts window, while it is open.
+    pub(crate) mend_window: Option<merge_window::MendWindow>,
     /// The sample counts the window's GPU can draw with, once it is known.
     pub(crate) gpu_samples: Option<Vec<u32>>,
     /// The export running in the background, from Export Game, and how the last one went.
@@ -303,6 +306,7 @@ impl Default for Editor {
             export_window: None,
             new_project_window: None,
             modules_window: None,
+            mend_window: None,
             gpu_samples: None,
             exports: export_progress::Exports::default(),
             bakes: bake_progress::Bakes::default(),
@@ -444,6 +448,7 @@ impl Editor {
         export_progress::toast(self, ui.ctx());
         new_project_window::show(self, ui.ctx());
         modules_window::show(self, ui.ctx());
+        merge_window::show(self, ui.ctx());
         self.guard_close(ui.ctx());
         // Before objects that left with a level are pruned from the selection, it waits for that level.
         self.follow_prefab_levels();
@@ -563,6 +568,11 @@ impl Editor {
         }
         // A project file opens the project's main scene.
         let command = if path.extension().is_some_and(|e| e == bayleaf_engine::project_cmds::PROJECT_EXTENSION) { "project.open" } else { "scene.open" };
+        // A scene a merge left conflicts in is mended first.
+        if command == "scene.open" && merge_window::conflicted(path) {
+            merge_window::open(self, path);
+            return;
+        }
         self.dispatch(command, &json!({ "path": path }), None);
     }
 
@@ -1385,6 +1395,14 @@ impl Editor {
                 if id == "project.export" {
                     self.export_window = Some(export_window::ExportWindow::new(self));
                 }
+                // Mend Merge Conflicts asks for the file, then shows its conflicts.
+                if id == "merge.resolve"
+                    && let Some(path) = crate::dialog::FileDialog::new()
+                        .add_filter(tl("Scene or prefab"), &[EXTENSION, bayleaf_engine::prefab_cmds::PREFAB_EXTENSION])
+                        .pick_file()
+                {
+                    merge_window::open(self, &path);
+                }
                 return;
             }
             Prompt::Folder => match crate::dialog::FileDialog::new().set_title(tl("Choose the folder to export the game into")).pick_folder() {
@@ -1448,6 +1466,16 @@ impl Editor {
                     || matches!(id, "scene.save" | "scene.saveAs" | "graph.save" | "graph.saveAs" | "prefab.save" | "project.settings.set")
                 {
                     self.usages.forget_mended(&result);
+                }
+                // Set Up Scene Merging says when the repository's settings could not be written.
+                if id == "merge.setup"
+                    && result["configured"] == false
+                    && let Some(note) = result["note"].as_str()
+                {
+                    self.status = crate::i18n::tf(
+                        "{command}: .gitattributes is set up, but not the repository's settings: {note}",
+                        &[("command", label), ("note", note)],
+                    );
                 }
                 if matches!(id, "scene.object.duplicate")
                     && let Some(copy) = result.get("id").and_then(Value::as_str).and_then(|s| StableId::parse_hex(s).ok())

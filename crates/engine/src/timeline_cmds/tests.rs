@@ -61,7 +61,7 @@ fn an_agent_builds_a_timeline_and_the_playhead_poses_a_placed_copy_without_chang
     f.run("timeline.new", json!({"prefab": "lamp.bprefab", "length": 2.0, "path": path}));
     assert!(path.exists(), "the file is written at once");
     // The parts are the prefab file's objects; the scene's object is a copy linked to it.
-    let file: Value = serde_json::from_str(&std::fs::read_to_string(f.dir.join("lamp.bprefab")).unwrap()).unwrap();
+    let file: Value = bayleaf_scene::doc::read_text(&std::fs::read_to_string(f.dir.join("lamp.bprefab")).unwrap()).unwrap().value;
     let file_bulb = StableId::parse_hex(file["objects"][1]["id"].as_str().unwrap()).unwrap();
     f.run("timeline.key.set", json!({"part": file_bulb, "track": POSITION(), "time": 0.0, "value": [0, 0, 0], "ease": "linear"}));
     f.run("timeline.key.set", json!({"part": file_bulb, "track": POSITION(), "time": 2.0, "value": [0, 4, 0]}));
@@ -190,7 +190,7 @@ fn shortening_drops_later_keys_and_a_once_or_looping_choice_is_kept() {
     let mut f = Fixture::new("length");
     f.run("timeline.new", json!({"prefab": "lamp.bprefab", "length": 4.0}));
     let lamp = f.lamp;
-    let file: Value = serde_json::from_str(&std::fs::read_to_string(f.dir.join("lamp.bprefab")).unwrap()).unwrap();
+    let file: Value = bayleaf_scene::doc::read_text(&std::fs::read_to_string(f.dir.join("lamp.bprefab")).unwrap()).unwrap().value;
     let file_lamp = StableId::parse_hex(file["objects"][0]["id"].as_str().unwrap()).unwrap();
     assert_eq!(file_lamp, lamp, "the object saved as a prefab keeps its ids");
     for t in [0.0, 2.0, 4.0] {
