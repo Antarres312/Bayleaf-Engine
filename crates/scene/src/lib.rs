@@ -7,6 +7,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod baked;
+pub mod changes;
 pub mod components;
 pub mod data;
 pub mod doc;
@@ -102,6 +103,8 @@ pub struct Scene {
     reflection_captures: u64,
     /// The same, for each volume asked on its own.
     reflection_captures_of: std::collections::BTreeMap<StableId, u64>,
+    /// What edits changed while recording ([`Scene::record_changes`]), for undo; never saved.
+    changes: Option<changes::Changes>,
 }
 
 /// The camera a cutscene shows: `camera`, or while a blend runs, the view `blend` (0 to 1) of
@@ -137,6 +140,7 @@ impl Default for Scene {
             post_keys: post::PostKeys::default(),
             reflection_captures: first_structure(),
             reflection_captures_of: std::collections::BTreeMap::new(),
+            changes: None,
         }
     }
 }
@@ -219,6 +223,7 @@ impl Scene {
     /// Changes the scene's own settings, after checking them.
     pub fn set_settings(&mut self, settings: lighting::SceneSettings) -> Result<(), SceneError> {
         settings.validate().map_err(|message| SceneError::InvalidValue { component: "settings".to_owned(), message })?;
+        self.touch_settings();
         self.settings = settings;
         Ok(())
     }
@@ -305,6 +310,7 @@ impl Scene {
             self.structure += 1;
         }
         let entity = self.entity(id)?;
+        self.touch(id);
         self.world.insert(entity, value).map_err(|e| SceneError::Internal(e.to_string()))?;
         if T::NAME == <Transform as components::SceneComponent>::NAME {
             self.transform_written(id);
@@ -326,6 +332,7 @@ impl Scene {
             return false;
         }
         let ObjectKey { id, entity } = key;
+        self.touch(id);
         if let Some(slot) = self.world.get_mut::<Transform>(entity) {
             *slot = value;
         } else if self.world.insert(entity, value).is_err() {
@@ -379,6 +386,7 @@ impl Scene {
         if !self.contains(id) {
             return Err(SceneError::UnknownObject(id));
         }
+        self.touch_tree(id);
         let parent = self.parent(id);
         self.structure += 1;
         if let Some(siblings) = self.children.get_mut(&parent) {
@@ -408,6 +416,7 @@ impl Scene {
                 return Err(SceneError::Cycle);
             }
         }
+        self.touch(id);
         self.structure += 1;
         let old_parent = self.parent(id);
         if let Some(siblings) = self.children.get_mut(&old_parent) {
@@ -475,6 +484,7 @@ impl Scene {
         if kind.get(&self.world, entity).is_some() {
             return Err(SceneError::DuplicateComponent { object: id, component: component.to_owned() });
         }
+        self.touch(id);
         kind.add_default(&mut self.world, entity).map_err(SceneError::Internal)
     }
 
@@ -484,6 +494,7 @@ impl Scene {
         if !kind.removable {
             return Err(SceneError::NotRemovable(component.to_owned()));
         }
+        self.touch(id);
         self.structure += 1;
         if kind.remove(&mut self.world, entity) { Ok(()) } else { Err(SceneError::MissingComponent { object: id, component: component.to_owned() }) }
     }
@@ -668,6 +679,7 @@ impl Scene {
         {
             return Err(SceneError::UnknownObject(parent));
         }
+        self.touch(id);
         self.structure += 1;
         let entity = self.world.spawn().map_err(|e| SceneError::Internal(e.to_string()))?;
         self.world.insert(entity, id).map_err(|e| SceneError::Internal(e.to_string()))?;
@@ -680,6 +692,7 @@ impl Scene {
     fn write_component(&mut self, id: StableId, component: &str, value: Value) -> Result<(), SceneError> {
         let entity = self.entity(id)?;
         let kind = *self.registry.find(component).ok_or_else(|| SceneError::UnknownComponent(component.to_owned()))?;
+        self.touch(id);
         if kind.name != <Transform as components::SceneComponent>::NAME {
             self.structure += 1;
         }

@@ -29,6 +29,15 @@
     "disabledReason": "nothing to redo"
   },
   {
+    "id": "edit.history",
+    "label": "Undo History",
+    "menu": "",
+    "shortcut": "",
+    "params": "none",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "scene.new",
     "label": "New Scene",
     "menu": "File/New Scene",

@@ -1084,7 +1084,15 @@ What a larger 3D scene needs to stay fast and look finished.
   systems and commands; graph nodes (the framework above); importers; editor parts described as
   data the editor draws.
 - **Undo for very large scenes.** Steps that store each command's inverse instead of a snapshot of the
-  whole scene (an open question in `docs/vision.md`).
+  whole scene (an open question in `docs/vision.md`). (Done: the scene records how each object,
+  component, hierarchy place and its settings were the first time an edit touches them
+  (`bayleaf_scene::changes`), and a step keeps only that, so its size follows the edit and not the
+  scene: about 200 bytes for a transform set in a 30,000-object scene, which the 500 steps of the
+  budget keep without dropping any. Merged gestures are one step, play mode records nothing, and
+  changes between commands (prefab copies following their file on closing a prefab) join the
+  neighbouring steps, so undo and redo give back the exact scene. `edit.history` lists the steps
+  to undo and redo with their command, kind, bytes and objects. No command falls back to a
+  snapshot of the scene; graphs, timelines and height maps keep their whole document per step.)
 - **Version control.** Scene and prefab files that merge cleanly, and a way to mend a conflicted file
   in the editor. (Done, `docs/version-control.md`: scene format 82 lists objects by id with their
   place among their siblings and writes short number lists on one line, so a line merge takes changes

@@ -145,7 +145,7 @@ pub use scene_cmds::CLIPBOARD_FORMAT;
 use std::path::{Path, PathBuf};
 
 use bayleaf_scene::Scene;
-use bayleaf_scene::doc::SceneDoc;
+use bayleaf_scene::changes::Changes;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -174,10 +174,13 @@ impl From<bayleaf_scene::SceneError> for CommandError {
     }
 }
 
-/// What an undo step restores, as compact JSON bytes: a parsed document takes several times more
-/// memory than its text, and big scenes make many steps.
+/// What an undo step restores. A scene step keeps only what its commands changed (see
+/// [`bayleaf_scene::changes`]), so its size follows the edit, not the scene; the others keep their
+/// whole document as compact JSON bytes: a parsed document takes several times more memory than
+/// its text.
 enum Snapshot {
-    Scene(Vec<u8>),
+    /// What the scene's edits changed, oldest first: going back puts the newest back first.
+    Scene(Vec<Changes>),
     /// A graph, by its id among the open graphs.
     Graph(u64, Vec<u8>),
     /// The open timeline.
@@ -188,17 +191,12 @@ enum Snapshot {
     Terrain(Vec<(PathBuf, Vec<u8>)>),
 }
 
-/// Undo and redo together keep at most this many bytes of snapshots; the oldest steps go first.
+/// Undo and redo together keep at most this many bytes of steps; the oldest steps go first.
 pub const UNDO_BUDGET_BYTES: usize = 256 << 20;
 /// Most undo steps kept.
 pub const MAX_UNDO_STEPS: usize = 500;
 
 impl Snapshot {
-    fn scene(scene: &Scene) -> Self {
-        // A scene document is plain data, so writing it as JSON does not fail.
-        Self::Scene(serde_json::to_vec(&scene.to_doc()).unwrap_or_default())
-    }
-
     fn graph(id: u64, graph: &bayleaf_graph::Graph) -> Self {
         Self::Graph(id, serde_json::to_vec(graph).unwrap_or_default())
     }
@@ -206,7 +204,7 @@ impl Snapshot {
     /// Whether two snapshots hold the same document.
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Scene(a), Self::Scene(b)) | (Self::Timeline(a), Self::Timeline(b)) => a == b,
+            (Self::Timeline(a), Self::Timeline(b)) => a == b,
             (Self::Graph(x, a), Self::Graph(y, b)) => x == y && a == b,
             #[cfg(feature = "terrain")]
             (Self::Terrain(a), Self::Terrain(b)) => a == b,
@@ -216,28 +214,29 @@ impl Snapshot {
 
     fn len(&self) -> usize {
         match self {
-            Self::Scene(bytes) | Self::Graph(_, bytes) | Self::Timeline(bytes) => bytes.len(),
+            Self::Scene(changes) => changes.iter().map(Changes::bytes).sum(),
+            Self::Graph(_, bytes) | Self::Timeline(bytes) => bytes.len(),
             #[cfg(feature = "terrain")]
             Self::Terrain(maps) => maps.iter().map(|(_, bytes)| bytes.len()).sum(),
         }
     }
 
-    fn to_scene(&self) -> Result<Scene, CommandError> {
-        let Self::Scene(bytes) = self else { return Err(CommandError::Said(crate::msg!("this undo step is not a scene"))) };
-        let doc: SceneDoc = serde_json::from_slice(bytes).map_err(|e| CommandError::Said(crate::msg!("the undo step cannot be read: {e}", e = e)))?;
-        Ok(Scene::from_doc(&doc)?)
+    /// Changes the pack names a scene step's settings list with `change`.
+    fn change_listed_packs(&mut self, change: &dyn Fn(&mut Vec<String>)) {
+        let Self::Scene(steps) = self else { return };
+        for changes in steps {
+            changes.change_settings(&mut |settings| change(&mut settings.packs));
+        }
     }
 
-    /// Changes the pack names a scene snapshot lists with `change`; one that cannot be read stays.
-    fn change_listed_packs(&mut self, change: &dyn Fn(&mut Vec<String>)) {
-        let Self::Scene(bytes) = self else { return };
-        let Ok(mut doc) = serde_json::from_slice::<SceneDoc>(bytes) else { return };
-        let before = doc.settings.packs.clone();
-        change(&mut doc.settings.packs);
-        if doc.settings.packs != before
-            && let Ok(changed) = serde_json::to_vec(&doc)
-        {
-            *bytes = changed;
+    /// What kind of document the step restores, as `edit.history` names it.
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Scene(_) => "scene",
+            Self::Graph(..) => "graph",
+            Self::Timeline(_) => "timeline",
+            #[cfg(feature = "terrain")]
+            Self::Terrain(_) => "terrain",
         }
     }
 
@@ -252,6 +251,14 @@ fn changed_packs(scene: &Scene, change: &dyn Fn(&mut Vec<String>)) -> Option<bay
     let mut settings = scene.settings().clone();
     change(&mut settings.packs);
     (settings.packs != scene.settings().packs).then_some(settings)
+}
+
+/// Adds `changes` to a scene step as the newest, unless the step's newest already covers every
+/// object and setting they touched: putting that back takes the scene back past both.
+fn add_changes(step: &mut Vec<Changes>, changes: Changes) {
+    if !step.last().is_some_and(|last| changes.within(last)) {
+        step.push(changes);
+    }
 }
 
 struct HistoryStep {
@@ -734,6 +741,7 @@ impl Session {
                 scene.set_settings(settings)?;
                 *dirty = true;
             }
+            scene.change_recorded_settings(&mut |settings| change(&mut settings.packs));
             for step in undo.iter_mut().chain(redo.iter_mut()) {
                 step.before.change_listed_packs(change);
             }
@@ -812,6 +820,59 @@ impl Session {
     /// Bytes the undo and redo steps keep.
     pub fn history_bytes(&self) -> usize {
         self.undo.iter().chain(&self.redo).map(|s| s.before.len()).sum()
+    }
+
+    /// Files what the scene changed since the last command (outside the history: prefab copies
+    /// following their files, moved files mended, a pose shown) into the history: into the newest
+    /// scene step to undo and the next to redo, so each scene step takes the scene from exactly the
+    /// state the one before left. Changes that came to nothing are dropped. Then records afresh.
+    fn file_scene_changes(&mut self) {
+        if let Some(changes) = self.scene.take_changes()
+            && !changes.is_empty()
+            && !self.scene.unchanged_since(&changes)
+        {
+            for steps in [&mut self.undo, &mut self.redo] {
+                if let Some(Snapshot::Scene(step)) = steps.iter_mut().rev().map(|s| &mut s.before).find(|b| matches!(b, Snapshot::Scene(_))) {
+                    add_changes(step, changes.clone());
+                }
+            }
+            self.trim_history();
+        }
+        self.follow_scene();
+    }
+
+    /// Makes what a scene command changed an undo step, or part of the step it merges into. A
+    /// command that put another scene in place of the open one would leave nothing to undo it by,
+    /// so the scene steps before it go; none does when it succeeds (two put the same scene back
+    /// when they fail).
+    fn record_scene_step(&mut self, id: &str, merges: bool, merge_key: Option<&str>) {
+        let Some(changes) = self.scene.take_changes() else {
+            self.forget(|s| matches!(s, Snapshot::Scene(_)));
+            self.follow_scene();
+            return;
+        };
+        match self.undo.last_mut() {
+            Some(HistoryStep { before: Snapshot::Scene(step), .. }) if merges => add_changes(step, changes),
+            // Merged into a step of another document: it goes back with the scene step before.
+            _ if merges => {
+                if let Some(Snapshot::Scene(step)) = self.undo.iter_mut().rev().map(|s| &mut s.before).find(|b| matches!(b, Snapshot::Scene(_))) {
+                    add_changes(step, changes);
+                }
+            }
+            _ => self.undo.push(HistoryStep { command: id.to_owned(), before: Snapshot::Scene(vec![changes]), merge_key: merge_key.map(str::to_owned) }),
+        }
+        self.trim_history();
+        self.follow_scene();
+    }
+
+    /// The scene records what changes it outside play mode; play mode's changes are thrown away
+    /// on stop, so they are not recorded.
+    fn follow_scene(&mut self) {
+        if self.is_playing() {
+            self.scene.take_changes();
+        } else {
+            self.scene.record_changes();
+        }
     }
 
     /// The graph the `graph.*` commands work on: the open graph last used.
@@ -1066,9 +1127,18 @@ impl CommandRegistry {
         // The timeline's pose is only shown: it goes before anything else sees or saves the scene.
         timeline_cmds::before_command(session, id);
         modules::command_allowed(session, id).and_then(|()| (spec.enabled)(session)).map_err(|reason| CommandError::Disabled { id: id.to_owned(), reason })?;
+        session.file_scene_changes();
         let before = match spec.mutates {
-            Mutates::No => return (spec.run)(session, params),
-            Mutates::Scene => Snapshot::scene(&session.scene),
+            Mutates::No => {
+                let result = (spec.run)(session, params);
+                session.follow_scene();
+                return result;
+            }
+            // The scene records what the command changes (also in play mode, to undo a failure).
+            Mutates::Scene => {
+                session.scene.record_changes();
+                Snapshot::Scene(Vec::new())
+            }
             Mutates::Graph => {
                 let doc = session.graph.as_ref().ok_or_else(|| CommandError::Failed(graph_cmds::NO_GRAPH.to_owned()))?;
                 Snapshot::graph(doc.id, &doc.graph)
@@ -1110,11 +1180,16 @@ impl CommandRegistry {
                 Ok(result)
             }
             // Play-mode changes to the scene are thrown away on stop, so they are not undo steps and do not dirty the file.
-            Ok(result) if session.is_playing() && spec.mutates == Mutates::Scene => Ok(result),
+            Ok(result) if session.is_playing() && spec.mutates == Mutates::Scene => {
+                session.follow_scene();
+                Ok(result)
+            }
             Ok(result) => {
                 let merges = merge_key.is_some() && session.undo.last().is_some_and(|s| s.merge_key.as_deref() == merge_key);
                 session.redo.clear();
-                if !merges {
+                if spec.mutates == Mutates::Scene {
+                    session.record_scene_step(id, merges, merge_key);
+                } else if !merges {
                     session.undo.push(HistoryStep { command: id.to_owned(), before, merge_key: merge_key.map(str::to_owned) });
                     session.trim_history();
                 }
@@ -1140,8 +1215,11 @@ impl CommandRegistry {
             }
             Err(error) => {
                 // A failed command leaves its document as it was.
-                if let Ok(scene) = before.to_scene() {
-                    session.scene = scene;
+                if spec.mutates == Mutates::Scene {
+                    if let Some(changes) = session.scene.take_changes() {
+                        let _ = session.scene.undo_changes(&changes);
+                    }
+                    session.follow_scene();
                 } else if let (Ok(graph), Some(open)) = (before.to_graph(), session.graph.as_mut()) {
                     open.graph = graph;
                 } else if let (Ok(timeline), Some(open)) = (before.to_timeline(), session.timeline.as_mut()) {
@@ -1181,6 +1259,9 @@ mod tests;
 
 #[cfg(test)]
 mod parity_tests;
+
+#[cfg(test)]
+mod undo_tests;
 
 #[cfg(test)]
 mod cutscene_tests;
