@@ -385,10 +385,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                         pending = Some(Pending::Command("scene.mesh.materialGraph", json!({ "id": id })));
                     }
                 }
-                if *name == "reflectionVolume" && value["update"] == "everyFrame" {
-                    let text = tl("Every Frame draws the scene six times more each frame for this volume: keep it for volumes where things move, and their resolution low.");
-                    ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.warning)).wrap());
-                }
+                reflection_note(ui, t, name, value);
                 if let Some(bake) = bake_button(ui, name, json!({ "id": id })) {
                     pending = Some(bake);
                 }
@@ -2065,6 +2062,24 @@ fn saved_object_rows(ui: &mut egui::Ui, t: &theme::Tokens, value: &Value, choice
         }
     }
     changed
+}
+
+/// The note under a reflection component's fields on what it costs and where it works.
+fn reflection_note(ui: &mut egui::Ui, t: &crate::theme::Tokens, component: &str, value: &Value) {
+    let (text, color) = match component {
+        "reflectionVolume" if value["update"] == "everyFrame" => (
+            tl("Every Frame draws the scene six times more each frame for this volume: keep it for volumes where things move, and their resolution low."),
+            t.warning,
+        ),
+        "flatMirror" => (
+            tl(
+                "For flat shapes only: draws the scene again each frame, mirrored in the shape's flat side that faces the camera. Up to 2 mirrors draw a frame, and mirrors do not show other mirrors.",
+            ),
+            t.text_muted,
+        ),
+        _ => return,
+    };
+    ui.add(egui::Label::new(egui::RichText::new(text).small().color(color)).wrap());
 }
 
 /// The button on a card whose component bakes something from the scene (light, walkable ground)

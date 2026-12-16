@@ -576,6 +576,7 @@
       "shadows": true
     }
   ],
+  "mirrors": [],
   "post": {
     "antialiasing": "fast",
     "bloom": 0.5,

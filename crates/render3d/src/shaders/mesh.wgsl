@@ -39,7 +39,7 @@ struct InstanceIn {
     // rgb: light given off, a: how much of the occlusion image applies.
     @location(6) glow: vec4<f32>,
     // x: the slots that read the second texture coordinates (bits; bit 5: the second set is the
-    // one moved), y: the texture coordinates' turn, z: alpha (-1 ignored, 0 blended, else the
+    // one moved), plus 256 times a Flat Mirror's place plus 1, y: the texture coordinates' turn, z: alpha (-1 ignored, 0 blended, else the
     // cutoff), w: 1 when only the front shows, plus 2 when mirrored.
     @location(7) look: vec4<f32>,
     @location(9) color: vec4<f32>,
@@ -210,11 +210,15 @@ fn shadow_factor(slot: u32, world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
 
 // Fog in the horizon colour: the further away, the more it hides (exponential with distance).
 fn fogged(color: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
+    return mix(color, globals.fog.rgb, fog_hidden(world_pos));
+}
+
+// How much of a point the scene's fog hides: 0 none, 1 all.
+fn fog_hidden(world_pos: vec3<f32>) -> f32 {
     if (globals.fog.w <= 0.0) {
-        return color;
+        return 0.0;
     }
-    let hidden = 1.0 - exp(-globals.fog.w * distance(globals.camera_pos.xyz, world_pos));
-    return mix(color, globals.fog.rgb, hidden);
+    return 1.0 - exp(-globals.fog.w * distance(globals.camera_pos.xyz, world_pos));
 }
 
 fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
@@ -266,17 +270,26 @@ fn reach_of(light: Light, index: i32, world_pos: vec3<f32>, geometric: vec3<f32>
 // A pixel of a shape: its colour, and for screen reflections (see bayleaf_render's ssr.wgsl) what
 // of it is reflection: the reflection it shows (rgb, times `weight`), how much of what lies in the
 // mirror direction it shows (rgb), its normal and roughness. `weight` is 0 where nothing is
-// reflected (unlit, the plain-value views, a material's own lighting).
+// reflected (unlit, the plain-value views, a material's own lighting). For ambient occlusion
+// (bayleaf_render's openness.wgsl), `around` is the share of the colour that it darkens: the
+// diffuse light from all around, and the reflection from around as much as the surface is rough.
 struct Shaded {
     color: vec4<f32>,
     reflected: vec3<f32>,
     weight: vec3<f32>,
     normal: vec3<f32>,
     roughness: f32,
+    around: f32,
 };
 
 fn plain(color: vec4<f32>) -> Shaded {
-    return Shaded(color, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 1.0);
+    return Shaded(color, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 1.0, 0.0);
+}
+
+// The share of `color` that `part` of it is, by brightness, from 0 to 1.
+fn share_of(part: vec3<f32>, color: vec3<f32>) -> f32 {
+    let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+    return clamp(dot(max(part, vec3<f32>(0.0)), luma) / max(dot(max(color, vec3<f32>(0.0)), luma), 1e-5), 0.0, 1.0);
 }
 
 @fragment
@@ -290,14 +303,15 @@ struct SurfaceOut {
     @location(0) normal: vec4<f32>,
     // rgb: the reflection the colour holds, a: 1 where a shape is
     @location(1) reflected: vec4<f32>,
-    // rgb: how much of what lies in the mirror direction it shows
+    // rgb: how much of what lies in the mirror direction it shows, a: the share of the colour
+    // that ambient occlusion darkens
     @location(2) weight: vec4<f32>,
 };
 
 @fragment
 fn fs_surface(in: VertexOut, @builtin(front_facing) front: bool) -> SurfaceOut {
     let s = shade(in, front, false);
-    return SurfaceOut(vec4<f32>(s.normal, s.roughness), vec4<f32>(s.reflected, 1.0), vec4<f32>(clamp(s.weight, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0));
+    return SurfaceOut(vec4<f32>(s.normal, s.roughness), vec4<f32>(s.reflected, 1.0), vec4<f32>(clamp(s.weight, vec3<f32>(0.0), vec3<f32>(1.0)), s.around));
 }
 
 // A pixel of a shape; `lit` false leaves the lights out of its colour (all screen reflections need).
@@ -440,6 +454,10 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
     if (volumes.w > 0.0) {
         env = volumes.rgb + env * (1.0 - volumes.w);
     }
+    // A Flat Mirror's shape: what its mirrored camera saw, in place of all that. Screen reflections
+    // leave it alone (its weight for them is none).
+    let mirrored = select(vec4<f32>(0.0), bl_mirrored(u32(in.look.x) >> 8u, in.world_pos, n, roughness), !lighting_only);
+    env = mix(env, mirrored.rgb, mirrored.w);
     // A still shape in a light map takes the light baked for its own surface, a texel at a time,
     // in place of the points' (sharper shadows of the sky on large surfaces).
     let mapped = bl_light_map(sides, in.uv2);
@@ -453,8 +471,15 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
     let ambient_f = f0 + grazing * pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 5.0);
     // Occlusion darkens only the light from all around.
     let occlusion = clamp(s.occlusion, 0.0, 1.0);
-    var color = (ambient * (vec3<f32>(1.0) - ambient_f) * (1.0 - metallic) * base + env * ambient_f) * occlusion;
+    let diffuse_around = ambient * (vec3<f32>(1.0) - ambient_f) * (1.0 - metallic) * base * occlusion;
+    let reflected_around = env * ambient_f * occlusion;
+    var color = diffuse_around + reflected_around;
+    // What ambient occlusion may darken: the diffuse light from around, and the reflection only as
+    // much as the surface is rough, so a mirror's reflection stays sharp and clean.
+    let darkened = diffuse_around + reflected_around * (roughness * roughness);
     let weight = select(ambient_f * occlusion, vec3<f32>(0.0), lighting_only);
+    // What screen reflections may replace: none of a Flat Mirror's.
+    let screen_weight = weight * (1.0 - mirrored.w);
     let lights = select(count + extra, 0u, unlit_view || !lit);
     for (var index = 0u; index < lights; index = index + 1u) {
         // The first lights light every point; then those of the point's cluster.
@@ -480,13 +505,16 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
     }
 
     if (lighting_only) {
-        return Shaded(vec4<f32>(color, alpha), vec3<f32>(0.0), weight, n, roughness);
+        return Shaded(vec4<f32>(color, alpha), vec3<f32>(0.0), weight, n, roughness, share_of(darkened, color));
     }
     if (unlit_view) {
-        return Shaded(vec4<f32>(color + max(s.emissive, vec3<f32>(0.0)), alpha), env * weight, weight, n, roughness);
+        let shown = color + max(s.emissive, vec3<f32>(0.0));
+        return Shaded(vec4<f32>(shown, alpha), env * screen_weight, screen_weight, n, roughness, share_of(darkened, shown));
     }
+    // Fog hides as much of the darkened part as of the rest.
     color = fogged(color + max(s.emissive, vec3<f32>(0.0)), in.world_pos);
-    return Shaded(vec4<f32>(color, alpha), env * weight, weight, n, roughness);
+    let darkened_seen = darkened * (1.0 - fog_hidden(in.world_pos));
+    return Shaded(vec4<f32>(color, alpha), env * screen_weight, screen_weight, n, roughness, share_of(darkened_seen, color));
 }
 
 // Outlines (a material's outline option): the back faces, grown along their normals by the

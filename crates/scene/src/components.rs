@@ -2585,6 +2585,53 @@ impl SceneComponent for ReflectionVolume {
     }
 }
 
+/// Makes the object's own shape a flat mirror (a mirror on a wall, still water, a polished floor):
+/// each frame the scene is drawn again, seen from the camera mirrored in the shape's flat side and
+/// cut off at it, so nothing behind the mirror shows, into a picture the shape shows as its
+/// reflection. For flat shapes only: the mirror lies on the side of the shape's box across its
+/// thinnest axis (up for a Plane or a flattened Cube, forward for a Quad), the side facing the
+/// camera, and a shape that is not flat reflects as if it were that side. How much the shape shows
+/// of it is its material's, as with any reflection: smooth metal all of it, water and polished
+/// floors more at grazing angles; rougher shapes show it blurred. Up to [`MAX_FLAT_MIRRORS`] are
+/// drawn a frame, those the camera sees nearest it; the mirror's picture shows no other mirror.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct FlatMirror {
+    /// The mirror's picture's size as a share of the view's along each side, 0.1 to 1: less is
+    /// blurrier and quicker.
+    pub resolution_scale: f32,
+    /// How bright the reflection is, 0 to 4; 1 as drawn.
+    pub intensity: f32,
+    /// How far the shape's own normals (a normal map's ripples) bend the reflection, 0 to 1.
+    pub distortion: f32,
+}
+
+impl Default for FlatMirror {
+    fn default() -> Self {
+        Self { resolution_scale: 0.5, intensity: 1.0, distortion: 0.1 }
+    }
+}
+
+/// Most Flat Mirrors drawn in one frame.
+pub const MAX_FLAT_MIRRORS: usize = 2;
+
+impl SceneComponent for FlatMirror {
+    const NAME: &'static str = "flatMirror";
+    const LABEL: &'static str = "Flat Mirror";
+    const MENU: &'static str = "Rendering/Flat Mirror";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if !(self.resolution_scale.is_finite() && (0.1..=1.0).contains(&self.resolution_scale)) {
+            return Err("resolution scale must be between 0.1 and 1".to_owned());
+        }
+        if !(self.intensity.is_finite() && (0.0..=4.0).contains(&self.intensity)) {
+            return Err("intensity must be between 0 and 4".to_owned());
+        }
+        unit_range("distortion", &[self.distortion])
+    }
+}
+
 /// The file extensions an Audio Source's clip may have.
 pub const SOUND_EXTENSIONS: &[&str] = &["wav", "ogg", "flac", "mp3", "aif", "aiff", "opus", "m4a", "aac"];
 

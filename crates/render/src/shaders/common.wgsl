@@ -7,6 +7,7 @@ const MAX_SHADOW_EDGES_2D: u32 = 128u;
 const MAX_SHADOW_OPACITY_2D: u32 = 32u;
 const MAX_BAKED_AREAS: u32 = 4u;
 const MAX_REFLECTION_VOLUMES: u32 = 8u;
+const MAX_FLAT_MIRRORS: u32 = 2u;
 // The many lights' clusters: tiles across and down the screen, slices of depth, and texels a
 // table holds, then its width and the texels of its start (one a cluster), as in clusters.rs.
 const CLUSTER_TILES_X: u32 = 16u;
@@ -119,6 +120,16 @@ struct Globals {
     reflection_look: array<vec4<f32>, MAX_REFLECTION_VOLUMES>,
     // x: how many volumes there are; y: the maps' smallest copy's level.
     reflections: vec4<f32>,
+    // Flat Mirrors, in the frame's order, for each: from the frame's space to the clip space of the
+    // camera that drew its picture.
+    mirror_view: array<mat4x4<f32>, MAX_FLAT_MIRRORS>,
+    // For each: its plane, xyz the normal toward the camera, w its offset.
+    mirror_plane: array<vec4<f32>, MAX_FLAT_MIRRORS>,
+    // For each: x, y: the share of its layer its picture fills (0: not drawn this frame); z: how
+    // bright its reflection is; w: how far the shapes' normals bend it.
+    mirror_look: array<vec4<f32>, MAX_FLAT_MIRRORS>,
+    // x: how many mirrors there are; y: their pictures' smallest copy's level.
+    mirrors: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -261,6 +272,37 @@ fn bl_baked(pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
 // bl_octahedral): its smaller copies blurred more and more, for rougher surfaces.
 @group(0) @binding(11) var reflection_maps: texture_2d_array<f32>;
 @group(0) @binding(12) var reflection_sampler: sampler;
+
+// What each Flat Mirror's camera saw, a layer each, in the layer's top left corner (its share in
+// `globals.mirror_look`), with smaller, blurrier copies for rougher surfaces.
+@group(0) @binding(13) var mirror_maps: texture_2d_array<f32>;
+
+// What Flat Mirror `slot` (its place in the frame's mirrors plus 1; 0 for a shape that is none)
+// shows at the point `pos` of its shape, whose normal there is `n`, as rough as `roughness`, and
+// whether it shows it (w). The point is seen through the camera that drew the mirror's picture, so
+// it reads the picture where the camera sees it; a normal leaning away from the mirror's (a normal
+// map's ripples) moves the point along the mirror, as far as the mirror's distortion says.
+fn bl_mirrored(slot: u32, pos: vec3<f32>, n: vec3<f32>, roughness: f32) -> vec4<f32> {
+    if (slot == 0u || slot > min(u32(globals.mirrors.x), MAX_FLAT_MIRRORS)) {
+        return vec4<f32>(0.0);
+    }
+    let i = slot - 1u;
+    let look = globals.mirror_look[i];
+    if (look.x <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let plane = globals.mirror_plane[i].xyz;
+    let lean = (n - plane * dot(n, plane)) * look.w;
+    let clip = globals.mirror_view[i] * vec4<f32>(pos + lean, 1.0);
+    if (clip.w <= 1e-5) {
+        return vec4<f32>(0.0);
+    }
+    let level = clamp(roughness * 1.5, 0.0, 1.0) * globals.mirrors.y;
+    let half_texel = exp2(level) * 0.5 / vec2<f32>(textureDimensions(mirror_maps));
+    let uv = clamp((clip.xy / clip.w * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5)) * look.xy, half_texel, look.xy - half_texel);
+    let seen = textureSampleLevel(mirror_maps, reflection_sampler, uv, i32(i), level).rgb;
+    return vec4<f32>(seen * look.z, 1.0);
+}
 
 // Where direction `d` (unit length) lies on an octahedral map, 0 to 1 each way: the upper half of
 // the directions folded into the diamond in the middle, the lower half into the corners (as in

@@ -277,7 +277,7 @@ impl DrawPath for Path3d {
             self.prepare_material(device, material);
         }
         self.settle_checks();
-        if frame.post.reflections > 0.0 {
+        if frame.post.reflections > 0.0 || frame.post.occlusion > 0.0 {
             self.prepare_surfaces(device);
         }
     }

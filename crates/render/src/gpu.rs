@@ -10,6 +10,7 @@ use wgpu::util::DeviceExt;
 use crate::extract::{DrawItem, Frame, MAX_BAKED_AREAS, MAX_LIGHTS, MAX_LIGHTS_2D, MAX_REFLECTION_VOLUMES, MAX_SHADOW_EDGES_2D};
 use crate::material::CompiledMaterial;
 use crate::mesh::{self, Vertex};
+use crate::mirrors::MAX_FLAT_MIRRORS;
 use crate::path::{DrawPath, Drawn, Layouts, Meshes, PathMaker, Placed, Shared, Stage};
 
 /// Colour format of [`RenderTarget`]. sRGB, so shaders write linear colour.
@@ -154,6 +155,16 @@ pub struct Globals {
     pub reflection_look: [[f32; 4]; MAX_REFLECTION_VOLUMES],
     // x: how many volumes there are; y: the reflection maps' smallest copy's level.
     pub reflections: [f32; 4],
+    // Flat Mirrors, in the frame's order, for each: from the frame's space to the clip space of the
+    // camera that drew its picture.
+    pub mirror_view: [[[f32; 4]; 4]; MAX_FLAT_MIRRORS],
+    // For each: its plane, xyz the normal toward the camera, w its offset.
+    pub mirror_plane: [[f32; 4]; MAX_FLAT_MIRRORS],
+    // For each: x, y: the share of its layer its picture fills (0: not drawn this frame); z: how
+    // bright its reflection is; w: how far the shapes' normals bend it.
+    pub mirror_look: [[f32; 4]; MAX_FLAT_MIRRORS],
+    // x: how many mirrors there are; y: their pictures' smallest copy's level.
+    pub mirrors: [f32; 4],
 }
 
 pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -169,8 +180,8 @@ pub struct InstanceRaw {
     model: [[f32; 4]; 4],
     // rgb: light given off, a: how much of the occlusion image applies.
     glow: [f32; 4],
-    // x: which slots read the second texture coordinates (bits, see `Look::second_uvs`),
-    // y: the texture coordinates' turn, z: alpha (-1 ignored, 0 blended, else the cutoff below
+    // x: which slots read the second texture coordinates (bits, see `Look::second_uvs`), plus 256
+    // times a Flat Mirror's place plus 1 (see `Look::mirror`), y: the texture coordinates' turn, z: alpha (-1 ignored, 0 blended, else the cutoff below
     // which pixels are left out), w: 1 when only the front shows, plus 2 when mirrored.
     look: [f32; 4],
     color: [f32; 4],
@@ -202,7 +213,10 @@ impl InstanceRaw {
             None => {
                 // A light map's layer rides above the two bits of the sides: 4 for the first.
                 let light_map = look.light_map.map_or(0.0, |layer| 4.0 * f32::from(layer + 1));
-                (look.emissive.extend(look.occlusion).to_array(), [f32::from(look.second_uvs), look.uv_rotation, alpha, sides + light_map])
+                // A Flat Mirror's place rides above the eight bits of the slots' texture coordinates:
+                // 256 for the first.
+                let mirror = look.mirror.map_or(0.0, |slot| 256.0 * f32::from(slot + 1));
+                (look.emissive.extend(look.occlusion).to_array(), [f32::from(look.second_uvs) + mirror, look.uv_rotation, alpha, sides + light_map])
             }
         };
         Self {
@@ -249,6 +263,8 @@ pub struct RenderStats {
     pub unsorted: u32,
     /// Reflection Volumes the last frame drew the scene around again (six pictures each).
     pub captured: u32,
+    /// Flat Mirrors the last frame drew the scene for again (one picture each).
+    pub mirrored: u32,
 }
 
 /// Offscreen colour, multisample and depth textures of one size.
@@ -462,6 +478,10 @@ pub struct Renderer {
     baked_textures: BakedTextures,
     /// The Reflection Volumes' maps (group 0, bindings 11 and 12) and what draws them.
     probes: crate::reflections::Probes,
+    /// The Flat Mirrors' pictures (group 0, binding 13) and what draws them.
+    mirrors: crate::mirrors::Mirrors,
+    /// Flat Mirrors the last frame drew again.
+    mirrored: u32,
     /// Moves skinned models' vertices on the CPU and uploads them per item, instead of on the GPU:
     /// for devices without the vertex inputs GPU skinning needs, and for tests.
     cpu_skinning: bool,
@@ -610,6 +630,17 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // The Flat Mirrors' pictures, read with the Reflection Volumes' sampler.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 13,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let joints = joint_texture(device, 1);
@@ -618,7 +649,9 @@ impl Renderer {
         let baked_textures = BakedTextures::new(device, None, &[]);
         // A black stand-in until a frame has Reflection Volumes.
         let probes = crate::reflections::Probes::new(device, 1, 2);
-        let parts = GroupParts { joints: &joints, clusters: &cluster_textures, sky: &sky_texture, baked: &baked_textures, probes: &probes };
+        // And until a frame has Flat Mirrors.
+        let mirrors = crate::mirrors::Mirrors::new(device, (1, 1));
+        let parts = GroupParts { joints: &joints, clusters: &cluster_textures, sky: &sky_texture, baked: &baked_textures, probes: &probes, mirrors: &mirrors };
         let globals_group = globals_group(device, &globals_layout, &globals, &parts);
         let light_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bayleaf shadow layout"),
@@ -764,6 +797,8 @@ impl Renderer {
             sky_texture,
             baked_textures,
             probes,
+            mirrors,
+            mirrored: 0,
             // Sixteen vertex inputs: the vertex's five (with its joints and weights) and the item's eleven.
             cpu_skinning: device.limits().max_vertex_attributes < 16,
             posed_version: 0,
@@ -777,8 +812,14 @@ impl Renderer {
 
     /// Makes the per-frame group again, after one of its textures was made again.
     fn regroup(&mut self, device: &wgpu::Device) {
-        let parts =
-            GroupParts { joints: &self.joints, clusters: &self.cluster_textures, sky: &self.sky_texture, baked: &self.baked_textures, probes: &self.probes };
+        let parts = GroupParts {
+            joints: &self.joints,
+            clusters: &self.cluster_textures,
+            sky: &self.sky_texture,
+            baked: &self.baked_textures,
+            probes: &self.probes,
+            mirrors: &self.mirrors,
+        };
         self.globals_group = globals_group(device, &self.globals_layout, &self.globals, &parts);
     }
 
@@ -812,7 +853,45 @@ impl Renderer {
         if !frame.reflection_volumes.is_empty() {
             self.capture_reflections(device, queue, frame);
         }
+        self.draw_mirrors(device, queue, target, frame);
         self.draw_frame(device, queue, target, frame, true);
+    }
+
+    /// Draws the scene again for each of `frame`'s Flat Mirrors, from the camera mirrored in its
+    /// plane, at its share of `target`'s size, into its layer of the mirrors' pictures.
+    fn draw_mirrors(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &RenderTarget, frame: &Frame) {
+        self.mirrors.clear();
+        self.mirrored = 0;
+        if frame.mirrors.is_empty() || !frame.mode.fills() {
+            return;
+        }
+        let (width, height) = target.size();
+        let sizes: Vec<(u32, u32)> = frame.mirrors.iter().map(|m| crate::mirrors::picture_size(width, height, m.resolution_scale)).collect();
+        let most = sizes.iter().fold((1, 1), |most, size| (most.0.max(size.0), most.1.max(size.1)));
+        if self.mirrors.fit(device, most) {
+            self.regroup(device);
+        }
+        for (slot, (mirror, size)) in frame.mirrors.iter().zip(sizes).enumerate().take(MAX_FLAT_MIRRORS) {
+            let Some(seen) = crate::mirrors::mirror_frame(frame, mirror) else { continue };
+            let Some(plane) = seen.clip_plane else { continue };
+            let picture = self.mirrors.take_target(device, slot, size, self.samples);
+            self.draw_frame(device, queue, &picture, &seen, false);
+            self.mirrors.store(device, queue, &picture, slot, seen.camera.view_proj(), plane);
+            self.mirrors.put_target(slot, picture);
+            self.mirrored += 1;
+        }
+    }
+
+    /// The frame's Flat Mirrors whose pictures are drawn, in its order.
+    fn mirror_globals(&self, frame: &Frame, globals: &mut Globals) {
+        let count = frame.mirrors.len().min(MAX_FLAT_MIRRORS);
+        for (slot, mirror) in frame.mirrors.iter().enumerate().take(count) {
+            let Some((camera, plane, share)) = self.mirrors.drawn(slot) else { continue };
+            globals.mirror_view[slot] = camera.to_cols_array_2d();
+            globals.mirror_plane[slot] = plane.to_array();
+            globals.mirror_look[slot] = [share[0], share[1], mirror.intensity, mirror.distortion];
+        }
+        globals.mirrors = [count as f32, self.mirrors.top_level(), 0.0, 0.0];
     }
 
     /// Draws the scene around each of `frame`'s Reflection Volumes that needs it into its faces,
@@ -879,6 +958,7 @@ impl Renderer {
         globals.depth_row = clusters.depth_row;
         self.surroundings_globals(device, queue, frame, &mut globals);
         self.reflection_globals(frame, &mut globals);
+        self.mirror_globals(frame, &mut globals);
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.upload_assets(device, queue, frame, target.size().1, shown);
         self.wires.prepare(device, frame);
@@ -922,8 +1002,11 @@ impl Renderer {
             }
         }
         let mut drawn: Drawn = (0, 0);
-        // Screen reflections need the shapes' surfaces drawn again, into buffers of their own.
+        // Screen reflections and ambient occlusion need the shapes' surfaces drawn again, into
+        // buffers of their own.
         let reflecting = shown && frame.post.reflections > 0.0 && frame.mode.fills();
+        let occluding = shown && frame.post.occlusion > 0.0 && frame.mode.fills();
+        let surfaced = reflecting || occluding;
         {
             let shared = Shared { frame, globals: &self.globals_group, instances: &self.instances, meshes: &self.meshes, images: &self.texture_groups };
             for (path, placed) in self.paths.iter().zip(&placed) {
@@ -976,7 +1059,7 @@ impl Renderer {
             }
             self.wires.draw(&mut pass, frame, &self.meshes, &ordered, &mut drawn);
             drop(pass);
-            if reflecting {
+            if surfaced {
                 let surfaces = target.surfaces(device);
                 let light = self.paths.iter().find_map(|p| p.light_group()).unwrap_or(&self.light_group);
                 let white = self.texture_groups.get(&([0; TEXTURE_SLOTS], 0, 0));
@@ -1007,7 +1090,14 @@ impl Renderer {
         } else {
             target.hdr_view()
         };
-        self.post.run(device, queue, &mut encoder, (target, scene), &self.globals_group, &frame.post);
+        let kept = if occluding {
+            let surfaces = target.surfaces(device);
+            self.post.occlude(device, queue, &mut encoder, (target, surfaces), &self.globals_group, &frame.post);
+            Some(&surfaces.kept)
+        } else {
+            None
+        };
+        self.post.run(device, queue, &mut encoder, (target, scene, kept), &self.globals_group, &frame.post);
         if !selected.is_empty() {
             self.outline(device, &mut encoder, target, &selected);
         }
@@ -1096,6 +1186,7 @@ impl Renderer {
             hiding_ms: self.hiding_ms,
             unsorted: self.unsorted,
             captured: self.captured,
+            mirrored: self.mirrored,
         }
     }
 
@@ -1561,7 +1652,10 @@ pub fn shadow_map(
 /// start. The lights, shadows and sky are the 3D path's to write; without it there are none.
 fn globals_for(frame: &Frame) -> Globals {
     let mut globals = Globals::zeroed();
-    globals.view_proj = frame.camera.view_proj().to_cols_array_2d();
+    // A mirror's picture is cut off at the mirror: its near plane is the mirror's plane. Only the
+    // depth row changes, so where shapes and the sky show (from the inverse) stays the camera's.
+    let proj = frame.clip_plane.map_or(frame.camera.proj, |plane| crate::mirrors::oblique(frame.camera.proj, frame.camera.view, plane));
+    globals.view_proj = (proj * frame.camera.view).to_cols_array_2d();
     globals.camera_pos = frame.camera.position.extend(frame.time).to_array();
     globals.light_view_proj = Mat4::IDENTITY.to_cols_array_2d();
     globals.shadow_count = [0.0, 1.0, 0.0, 0.0];
@@ -1882,12 +1976,13 @@ struct GroupParts<'a> {
     sky: &'a SkyTexture,
     baked: &'a BakedTextures,
     probes: &'a crate::reflections::Probes,
+    mirrors: &'a crate::mirrors::Mirrors,
 }
 
 /// The per-frame group: the globals, the joint texture, the many lights' clusters, the image of
-/// the surroundings, the baked light and the Reflection Volumes' maps.
+/// the surroundings, the baked light, the Reflection Volumes' maps and the Flat Mirrors' pictures.
 fn globals_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, globals: &wgpu::Buffer, parts: &GroupParts<'_>) -> wgpu::BindGroup {
-    let GroupParts { joints, clusters, sky, baked, probes } = *parts;
+    let GroupParts { joints, clusters, sky, baked, probes, mirrors } = *parts;
     let view = joints.create_view(&wgpu::TextureViewDescriptor::default());
     let lights = clusters.lights.create_view(&wgpu::TextureViewDescriptor::default());
     let table = clusters.table.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1911,6 +2006,7 @@ fn globals_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, globals:
             wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&maps) },
             wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(probes.view()) },
             wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::Sampler(probes.sampler()) },
+            wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(mirrors.view()) },
         ],
     })
 }

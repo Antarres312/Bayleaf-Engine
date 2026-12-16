@@ -385,6 +385,12 @@ What a larger 3D scene needs to stay fast and look finished.
   frame. Screen Reflections, a post-processing effect, follow each smooth pixel's reflected ray
   across the picture's depth and show what it meets there, falling back to the volume's or the sky's
   reflection; they draw the solid shapes once more a frame and work on the web too.)
+  (Better reflections are done: Screen Reflections follow each ray through a pyramid of the
+  picture's nearest depths a pixel at a time near surfaces, so mirrors show sharp contact
+  reflections without stripes, and rough surfaces spread several rays and read blurred copies of the
+  picture, settled in one frame. A Flat Mirror draws the scene again from the camera mirrored in a
+  flat mesh's plane, cut off at it, for mirrors, still water and polished floors; up to 2 a frame,
+  no mirrors in mirrors.)
 - **Baked light.** Indirect light computed in the editor and stored (light maps or light volumes),
   for scenes whose light does not move.
   (Done with volumes: a Baked Light Area's box holds a grid of points, each with the light arriving

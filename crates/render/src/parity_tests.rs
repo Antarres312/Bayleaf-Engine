@@ -164,6 +164,7 @@ fn frame_summary(path: &Path) -> String {
             "reflections": [p.reflections, p.reflection_distance, p.reflection_steps as f32],
         },
         "reflectionVolumes": frame.reflection_volumes.iter().map(|v| json!({"extent": v.extent.to_array(), "capture": v.capture.to_array(), "blend": v.blend_distance, "intensity": v.intensity, "resolution": v.resolution, "everyFrame": v.every_frame})).collect::<Vec<_>>(),
+        "mirrors": frame.mirrors.iter().map(|m| json!({"center": m.center.to_array(), "normal": m.normal.to_array(), "half": m.half, "resolutionScale": m.resolution_scale, "intensity": m.intensity, "distortion": m.distortion})).collect::<Vec<_>>(),
         "warnings": assets.warnings.len(),
     });
     serde_json::to_string_pretty(&summary).unwrap_or_default() + "\n"

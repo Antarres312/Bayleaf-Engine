@@ -360,18 +360,56 @@ keep it for volumes where things move, with a low resolution. A scene without vo
 
 Screen reflections (a post-processing asset's `reflections`) follow each smooth pixel's reflected
 ray across the drawn picture's depth; where it meets a shape the picture shows, that shape's colour
-takes the place of the reflection (a volume's or the sky's). They fade out toward the picture's
-edges, toward the ray's end (`maxDistance`), for rougher surfaces (none above roughness 0.6) and for
-rays coming back toward the camera; what is off the picture or hidden behind another shape is not
-reflected, and the volume's or the sky's reflection stays there. With them on, each frame draws the
-solid shapes once more, into buffers of normals, roughness and depth. `settings.graphics.effects.reflections`
-turns them off for every scene. They work in the web player too (WebGL 2 draws into several targets
-at once).
+takes the place of the reflection (a volume's or the sky's). Each frame keeps the picture's depth
+with smaller copies, each pixel of one the nearest of the four below it (the first holding the
+nearest depth anywhere on each pixel, not only at its middle), and the ray is followed in the
+picture's pixels through them: over a copy's pixel at once where the ray stays in front of
+everything in it, a pixel at a time near a surface (after McGuire and Mara 2014, "Efficient GPU
+Screen-Space Ray Tracing", and Uludag 2014, "Hi-Z Screen-Space Cone-Traced Reflections"). Each
+pixel it comes to is taken as a small flat piece of surface across its normal, and the ray meets
+it exactly where it crosses the piece's plane; failing that, a shape whose front lies just
+in front of the ray, within a thickness that grows with its distance, counts too. So contact
+reflections are sharp, a mirror shows no stripes, and surfaces seen at a slant (a cube's top) are
+met along a straight edge. Where a mirror's neighbouring rays find sharply different colours (an
+edge in what it reflects), the pixel sends eight rays from across itself, so reflected edges are
+smoothed as the picture's own are. At a shape's outline, where the picture's pixel is part one shape and
+part another, each part's reflection changes by its share of the pixel (from the colours of the
+neighbours on each side it lies between), so outlines show no dots. Rougher surfaces follow two to four rays spread by their
+roughness, read a blurred copy of the picture as wide as their spread, and are smoothed with their
+neighbours of the same surface, so one picture (`scene.render`) is already settled; nothing is
+carried over from frame to frame. They fade out toward the picture's edges, for what a ray meets near
+where it would have left the picture or near the end of its steps (so where some rays leave the
+picture and their neighbours do not, the reflection fades over many pixels instead of ending in a
+hard line), toward the ray's end (`maxDistance`), for rougher surfaces (none above roughness 0.6)
+and for rays coming back toward the camera; what is off the picture or hidden behind another shape
+is not reflected, and the volume's or the sky's reflection stays there, blended into it. `steps`
+(the Quality in the editor) sets how far a ray may go before it gives up: 128 plus three times
+`steps` moves through the copies, more in proportion for pictures taller than 720 pixels, at most
+1024, so the old meaning (fixed steps along the ray) maps onto the new one and old files keep
+loading unchanged; the default 32 and low values such as 5 both look clean, and higher ones let a
+ray go on behind more shapes. With them on, each frame draws the solid shapes once more, into buffers of normals,
+roughness and depth. `settings.graphics.effects.reflections` turns them off for every scene. They
+work in the web player too (WebGL 2 draws into several targets at once).
+
+A Flat Mirror (`flatMirror`: `resolutionScale` 0.1 to 1 of the view's size, `intensity` 0 to 4,
+`distortion` 0 to 1; scene format 81) makes the object's own mesh a true mirror, for flat surfaces
+such as mirrors, still water and polished floors. Each frame it draws the scene again from the
+camera mirrored in the mesh's plane, cut off at that plane so nothing behind or below it shows
+(the near plane is the mirror's, as in Lengyel 2005, "Oblique View Frustum Depth Projection and
+Clipping"), and the mesh shows that picture in place of the sky, a Reflection Volume and screen
+reflections; rough meshes read blurred copies of it, and `distortion` lets a normal map's ripples
+move what it shows. The plane is the side of the mesh's bounds across its thinnest axis that faces
+the camera, so it is for flat shapes: a curved or thick shape shows a wrong reflection. Up to 2
+mirrors, those nearest the camera that it sees, draw each frame; others show their usual
+reflection. A mirror's picture shows no other mirror's reflection (no mirrors in mirrors), and the
+mirror's own object is left out of it. A frame drawn with mirrors says how many in
+`RenderStats.mirrored`. They work in the web player too.
 
 Everything about reflections has a command, so an agent does what the editor's panels do:
 `scene.object.create` with `components: {reflectionVolume: …}` (or `scene.component.add`) makes a
 volume and `scene.component.set` changes it (out-of-range values are refused);
-`render.reflections.capture` draws its pictures again (the Inspector's Capture Now);
+`render.reflections.capture` draws its pictures again (the Inspector's Capture Now); the same
+component commands add and set a Flat Mirror (`flatMirror`);
 `asset.create` (kind `postProcessing`), `post.get` and `post.set` make and set Screen Reflections
 (`reflections`; out-of-range values are refused), `scene.settings.set` (`postProcessing`) or a
 camera's `postProcessing` field chooses the asset, and `project.settings.set`
@@ -509,11 +547,13 @@ variant cannot be opened on top of it. The base's files are checked against the 
 A post-processing asset (`.bpost`) says what a camera does to the drawn picture: `toneMapping`
 (`enabled`, `exposure`), `bloom` (`enabled`, `strength`, `threshold`), `color` (`enabled`, `contrast`,
 `saturation`, `lookup`, `lookupStrength`), `vignette` (`enabled`, `strength`, `smoothness`), `depthFog` (`enabled`, `color`,
-`start`, `end`), `occlusion` (`enabled`, `strength`, `radius`), `reflections` (screen reflections:
-`enabled`, `intensity` 0 to 1, `maxDistance` 0.1 to 1000 world units, `steps` 4 to 128; post-processing
-version 4, off in older files; see Reflection Volumes below) and `antialiasing` (`off`, `fast`: each
+`start`, `end`), `occlusion` (`enabled`, `strength`, `radius`: ambient occlusion, worked out from the
+shapes' surfaces and blurred over each surface, darkens only the light from all around, the diffuse
+part and a surface's reflection as much as it is rough, so mirrors and the light of lights stay), `reflections` (screen reflections:
+`enabled`, `intensity` 0 to 1, `maxDistance` 0.1 to 1000 world units, `steps` 4 to 128, how far a ray
+may search; post-processing version 4, off in older files; see Reflection Volumes below) and `antialiasing` (`off`, `fast`: each
 pixel blended with its neighbours where they differ sharply, or `fine`: along each edge's direction,
-sub-pixel steps too; post-processing version 3, where `true` and `false` still read as fast and off). `post.get`
+sub-pixel steps too, never past the colours around the pixel; post-processing version 3, where `true` and `false` still read as fast and off). `post.get`
 (`{path}`) reads one and `post.set` (`{path, post}`) writes it, inside the write roots; `asset.create`
 with kind `postProcessing` makes one. `scene.settings.set` takes `postProcessing` (the scene's asset),
 a Camera component's `postProcessing` field names its own (used by the Game view, the player and
