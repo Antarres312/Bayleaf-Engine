@@ -7,6 +7,7 @@ use serde_json::json;
 use crate::Editor;
 
 mod keyframes;
+mod merge;
 
 fn harness() -> Harness<'static, Editor> {
     // The size of a typical editor window, so panels have their real widths.

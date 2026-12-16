@@ -63,6 +63,9 @@ The server speaks the Model Context Protocol over stdio (JSON-RPC 2.0, one messa
 command is one tool, named with `_` for `.` (`scene_object_create`). Commands that change nothing
 are marked read-only. A failed command returns a tool result with `isError: true` and the reason.
 
+Merging scenes and prefabs and mending their conflicts are commands too (`merge.files`,
+`merge.conflicts`, `merge.resolve`; `docs/version-control.md`), so an agent can finish a merge.
+
 ### Resources
 
 The server also offers resources, which a client can read and subscribe to:

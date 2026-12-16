@@ -1086,7 +1086,14 @@ What a larger 3D scene needs to stay fast and look finished.
 - **Undo for very large scenes.** Steps that store each command's inverse instead of a snapshot of the
   whole scene (an open question in `docs/vision.md`).
 - **Version control.** Scene and prefab files that merge cleanly, and a way to mend a conflicted file
-  in the editor.
+  in the editor. (Done, `docs/version-control.md`: scene format 82 lists objects by id with their
+  place among their siblings and writes short number lists on one line, so a line merge takes changes
+  to different objects and components and an unchanged scene saves the same bytes; `bayleaf-cli
+  merge` is a merge driver that merges by object, component and field and records what it cannot
+  decide in the file; File > Set Up Scene Merging sets a project up; the Mend Merge Conflicts window
+  shows each conflict with its base and both sides to keep one, for one or all, also for a file with
+  a line merge's markers; agents use `merge.files`, `merge.conflicts` and `merge.resolve`. Graph files
+  and prefab variants still merge by line.)
 - **Editor themes.** (Done: Project Settings > Preferences > Theme offers eight themes besides Auto:
   the standard Dark and Light, Soft Dark (dimmer, for less glare), Ink and Snow (high contrast dark and
   light, text at 7:1 and outlined controls), Ember (warm dark), Tide (cool blue dark) and Linen (warm,
