@@ -1461,6 +1461,11 @@ impl Editor {
                 if matches!(id, "timeline.new" | "timeline.open") {
                     self.show_panel(Panel::Keyframes);
                 }
+                // What a graph lost to open (values that no longer fit their input) is said.
+                if let Some(warnings) = result.get("warnings").and_then(Value::as_array).filter(|w| id == "graph.open" && !w.is_empty()) {
+                    let said: Vec<&str> = warnings.iter().filter_map(Value::as_str).collect();
+                    self.status = crate::i18n::tf("{command}: {warnings}", &[("command", label), ("warnings", &said.join("; "))]);
+                }
                 if matches!(id, "graph.new" | "graph.open")
                     && let Some(open) = self.session.graph().map(|g| g.id)
                 {

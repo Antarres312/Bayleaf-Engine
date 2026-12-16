@@ -7128,3 +7128,67 @@ fn a_game_keeps_no_drawings_and_says_so_when_asked() {
     assert!(registry.execute(&mut session, "scene.drawings", &json!({})).is_err(), "off is said, not an empty list");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A list of text with a text default on Add to List becomes a list of numbers: the default that
+/// no longer fits goes in the same undo step, and the graph saves and opens again.
+#[test]
+fn a_retyped_list_node_drops_the_default_that_no_longer_fits_and_its_graph_opens_again() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);
+    let dir = std::env::temp_dir().join(format!("bayleaf-graph-retyped-default-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    run(&mut session, "graph.new", json!({"domain": "script"})).unwrap();
+    run(&mut session, "graph.variable.add", json!({"name": "words", "type": "text", "shape": "list"})).unwrap();
+    // Add to List, with a Get List of `words` linked in.
+    let add = run(&mut session, "graph.node.fromFile", json!({"variable": "words", "position": [0, 0], "choice": 1})).unwrap()["node"].clone();
+    run(&mut session, "graph.node.set", json!({"node": add, "name": "value", "value": "c"})).unwrap();
+    let id = u32::try_from(add.as_u64().unwrap()).unwrap();
+    let steps = session.history().len();
+    run(&mut session, "graph.variable.set", json!({"name": "words", "type": "number"})).unwrap();
+    assert_eq!(session.graph().unwrap().graph.value(id, "value"), None, "text does not fit a list of numbers, so the default goes");
+    assert_eq!(session.history().len(), steps + 1, "in the same undo step");
+    run(&mut session, "edit.undo", Value::Null).unwrap();
+    assert_eq!(session.graph().unwrap().graph.value(id, "value"), Some(&json!("c")), "undo brings it back with the text");
+    run(&mut session, "edit.redo", Value::Null).unwrap();
+
+    let path = dir.join("words.bscript");
+    run(&mut session, "graph.save", json!({"path": path})).unwrap();
+    run(&mut session, "graph.close", Value::Null).unwrap();
+    let opened = run(&mut session, "graph.open", json!({"path": path})).unwrap();
+    assert!(opened.get("warnings").is_none(), "nothing had to be dropped: {opened}");
+    assert_eq!(opened["dirty"], json!(false));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A file saved with a text default on a list of numbers' Add to List, as the editor wrote them
+/// before such defaults went: it opens without the default, says so, and is unsaved.
+#[test]
+fn a_graph_file_with_a_default_of_another_type_opens_without_it_and_says_so() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-graph-unfit-default-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = json!({
+        "format": "bayleaf.graph",
+        "version": bayleaf_graph::VERSION,
+        "domain": "script",
+        "nodes": [
+            { "id": 1, "kind": "getList", "position": [-260, 0], "values": { "name": "words", "item": ["number", "text"] } },
+            { "id": 2, "kind": "listAdd", "position": [0, 0], "values": { "item": ["number", "text"], "value": "c" } }
+        ],
+        "links": [{ "from": { "node": 1, "pin": "list" }, "to": { "node": 2, "pin": "list" } }],
+        "variables": [{ "name": "words", "type": "number", "shape": "list", "start": [] }]
+    });
+    let path = dir.join("words.bscript");
+    std::fs::write(&path, file.to_string()).unwrap();
+    let opened = registry.execute(&mut session, "graph.open", &json!({"path": path})).unwrap();
+    let warnings = opened["warnings"].as_array().cloned().unwrap_or_default();
+    assert_eq!(warnings.len(), 1, "one value was dropped: {opened}");
+    assert!(warnings[0].as_str().is_some_and(|w| w.contains("node 2")), "the warning names the node: {warnings:?}");
+    assert_eq!(opened["dirty"], json!(true), "the graph differs from its file until saved");
+    let graph = &session.graph().unwrap().graph;
+    assert_eq!(graph.value(2, "value"), None);
+    assert!(graph.link_into(2, "list").is_some(), "the rest is as the file says");
+    std::fs::remove_dir_all(&dir).ok();
+}

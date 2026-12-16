@@ -510,7 +510,7 @@ a graph's step makes that graph the one in use again. Closing a graph takes its 
 |---|---|---|
 | `graph.catalog` | `{domain}` | no |
 | `graph.new` | `{domain}`: a new graph, then in use | no |
-| `graph.open` | `{path}`: opens it, or brings it forward when it is open | no |
+| `graph.open` | `{path}`: opens it, or brings it forward when it is open; a value kept for an input that no longer fits the input's type is dropped, said in `warnings`, and the graph is then unsaved | no |
 | `graph.save` | `{path?}` | no |
 | `graph.close` | `{id?}`: the graph in use, or the open graph `id`; the one opened before it is then in use | no |
 | `graph.list` | none: `{graphs: [{id, domain, path, dirty, inUse}]}` | no |

@@ -1369,8 +1369,18 @@ impl Graph {
         graph
     }
 
-    /// Parses and checks a graph file of `catalog`'s domain.
+    /// Parses and checks a graph file of `catalog`'s domain, dropping what [`Graph::from_json_mending`]
+    /// drops.
     pub fn from_json(text: &str, catalog: &Catalog) -> Result<Self, GraphError> {
+        Self::from_json_mending(text, catalog).map(|(graph, _)| graph)
+    }
+
+    /// Parses and checks a graph file of `catalog`'s domain. A value kept for an input that is of
+    /// another type than the input's (a file saved after the node took another type, before such
+    /// values went with it: text in a number input) is dropped, so the input reads its default,
+    /// rather than the file not opening; what was dropped comes back as one message each. A value
+    /// of the input's type that is out of its range still refuses the file.
+    pub fn from_json_mending(text: &str, catalog: &Catalog) -> Result<(Self, Vec<String>), GraphError> {
         let mut graph: Graph = serde_json::from_str(text).map_err(|e| GraphError::Format(e.to_string()))?;
         let read = graph.version;
         graph.upgrade();
@@ -1378,8 +1388,22 @@ impl Graph {
             (catalog.upgrade)(&mut graph, read);
             graph.version = VERSION;
         }
+        let mut dropped = Vec::new();
+        for node in &mut graph.nodes {
+            let Some(def) = catalog.def_of(node) else { continue };
+            node.values.retain(|name, value| {
+                let Some(pin) = def.input(name).filter(|_| def.setting(name).is_none()) else { return true };
+                // Out of range but of the input's type: `check` refuses the file.
+                let Err(error) = check_value(def, name, value) else { return true };
+                if !other_type(pin.ty, value) {
+                    return true;
+                }
+                dropped.push(format!("node {}: {error}, so the value it kept, {value}, was dropped", node.id));
+                false
+            });
+        }
         graph.check(catalog)?;
-        Ok(graph)
+        Ok((graph, dropped))
     }
 
     /// Moves what older versions kept elsewhere into its current place: a Menu Path node (before
@@ -1565,6 +1589,7 @@ impl Graph {
                 return Err(GraphError::NoPin { node: def.label.to_owned(), side: "value", pin: name.to_owned() });
             }
             node.values.remove(name);
+            self.drop_dangling_links(catalog, id);
             return Ok(());
         }
         check_value(def, name, &value)?;
@@ -1586,10 +1611,15 @@ impl Graph {
         }
     }
 
-    /// Removes the links of `id` to pins its definition no longer has (a setting changed its pins).
+    /// Removes the links of `id` to pins its definition no longer has (a setting changed its pins),
+    /// and the values it keeps for inputs it no longer has or that no longer fit their input's type
+    /// (a setting changed what the input carries), so those inputs read their default.
     fn drop_dangling_links(&mut self, catalog: &Catalog, id: u32) {
         let Some(def) = self.node(id).and_then(|n| catalog.def_of(n)) else { return };
         self.links.retain(|l| (l.from.node != id || def.output(&l.from.pin).is_some()) && (l.to.node != id || def.input(&l.to.pin).is_some()));
+        if let Some(node) = self.nodes.iter_mut().find(|n| n.id == id) {
+            node.values.retain(|name, value| def.setting(name).is_some() || check_value(def, name, value).is_ok());
+        }
     }
 
     /// Joins an output to an input. A data input keeps only the newest link, and so does a flow output.
@@ -1824,6 +1854,21 @@ fn clamp_size(size: [f32; 2]) -> Result<[f32; 2], GraphError> {
         Ok([size[0].clamp(MIN_COMMENT_SIZE[0], MAX_COORD), size[1].clamp(MIN_COMMENT_SIZE[1], MAX_COORD)])
     } else {
         Err(GraphError::Refused("sizes must be finite numbers".to_owned()))
+    }
+}
+
+/// Whether `value` is of another type than an input of type `ty` takes (text for a number, a
+/// fraction for a whole number, anything for an input that takes a value only from a link), not
+/// merely out of its range.
+fn other_type(ty: PinType, value: &Value) -> bool {
+    match ty {
+        PinType::Float => !value.is_number(),
+        PinType::Any => !value.is_number() && !value.is_array(),
+        PinType::Int => value.as_f64().is_none_or(|n| n.fract() != 0.0),
+        PinType::Vec3 | PinType::Color => !value.is_array(),
+        PinType::Bool => !value.is_boolean(),
+        PinType::Text => !value.is_string(),
+        PinType::Flow | PinType::Object | PinType::Component | PinType::List(_) | PinType::Map(..) | PinType::Motion | PinType::Behaviour => true,
     }
 }
 

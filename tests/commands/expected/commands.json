@@ -1157,7 +1157,7 @@
     "label": "Open Graph",
     "menu": "",
     "shortcut": "",
-    "params": "{path} (.bmaterial, .bscript, .banim or .bbehaviour)",
+    "params": "{path} (.bmaterial, .bscript, .banim or .bbehaviour): returns what graph.get does, with {warnings} when values kept for inputs that no longer fit the input's type were dropped to open it (the graph is then unsaved)",
     "prompt": "none",
     "enabled": true
   },

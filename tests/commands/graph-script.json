@@ -13,7 +13,7 @@
   {"cmd": "graph.variable.set", "params": {"name": "count", "shape": "list", "start": ["a", "b"]}},
   {"cmd": "graph.node.fileChoices", "params": {"variable": "count"}},
   {"cmd": "graph.node.fromFile", "params": {"variable": "count", "position": [0, 400], "choice": 1}},
-  {"cmd": "graph.node.fromFile", "params": {"variable": "count", "position": [0, 500]}},
+  {"cmd": "graph.node.set", "params": {"node": "$13.node", "name": "value", "value": "c"}},
   {"cmd": "graph.variable.set", "params": {"name": "count", "type": "number", "rename": "scores"}},
   {"cmd": "graph.variable.add", "params": {"name": "waves", "type": "text", "shape": "map", "start": {"1": "one", "easy": "?"}}},
   {"cmd": "graph.node.fileChoices", "params": {"variable": "waves"}},
