@@ -449,6 +449,9 @@ pub fn variant(node: &Node) -> Option<&'static NodeDef> {
     if node.kind == AS_KIND {
         return as_variant(node);
     }
+    if super::FIELD_KINDS.contains(&node.kind.as_str()) {
+        return super::members::variant(node);
+    }
     if !matches!(node.kind.as_str(), "getComponent" | "tryGetComponent" | "setComponent") {
         return None;
     }

@@ -61,6 +61,9 @@ struct AddMenu {
     focus_search: bool,
     /// True on the frame the menu opens.
     fresh: bool,
+    /// The nodes a component dragged from a typed pin goes into as its type's own (its bases' too),
+    /// read from the project once as the menu opens.
+    type_nodes: Option<Vec<bayleaf_engine::script::visual::TypeNode>>,
 }
 
 /// The graph editor's own state, kept between frames.
@@ -890,10 +893,20 @@ fn toolbar(editor: &mut Editor, ui: &mut egui::Ui, doc: &bayleaf_engine::GraphDo
                 if ui.button(tl("Add Comment")).on_hover_text(tl("A box with a note, around the selected nodes")).clicked() {
                     add_comment(editor, view, &doc.graph, catalog);
                 }
-                if ui.button(tl("Add Node")).clicked() {
+                let add = ui.button(tl("Add Node")).on_hover_text(tl("Add a node; with a link started on a pin, one that links to it"));
+                if add.clicked() {
                     let at = if view.scene_rect.is_finite() && view.scene_rect.is_positive() { view.scene_rect.center() } else { pos2(0.0, 0.0) };
-                    view.add_menu =
-                        Some(AddMenu { at, screen: ui.min_rect().left_bottom(), search: String::new(), from: None, focus_search: true, fresh: true });
+                    // A link started on a pin (by keyboard too) goes to the new node.
+                    let from = view.picked.take();
+                    view.add_menu = Some(AddMenu {
+                        at,
+                        screen: ui.min_rect().left_bottom(),
+                        search: String::new(),
+                        from,
+                        focus_search: true,
+                        fresh: true,
+                        type_nodes: None,
+                    });
                 }
             });
         });
@@ -1097,8 +1110,15 @@ fn canvas(editor: &mut Editor, ui: &mut egui::Ui, graph: &Graph, catalog: &Catal
             Some(target) => link_pins(&drag, &target, &mut requests),
             None => {
                 if let Some(pointer) = ui.ctx().pointer_interact_pos() {
-                    view.add_menu =
-                        Some(AddMenu { at: to_scene * pointer, screen: pointer, search: String::new(), from: Some(drag), focus_search: true, fresh: true });
+                    view.add_menu = Some(AddMenu {
+                        at: to_scene * pointer,
+                        screen: pointer,
+                        search: String::new(),
+                        from: Some(drag),
+                        focus_search: true,
+                        fresh: true,
+                        type_nodes: None,
+                    });
                 }
             }
         }
@@ -1122,7 +1142,8 @@ fn canvas(editor: &mut Editor, ui: &mut egui::Ui, graph: &Graph, catalog: &Catal
     if canvas_response.secondary_clicked()
         && let Some(pointer) = ui.ctx().pointer_interact_pos()
     {
-        view.add_menu = Some(AddMenu { at: to_scene * pointer, screen: pointer, search: String::new(), from: None, focus_search: true, fresh: true });
+        view.add_menu =
+            Some(AddMenu { at: to_scene * pointer, screen: pointer, search: String::new(), from: None, focus_search: true, fresh: true, type_nodes: None });
     }
     if view.picked.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         view.picked = None;
@@ -1244,6 +1265,10 @@ fn paint_link(painter: &egui::Painter, a: Pos2, b: Pos2, color: Color32, width: 
 /// Whether a node with a pin of type `to` is offered for a link from `from` in the Add Node menu: one
 /// it links to, or a list or map node of another item type, which takes the linked list's type.
 fn offered(catalog: &Catalog, from: PinType, to: PinType) -> bool {
+    // A component offers the nodes that take components; those of its type come from its type.
+    if matches!(from, PinType::Component | PinType::ComponentOf(_)) {
+        return from.connects_to(to);
+    }
     matches!((from, to), (PinType::List(_), PinType::List(_)) | (PinType::Map(..), PinType::Map(..))) || from.links_to(to, catalog.converts)
 }
 
@@ -2707,10 +2732,18 @@ fn add_menu(editor: &mut Editor, ctx: &egui::Context, graph: &Graph, catalog: &C
     let Some(mut menu) = view.add_menu.take() else { return };
     let mut close = false;
     let mut chosen: Option<&'static NodeDef> = None;
+    let mut chosen_typed: Option<bayleaf_engine::script::visual::TypeNode> = None;
+    if menu.type_nodes.is_none() {
+        let typed = menu.from.as_ref().filter(|f| f.output).and_then(|f| f.ty.component_type());
+        menu.type_nodes = Some(
+            typed.map_or_else(Vec::new, |ty| bayleaf_engine::component_types::nodes_of(&bayleaf_engine::component_types::project_scripts(&editor.session), ty)),
+        );
+    }
     // Nodes of modules the project turned off are not offered.
     let script = catalog.domain == bayleaf_engine::script::visual::CATALOG.domain;
     let session = &editor.session;
-    let module_off = |def: &NodeDef| script && bayleaf_engine::modules::node_off(session, def.kind).is_some();
+    let module_off_kind = |kind: &str| script && bayleaf_engine::modules::node_off(session, kind).is_some();
+    let module_off = |def: &NodeDef| module_off_kind(def.kind);
     let area = egui::Area::new(egui::Id::unique("graph add node")).order(egui::Order::Foreground).fixed_pos(menu.screen).show(ctx, |ui| {
         let t = theme::tokens(ui);
         egui::Frame::popup(ui.style()).show(ui, |ui| {
@@ -2739,15 +2772,40 @@ fn add_menu(editor: &mut Editor, ctx: &egui::Context, graph: &Graph, catalog: &C
                         || FORMER_LABELS.iter().any(|(kind, old)| *kind == d.kind && old.to_lowercase().contains(&needle))
                 })
                 .collect();
-            // Enter takes the first match. A one-line field gives up focus on Enter in the same frame.
-            if (search.has_focus() || search.lost_focus())
+            // Enter takes the first match (the type's own first). A one-line field gives up focus on
+            // Enter in the same frame.
+            let typed: Vec<&bayleaf_engine::script::visual::TypeNode> = menu
+                .type_nodes
+                .iter()
+                .flatten()
+                .filter(|n| !module_off_kind(n.kind) && (needle.is_empty() || n.label.to_lowercase().contains(&needle)))
+                .collect();
+            if typed.is_empty()
+                && (search.has_focus() || search.lost_focus())
                 && ui.input(|i| i.key_pressed(egui::Key::Enter))
                 && let Some(first) = matches.first()
             {
                 chosen = Some(first);
+            } else if (search.has_focus() || search.lost_focus())
+                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                && let Some(first) = typed.first()
+            {
+                chosen_typed = Some((*first).clone());
             }
             // A fixed size, so the popup does not jump or shrink while the search narrows the list.
             egui::ScrollArea::vertical().max_height(MENU_HEIGHT).min_scrolled_height(MENU_HEIGHT).auto_shrink([false, false]).show(ui, |ui| {
+                // The type's own nodes first, under its name.
+                if let Some(ty) = menu.from.as_ref().and_then(|f| f.ty.component_type())
+                    && !typed.is_empty()
+                {
+                    ui.label(egui::RichText::new(tl(ty.label())).small().color(t.text_muted));
+                    for entry in &typed {
+                        let button = egui::Button::new(tl(&entry.label)).min_size(vec2(ui.available_width(), theme::LIST_ROW));
+                        if ui.add(button).clicked() {
+                            chosen_typed = Some((*entry).clone());
+                        }
+                    }
+                }
                 let mut categories: Vec<&'static str> = Vec::new();
                 for def in &matches {
                     if !categories.contains(&def.category) {
@@ -2776,7 +2834,7 @@ fn add_menu(editor: &mut Editor, ctx: &egui::Context, graph: &Graph, catalog: &C
                         });
                     }
                 }
-                if matches.is_empty() {
+                if matches.is_empty() && typed.is_empty() {
                     ui.label(egui::RichText::new(tl("No matching nodes")).color(t.text_muted));
                 }
             });
@@ -2785,6 +2843,22 @@ fn add_menu(editor: &mut Editor, ctx: &egui::Context, graph: &Graph, catalog: &C
     // The click that opened the menu is not a click outside it.
     let opened_now = std::mem::replace(&mut menu.fresh, false);
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) || (area.response.clicked_elsewhere() && !opened_now) {
+        close = true;
+    }
+    if let Some(entry) = chosen_typed {
+        // One of the type's own nodes, made with its values and linked from the pin in one step.
+        let key = format!("graph add typed {}", editor.gesture);
+        editor.gesture += 1;
+        let made = json!({ "kind": entry.kind, "position": [menu.at.x, menu.at.y], "values": entry.values });
+        if let Some(created) = editor.dispatch("graph.node.add", &made, Some(&key))
+            && let Some(id) = created.get("node").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok())
+        {
+            view.selected = vec![id];
+            view.focus_node = Some(id);
+            if let Some(from) = &menu.from {
+                editor.dispatch("graph.link.add", &json!({ "from": from.pin, "to": PinRef::new(id, entry.input) }), Some(&key));
+            }
+        }
         close = true;
     }
     if let Some(def) = chosen {

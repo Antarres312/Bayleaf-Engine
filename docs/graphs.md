@@ -499,6 +499,23 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   in step with the scripts, as it does `fields`), so a graph checks its links on its own. A type's
   code is its id, then its bases' ids, joined by `<` (`script.Spin<script.Mover`). The built-in
   components derive from Component only.
+- **A type's own nodes.** Each component type gives nodes of its own: for each field, **Get
+  Field** and **Set Field** (`componentField`, `setComponentField`, with the type in `type`, the
+  field in `field`, and a script's `fields` and `bases` as Get Component keeps them), shown as the
+  type's (`Point Light Intensity`, `Set Point Light Intensity`, `Mover Speed`); and its actions,
+  the nodes that work on such a component through their Object input (a Character's Walk, Jump, On
+  Ground, Character Velocity, Set Character Velocity, Push Character and Drop Through; a Rigid
+  Body's Add Impulse, Set Velocity and Velocity; a Sprite's Set Sprite Image). A field node's
+  Component input takes a component of its type or of a type derived from it, and means this
+  object's when nothing is linked; a script answers for the scripts it derives from, so Mover Speed
+  reads the speed of a Spin that derives from Mover (Get Component naming Mover finds it too). Set
+  Field refuses Rigid Body, Collider and Character fields, as Set Component Values does: physics
+  reads them when play starts. Dragging from a component pin into empty space (or Enter on it,
+  then Add Node) offers its type's own nodes first, then those of each type it derives from, then
+  the nodes that take any component; `graph.types` lists the same for agents, each with the
+  `graph.node.add` values that make it and the input to link. Nothing is written per type: a
+  built-in component's fields come from the components visual scripts read, a script's from what
+  it declares, so a new component or script gets its nodes on its own.
 - **Components as values.** A variable and a function's input or output may hold a component: of
   any type (`component`) or of one (`component/Character`, `component/script.Spin<script.Mover`
   as files keep it, the same in `graph.variable.add`, `graph.function.set` and the other commands'
@@ -548,7 +565,7 @@ a graph's step makes that graph the one in use again. Closing a graph takes its 
 | `graph.list` | none: `{graphs: [{id, domain, path, dirty, inUse}]}` | no |
 | `graph.activate` | `{id}` or `{path}`: that open graph is then in use | no |
 | `graph.get` | none: the graph in use (`id`), its file, whether it changed, and its problems | no |
-| `graph.node.add` | `{kind, position: [x, y]}`, returns `{node}` | yes |
+| `graph.node.add` | `{kind, position: [x, y], values?}`, returns `{node}`; `values` (`{name: value}`) are set as it is made, as `graph.node.set` sets them | yes |
 | `graph.node.remove` | `{node}` | yes |
 | `graph.node.move` | `{node, position}` | yes |
 | `graph.node.set` | `{node, name, value}` (`null` restores the default) | yes |
@@ -571,6 +588,7 @@ a graph's step makes that graph the one in use again. Closing a graph takes its 
 | `graph.function.remove` | `{name}`; its nodes stay and say they name no function | yes |
 | `graph.menu.set` | `{path}`: a visual script's menu path; empty puts it under Scripts | yes |
 | `graph.base.set` | `{base}`: the script a visual script derives from, by name; empty for none | yes |
+| `graph.types` | `{type?}`: the component types (built-in components, then the project's scripts), or the one named: `{types: [{id, code, label, bases, valueType, script?, nodes: [{label, kind, values, input}]}]}`, `nodes` being the nodes a component of it goes into as its own and its bases' | no |
 | `graph.node.fileChoices` | `{path}` (a file of the project), `{object}` or `{variable}` (a list or map of the visual script): what the graph can make that uses it, the likeliest first, `{choices: [{index, label, kinds, note}]}` | no |
 | `graph.node.fromFile` | `{path}`, `{object}` or `{variable}`, `{position, choice?}`: makes that choice's nodes, naming the file, object, list or map, linked; returns `{node, nodes, label}` | yes |
 | `script.debug.watch` | `{file, object?}`: follows the visual script `file` (a `.bscript` of the project) on the object, in play mode by default the first object running it; `{file: null}` stops | no |
@@ -587,6 +605,7 @@ steps. Automation file access to graphs is confined like any other file (`docs/a
 | Action | Mouse | Keyboard |
 |---|---|---|
 | Add a node | Right-click the canvas, or Add Node; click a category to open it | Add Node, type to search, Enter |
+| Add a node linked to a pin | Drag from the pin into empty space | Enter on the pin, then Add Node |
 | Link two pins | Drag from one pin to the other | Enter on one pin, then Enter on the other (Escape cancels) |
 | Link to a new node | Drag from a pin into empty space | |
 | Move a link | Drag it away from its input | |

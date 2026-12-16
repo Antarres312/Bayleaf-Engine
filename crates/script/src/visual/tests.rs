@@ -852,6 +852,10 @@ fn every_node_kind_compiles_and_runs() {
     // This script as one of its own type: As finds it is one.
     let as_test = b.node("asComponent", json!({ "type": "Test" }));
     b.link(me_component, "component", as_test, "component");
+    // A type's own nodes: a field read and set on a component of the type, and an action of it.
+    let transform_x = b.node("componentField", json!({ "type": "Transform", "field": "scale" }));
+    let set_scale = b.node("setComponentField", json!({ "type": "Transform", "field": "scale" }));
+    b.link(transform_x, "value", set_scale, "value");
     let subscribe = b.node("subscribeEvent", json!({ "script": "Test", "event": "Hit", "params": hit_pins }));
     b.link(trigger_hit, "then", subscribe, "run");
     b.link(me_component, "component", subscribe, "component");
@@ -861,6 +865,7 @@ fn every_node_kind_compiles_and_runs() {
     let unsubscribe = b.node("unsubscribeEvent", json!({ "script": "Test", "event": "Hit", "params": hit_pins }));
     b.link(on_me, "then", unsubscribe, "run");
     b.link(me_component, "component", unsubscribe, "component");
+    b.link(unsubscribe, "then", set_scale, "run");
     let heard_from = b.node("componentEventStart", json!({ "script": "Test", "event": "Hit", "params": hit_pins }));
     let from = b.node("componentObject", json!({}));
     b.link(heard_from, "source", from, "component");
@@ -872,7 +877,7 @@ fn every_node_kind_compiles_and_runs() {
     shaped_property(&mut b, "Names", VariableType::Object, Shape::Map, None);
     let list = json!({ "name": "Seen", "item": ["vector"] });
     let map = json!({ "name": "Names", "item": ["object"] });
-    let mut previous = unsubscribe;
+    let mut previous = set_scale;
     for kind in ["listAdd", "listInsert", "listSet", "listRemove", "listForEach", "listClear", "mapSet", "mapForEach", "mapRemove", "mapClear"] {
         let action = b.node(kind, if kind.starts_with("list") { list.clone() } else { map.clone() });
         b.link(previous, "then", action, "run");
@@ -3936,4 +3941,77 @@ fn a_component_variable_and_function_input_keep_their_type_and_lists_of_componen
     listed.0.variables.push(Variable { name: "crew".to_owned(), ty: character, shape: Shape::List, key: VariableType::Text, start: json!([]) });
     let problems = compile(&listed.0).unwrap_err();
     assert!(problems.iter().any(|p| p.message.contains("crew")), "{problems:?}");
+}
+
+#[test]
+fn a_component_type_gives_its_own_field_and_action_nodes_and_a_derived_script_answers_for_its_base() {
+    use bayleaf_scene::components::{CharacterBody, Scripts};
+    // The nodes a type offers: a field's Get and Set, its actions; physics fields only read.
+    let labels = |ty: &str| -> Vec<String> {
+        let ty = bayleaf_graph::ComponentType::parse(ty).unwrap();
+        super::type_nodes(ty, &["speed".to_owned(), "name:text".to_owned()]).into_iter().map(|n| n.label).collect()
+    };
+    let character = labels("Character");
+    for action in ["Walk", "Jump", "On Ground", "Character Velocity", "Set Character Velocity", "Push Character", "Character Height"] {
+        assert!(character.contains(&action.to_owned()), "Character offers {action}: {character:?}");
+    }
+    assert!(!character.iter().any(|l| l.starts_with("Set Character Height")), "physics reads a Character's fields at play start");
+    assert!(labels("PointLight").contains(&"Set Point Light Intensity".to_owned()));
+    let mover = labels("script.Mover");
+    assert!(mover.contains(&"Mover Speed".to_owned()) && mover.contains(&"Set Mover Speed".to_owned()));
+    assert!(!mover.iter().any(|l| l.contains("Name")), "text is not a field");
+
+    // Spin derives from Mover and declares speed; the Boss runs Spin and has a Character.
+    let mut spin = Builder::new();
+    spin.0.base = "Mover".to_owned();
+    spin.property("property", "speed", json!(2.0));
+    let mut watcher = Builder::new();
+    let start = watcher.node("start", json!({}));
+    let boss = watcher.node("findNamed", json!({ "name": "Boss" }));
+    let as_mover = watcher.node("asComponent", json!({ "type": "Mover" }));
+    let spin_of_boss = watcher.node("getComponent", json!({ "component": "Spin", "fields": ["speed"], "bases": ["Mover"] }));
+    watcher.link(boss, "object", spin_of_boss, "target");
+    watcher.link(spin_of_boss, "component", as_mover, "component");
+    // Mover Speed of the Boss's Spin, read as a Mover's field.
+    let speed = watcher.node("componentField", json!({ "type": "Mover", "field": "speed", "fields": ["speed"] }));
+    watcher.link(as_mover, "component", speed, "component");
+    let said = watcher.node("log", json!({ "message": "speed" }));
+    watcher.link(start, "then", said, "run");
+    watcher.link(speed, "value", said, "value");
+    // The Boss's Character goes into On Ground and Character Height as itself.
+    let body = watcher.node("getComponent", json!({ "component": "Character" }));
+    watcher.link(boss, "object", body, "target");
+    let height = watcher.node("componentField", json!({ "type": "Character", "field": "height" }));
+    watcher.link(body, "component", height, "component");
+    let grounded = watcher.node("onGround", json!({}));
+    watcher.link(body, "component", grounded, "target");
+    let told = watcher.node("log", json!({ "message": "height" }));
+    watcher.link(said, "then", told, "run");
+    watcher.link(height, "value", told, "value");
+    let standing = watcher.node("log", json!({ "message": "grounded" }));
+    watcher.link(told, "then", standing, "run");
+    watcher.link(grounded, "grounded", standing, "value");
+    // A Character's fields are refused for setting.
+    let mut setter = Builder::new();
+    let go = setter.node("start", json!({}));
+    let taller = setter.node("setComponentField", json!({ "type": "Character", "field": "height" }));
+    setter.link(go, "then", taller, "run");
+    let problems = compile(&setter.0).unwrap_err();
+    assert!(problems.iter().any(|p| p.message.contains("read only")), "{problems:?}");
+
+    let mut scene = Scene::new();
+    let input = Arc::new(Input::default());
+    let boss_id = scene.create_object(None, "Boss").unwrap();
+    scene.set(boss_id, CharacterBody { height: 2.5, ..CharacterBody::default() }).unwrap();
+    let watcher_id = scene.create_object(None, "Watcher").unwrap();
+    let script = |module: &str| ScriptRef { module: module.to_owned(), properties: BTreeMap::new() };
+    scene.set(boss_id, Scripts(vec![script("spin.bscript")])).unwrap();
+    scene.set(watcher_id, Scripts(vec![script("watcher.bscript")])).unwrap();
+    let mut host = ScriptHost::new();
+    host.load_bytes(boss_id, 0, Path::new("spin.bscript"), None, &spin.bytes(), &script("spin.bscript"), &mut scene, 0.0, &input).unwrap();
+    host.load_bytes(watcher_id, 0, Path::new("watcher.bscript"), None, &watcher.bytes(), &script("watcher.bscript"), &mut scene, 0.0, &input).unwrap();
+    host.update(&mut scene, 0.1, 0.0, &input);
+    assert!(host.take_faults().is_empty());
+    let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(logs, ["speed 2", "height 2.5", "grounded false"], "a Spin answers as a Mover, and a Character goes in as itself");
 }

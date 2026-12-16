@@ -1212,7 +1212,7 @@
     "label": "Add Node",
     "menu": "",
     "shortcut": "",
-    "params": "{kind, position: [x, y]}",
+    "params": "{kind, position: [x, y], values?: {name: value}}",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open or create a graph first"
@@ -1441,6 +1441,15 @@
     "menu": "",
     "shortcut": "",
     "params": "{path}: where Add Component lists the visual script (Light/Flicker); empty for under Scripts",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "graph.types",
+    "label": "List Component Types",
+    "menu": "",
+    "shortcut": "",
+    "params": "{type?}: every component type pins and values may be of (the built-in components, then the project's scripts), or only the one named: its id, code, label, bases, valueType (for variables and functions) and the nodes a component of it goes into, its bases' too ({label, kind, values, input}: graph.node.add with kind and values, then a link into input)",
     "prompt": "none",
     "enabled": true
   },

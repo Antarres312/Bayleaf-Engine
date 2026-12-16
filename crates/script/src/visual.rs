@@ -17,7 +17,9 @@ mod collections;
 pub use collections::adopted_item;
 mod drawing;
 mod fields;
+mod members;
 pub use fields::{AS_KIND, BUILTIN, COMPONENTS, ComponentNodes, builtin_named, component_of, named_component_type, script_fields};
+pub use members::{ACTIONS, FIELD_KINDS, TypeNode, type_nodes};
 mod typed;
 pub use typed::{INTERFACE_KINDS, PROPERTY_KINDS, VARIABLE_KINDS, interface_text, item_type, item_value, named_type, node_type, unified_of};
 
@@ -755,6 +757,26 @@ pub const CATALOG: Catalog = Catalog {
             inputs: &[fields::ANY_COMPONENT_IN],
             outputs: &[pin("found", "Found", Bool), pin("component", "Component", PinType::Component)],
             settings: &[fields::AS_TYPE, fields::BASES],
+            unique: false,
+        },
+        NodeDef {
+            kind: "componentField",
+            label: "Get Field",
+            category: "Components",
+            description: members::GET_FIELD,
+            inputs: &[members::COMPONENT_IN],
+            outputs: &[pin("value", "Value", Float)],
+            settings: &[members::TYPE, members::FIELD, fields::FIELDS, fields::BASES],
+            unique: false,
+        },
+        NodeDef {
+            kind: "setComponentField",
+            label: "Set Field",
+            category: "Components",
+            description: members::SET_FIELD,
+            inputs: &[RUN, members::COMPONENT_IN, number("value", "Value", Float, 0.0)],
+            outputs: &[THEN],
+            settings: &[members::TYPE, members::FIELD, fields::FIELDS, fields::BASES],
             unique: false,
         },
         node(
@@ -1550,15 +1572,26 @@ pub const CATALOG: Catalog = Catalog {
             settings: &[OBJECT_NAME],
             unique: false,
         },
-        node("onGround", "On Ground", "Physics", "True while this object's character stands on something.", &[], &[pin("grounded", "On Ground", Bool)]),
-        node(
-            "characterVelocity",
-            "Character Velocity",
-            "Physics",
-            "The velocity this object's character carries from step to step, as the step began: what jumps, gravity and pushes gave it, without its walking (0 when it is not a character).",
-            &[],
-            &[pin("velocity", "Velocity", Vec3)],
-        ),
+        NodeDef {
+            kind: "onGround",
+            label: "On Ground",
+            category: "Physics",
+            description: "True while a character stands on something (the linked object or Character, else the first one named in Object Name, else this object).",
+            inputs: &[TARGET],
+            outputs: &[pin("grounded", "On Ground", Bool)],
+            settings: &[OBJECT_NAME],
+            unique: false,
+        },
+        NodeDef {
+            kind: "characterVelocity",
+            label: "Character Velocity",
+            category: "Physics",
+            description: "The velocity a character carries from step to step (the linked object or Character, else the first one named in Object Name, else this object), as the step began: what jumps, gravity and pushes gave it, without its walking (0 when it is not a character).",
+            inputs: &[TARGET],
+            outputs: &[pin("velocity", "Velocity", Vec3)],
+            settings: &[OBJECT_NAME],
+            unique: false,
+        },
         NodeDef {
             kind: "setCharacterVelocity",
             label: "Set Character Velocity",
@@ -1607,14 +1640,16 @@ pub const CATALOG: Catalog = Catalog {
             settings: &[OBJECT_NAME],
             unique: false,
         },
-        node(
-            "velocity",
-            "Velocity",
-            "Physics",
-            "This object's physics velocity as the step began (0 without a body).",
-            &[],
-            &[pin("velocity", "Velocity", Vec3)],
-        ),
+        NodeDef {
+            kind: "velocity",
+            label: "Velocity",
+            category: "Physics",
+            description: "A physics body's velocity as the step began (the linked object or Rigid Body, else the first one named in Object Name, else this object; 0 without a body).",
+            inputs: &[TARGET],
+            outputs: &[pin("velocity", "Velocity", Vec3)],
+            settings: &[OBJECT_NAME],
+            unique: false,
+        },
         NodeDef {
             kind: "findPath",
             label: "Find Path",
@@ -3641,6 +3676,7 @@ impl Compiler<'_> {
                 let [x, y, z] = vec3(self, "position")?;
                 let _ = writeln!(code, "{indent}(call $set_position_of {handle} {x} {y} {z})");
             }
+            "setComponentField" => self.set_field_node(next, &indent, &mut code)?,
             "setComponent" => {
                 let component = self.component_target(n, next)?;
                 if !component.settable {
@@ -4611,6 +4647,7 @@ impl Compiler<'_> {
             }
             "thisComponent" | "componentObject" | "componentEventStart" => self.component_output(node, pin)?,
             fields::AS_KIND => self.as_type(node, pin)?,
+            "componentField" => self.field_value(node)?,
             "findNamed" => {
                 let found = if graph.link_into(node, "named").is_some() {
                     format!("(call $find_text {})", self.input(node, "named").and_then(|v| as_text(node, v))?)
@@ -4683,10 +4720,16 @@ impl Compiler<'_> {
                     _ => Val::V([0, 4, 8].map(|offset| format!("(call $nav_next {args} (i32.const {offset}))"))),
                 }
             }
-            "onGround" => Val::B("(call $character_grounded (call $self_handle))".to_owned()),
-            "characterVelocity" => Val::V([0, 4, 8].map(|offset| format!("(call $carried_value (i32.const {offset}))"))),
+            "onGround" => Val::B(format!("(call $character_grounded {})", self.target(node, Ok("(call $self_handle)"))?)),
+            "characterVelocity" => {
+                let handle = self.target(node, Ok("(call $self_handle)"))?;
+                Val::V([0, 4, 8].map(|offset| format!("(call $carried_value {handle} (i32.const {offset}))")))
+            }
             "gravity" => Val::V([0, 4, 8].map(|offset| format!("(call $gravity_value (i32.const {offset}))"))),
-            "velocity" => Val::V([0, 4, 8].map(|offset| format!("(call $velocity_value (i32.const {offset}))"))),
+            "velocity" => {
+                let handle = self.target(node, Ok("(call $self_handle)"))?;
+                Val::V([0, 4, 8].map(|offset| format!("(call $velocity_value {handle} (i32.const {offset}))")))
+            }
             "splineAt" | "splineLength" => self.spline_value(node, n.kind == "splineAt", pin)?,
             "raycast" => {
                 let [ox, oy, oz] = self.input(node, "origin").and_then(|v| as_vec(node, v))?;
@@ -5421,8 +5464,8 @@ const PRELUDE: &str = r#"(module
     (call $transform_get_of (local.get $h) (i32.const 0))
     (f32.load (i32.shl (local.get $i) (i32.const 2))))
   ;; This object's velocity part at $offset (0, 4 or 8; bytes 64..76).
-  (func $velocity_value (param $offset i32) (result f32)
-    (drop (call $velocity_of (call $self_handle) (i32.const 64)))
+  (func $velocity_value (param $h i32) (param $offset i32) (result f32)
+    (drop (call $velocity_of (local.get $h) (i32.const 64)))
     (f32.load (i32.add (i32.const 64) (local.get $offset))))
   ;; Samples the Spline of the object with handle h at distance d through bytes 576..616 (point,
   ;; direction and up x/y/z, then the length) and returns the value at $offset; 0 without a Spline.
@@ -5430,8 +5473,8 @@ const PRELUDE: &str = r#"(module
     (drop (call $spline_sample (local.get $h) (local.get $d) (i32.const 576)))
     (f32.load (i32.add (i32.const 576) (local.get $offset))))
   ;; The velocity this object's character carries, part at $offset, through the same bytes.
-  (func $carried_value (param $offset i32) (result f32)
-    (drop (call $character_velocity (call $self_handle) (i32.const 64)))
+  (func $carried_value (param $h i32) (param $offset i32) (result f32)
+    (drop (call $character_velocity (local.get $h) (i32.const 64)))
     (f32.load (i32.add (i32.const 64) (local.get $offset))))
   ;; The physics gravity, part at $offset, through the same bytes.
   (func $gravity_value (param $offset i32) (result f32)

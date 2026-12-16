@@ -1216,25 +1216,19 @@ impl WorldView {
     fn script_is(&self, handle: i32, place: i32, name: &str) -> bool {
         let Some((_, index)) = self.object(handle) else { return false };
         let Some(place) = usize::try_from(place).ok().and_then(|p| p.checked_sub(1)) else { return false };
-        let Some(mut key) = self.layout().and_then(|l| l.script_names.get(index)?.get(place).cloned()) else { return false };
-        let goal = kind_key(name);
-        for _ in 0..bayleaf_graph::MAX_TYPE_DEPTH {
-            if key == goal {
-                return true;
-            }
-            match self.bases.get(&key) {
-                Some(base) => key.clone_from(base),
-                None => return false,
-            }
-        }
-        false
+        let Some(key) = self.layout().and_then(|l| l.script_names.get(index)?.get(place).cloned()) else { return false };
+        is_or_derives(&self.bases, &key, &kind_key(name))
     }
 
     /// The place (plus one) of the first script named `name` on the object with `handle`; 0 for none.
     fn script_on(&self, handle: i32, name: &str) -> i32 {
         let key = kind_key(name);
         self.object(handle)
-            .and_then(|(_, index)| self.layout()?.script_names.get(index)?.iter().position(|k| *k == key))
+            .and_then(|(_, index)| {
+                let names = self.layout()?.script_names.get(index)?;
+                // The script of that name, else the first deriving from it.
+                names.iter().position(|k| *k == key).or_else(|| names.iter().position(|k| is_or_derives(&self.bases, k, &key)))
+            })
             .map_or(0, |place| i32::try_from(place + 1).unwrap_or(0))
     }
 
@@ -1268,6 +1262,29 @@ struct PropertyWrite {
 }
 
 /// The search keys of a script: its shown name and its file name without the extension.
+/// Whether the script kind `key` is `goal` or derives from it, through the bases scripts declare
+/// (`bases`, by kind key), at most [`bayleaf_graph::MAX_TYPE_DEPTH`] deep.
+fn is_or_derives(bases: &HashMap<String, String>, key: &str, goal: &str) -> bool {
+    let mut at = key;
+    for _ in 0..bayleaf_graph::MAX_TYPE_DEPTH {
+        if at == goal {
+            return true;
+        }
+        match bases.get(at) {
+            Some(base) => at = base,
+            None => return false,
+        }
+    }
+    false
+}
+
+impl ScriptValues {
+    /// Whether it is the script `key` names, or derives from it.
+    fn answers(&self, bases: &HashMap<String, String>, key: &str) -> bool {
+        self.keys.iter().any(|k| is_or_derives(bases, k, key))
+    }
+}
+
 fn script_keys(name: &str, path: &Path) -> [String; 2] {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     [kind_key(name), kind_key(&stem)]
@@ -1316,7 +1333,7 @@ pub fn with_field(value: &serde_json::Value, numbers: [f32; 3]) -> Option<serde_
 
 /// A search key for a kind of object: lowercase, without spaces, `_` or `-`, so `pointLight`, `Point
 /// Light` and `point_light` all match.
-pub(crate) fn kind_key(text: &str) -> String {
+pub fn kind_key(text: &str) -> String {
     text.chars().filter(|c| !matches!(c, ' ' | '_' | '-')).flat_map(char::to_lowercase).collect()
 }
 

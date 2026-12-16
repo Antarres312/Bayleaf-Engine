@@ -9848,3 +9848,33 @@ fn a_variable_holds_a_component_of_a_type_from_the_panel_s_component_menu() {
     assert_eq!(value.and_then(|ty| ty.component_type()).map(|ty| ty.label()), Some("Character"), "its Value pin gives a Character");
     assert!(harness.query_by_label_contains("this visual script compiles").is_some(), "{}", harness.state().status);
 }
+
+#[test]
+fn a_component_pin_offers_its_type_s_own_nodes_and_links_the_one_chosen() {
+    let mut harness = graph_harness("script");
+    let get = harness
+        .state_mut()
+        .dispatch("graph.node.add", &json!({ "kind": "getComponent", "position": [300, 200], "values": { "component": "Character" } }), None)
+        .unwrap()["node"]
+        .as_u64()
+        .unwrap() as u32;
+    harness.run();
+    // Start a link on the Character pin (by keyboard as well as by a click), then Add Node.
+    harness.get_by_label_contains(&format!("Output Component (Character) of Get Component {get}")).focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    harness.get_by_label("Add Node").click();
+    harness.run();
+    harness.run();
+    for own in ["On Ground", "Walk", "Character Height", "As Character"] {
+        assert!(harness.query_by_label(own).is_some(), "a Character's own node {own} is offered");
+    }
+    assert!(harness.query_by_label("Set Character Height").is_none(), "physics reads a Character's fields when play starts");
+    assert!(harness.query_by_label("Destroy Object").is_none(), "only nodes that take a component or the type's own are offered");
+    harness.get_by_label("On Ground").click();
+    harness.run();
+    let g = graph(&harness);
+    let on_ground = g.nodes.iter().find(|n| n.kind == "onGround").expect("On Ground is added");
+    assert!(g.links.iter().any(|l| l.from.node == get && l.to.node == on_ground.id && l.to.pin == "target"), "and linked from the Character");
+}

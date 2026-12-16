@@ -107,7 +107,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             graph_list,
         ),
         spec("graph.activate", "Use Graph", "{id} or {path}: makes that open graph the one the graph.* commands work on", Mutates::No, graph_activate),
-        spec("graph.node.add", "Add Node", "{kind, position: [x, y]}", Mutates::Graph, node_add),
+        spec("graph.node.add", "Add Node", "{kind, position: [x, y], values?: {name: value}}", Mutates::Graph, node_add),
         spec("graph.node.remove", "Remove Node", "{node}", Mutates::Graph, node_remove),
         spec("graph.node.move", "Move Node", "{node, position: [x, y]}", Mutates::Graph, node_move),
         spec("graph.node.set", "Set Node Value", "{node, name, value} (null restores the default)", Mutates::Graph, node_set),
@@ -203,6 +203,13 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "{path}: where Add Component lists the visual script (Light/Flicker); empty for under Scripts",
             Mutates::Graph,
             menu_set,
+        ),
+        spec(
+            "graph.types",
+            "List Component Types",
+            "{type?}: every component type pins and values may be of (the built-in components, then the project's scripts), or only the one named: its id, code, label, bases, valueType (for variables and functions) and the nodes a component of it goes into, its bases' too ({label, kind, values, input}: graph.node.add with kind and values, then a link into input)",
+            Mutates::No,
+            types,
         ),
         spec(
             "graph.base.set",
@@ -612,6 +619,18 @@ struct BaseParams {
     base: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TypesParams {
+    #[serde(default, rename = "type")]
+    ty: Option<String>,
+}
+
+fn types(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: TypesParams = parse(params)?;
+    crate::component_types::types(session, p.ty.as_deref()).map_err(CommandError::Failed)
+}
+
 fn base_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: BaseParams = parse(params)?;
     let base = p.base.trim().to_owned();
@@ -857,6 +876,9 @@ struct AddParams {
     kind: String,
     #[serde(default)]
     position: [f32; 2],
+    /// Settings and input values it is made with, by name, as graph.node.set sets them.
+    #[serde(default)]
+    values: serde_json::Map<String, Value>,
 }
 
 fn node_add(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -869,6 +891,9 @@ fn node_add(session: &mut Session, params: &Value) -> Result<Value, CommandError
     let (graph, catalog) = open(session)?;
     let mut trial = graph.clone();
     let id = trial.add_node(catalog, &p.kind, p.position).map_err(failed)?;
+    for (name, value) in p.values {
+        trial.set_value(catalog, id, &name, value).map_err(failed)?;
+    }
     follow_name(&mut trial, catalog, id)?;
     *graph = trial;
     Ok(json!({ "node": id }))

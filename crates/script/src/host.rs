@@ -1124,7 +1124,9 @@ impl ScriptHost {
     /// that declares the property.
     fn apply_property_writes(&mut self) {
         for write in std::mem::take(&mut self.property_writes) {
-            for entry in self.instances.iter_mut().filter(|i| i.object == write.object && script_keys(&i.script_name, &i.path).contains(&write.key)) {
+            let bases = Arc::clone(&self.bases);
+            let answers = |i: &Instance| script_keys(&i.script_name, &i.path).iter().any(|k| crate::is_or_derives(&bases, k, &write.key));
+            for entry in self.instances.iter_mut().filter(|i| i.object == write.object && answers(i)) {
                 let mut store = entry.store();
                 let state = store.data_mut();
                 if let Some((ty, slot)) = state.properties.get_mut(&write.name)
@@ -3431,7 +3433,7 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                     // A script on the object, by its name: its properties are numbers.
                     None => {
                         let key = kind_key(&component);
-                        let script = world.object(handle).and_then(|(id, _)| world.scripts.get(&id)?.iter().find(|s| s.keys.contains(&key)));
+                        let script = world.object(handle).and_then(|(id, _)| world.scripts.get(&id)?.iter().find(|s| s.answers(&world.bases, &key)));
                         match script {
                             Some(_) if field.is_empty() => Some([0.0; 3]),
                             Some(s) => s.properties.get(&field).and_then(|(_, v)| v.numbers()),
@@ -3468,7 +3470,8 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                     // Text and objects are not set through numbers.
                     let declares = world.scripts.get(&object).is_some_and(|scripts| {
                         scripts.iter().any(|s| {
-                            s.keys.contains(&key) && s.properties.get(&field).is_some_and(|(ty, _)| PropertyValue::from_numbers(*ty, [0.0; 3]).is_some())
+                            s.answers(&world.bases, &key)
+                                && s.properties.get(&field).is_some_and(|(ty, _)| PropertyValue::from_numbers(*ty, [0.0; 3]).is_some())
                         })
                     });
                     let state = caller.data_mut();

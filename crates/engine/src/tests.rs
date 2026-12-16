@@ -7194,3 +7194,36 @@ fn a_graph_file_with_a_default_of_another_type_opens_without_it_and_says_so() {
     assert!(graph.link_into(2, "list").is_some(), "the rest is as the file says");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn graph_types_lists_a_type_s_own_nodes_and_node_add_makes_one_with_its_values() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    registry.execute(&mut session, "graph.new", &json!({"domain": "script"})).unwrap();
+    let listed = registry.execute(&mut session, "graph.types", &json!({"type": "Character"})).unwrap();
+    let character = &listed["types"][0];
+    assert_eq!(character["valueType"], json!("component/Character"));
+    let nodes = character["nodes"].as_array().unwrap();
+    let labels: Vec<&str> = nodes.iter().filter_map(|n| n["label"].as_str()).collect();
+    for own in ["Walk", "Jump", "On Ground", "Character Velocity", "Set Character Velocity", "Push Character", "Character Height"] {
+        assert!(labels.contains(&own), "{own} is a Character's: {labels:?}");
+    }
+    assert!(!labels.iter().any(|l| l.starts_with("Set Character Height")), "physics fields are not set in play");
+    assert!(registry.execute(&mut session, "graph.types", &json!({"type": "Nobody"})).is_err(), "a type that is not there is said");
+    // Each listed node is made with its values and takes a Character where it says.
+    let height = nodes.iter().find(|n| n["label"] == "Character Height").unwrap();
+    let made = registry.execute(&mut session, "graph.node.add", &json!({"kind": height["kind"], "position": [0, 0], "values": height["values"]})).unwrap();
+    let get =
+        registry.execute(&mut session, "graph.node.add", &json!({"kind": "getComponent", "position": [0, 0], "values": {"component": "Character"}})).unwrap();
+    registry
+        .execute(
+            &mut session,
+            "graph.link.add",
+            &json!({"from": {"node": get["node"], "pin": "component"}, "to": {"node": made["node"], "pin": height["input"]}}),
+        )
+        .unwrap();
+    let point_light =
+        registry.execute(&mut session, "graph.node.add", &json!({"kind": "getComponent", "position": [0, 0], "values": {"component": "Point Light"}})).unwrap();
+    let refused = json!({"from": {"node": point_light["node"], "pin": "component"}, "to": {"node": made["node"], "pin": height["input"]}});
+    assert!(registry.execute(&mut session, "graph.link.add", &refused).is_err(), "a Point Light is no Character");
+}

@@ -244,6 +244,13 @@ list or map with `graph.node.fromFile` and `{variable}`: Get List (or Get Map) a
 and each other choice is that node with a Get List (or Get Map) naming it linked in, in one undo step.
 `graph.node.set` refuses `name` on them, and with nothing linked in the script does not compile.
 
+Component types (`docs/graphs.md`) work the same way for agents: `graph.types` lists every type a
+pin or value may be of (each built-in component, then each script of the project with the scripts
+it derives from, read inside the read roots) with the nodes a component of it goes into, each as
+the `kind` and `values` to give `graph.node.add` and the `input` to link it into; `graph.base.set`
+names the script a visual script derives from, and a variable or a function's input or output of a
+type takes the type's `valueType` (`component/Character`) as its `type`.
+
 `scene.script.setProperty` takes a value of the property's type: a number, `true`/`false`, three numbers or text
 (an object property's object name); `null` goes back to the script's default.
 
