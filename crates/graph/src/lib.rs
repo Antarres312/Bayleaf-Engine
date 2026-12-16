@@ -90,6 +90,10 @@ pub enum PinType {
     /// A part of a behaviour tree (behaviour trees): a node's Children or Child output links to each
     /// node below it, into its Parent input. An output leads to many nodes; an input comes from one.
     Behaviour,
+    /// Any one value (visual scripts): a number, vector, colour, true/false, whole number, text or
+    /// object, for inputs that write or convert whatever they are given (Log, To Text). No output
+    /// is of this type.
+    Value,
 }
 
 impl PinType {
@@ -102,6 +106,7 @@ impl PinType {
             PinType::Color => "Color",
             PinType::Bool => "True/False",
             PinType::Any => "Number or Vector",
+            PinType::Value => "Any Value",
             PinType::Object => "Object",
             PinType::Text => "Text",
             PinType::Int => "Whole Number",
@@ -117,8 +122,11 @@ impl PinType {
     /// and colours; vectors and colours convert into each other. Whether an `Any` output really
     /// fits is checked when the graph is compiled.
     pub fn connects_to(self, to: PinType) -> bool {
-        use PinType::{Any, Behaviour, Bool, Color, Component, Float, Flow, Int, List, Map, Motion, Object, Text, Vec3};
+        use PinType::{Any, Behaviour, Bool, Color, Component, Float, Flow, Int, List, Map, Motion, Object, Text, Value, Vec3};
         match (self, to) {
+            // Any one value goes into an input that takes any.
+            (Float | Vec3 | Color | Bool | Any | Object | Text | Int | Value, Value) => true,
+            (_, Value) | (Value, _) => false,
             // A list or map goes only where one of the same type is taken.
             (List(a), List(b)) => a == b,
             (Map(k, a), Map(l, b)) => k == l && a == b,
@@ -139,6 +147,15 @@ impl PinType {
             (_, Int) => false,
             (Float | Vec3 | Color | Any, Float | Vec3 | Color | Any) => !(matches!(self, Vec3 | Color) && to == Float),
         }
+    }
+
+    /// Whether a link may go from this type into `to` in a domain whose catalog says `converts`:
+    /// there, besides what [`Self::connects_to`] allows, values that turn into another type with
+    /// nothing lost do so on their own (true/false into a whole number or a number as 1 or 0, a
+    /// whole number or true/false into text). A conversion that loses something or can fail takes
+    /// a node (To Whole Number, To True/False, To Text, Text to Number).
+    pub fn links_to(self, to: PinType, converts: bool) -> bool {
+        self.connects_to(to) || converts && matches!((self, to), (PinType::Bool, PinType::Int | PinType::Float) | (PinType::Int | PinType::Bool, PinType::Text))
     }
 }
 
@@ -294,6 +311,9 @@ pub struct Catalog {
     /// File extension of this domain's graphs, without the dot.
     pub extension: &'static str,
     pub nodes: &'static [NodeDef],
+    /// Whether links turn a value into another type on their own where nothing is lost
+    /// ([`PinType::links_to`]).
+    pub converts: bool,
     /// Kinds a new graph starts with, and where.
     pub starter: &'static [(&'static str, [f32; 2])],
     /// A node's own pins when they depend on its settings (Get Component shows the fields of the
@@ -1638,7 +1658,7 @@ impl Graph {
         for later in &trial.links {
             let (from, to) = trial.pin_types(catalog, later)?;
             let from = if from == PinType::Any { trial.output_type(catalog, &later.from) } else { from };
-            if !from.connects_to(to) {
+            if !from.links_to(to, catalog.converts) {
                 let label = |id: u32| trial.node(id).and_then(|n| catalog.def_of(n)).map_or("a node", |d| d.label);
                 return Err(GraphError::Format(format!(
                     "then {} would give {} to {}, which takes {}",
@@ -1787,7 +1807,7 @@ impl Graph {
         if link.from.node == link.to.node {
             return Err(GraphError::Format("a node cannot be linked to itself".to_owned()));
         }
-        if !from.connects_to(to) {
+        if !from.links_to(to, catalog.converts) {
             return Err(GraphError::Format(format!(
                 "{} · {} gives {}, but {} · {} takes {}",
                 from_def.label,
@@ -1863,7 +1883,7 @@ fn clamp_size(size: [f32; 2]) -> Result<[f32; 2], GraphError> {
 fn other_type(ty: PinType, value: &Value) -> bool {
     match ty {
         PinType::Float => !value.is_number(),
-        PinType::Any => !value.is_number() && !value.is_array(),
+        PinType::Any | PinType::Value => !value.is_number() && !value.is_array(),
         PinType::Int => value.as_f64().is_none_or(|n| n.fract() != 0.0),
         PinType::Vec3 | PinType::Color => !value.is_array(),
         PinType::Bool => !value.is_boolean(),
@@ -1915,9 +1935,9 @@ fn check_value(def: &NodeDef, name: &str, value: &Value) -> Result<(), GraphErro
     let pin = def.input(name).ok_or_else(|| GraphError::NoPin { node: def.label.to_owned(), side: "input or setting", pin: name.to_owned() })?;
     match pin.ty {
         PinType::Flow => Err(GraphError::Refused(format!("{} · {name} is a flow input and holds no value", def.label))),
-        PinType::Float | PinType::Any if number(value) => Ok(()),
-        PinType::Any if triple(value) => Ok(()),
-        PinType::Float | PinType::Any => Err(bad("a finite number")),
+        PinType::Float | PinType::Any | PinType::Value if number(value) => Ok(()),
+        PinType::Any | PinType::Value if triple(value) => Ok(()),
+        PinType::Float | PinType::Any | PinType::Value => Err(bad("a finite number")),
         PinType::Vec3 | PinType::Color if triple(value) => Ok(()),
         PinType::Vec3 | PinType::Color => Err(bad("three finite numbers")),
         PinType::Bool if value.is_boolean() => Ok(()),

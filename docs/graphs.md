@@ -425,11 +425,19 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   **Text Length**, **Part of Text** (Start and Count in characters), **Find in Text** (the index in
   characters, -1 when missing), **Replace Text**, **Upper Case**, **Lower Case** and **Trim Text**
   work on it; **Same Text**, **Text Contains**, **Starts With** and **Ends With** compare it;
-  **To Text** (a number, a whole number or a vector, as (x, y, z)) and **Text to Number** (with Valid) convert; **Name Of** gives an object's name.
+  **To Text** (any one value: a number, a whole number, a vector as (x, y, z), true or false, an object's name or "none") and **Text to Number** (with Valid) convert; **Name Of** gives an object's name.
   Characters are counted as written, so ż or ę count once; Upper and Lower Case change a to z only.
-  **Log** writes its message, then its linked Text, then its linked Value; **Find Object Named**
+  **Log** writes its message, then its linked Text, then its linked Value (any one value, as To Text writes it); **Find Object Named**
   takes a linked Name. Text made while a script runs lives until that call ends: keep numbers, not
   text, in variables.
+- **Conversions.** A link turns a value into the input's type on its own where nothing is lost:
+  true/false into a whole number or a number (1 or 0), and a whole number or true/false into text
+  (as To Text writes it); a whole number already goes into number inputs. What loses something or
+  can fail takes a node: **To Whole Number** (a number, rounded as it says; true/false as 1 or 0),
+  **To Number** (a whole number or true/false), **To True/False** (a number or whole number other
+  than 0, text that is not empty, an object that is there), **To Text** and **Text to Number**.
+  Only visual scripts convert on links; materials, animation states and behaviour trees keep their
+  types apart. Inputs of type **Any Value** (Log, To Text and the conversions) take any one value.
 - **Whole Number** pins (rings with a dot) carry 32-bit whole numbers: **Whole Number** types one,
   **To Whole Number** makes a number whole (Nearest, with halves away from zero; Down; Up; Toward
   Zero), and **Remainder** gives what is left after a whole division. A whole number also holds

@@ -51,6 +51,7 @@ pub const CATALOG: Catalog = Catalog {
     domain: "material",
     label: "Material",
     extension: "bmaterial",
+    converts: false,
     starter: &[("output", [360.0, 40.0])],
     variant: bayleaf_graph::no_variant,
     upgrade: bayleaf_graph::no_upgrade,

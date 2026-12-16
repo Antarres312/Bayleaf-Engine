@@ -629,6 +629,10 @@ fn every_node_kind_compiles_and_runs() {
     b.link(joined, "result", length, "text");
     let spelled = b.node("numberToText", json!({}));
     b.link(length, "result", spelled, "value");
+    let as_number = b.node("toNumber", json!({}));
+    b.link(length, "result", as_number, "value");
+    let as_truth = b.node("toTrueFalse", json!({}));
+    b.link(as_number, "result", as_truth, "value");
     let read_back = b.node("textToNumber", json!({}));
     b.link(spelled, "result", read_back, "text");
     let cut = b.node("textPart", json!({ "start": 1.0, "count": 2.0 }));
@@ -1201,15 +1205,18 @@ fn a_vector_into_a_number_input_is_a_problem_on_that_node() {
     b.link(start, "then", log, "run");
     let add = b.node("add", json!({}));
     b.link(position, "position", add, "a");
+    // Log writes any value, so a number input of a node it writes takes the vector.
+    let over = b.node("greater", json!({}));
+    b.link(over, "result", log, "value");
     // Add gives a vector here, so linking it into a number input is refused.
-    let into_log = Link { from: PinRef::new(add, "result"), to: PinRef::new(log, "value") };
-    let refused = b.0.connect(&CATALOG, into_log.clone()).unwrap_err().to_string();
+    let into_number = Link { from: PinRef::new(add, "result"), to: PinRef::new(over, "a") };
+    let refused = b.0.connect(&CATALOG, into_number.clone()).unwrap_err().to_string();
     assert!(refused.contains("Vector"), "{refused}");
     // A file saved with such a link still opens, and the compiler names the node to mend.
-    b.0.links.push(into_log);
+    b.0.links.push(into_number);
     let read = Graph::from_json(&b.0.to_json(), &CATALOG).expect("it opens");
     let problems = compile(&read).unwrap_err();
-    assert_eq!(problems[0].node, Some(log));
+    assert_eq!(problems[0].node, Some(over));
     assert!(problems[0].message.contains("Split Vector"), "{problems:?}");
 }
 
@@ -2119,6 +2126,84 @@ fn text_nodes_join_measure_search_cut_replace_and_convert() {
             "name Scripted",
             "vector (1.5, -2, 0.25)",
             "whole 123456789",
+        ]
+    );
+}
+
+/// A link turns a value into another type on its own only where nothing is lost (true/false into
+/// a whole number or number, a whole number or true/false into text); what loses something or can
+/// fail takes a node, and Log and To Text write any one value.
+#[test]
+fn links_convert_without_loss_and_nodes_convert_the_rest() {
+    let mut b = Builder::new();
+    let start = b.node("start", json!({}));
+    let mut previous = (start, "then");
+    let mut line = |b: &mut Builder, message: &str, value: (u32, &str)| {
+        let log = b.node("log", json!({ "message": message }));
+        b.link(previous.0, previous.1, log, "run");
+        b.link(value.0, value.1, log, "value");
+        previous = (log, "then");
+    };
+    let yes = b.node("greater", json!({ "a": 2.0, "b": 1.0 }));
+    let no = b.node("greater", json!({ "a": 1.0, "b": 2.0 }));
+    let me = b.node("thisObject", json!({}));
+    let seven = b.node("wholeNumber", json!({ "value": 7 }));
+    let half = b.node("number", json!({ "value": 0.5 }));
+    // Log writes any one value.
+    line(&mut b, "bool", (yes, "result"));
+    line(&mut b, "object", (me, "object"));
+    let words = b.node("text", json!({ "value": "hi" }));
+    line(&mut b, "text", (words, "result"));
+    // On their own: true/false into a whole number and a number, whole numbers and true/false into text.
+    let over = b.node("greater", json!({ "b": 0.75 }));
+    b.link(yes, "result", over, "a");
+    line(&mut b, "as number", (over, "result"));
+    let rest = b.node("remainder", json!({ "a": 5 }));
+    b.link(yes, "result", rest, "b");
+    line(&mut b, "as whole", (rest, "result"));
+    let joined = b.node("joinText", json!({}));
+    b.link(seven, "result", joined, "a");
+    b.link(no, "result", joined, "b");
+    line(&mut b, "as text", (joined, "result"));
+    // Through nodes: what loses something.
+    let whole = b.node("toWhole", json!({}));
+    b.link(no, "result", whole, "value");
+    line(&mut b, "to whole", (whole, "result"));
+    let number = b.node("toNumber", json!({}));
+    b.link(yes, "result", number, "value");
+    line(&mut b, "to number", (number, "result"));
+    for (message, from) in [("zero is", (b.node("number", json!({ "value": 0.0 })), "value")), ("text is", (words, "result")), ("object is", (me, "object"))] {
+        let truth = b.node("toTrueFalse", json!({}));
+        b.link(from.0, from.1, truth, "value");
+        line(&mut b, message, (truth, "result"));
+    }
+    let spelled = b.node("numberToText", json!({}));
+    b.link(half, "value", spelled, "value");
+    line(&mut b, "spelled", (spelled, "result"));
+    // A number into a whole number, or a whole number into true/false, takes a node.
+    for (from, to, pin) in [((half, "value"), rest, "a"), ((seven, "result"), b.node("not", json!({})), "value")] {
+        let link = Link { from: PinRef::new(from.0, from.1), to: PinRef::new(to, pin) };
+        assert!(b.0.connect(&CATALOG, link).is_err(), "{from:?} into {pin} needs a conversion node");
+    }
+
+    let (_, _, mut host) = run(&b.bytes(), &[]);
+    assert!(host.take_faults().is_empty());
+    let lines: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(
+        lines,
+        [
+            "bool true",
+            "object Scripted",
+            "text hi",
+            "as number true",
+            "as whole 0",
+            "as text 7false",
+            "to whole 0",
+            "to number 1",
+            "zero is false",
+            "text is true",
+            "object is true",
+            "spelled 0.5",
         ]
     );
 }

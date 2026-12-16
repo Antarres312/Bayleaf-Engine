@@ -452,7 +452,8 @@ fn pin_color(t: &Tokens, ty: PinType) -> Color32 {
         PinType::Vec3 => t.pin_vector,
         PinType::Color => t.pin_color,
         PinType::Bool => t.pin_bool,
-        PinType::Any => t.pin_any,
+        // Any one value shares the colour of a number or vector; its name says the rest.
+        PinType::Any | PinType::Value => t.pin_any,
         PinType::Object => t.pin_object,
         PinType::Text => t.pin_text,
         PinType::Int => t.pin_int,
@@ -1172,8 +1173,8 @@ fn paint_link(painter: &egui::Painter, a: Pos2, b: Pos2, color: Color32, width: 
 
 /// Whether a node with a pin of type `to` is offered for a link from `from` in the Add Node menu: one
 /// it links to, or a list or map node of another item type, which takes the linked list's type.
-fn offered(from: PinType, to: PinType) -> bool {
-    matches!((from, to), (PinType::List(_), PinType::List(_)) | (PinType::Map(..), PinType::Map(..))) || from.connects_to(to)
+fn offered(catalog: &Catalog, from: PinType, to: PinType) -> bool {
+    matches!((from, to), (PinType::List(_), PinType::List(_)) | (PinType::Map(..), PinType::Map(..))) || from.links_to(to, catalog.converts)
 }
 
 fn link_pins(a: &PinPick, b: &PinPick, requests: &mut Requests) {
@@ -1781,6 +1782,7 @@ fn pin_hint(pin: &PinDef) -> String {
         PinType::Color => "red, green and blue",
         PinType::Bool => "true or false",
         PinType::Any => "a number or a vector, by what is linked",
+        PinType::Value => "any one value: a number, vector, true/false, whole number, text or object",
         PinType::Object => "an object in the scene, or none",
         PinType::Text => "letters, words and numbers as written",
         PinType::Int => "a whole number",
@@ -1823,7 +1825,7 @@ fn input_editor(ui: &mut egui::Ui, (node, def): (&Node, &NodeDef), pin: &PinDef,
     let name = crate::i18n::tf("{pin} of {node} {id}", &[("pin", tl(pin.label)), ("node", tl(def.label)), ("id", &node.id.to_string())]);
     let hint = pin_hint(pin);
     match pin.ty {
-        PinType::Float | PinType::Any => {
+        PinType::Float | PinType::Any | PinType::Value => {
             let default = match pin.default {
                 PinDefault::Float(v) => v,
                 _ => 0.0,
@@ -2651,8 +2653,8 @@ fn add_menu(editor: &mut Editor, ctx: &egui::Context, graph: &Graph, catalog: &C
             let needle = menu.search.to_lowercase();
             let fits = |def: &NodeDef| match &menu.from {
                 None => true,
-                Some(from) if from.output => def.inputs.iter().any(|p| offered(from.ty, p.ty)),
-                Some(from) => def.outputs.iter().any(|p| offered(p.ty, from.ty)),
+                Some(from) if from.output => def.inputs.iter().any(|p| offered(catalog, from.ty, p.ty)),
+                Some(from) => def.outputs.iter().any(|p| offered(catalog, p.ty, from.ty)),
             };
             let unique_taken = |def: &NodeDef| def.unique && graph.nodes.iter().any(|n| n.kind == def.kind);
             let matches: Vec<&'static NodeDef> = catalog
@@ -2721,7 +2723,11 @@ fn add_menu(editor: &mut Editor, ctx: &egui::Context, graph: &Graph, catalog: &C
             view.selected = vec![id];
             view.focus_node = Some(id);
             if let Some(from) = &menu.from {
-                let target = if from.output { def.inputs.iter().find(|p| offered(from.ty, p.ty)) } else { def.outputs.iter().find(|p| offered(p.ty, from.ty)) };
+                let target = if from.output {
+                    def.inputs.iter().find(|p| offered(catalog, from.ty, p.ty))
+                } else {
+                    def.outputs.iter().find(|p| offered(catalog, p.ty, from.ty))
+                };
                 if let Some(pin) = target {
                     let other = PinPick { pin: PinRef::new(id, pin.name), output: !from.output, ty: pin.ty };
                     let mut requests = Requests::default();

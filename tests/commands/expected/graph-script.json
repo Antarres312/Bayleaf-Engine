@@ -316,6 +316,16 @@
         "links": [
           {
             "from": {
+              "node": 4,
+              "pin": "value"
+            },
+            "to": {
+              "node": 5,
+              "pin": "value"
+            }
+          },
+          {
+            "from": {
               "node": 7,
               "pin": "list"
             },
@@ -639,6 +649,16 @@
           }
         ],
         "links": [
+          {
+            "from": {
+              "node": 4,
+              "pin": "value"
+            },
+            "to": {
+              "node": 5,
+              "pin": "value"
+            }
+          },
           {
             "from": {
               "node": 7,
