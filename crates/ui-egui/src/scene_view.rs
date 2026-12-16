@@ -639,6 +639,16 @@ fn gpu_view<'a>(
     gpu_view
 }
 
+impl SceneView {
+    /// Whether the picture of what covers what for the frame last drawn has come back from the
+    /// GPU, so the overlays are drawn against it.
+    #[cfg(test)]
+    pub(crate) fn covering_settled(&self) -> bool {
+        let latest = self.gpu.as_ref().and_then(|g| g.depth.latest()).map(|p| p.key());
+        latest.is_some() && latest == self.depth_asked
+    }
+}
+
 /// The newest picture of what covers what in the view, for the overlays: one is asked for each
 /// frame that differs from the last one asked for, and is used once it arrives, a frame or so
 /// later. Until the picture of this very frame is in, the view draws again shortly, so the

@@ -9903,10 +9903,16 @@ fn with_a_gpu_a_collider_behind_a_wall_shows_fainter_in_the_scene_view_than_one_
     editor.scene_view.overlays.colliders = true;
     editor.scene_view.overlays.grid = false;
     editor.scene_view.orbit = crate::scene_view::Orbit { target: bayleaf_core::math::DVec3::ZERO, yaw: 0.0, pitch: 0.0, distance: 6.0, flat: false };
-    for _ in 0..12 {
+    // The picture of what covers what comes back from the GPU a frame or more later, later still
+    // while other work keeps the GPU busy: wait until the one for the drawn frame is in.
+    let mut waited = 0;
+    while waited < 12 || !harness.state().scene_view.covering_settled() {
+        assert!(waited < 400, "the picture of what covers what never came back");
         harness.run_steps(1);
         std::thread::sleep(std::time::Duration::from_millis(15));
+        waited += 1;
     }
+    harness.run_steps(1);
     let shot = picture(&mut harness);
     keep_for_review(&shot, "hidden-colliders");
     let view = harness.get_by_label("Scene view").rect();
