@@ -59,6 +59,7 @@ const CATALOG: Catalog = Catalog {
             unique: false,
         },
     ],
+    converts: false,
     starter: &[("out", [300.0, 0.0])],
     variant: crate::no_variant,
     upgrade: crate::no_upgrade,

@@ -1864,7 +1864,7 @@
         },
         {
           "category": "Actions",
-          "description": "Writes the message, and the value if one is linked, to the console.",
+          "description": "Writes the message, and the value if one is linked (any one value: a number, vector, true/false, whole number, text or object's name), to the console.",
           "inputs": [
             {
               "label": "Run",
@@ -1879,7 +1879,7 @@
             {
               "label": "Value",
               "name": "value",
-              "type": "float"
+              "type": "value"
             }
           ],
           "kind": "log",
@@ -7052,12 +7052,12 @@
         },
         {
           "category": "Math",
-          "description": "A number made whole: Nearest (halves away from zero), Down, Up or Toward Zero. Numbers past the 32-bit range stop at its ends.",
+          "description": "A number made whole: Nearest (halves away from zero), Down, Up or Toward Zero. Numbers past the 32-bit range stop at its ends. A whole number stays as it is; true is 1 and false 0.",
           "inputs": [
             {
               "label": "Value",
               "name": "value",
-              "type": "float"
+              "type": "value"
             }
           ],
           "kind": "toWhole",
@@ -7250,12 +7250,12 @@
         },
         {
           "category": "Text",
-          "description": "A number (up to three decimals), a whole number (every digit) or a vector, as (x, y, z), written as text.",
+          "description": "Any one value written as text: a number (up to three decimals), a whole number (every digit), a vector as (x, y, z), true or false, an object's name (none when there is no object) or text as it is.",
           "inputs": [
             {
               "label": "Value",
               "name": "value",
-              "type": "any"
+              "type": "value"
             }
           ],
           "kind": "numberToText",
@@ -7265,6 +7265,48 @@
               "label": "Result",
               "name": "result",
               "type": "text"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Math",
+          "description": "A whole number or true/false as a number: true is 1 and false 0. A number stays as it is; for text use Text to Number.",
+          "inputs": [
+            {
+              "label": "Value",
+              "name": "value",
+              "type": "value"
+            }
+          ],
+          "kind": "toNumber",
+          "label": "To Number",
+          "outputs": [
+            {
+              "label": "Result",
+              "name": "result",
+              "type": "float"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Logic",
+          "description": "Whether the value is something: a number or whole number other than 0, text that is not empty, or an object that is there.",
+          "inputs": [
+            {
+              "label": "Value",
+              "name": "value",
+              "type": "value"
+            }
+          ],
+          "kind": "toTrueFalse",
+          "label": "To True/False",
+          "outputs": [
+            {
+              "label": "Result",
+              "name": "result",
+              "type": "bool"
             }
           ],
           "settings": []
