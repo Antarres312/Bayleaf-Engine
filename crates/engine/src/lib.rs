@@ -16,6 +16,7 @@ pub mod confine;
 pub mod cutscene_cmds;
 mod cutscene_play;
 mod data_cmds;
+pub mod drawings;
 mod enum_cmds;
 pub mod export;
 pub mod folder_styles;
@@ -340,6 +341,8 @@ pub struct Session {
     editor_text: font_cmds::EditorTextCache,
     /// Which project files name which (`asset.usages`), looked at again by each command that reads it.
     usages: usages::UsageIndex,
+    /// Whether scripts draw, and the editor's scripts that draw outside play.
+    drawings: drawings::Drawings,
     /// Visual scripts watched and stopped at in play mode, and this user's breakpoints.
     script_debug: script_debug::ScriptDebug,
     /// Play mode loads visual scripts without trace points: a program that only runs games.
@@ -1011,6 +1014,7 @@ impl CommandRegistry {
         commands.extend(layers::commands());
         commands.extend(terrain_cmds::commands());
         commands.extend(spline_cmds::commands());
+        commands.extend(drawings::commands());
         Self { commands }
     }
 

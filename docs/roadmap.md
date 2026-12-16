@@ -974,6 +974,21 @@ What a larger 3D scene needs to stay fast and look finished.
   the ABI (`docs/script-abi.md`), and a limit on how much one script may draw a frame. Agents read
   what scripts drew through a command, as the Scene view's picture does not reach them. Draws made
   in an update (not only in the two events) show for that frame, for debugging while playing.
+  (Done: `bayleaf_draw` and `bayleaf_draw_selected`, called only for scripts whose description says
+  `"draw"` or `"drawSelected"`, so the others cost nothing a frame; the imports `draw` (line, ray,
+  arrow, wire box, sphere and circle, point) and `draw_text`; the SDK's `Script::DRAWS`,
+  `DRAWS_SELECTED`, `draw`, `draw_selected` and `draw` module, native scripts too; On Draw, On Draw
+  Selected and eight Draw nodes, with no graph format change. Outside play the editor loads only
+  the scripts whose modules draw, without starting them, again when the scene's objects or a module
+  file change; what the events do besides drawing is dropped, so nothing records undo or dirties
+  the file. At most 1,024 shapes per script of an object a step or a drawing, the first time past
+  it said in the console. The view palette's Script Drawings overlay (Shift+D, on by default) and
+  the Game view's Script Drawings toggle (off by default, while playing) paint them in the editor's
+  layer; the list lives in the engine (`bayleaf_engine::drawings`). `scene.drawings` (`{id?,
+  selected?}`) gives them to agents, headless and through MCP. Decision: only the editor shows
+  them; the player, native and web, turns drawings off (calls answer 0, the events never run) and
+  has no debug switch for them, as a game made for players has no use for them and the editor's
+  Game view already shows them while playing.)
 - **Debugging visual scripts.** Breakpoints on nodes, stepping, the values on pins while playing, and
   the path a step took drawn on the graph; a guide for debugging Rust scripts.
   (Done for visual scripts: while the game plays, a script's graph follows the object chosen in its
@@ -1025,8 +1040,8 @@ What a larger 3D scene needs to stay fast and look finished.
   through the view's live region. Wireframe draws each triangle's edges as lines, so it works on the
   web too. The toolbar's View Palette button shows or hides it, and the saved layout keeps it, the
   mode and the overlays. `scene.render` takes `mode` (`lit`, `unlit`, `wireframe`, `litWireframe`,
-  `normals`, `lighting`). What scripts draw joins the overlays with "Scripts that draw in the Scene
-  view", which is not built yet.)
+  `normals`, `lighting`). What scripts draw joined the overlays as Script Drawings (Shift+D) with
+  "Scripts that draw in the Scene view".)
 - **Game view sizes.** The Game view at chosen resolutions and aspect ratios, to check interfaces and
   cameras.
   (Done: the Game view toolbar's Size menu offers Free (the whole view, as before), aspect ratios

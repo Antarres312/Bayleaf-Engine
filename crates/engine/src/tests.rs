@@ -160,6 +160,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"path": "../../outside.png", "folder": "../../outside"}),
         json!({"folder": "bayleaf-no-such-folder"}),
         json!({"folder": 5}),
+        json!({"id": real, "selected": ["not-hex", 5]}),
+        json!({"selected": ["0".repeat(32)]}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {
@@ -7000,6 +7002,131 @@ fn reflections_are_made_set_captured_and_seen_by_command_alone() {
     let changed = plain.iter().zip(&volumed).filter(|(a, b)| a != b).count();
     assert!(changed > 100, "the volume's pictures change what the floor reflects: {changed} pixels");
     std::fs::remove_dir_all(&base).ok();
+}
+
+/// A module that draws: a line and a label on every drawing, a point while its object is
+/// selected, a wire box in each update, and `extra` more lines on each drawing. Its drawing also
+/// tries to move its object.
+fn drawing_wasm(extra: u32) -> Vec<u8> {
+    let json = r#"{\"properties\": [[\"speed\", 1.0]], \"draw\": true, \"drawSelected\": true}"#;
+    let len = json.replace("\\\"", "\"").len();
+    wat::parse_str(format!(
+        r#"(module
+            (import "bayleaf" "transform_get" (func $get (param i32)))
+            (import "bayleaf" "transform_set" (func $set (param i32)))
+            (import "bayleaf" "draw" (func $draw (param i32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32) (result i32)))
+            (import "bayleaf" "draw_text" (func $text (param i32 i32 f32 f32 f32 f32 f32 f32 f32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 120) "Here")
+            (data (i32.const 400) "{json}")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_describe") (result i64) (i64.or (i64.shl (i64.const 400) (i64.const 32)) (i64.const {len})))
+            (func (export "bayleaf_update") (param $dt f32)
+              (drop (call $draw (i32.const 3) (f32.const 0) (f32.const 0) (f32.const 0) (f32.const 1) (f32.const 1) (f32.const 1) (f32.const 0)
+                (f32.const 0) (f32.const 1) (f32.const 0) (f32.const 1))))
+            (func (export "bayleaf_draw") (local $i i32)
+              (call $get (i32.const 0))
+              (f32.store (i32.const 0) (f32.const 50))
+              (call $set (i32.const 0))
+              (drop (call $draw (i32.const 0) (f32.const 0) (f32.const 0) (f32.const 0) (f32.const 0) (f32.const 2) (f32.const 0) (f32.const 0)
+                (f32.const 1) (f32.const 0) (f32.const 0) (f32.const 1)))
+              (drop (call $text (i32.const 120) (i32.const 4) (f32.const 0) (f32.const 3) (f32.const 0) (f32.const 1) (f32.const 1) (f32.const 1) (f32.const 1)))
+              (block $done (loop $more
+                (br_if $done (i32.ge_u (local.get $i) (i32.const {extra})))
+                (drop (call $draw (i32.const 0) (f32.const 0) (f32.const 0) (f32.const 0) (f32.const 1) (f32.const 0) (f32.const 0) (f32.const 0)
+                  (f32.const 1) (f32.const 1) (f32.const 1) (f32.const 1)))
+                (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                (br $more))))
+            (func (export "bayleaf_draw_selected")
+              (drop (call $draw (i32.const 6) (f32.const 0) (f32.const 1) (f32.const 0) (f32.const 0) (f32.const 0) (f32.const 0) (f32.const 0)
+                (f32.const 1) (f32.const 1) (f32.const 0) (f32.const 1)))))"#
+    ))
+    .unwrap()
+}
+
+fn drawn_kinds(drawings: &Value) -> Vec<String> {
+    drawings["drawings"].as_array().unwrap().iter().map(|d| d["kind"].as_str().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn scripts_draw_in_the_editor_outside_play_and_scene_drawings_reads_their_shapes() {
+    let (registry, mut session, id, dir) = scripted_scene("drawings", &drawing_wasm(0));
+    let other = create(&registry, &mut session, json!({"name": "Other"}));
+    registry.execute(&mut session, "scene.save", &Value::Null).unwrap();
+    let before = session.scene().to_doc();
+    let drawings = registry.execute(&mut session, "scene.drawings", &json!({})).unwrap();
+    assert_eq!(drawn_kinds(&drawings), ["line", "text"], "outside play, without starting the script: {drawings}");
+    let line = &drawings["drawings"][0];
+    assert_eq!((line["object"].as_str(), line["name"].as_str(), line["script"].as_str()), (Some(id.as_str()), Some("Spinner"), Some("Spin")));
+    assert_eq!(line["to"], json!([0.0, 2.0, 0.0]));
+    assert_eq!(line["color"], json!([1.0, 0.0, 0.0, 1.0]));
+    assert_eq!(drawings["drawings"][1]["text"], "Here");
+    let selected = registry.execute(&mut session, "scene.drawings", &json!({"selected": [id]})).unwrap();
+    assert_eq!(drawn_kinds(&selected), ["line", "text", "point"], "selected, On Draw Selected runs too");
+    let only_other = registry.execute(&mut session, "scene.drawings", &json!({"id": other, "selected": [id]})).unwrap();
+    assert!(drawn_kinds(&only_other).is_empty(), "filtered by object");
+    assert_eq!(session.scene().to_doc(), before, "drawing moved nothing");
+    assert!(!session.is_dirty(), "drawing dirties nothing");
+    assert!(session.console().iter().all(|l| l.level == crate::Level::Info), "{:?}", session.console());
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1})).unwrap();
+    let playing = registry.execute(&mut session, "scene.drawings", &json!({"id": id})).unwrap();
+    assert_eq!(drawn_kinds(&playing), ["wireBox", "line", "text"], "in play, what the step drew shows too");
+    let position = session.scene().component(bayleaf_core::StableId::parse_hex(&id).unwrap(), "transform").unwrap()["position"][0].as_f64().unwrap();
+    assert!(position < 1.0, "the drawing's move does not happen in play either");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_script_that_draws_past_the_limit_keeps_the_first_shapes_and_the_console_says_so_once() {
+    let limit = bayleaf_script::drawing::MAX_SHAPES;
+    let (registry, mut session, _, dir) = scripted_scene("drawing-limit", &drawing_wasm(limit + 5));
+    for _ in 0..3 {
+        let drawings = registry.execute(&mut session, "scene.drawings", &json!({})).unwrap();
+        assert_eq!(drawings["drawings"].as_array().unwrap().len(), limit as usize);
+    }
+    let said: Vec<_> = session.console().iter().filter(|l| l.text.contains("drew more than")).collect();
+    assert_eq!(said.len(), 1, "{:?}", session.console());
+    assert!(said[0].text.contains("Spinner") && said[0].level == crate::Level::Error);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_visual_script_draws_on_its_drawing_events_through_the_command() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    registry.execute(&mut session, "graph.new", &json!({"domain": "script"})).unwrap();
+    let draw = node(&registry, &mut session, "draw");
+    let sphere = node(&registry, &mut session, "drawWireSphere");
+    registry.execute(&mut session, "graph.node.set", &json!({"node": sphere, "name": "radius", "value": 3})).unwrap();
+    registry.execute(&mut session, "graph.link.add", &pins(draw, "then", sphere, "run")).unwrap();
+    let selected = node(&registry, &mut session, "drawSelected");
+    let label = node(&registry, &mut session, "drawText");
+    registry.execute(&mut session, "graph.node.set", &json!({"node": label, "name": "text", "value": "Guard"})).unwrap();
+    registry.execute(&mut session, "graph.link.add", &pins(selected, "then", label, "run")).unwrap();
+    let dir = std::env::temp_dir().join(format!("bayleaf-graph-draw-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    registry.execute(&mut session, "graph.save", &json!({"path": dir.join("guard.bscript")})).unwrap();
+    let id = create(&registry, &mut session, json!({"name": "Guard", "components": {"scripts": [{"module": "guard.bscript"}]}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("guard.bscene")})).unwrap();
+    let drawings = registry.execute(&mut session, "scene.drawings", &json!({})).unwrap();
+    assert_eq!(drawn_kinds(&drawings), ["wireSphere"], "{drawings}");
+    assert_eq!(drawings["drawings"][0]["radius"], json!(3.0));
+    let selected = registry.execute(&mut session, "scene.drawings", &json!({"selected": [id]})).unwrap();
+    assert_eq!(drawn_kinds(&selected), ["wireSphere", "text"]);
+    assert_eq!(selected["drawings"][1]["text"], "Guard");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_game_keeps_no_drawings_and_says_so_when_asked() {
+    let (registry, mut session, _, dir) = scripted_scene("drawing-game", &drawing_wasm(0));
+    session.set_script_drawings(false);
+    assert!(session.draw_scripts(&[]).is_empty());
+    assert!(registry.execute(&mut session, "scene.drawings", &json!({})).is_err(), "off is said, not an empty list");
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A list of text with a text default on Add to List becomes a list of numbers: the default that

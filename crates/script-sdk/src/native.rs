@@ -66,6 +66,10 @@ pub trait NativeObject: Send {
     fn update(&mut self, dt: f32);
     /// A message arrived; its name comes from the host (`message_name`).
     fn message(&mut self, value: f32);
+    /// The Scene view draws ([`Script::draw`]).
+    fn draw(&mut self) {}
+    /// The Scene view draws the object selected ([`Script::draw_selected`]).
+    fn draw_selected(&mut self) {}
 }
 
 /// One object's value of a native script `T`, kept as a module keeps each slot's.
@@ -93,7 +97,15 @@ impl<T: Script> Native<T> {
 
 impl<T: Script> NativeObject for Native<T> {
     fn describe(&self) -> String {
-        crate::describe(T::PROPERTIES, T::MENU, T::INSPECTOR, T::EVENTS, T::ALONE)
+        crate::with_drawing(crate::describe(T::PROPERTIES, T::MENU, T::INSPECTOR, T::EVENTS, T::ALONE), T::DRAWS, T::DRAWS_SELECTED)
+    }
+
+    fn draw(&mut self) {
+        self.run(|script| script.iter_mut().for_each(Script::draw));
+    }
+
+    fn draw_selected(&mut self) {
+        self.run(|script| script.iter_mut().for_each(Script::draw_selected));
     }
 
     fn init(&mut self) {

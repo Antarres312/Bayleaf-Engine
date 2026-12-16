@@ -18,6 +18,7 @@ use bayleaf_scene::components::Transform;
 use bayleaf_scene::components::{DeclaredProperty, PropertyShape, PropertyType, PropertyValue};
 
 pub mod actions;
+pub mod drawing;
 mod native;
 pub use native::NativeScript;
 pub mod touch;
@@ -1412,6 +1413,8 @@ struct HostState<L> {
     /// never depends on which thread ran first. It reads its own waiting writes.
     defer: bool,
     deferred: Vec<Deferred>,
+    /// What this store's objects drew since the host last swept it (see [`drawing`]).
+    draw: drawing::Pad,
     /// What this store records for a watched file (one whose module has trace points); `None`
     /// while it is not watched.
     debug: Option<Box<DebugRecord>>,
@@ -1699,6 +1702,7 @@ impl<L> HostState<L> {
             properties_pending: Vec::new(),
             defer: false,
             deferred: Vec::new(),
+            draw: drawing::Pad::default(),
             debug: None,
         }
     }
@@ -1856,6 +1860,10 @@ pub struct Description {
     /// The script runs alone: when updates run on several threads, after every update before it and
     /// by itself, seeing what they set (`"alone": true`).
     pub alone: bool,
+    /// It draws each time the Scene view does (`"draw": true`; `bayleaf_draw`).
+    pub draw: bool,
+    /// It draws while its object is selected (`"drawSelected": true`; `bayleaf_draw_selected`).
+    pub draw_selected: bool,
 }
 
 /// An event a script declares: its name and its values, each `name:type` (`amount:number`).

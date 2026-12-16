@@ -364,6 +364,14 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   every one, with no Action) the Input Map's bindings again. **Action Bindings** reads an action's
   bindings as players read them (Count, Name of the one at Index), whether it is Listening, and the
   actions Shared With it. What players choose is kept between plays.
+- **On Draw** runs each time the Scene view draws, for every object with the script, and **On Draw
+  Selected** only while the object is selected; both run in the editor outside play too (without On
+  Init or On Start), and what they change of the scene or the game does not happen. **Draw Line**,
+  **Draw Ray**, **Draw Arrow**, **Draw Wire Box**, **Draw Wire Sphere**, **Draw Wire Circle**,
+  **Draw Point** and **Draw Text** draw for the frame, in world space and their Color, over the Scene
+  view and, while playing, the Game view where its Script Drawings toggle is on (`docs/script-abi.md`,
+  Drawing). Used in other events (On Update), they show until the next step. A script with a drawing
+  event runs each object in its own instance. No graph format change.
 - **Send Message** sends a message name and a number to the scripts of the first object with the
   given name, or of every object when no name is given. **On Message** runs when a message with its
   name arrives; its Value output is the number. Messages arrive after the step. A message sent

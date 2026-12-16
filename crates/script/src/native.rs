@@ -13,6 +13,8 @@ pub use bayleaf_script_sdk::native::NativeScript;
 /// types them. The trampoline imports them all, so one missing from the host stops it loading.
 const HOST_FUNCTIONS: &[(&str, &str, &str)] = &[
     ("log", "i32 i32", ""),
+    ("draw", "i32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32", "i32"),
+    ("draw_text", "i32 i32 f32 f32 f32 f32 f32 f32 f32", "i32"),
     ("transform_get", "i32", ""),
     ("transform_set", "i32", ""),
     ("property", "i32 i32", "f32"),
@@ -206,7 +208,7 @@ fn trampoline_text() -> String {
         exports.push_str(&format!("  (func (export \"call_{name}\"){declared}{returns}{gets} call ${name})\n"));
     }
     format!(
-        "(module\n{imports}  (import \"native\" \"init\" (func $init))\n  (import \"native\" \"start\" (func $start))\n  (import \"native\" \"update\" (func $update (param f32)))\n  (import \"native\" \"message\" (func $message (param f32)))\n  (import \"native\" \"describe\" (func $describe (result i64)))\n  (memory (export \"memory\") {EXCHANGE_PAGES})\n  (func (export \"bayleaf_abi\") (result i32) i32.const {abi})\n  (func (export \"bayleaf_init\") call $init)\n  (func (export \"bayleaf_start\") call $start)\n  (func (export \"bayleaf_update\") (param f32) local.get 0 call $update)\n  (func (export \"bayleaf_message\") (param f32) local.get 0 call $message)\n  (func (export \"bayleaf_describe\") (result i64) call $describe)\n{exports})",
+        "(module\n{imports}  (import \"native\" \"init\" (func $init))\n  (import \"native\" \"start\" (func $start))\n  (import \"native\" \"update\" (func $update (param f32)))\n  (import \"native\" \"message\" (func $message (param f32)))\n  (import \"native\" \"draw\" (func $draw_event))\n  (import \"native\" \"draw_selected\" (func $draw_selected_event))\n  (import \"native\" \"describe\" (func $describe (result i64)))\n  (memory (export \"memory\") {EXCHANGE_PAGES})\n  (func (export \"bayleaf_abi\") (result i32) i32.const {abi})\n  (func (export \"bayleaf_init\") call $init)\n  (func (export \"bayleaf_start\") call $start)\n  (func (export \"bayleaf_update\") (param f32) local.get 0 call $update)\n  (func (export \"bayleaf_message\") (param f32) local.get 0 call $message)\n  (func (export \"bayleaf_draw\") call $draw_event)\n  (func (export \"bayleaf_draw_selected\") call $draw_selected_event)\n  (func (export \"bayleaf_describe\") (result i64) call $describe)\n{exports})",
         abi = crate::ABI_VERSION
     )
 }

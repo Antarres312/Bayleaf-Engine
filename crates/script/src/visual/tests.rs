@@ -1091,6 +1091,18 @@ fn every_node_kind_compiles_and_runs() {
     b.link(tree_goal, "value", set_goal, "value");
     let finish_task = b.node("finishTreeTask", json!({}));
     b.link(set_goal, "then", finish_task, "run");
+    // Scripts that draw: every drawing node, on the drawing events.
+    let mut drawing = b.node("draw", json!({}));
+    let mut pin = "then";
+    for kind in ["drawLine", "drawRay", "drawArrow", "drawWireBox", "drawWireSphere", "drawWireCircle", "drawPoint", "drawText"] {
+        let shape = b.node(kind, json!({}));
+        b.link(drawing, pin, shape, "run");
+        (drawing, pin) = (shape, "then");
+    }
+    let selected = b.node("drawSelected", json!({}));
+    let selected_line = b.node("drawLine", json!({}));
+    b.link(selected, "then", selected_line, "run");
+    b.link(position, "position", selected_line, "to");
     for kind in CATALOG.nodes.iter().map(|d| d.kind) {
         assert!(b.0.nodes.iter().any(|n| n.kind == kind), "{kind} is not in the test graph");
     }
@@ -3670,4 +3682,31 @@ fn list_and_map_nodes_that_named_one_get_a_get_node_linked_in_when_an_older_file
     host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
     assert!(host.take_faults().is_empty());
     assert_eq!(host.take_logs().into_iter().map(|l| l.text).collect::<Vec<_>>(), ["got 3"]);
+}
+
+#[test]
+fn a_visual_script_draws_on_its_drawing_events_and_while_selected() {
+    use crate::drawing::Shape;
+    let mut b = Builder::new();
+    let draw = b.node("draw", json!({}));
+    let line = b.node("drawLine", json!({ "to": [0.0, 2.0, 0.0], "color": [1.0, 0.0, 0.0] }));
+    b.link(draw, "then", line, "run");
+    let position = b.node("position", json!({}));
+    b.link(position, "position", line, "from");
+    let move_by = b.node("moveBy", json!({ "offset": [5.0, 0.0, 0.0] }));
+    b.link(line, "then", move_by, "run");
+    let selected = b.node("drawSelected", json!({}));
+    let label = b.node("drawText", json!({ "text": "Picked" }));
+    b.link(selected, "then", label, "run");
+    let (scene, id, mut host) = run(&b.bytes(), &[]);
+    host.set_drawing(true);
+    let input = Arc::new(Input::default());
+    let drawn = host.draw(&scene, &[], 0.0, &input);
+    assert_eq!(drawn.len(), 1, "{drawn:?}");
+    assert!(matches!(drawn[0].shape, Shape::Line { to, .. } if to == [0.0, 2.0, 0.0]));
+    assert_eq!(drawn[0].color, [1.0, 0.0, 0.0, 1.0]);
+    let drawn = host.draw(&scene, &[id], 0.0, &input);
+    assert!(matches!(&drawn[..], [_, d] if d.shape == Shape::Text { at: [0.0; 3], text: "Picked".to_owned() }), "{drawn:?}");
+    assert_eq!(transform(&scene, id).position, [0.0; 3], "Move By on a drawing event does nothing");
+    assert!(host.take_faults().is_empty());
 }

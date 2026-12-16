@@ -16,7 +16,9 @@ so module-level state belongs to that one script slot. Any language that compile
 | `bayleaf_start` | `() -> ()` | no | once, after every script loaded with it ran `bayleaf_init`: when play mode starts, or after a hot reload |
 | `bayleaf_update` | `(dt: f32) -> ()` | no | every simulation step; `dt` is in seconds |
 | `bayleaf_message` | `(value: f32) -> ()` | no | for each message sent to this object or to every object, after the step; `message_name` or `message_is` tell which |
-| `bayleaf_describe` | `() -> i64` | no | when the editor or play mode loads the module; returns `(ptr << 32) \| len` of UTF-8 JSON `{"properties": [["speed", 90.0], ["label", "Hi", "text"], ...], "menu": "Light/Flicker"}`: the properties the editor shows, each a name (1 to 64 bytes, no `:`), a default and a type (`number` when left out; `whole`, `bool`, `vector`, `color`, `text` or `object`; the default is a number, a whole number, `true`/`false`, three numbers (a colour from 0 to 1), text, or `""` for an object). A type `list:<type>`, `map:<type>` (text keys) or `map:<key type>:<type>` makes the property a list or map of that type, its default an array or an object of such values (at most 1,024; a map's keys always written as text: `3`, `true`, `1,2,3`, an object's name); it fills the list or map of that name that the `list_*` and `map_*` functions keep, with what the object sets in the scene (saved as `{"list": [...]}` or `{"map": {...}}`) or else the default. `"variables"` lists, the same way, the lists and maps a visual script's variables start with. And optionally where Add Component lists the script (1 to 4 names of up to 64 characters separated by `/`; without it, under Scripts), and `"alone": true` for a script that runs by itself when updates run on several threads (see *Updates on several threads*); at most 64 KiB |
+| `bayleaf_draw` | `() -> ()` | no | each time the Scene view draws, when `bayleaf_describe` says `"draw": true`: in the editor outside play too (see *Drawing*) |
+| `bayleaf_draw_selected` | `() -> ()` | no | as `bayleaf_draw`, only while the object is selected, when `bayleaf_describe` says `"drawSelected": true` |
+| `bayleaf_describe` | `() -> i64` | no | when the editor or play mode loads the module; returns `(ptr << 32) \| len` of UTF-8 JSON `{"properties": [["speed", 90.0], ["label", "Hi", "text"], ...], "menu": "Light/Flicker"}`: the properties the editor shows, each a name (1 to 64 bytes, no `:`), a default and a type (`number` when left out; `whole`, `bool`, `vector`, `color`, `text` or `object`; the default is a number, a whole number, `true`/`false`, three numbers (a colour from 0 to 1), text, or `""` for an object). A type `list:<type>`, `map:<type>` (text keys) or `map:<key type>:<type>` makes the property a list or map of that type, its default an array or an object of such values (at most 1,024; a map's keys always written as text: `3`, `true`, `1,2,3`, an object's name); it fills the list or map of that name that the `list_*` and `map_*` functions keep, with what the object sets in the scene (saved as `{"list": [...]}` or `{"map": {...}}`) or else the default. `"variables"` lists, the same way, the lists and maps a visual script's variables start with. And optionally where Add Component lists the script (1 to 4 names of up to 64 characters separated by `/`; without it, under Scripts), and `"alone": true` for a script that runs by itself when updates run on several threads (see *Updates on several threads*); `"draw": true` and `"drawSelected": true` for a script with the drawing events (see *Drawing*); at most 64 KiB |
 
 ### How properties show in the Inspector
 
@@ -346,6 +348,37 @@ A name over 129 bytes is a fault for each of them.
 | `pad_can_vibrate` | `() -> i32` | `1` when a gamepad is connected and can vibrate here (the editor and the native player on Windows; the web player where the browser offers gamepad vibration; other systems may not). Rust: `pad_can_vibrate()` |
 | `pad_vibrate` | `(strong: f32, weak: f32, seconds: f32) -> i32` | asks the gamepad to vibrate after the step: its strong (low, heavy) and weak (high, light) motors, each 0 to 1, for up to 10 s (each kept in its range); a new vibration replaces the one before, and strengths of 0 stop it. `1` when asked, `-1` when no gamepad can vibrate here (nothing happens), `0` when this call already asked too much. A number that is not finite is a fault. Rust: `vibrate_pad` (`Vibration::Asked`, `NotSupported`, `TooMany`) |
 
+### Drawing
+
+A script draws lines, shapes and labels for one frame, in world space, which the Scene view draws
+over the scene (its view palette's Script Drawings overlay, Shift+D) and, while the game plays, the
+Game view where its Script Drawings toggle is on. They help while building and debugging: a patrol
+route, a sight cone, a trigger's reach. A game never shows them: the player keeps no drawings, on
+the desktop and on the web, and has no switch to show them (they are for the editor's views);
+there drawing calls answer `0` and the drawing events never run.
+
+The drawing events are `bayleaf_draw` and `bayleaf_draw_selected`, called only when
+`bayleaf_describe` says `"draw": true` or `"drawSelected": true`, so scripts without them cost
+nothing per frame. They run in the editor outside play too: the editor loads each script with a
+drawing event only to draw, without its `bayleaf_init` or `bayleaf_start`, again when the scene's
+objects or components change or its module file does. They see the scene as it is, and change
+nothing: a transform they set, properties, messages, events, spawns, writes to the game's state and
+other requests are dropped (`property_set` and the like answer `0`), so nothing records undo or
+marks the scene changed. Draws made in other calls (an update, a message) show for the frame that
+follows, until the next step.
+
+| Import | Signature | What it does |
+| --- | --- | --- |
+| `draw` | `(kind: i32, ax, ay, az, bx, by, bz, size, red, green, blue, alpha: f32) -> i32` | a shape: kind `0` a line from a to b, `1` a ray from a along b, `2` an arrow from a to b, `3` a wire box lined up with the world's axes (a its centre, b its full size), `4` a wire sphere (a its centre, size its radius), `5` a wire circle (a its centre, b its normal, size its radius), `6` a point (a, size pixels across at any distance; `0` the usual size). Sizes count by their absolute values; the colour is kept between 0 and 1. `1` kept, `0` not (past the limit, or drawings off). Another kind, or a number that is not finite, is a fault |
+| `draw_text` | `(ptr, len: i32, x, y, z, red, green, blue, alpha: f32) -> i32` | a text label at a point, facing the view; at most 256 bytes are kept. As `draw` |
+
+One script of one object keeps at most 1,024 shapes in a step, and again in each drawing; past that
+the calls answer `0`, and the console says so once, naming the object and the script. `scene.drawings`
+gives agents what scripts draw (`docs/automation.md`). Rust: `Script::DRAWS` and `DRAWS_SELECTED`,
+`Script::draw` and `draw_selected`, and the `draw` module (`draw::line`, `ray`, `arrow`, `wire_box`,
+`wire_sphere`, `wire_circle`, `point`, `text`, each with a colour as red, green and blue). Visual
+scripts: On Draw, On Draw Selected and the Draw nodes (`docs/graphs.md`).
+
 ### Messages
 
 A script declares its events in `bayleaf_describe` as `"events": [{"name": "Damaged", "params":
@@ -452,6 +485,7 @@ object a *slot* (0, 1, 2, … in the order the objects load) and calls these ins
 | `bayleaf_init_slot`, `bayleaf_start_slot` | `(slot: i32) -> ()` | as `bayleaf_init` and `bayleaf_start`, for that object |
 | `bayleaf_update_all` | `(dt: f32) -> ()` | every step, once for all the module's objects |
 | `bayleaf_message_slot` | `(slot: i32, value: f32) -> ()` | as `bayleaf_message`, for that object |
+| `bayleaf_draw_slot`, `bayleaf_draw_selected_slot` | `(slot: i32) -> ()` | as `bayleaf_draw` and `bayleaf_draw_selected`, for that object |
 
 | Import | Signature | What it does |
 |---|---|---|

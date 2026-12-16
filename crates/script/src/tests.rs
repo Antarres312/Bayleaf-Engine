@@ -1487,3 +1487,109 @@ fn rebinding_reaches_the_object_s_own_input_map_before_the_project_s() {
     assert_eq!(listening, (None, Some("Player/Jump".to_owned())), "the project's map is left as it was");
     assert!(host.take_faults().is_empty());
 }
+
+/// A module that draws (see `crate::drawing`): a line and a label on every drawing, a point while
+/// selected, a wire box in each update, and `lines` more lines on each drawing. On each drawing it
+/// also tries to move its object and to set a property.
+fn drawer(lines: u32) -> Vec<u8> {
+    let json = r#"{\"properties\": [[\"speed\", 1.0]], \"draw\": true, \"drawSelected\": true}"#;
+    let len = json.replace("\\\"", "\"").len();
+    let text = format!(
+        r#"(module
+            (import "bayleaf" "transform_get" (func $get (param i32)))
+            (import "bayleaf" "transform_set" (func $set (param i32)))
+            (import "bayleaf" "property_set" (func $prop_set (param i32 i32 f32 f32 f32) (result i32)))
+            (import "bayleaf" "draw" (func $draw (param i32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32) (result i32)))
+            (import "bayleaf" "draw_text" (func $text (param i32 i32 f32 f32 f32 f32 f32 f32 f32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "speed")
+            (data (i32.const 120) "Here")
+            (data (i32.const 400) "{json}")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_describe") (result i64) (i64.or (i64.shl (i64.const 400) (i64.const 32)) (i64.const {len})))
+            (func (export "bayleaf_update") (param $dt f32)
+              (drop (call $draw (i32.const 3) (f32.const 0) (f32.const 0) (f32.const 0) (f32.const 1) (f32.const 1) (f32.const 1) (f32.const 0)
+                (f32.const 0) (f32.const 1) (f32.const 0) (f32.const 1))))
+            (func (export "bayleaf_draw") (local $i i32)
+              (call $get (i32.const 0))
+              (f32.store (i32.const 0) (f32.const 50))
+              (call $set (i32.const 0))
+              (drop (call $prop_set (i32.const 100) (i32.const 5) (f32.const 9) (f32.const 0) (f32.const 0)))
+              (drop (call $draw (i32.const 0) (f32.const 0) (f32.const 0) (f32.const 0) (f32.const 0) (f32.const 2) (f32.const 0) (f32.const 0)
+                (f32.const 1) (f32.const 0) (f32.const 0) (f32.const 1)))
+              (drop (call $text (i32.const 120) (i32.const 4) (f32.const 0) (f32.const 3) (f32.const 0) (f32.const 1) (f32.const 1) (f32.const 1) (f32.const 1)))
+              (block $done (loop $more
+                (br_if $done (i32.ge_u (local.get $i) (i32.const {lines})))
+                (drop (call $draw (i32.const 0) (f32.const 0) (f32.const 0) (f32.const 0) (f32.const 1) (f32.const 0) (f32.const 0) (f32.const 0)
+                  (f32.const 1) (f32.const 1) (f32.const 1) (f32.const 1)))
+                (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                (br $more))))
+            (func (export "bayleaf_draw_selected")
+              (drop (call $draw (i32.const 6) (f32.const 0) (f32.const 1) (f32.const 0) (f32.const 0) (f32.const 0) (f32.const 0) (f32.const 0)
+                (f32.const 1) (f32.const 1) (f32.const 0) (f32.const 1)))))"#
+    );
+    wat::parse_str(text).unwrap()
+}
+
+fn kinds(drawn: &[crate::drawing::Drawn]) -> Vec<&'static str> {
+    use crate::drawing::Shape;
+    drawn
+        .iter()
+        .map(|d| match d.shape {
+            Shape::Line { .. } => "line",
+            Shape::Point { .. } => "point",
+            Shape::WireBox { .. } => "box",
+            Shape::Text { .. } => "text",
+            _ => "other",
+        })
+        .collect()
+}
+
+#[test]
+fn scripts_draw_on_each_drawing_and_while_selected_and_change_nothing() {
+    let (mut scene, id, script) = setup(&[]);
+    let mut host = super::test_host();
+    host.set_drawing(true);
+    load(&mut host, &mut scene, id, &script, &drawer(0)).unwrap();
+    let input = Arc::new(Input::default());
+    let before = scene.to_doc();
+    let drawn = host.draw(&scene, &[], 0.0, &input);
+    assert_eq!(kinds(&drawn), ["line", "text"], "not selected: the drawing event only");
+    assert!(drawn.iter().all(|d| d.object == id && d.index == 0));
+    let drawn = host.draw(&scene, &[id], 0.0, &input);
+    assert_eq!(kinds(&drawn), ["line", "text", "point"], "selected: both events");
+    assert_eq!(scene.to_doc(), before, "the events moved nothing and set no property");
+    host.update(&mut scene, 0.1, 0.0, &input);
+    assert!(scene.get::<Transform>(id).unwrap().position[0] < 1.0, "a drawing's move does not happen at the next step either");
+    let drawn = host.draw(&scene, &[], 0.0, &input);
+    assert_eq!(kinds(&drawn), ["box", "line", "text"], "what the step drew shows with the drawing's shapes");
+    assert!(host.take_faults().is_empty());
+    host.set_drawing(false);
+    assert!(host.draw(&scene, &[id], 0.0, &input).is_empty(), "drawings off draw nothing");
+}
+
+#[test]
+fn a_script_that_draws_past_the_limit_keeps_the_first_shapes_and_is_told_once() {
+    let (mut scene, id, script) = setup(&[]);
+    let mut host = super::test_host();
+    host.set_drawing(true);
+    let limit = crate::drawing::MAX_SHAPES as usize;
+    load(&mut host, &mut scene, id, &script, &drawer(crate::drawing::MAX_SHAPES + 10)).unwrap();
+    let input = Arc::new(Input::default());
+    assert_eq!(host.draw(&scene, &[], 0.0, &input).len(), limit, "kept up to the limit");
+    assert_eq!(host.take_draw_notices().len(), 1);
+    assert_eq!(host.draw(&scene, &[], 0.0, &input).len(), limit, "counted again for each drawing");
+    assert!(host.take_draw_notices().is_empty(), "told once");
+    assert!(host.take_faults().is_empty());
+}
+
+#[test]
+fn a_game_keeps_no_drawings_and_runs_no_drawing_events() {
+    let (mut scene, id, script) = setup(&[]);
+    let mut host = super::test_host();
+    load(&mut host, &mut scene, id, &script, &drawer(0)).unwrap();
+    let input = Arc::new(Input::default());
+    host.update(&mut scene, 0.1, 0.0, &input);
+    assert!(host.draw(&scene, &[id], 0.0, &input).is_empty());
+    assert!(host.take_faults().is_empty());
+}

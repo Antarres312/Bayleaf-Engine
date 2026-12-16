@@ -35,6 +35,8 @@ pub(crate) struct GameView {
     gpu: Option<Gpu>,
     /// Shows the game's state beside the view.
     pub show_state: bool,
+    /// Draws what scripts draw over the game while it plays (`crate::script_drawings`).
+    pub show_drawings: bool,
     /// Saved values as the project held them when last read, outside play mode.
     saved: Option<(std::time::Instant, SavedRead)>,
     /// The picture's size in pixels when last drawn: the Scene view draws cameras' views to it.
@@ -56,6 +58,7 @@ impl Default for GameView {
         Self {
             gpu: None,
             show_state: true,
+            show_drawings: false,
             saved: None,
             size: None,
             sizes: crate::game_size::Sizes::default(),
@@ -70,13 +73,17 @@ impl Default for GameView {
 pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgpu::RenderState>) {
     let mut view = std::mem::take(&mut editor.game_view);
     let mut command = None;
-    ui.horizontal(|ui| {
+    // The toolbar wraps in a narrow panel, so it never widens the view past the panel.
+    ui.horizontal_wrapped(|ui| {
         command = crate::scene_view::play_controls(ui, &editor.session);
         ui.separator();
         ui.checkbox(&mut view.show_state, tl("State")).on_hover_text(tl("Show the game's values, each player's and the saved ones"));
         crate::frame_readout::toolbar(ui, editor, &mut view.readout);
         ui.separator();
         crate::game_size::toolbar(ui, &mut view.sizes, view.placement.as_ref());
+        ui.separator();
+        ui.checkbox(&mut view.show_drawings, tl("Script Drawings"))
+            .on_hover_text(tl("Draw the lines, shapes and labels scripts draw over the game while it plays; the game itself never shows them"));
         if let Some(won) = editor.session.game_state().and_then(|s| s.outcome) {
             ui.separator();
             let text = if won { "Game won" } else { "Game lost" };
@@ -212,6 +219,12 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
 
     let image = egui::Image::new(egui::load::SizedTexture::new(target.texture, size)).sense(egui::Sense::click_and_drag());
     let response = ui.put(rect, image);
+    if view.show_drawings && playing {
+        let projector =
+            crate::gizmo::Projector { view_proj: frame.camera.view_proj(), rect: response.rect, eye: frame.camera.position, origin: frame.camera.origin };
+        let drawn = crate::script_drawings::this_frame(editor, ui.ctx());
+        crate::script_drawings::paint(ui, &drawn, &projector, response.rect);
+    }
     // The world panels' elements, for assistive technology, where they show.
     editor.world_game.expose(ui);
     // The game's interfaces over it: answering the player while it plays, a preview before. Where

@@ -1232,6 +1232,329 @@
         },
         {
           "category": "Events",
+          "description": "Runs each time the Scene view draws, for every object with this script, in the editor outside play too. Draw with the Draw nodes; what it changes of the scene or the game does not happen.",
+          "inputs": [],
+          "kind": "draw",
+          "label": "On Draw",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Events",
+          "description": "As On Draw, only while the object is selected.",
+          "inputs": [],
+          "kind": "drawSelected",
+          "label": "On Draw Selected",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Actions",
+          "description": "Draws a line for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "From",
+              "name": "from",
+              "type": "vec3"
+            },
+            {
+              "label": "To",
+              "name": "to",
+              "type": "vec3"
+            },
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            }
+          ],
+          "kind": "drawLine",
+          "label": "Draw Line",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Actions",
+          "description": "Draws a line from a point, as long as Direction, for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "From",
+              "name": "from",
+              "type": "vec3"
+            },
+            {
+              "label": "Direction",
+              "name": "direction",
+              "type": "vec3"
+            },
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            }
+          ],
+          "kind": "drawRay",
+          "label": "Draw Ray",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Actions",
+          "description": "Draws a line with a head at To, for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "From",
+              "name": "from",
+              "type": "vec3"
+            },
+            {
+              "label": "To",
+              "name": "to",
+              "type": "vec3"
+            },
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            }
+          ],
+          "kind": "drawArrow",
+          "label": "Draw Arrow",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Actions",
+          "description": "Draws the edges of a box lined up with the world's axes (its centre and full size) for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Center",
+              "name": "center",
+              "type": "vec3"
+            },
+            {
+              "label": "Size",
+              "name": "size",
+              "type": "vec3"
+            },
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            }
+          ],
+          "kind": "drawWireBox",
+          "label": "Draw Wire Box",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Actions",
+          "description": "Draws a sphere's outline (three circles across the axes) for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Center",
+              "name": "center",
+              "type": "vec3"
+            },
+            {
+              "label": "Radius",
+              "name": "radius",
+              "type": "float"
+            },
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            }
+          ],
+          "kind": "drawWireSphere",
+          "label": "Draw Wire Sphere",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Actions",
+          "description": "Draws a circle around Normal (a direction; up lays it on the ground) for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Center",
+              "name": "center",
+              "type": "vec3"
+            },
+            {
+              "label": "Normal",
+              "name": "normal",
+              "type": "vec3"
+            },
+            {
+              "label": "Radius",
+              "name": "radius",
+              "type": "float"
+            },
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            }
+          ],
+          "kind": "drawWireCircle",
+          "label": "Draw Wire Circle",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Actions",
+          "description": "Draws a dot Size pixels across at any distance (0 for the usual size) for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Position",
+              "name": "position",
+              "type": "vec3"
+            },
+            {
+              "label": "Size",
+              "name": "size",
+              "type": "float"
+            },
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            }
+          ],
+          "kind": "drawPoint",
+          "label": "Draw Point",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Actions",
+          "description": "Draws text at a point in the world, facing the view, for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Position",
+              "name": "position",
+              "type": "vec3"
+            },
+            {
+              "label": "Text",
+              "name": "text",
+              "type": "text"
+            },
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            }
+          ],
+          "kind": "drawText",
+          "label": "Draw Text",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Events",
           "description": "Runs when a script sends this message to this object, or to every object. Value is the number sent with it.",
           "inputs": [],
           "kind": "message",

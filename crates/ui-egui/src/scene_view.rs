@@ -822,6 +822,10 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     if view.overlays.navigation {
         paint_navigation(ui, &bayleaf_engine::navigation::overlay(&editor.session), &projector, response.rect);
     }
+    if view.overlays.scripts {
+        let drawn = crate::script_drawings::this_frame(editor, ui.ctx());
+        crate::script_drawings::paint(ui, &drawn, &projector, response.rect);
+    }
     let game =
         editor.game_view.size.map_or(bayleaf_render::Viewport::new(width as f32, height as f32), |(w, h)| bayleaf_render::Viewport::new(w as f32, h as f32));
     if view.overlays.view_lines {

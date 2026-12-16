@@ -89,6 +89,77 @@ pub fn log(text: &str) {
     abi::log(text);
 }
 
+/// Shapes a script draws for one frame, in world space and a colour (red, green, blue from 0 to 1),
+/// which the Scene view draws over the scene and, while playing, the Game view too where its
+/// toggle shows them. Draw in [`Script::draw`] and [`Script::draw_selected`], or in an update for
+/// that step. Each call answers whether the shape was kept: not past the limit of
+/// [`draw::MAX_SHAPES`] for one object in a step or a drawing, nor in a game, where nothing draws.
+/// Numbers that are not finite are not drawn.
+pub mod draw {
+    /// Most shapes one script of one object keeps in a step, and again in each drawing.
+    pub const MAX_SHAPES: u32 = 1024;
+
+    fn shape(kind: i32, a: [f32; 3], b: [f32; 3], size: f32, color: [f32; 3]) -> bool {
+        crate::abi::draw(kind, a, b, size, [color[0], color[1], color[2], 1.0])
+    }
+
+    /// A line from one point to another.
+    pub fn line(from: [f32; 3], to: [f32; 3], color: [f32; 3]) -> bool {
+        shape(0, from, to, 0.0, color)
+    }
+
+    /// A line from a point, as long as `direction`.
+    pub fn ray(from: [f32; 3], direction: [f32; 3], color: [f32; 3]) -> bool {
+        shape(1, from, direction, 0.0, color)
+    }
+
+    /// A line with a head at `to`.
+    pub fn arrow(from: [f32; 3], to: [f32; 3], color: [f32; 3]) -> bool {
+        shape(2, from, to, 0.0, color)
+    }
+
+    /// The edges of a box lined up with the world's axes: its centre and full size.
+    pub fn wire_box(center: [f32; 3], size: [f32; 3], color: [f32; 3]) -> bool {
+        shape(3, center, size, 0.0, color)
+    }
+
+    /// A sphere's outline: three circles across the axes.
+    pub fn wire_sphere(center: [f32; 3], radius: f32, color: [f32; 3]) -> bool {
+        shape(4, center, [0.0; 3], radius, color)
+    }
+
+    /// A circle around `normal` (a direction), such as a range on the ground around up.
+    pub fn wire_circle(center: [f32; 3], normal: [f32; 3], radius: f32, color: [f32; 3]) -> bool {
+        shape(5, center, normal, radius, color)
+    }
+
+    /// A dot `size` pixels across at any distance (0 for the usual size).
+    pub fn point(at: [f32; 3], size: f32, color: [f32; 3]) -> bool {
+        shape(6, at, [0.0; 3], size, color)
+    }
+
+    /// Text at a point in the world, facing the view (up to 256 bytes).
+    pub fn text(at: [f32; 3], text: &str, color: [f32; 3]) -> bool {
+        crate::abi::draw_text(text, at, [color[0], color[1], color[2], 1.0])
+    }
+}
+
+/// A description (see [`describe`]) saying which drawing events the script uses: `"draw"` runs
+/// [`Script::draw`], `"drawSelected"` runs [`Script::draw_selected`].
+pub fn with_drawing(mut description: String, draws: bool, selected: bool) -> String {
+    if (draws || selected) && description.ends_with('}') {
+        description.pop();
+        if draws {
+            description.push_str(", \"draw\": true");
+        }
+        if selected {
+            description.push_str(", \"drawSelected\": true");
+        }
+        description.push('}');
+    }
+    description
+}
+
 /// A number property ([`Property::Number`]) as the scene sets it, else its default; a whole number
 /// or true/false reads as a number too. `None` when the script declares no such property.
 pub fn property(name: &str) -> Option<f32> {
@@ -1642,6 +1713,11 @@ pub trait Script: Default + Send + 'static {
     /// Set it when the script reads, in the same step, what scripts of other objects set (other
     /// objects' transforms, or the game's state), or works on all its objects together.
     const ALONE: bool = false;
+    /// Draws each time the Scene view does: [`Script::draw`] runs for every object of the script,
+    /// in the editor outside play too (see [`draw`]).
+    const DRAWS: bool = false;
+    /// Draws while the object is selected: [`Script::draw_selected`] runs for it.
+    const DRAWS_SELECTED: bool = false;
 
     /// Reads the properties the script uses into its own fields. Runs before `init`, and again
     /// before the script next runs whenever they may have changed: set in the Inspector during
@@ -1668,6 +1744,12 @@ pub trait Script: Default + Send + 'static {
     fn message(&mut self, name: &str, value: f32) {
         let _ = (name, value);
     }
+    /// Runs each time the Scene view draws, when [`Script::DRAWS`] is set: in the editor (outside
+    /// play too, where `init` and `start` have not run) and while playing. Draw with [`draw`]; what
+    /// it changes of the scene or the game is left out.
+    fn draw(&mut self) {}
+    /// As [`Script::draw`], only while the object is selected, when [`Script::DRAWS_SELECTED`] is set.
+    fn draw_selected(&mut self) {}
 }
 
 /// Exports `ty` (a [`Script`]) to the host. Use once per script crate. Built for WebAssembly it
@@ -1698,12 +1780,16 @@ macro_rules! script {
         pub extern "C" fn bayleaf_describe() -> u64 {
             static DESCRIPTION: ::std::sync::OnceLock<String> = ::std::sync::OnceLock::new();
             let text = DESCRIPTION.get_or_init(|| {
-                $crate::describe(
-                    <$ty as $crate::Script>::PROPERTIES,
-                    <$ty as $crate::Script>::MENU,
-                    <$ty as $crate::Script>::INSPECTOR,
-                    <$ty as $crate::Script>::EVENTS,
-                    <$ty as $crate::Script>::ALONE,
+                $crate::with_drawing(
+                    $crate::describe(
+                        <$ty as $crate::Script>::PROPERTIES,
+                        <$ty as $crate::Script>::MENU,
+                        <$ty as $crate::Script>::INSPECTOR,
+                        <$ty as $crate::Script>::EVENTS,
+                        <$ty as $crate::Script>::ALONE,
+                    ),
+                    <$ty as $crate::Script>::DRAWS,
+                    <$ty as $crate::Script>::DRAWS_SELECTED,
                 )
             });
             $crate::pack(text)
@@ -1762,6 +1848,28 @@ macro_rules! script {
                 <$ty as $crate::Script>::update_many(&mut many, dt);
             }
             $crate::batch::end();
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn bayleaf_draw_slot(slot: i32) {
+            let mut slots = BAYLEAF_SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(Some(script)) = usize::try_from(slot).ok().and_then(|slot| slots.get_mut(slot))
+                && $crate::ready(script, slot)
+            {
+                $crate::Script::draw(script);
+            }
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn bayleaf_draw_selected_slot(slot: i32) {
+            let mut slots = BAYLEAF_SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(Some(script)) = usize::try_from(slot).ok().and_then(|slot| slots.get_mut(slot))
+                && $crate::ready(script, slot)
+            {
+                $crate::Script::draw_selected(script);
+            }
         }
 
         #[cfg(target_arch = "wasm32")]

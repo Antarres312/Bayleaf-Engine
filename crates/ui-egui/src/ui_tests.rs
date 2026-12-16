@@ -9740,6 +9740,68 @@ fn a_map_dragged_from_the_script_panel_makes_set_map_value_with_a_get_map_linked
 }
 
 #[test]
+fn script_drawings_show_in_the_scene_view_and_behind_a_toggle_in_the_game_view() {
+    use bayleaf_engine::drawings::Shape;
+    use egui::accesskit::{Role, Toggled};
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-drawings-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut harness = harness();
+    // The Scene view's overlay, on at first, turns off from the palette and says so.
+    let toggled = |harness: &Harness<'static, Editor>| {
+        egui_kittest::kittest::NodeT::accesskit_node(&harness.get_by_role_and_label(Role::CheckBox, "Script Drawings")).toggled()
+    };
+    assert_eq!(toggled(&harness), Some(Toggled::True));
+    harness.get_by_role_and_label(Role::CheckBox, "Script Drawings").click();
+    harness.run();
+    assert_eq!(toggled(&harness), Some(Toggled::False));
+    assert!(!harness.state().scene_view.overlays.scripts);
+    assert!(harness.query_by_label("Script Drawings hidden").is_some(), "the change is said");
+    harness.check_accessibility();
+
+    let editor = harness.state_mut();
+    editor.dispatch("project.new", &json!({ "path": dir }), None);
+    // A visual script that draws a wire sphere, and a label while its object is selected.
+    editor.dispatch("graph.new", &json!({ "domain": "script" }), None);
+    let mut node = |kind: &str| editor.dispatch("graph.node.add", &json!({ "kind": kind, "position": [0, 0] }), None).unwrap()["node"].as_u64().unwrap();
+    let (draw, sphere, selected, label) = (node("draw"), node("drawWireSphere"), node("drawSelected"), node("drawText"));
+    let link = |from: u64, to: u64| json!({ "from": { "node": from, "pin": "then" }, "to": { "node": to, "pin": "run" } });
+    editor.dispatch("graph.link.add", &link(draw, sphere), None).unwrap();
+    editor.dispatch("graph.link.add", &link(selected, label), None).unwrap();
+    editor.dispatch("graph.node.set", &json!({ "node": label, "name": "text", "value": "Guard" }), None).unwrap();
+    editor.dispatch("graph.save", &json!({ "path": dir.join("guard.bscript") }), None).unwrap();
+    let made = editor.dispatch("scene.object.create", &json!({ "name": "Guard", "components": { "scripts": [{ "module": "guard.bscript" }] } }), None);
+    let id = bayleaf_core::StableId::parse_hex(made.unwrap()["id"].as_str().unwrap()).unwrap();
+    // Made objects come selected; the first look is with nothing selected.
+    harness.state_mut().selected = None;
+    harness.state_mut().also_selected.clear();
+    harness.run();
+    let ctx = harness.ctx.clone();
+    let shapes = |harness: &mut Harness<'static, Editor>| {
+        let drawn = crate::script_drawings::this_frame(harness.state_mut(), &ctx);
+        drawn.iter().map(|d| d.shape.clone()).collect::<Vec<_>>()
+    };
+    let first = shapes(&mut harness);
+    assert!(matches!(&first[..], [Shape::WireSphere { .. }]), "outside play, without starting the script: {first:?}");
+    harness.state_mut().selected = Some(id);
+    harness.run();
+    assert!(matches!(&shapes(&mut harness)[..], [Shape::WireSphere { .. }, Shape::Text { .. }]), "selected, its label too");
+
+    // While the game plays, the Game view draws them only behind its own toggle, off at first.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    harness.run_steps(3);
+    assert!(harness.state().session.is_playing());
+    assert_eq!(toggled(&harness), Some(Toggled::False), "the Game view's toggle");
+    harness.get_by_role_and_label(Role::CheckBox, "Script Drawings").click();
+    harness.run_steps(2);
+    assert!(harness.state().game_view.show_drawings);
+    assert!(shapes(&mut harness).iter().any(|s| matches!(s, Shape::WireSphere { .. })), "the game's scripts draw while it plays");
+    harness.check_accessibility();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    harness.run_steps(2);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_reflection_volume_s_card_captures_it_now_and_warns_when_it_draws_every_frame() {
     let mut harness = harness();
     let made = harness
