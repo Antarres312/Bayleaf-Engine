@@ -1472,13 +1472,19 @@
       },
       {
         "category": "Functions",
-        "description": "Runs a function of this script with its inputs, then goes on; its outputs are what the function gave back.",
+        "description": "Runs a function of this script with its inputs, then goes on; its outputs are what the function gave back. With a component linked, a function of that component's script (Script): it runs there after this step, with these inputs, and what it gives back stays with it.",
         "inputs": [
           {
             "default": null,
             "label": "Run",
             "name": "run",
             "type": "flow"
+          },
+          {
+            "default": null,
+            "label": "Component",
+            "name": "component",
+            "type": "component"
           }
         ],
         "kind": "callFunction",
@@ -1508,6 +1514,18 @@
             "kind": "names",
             "label": "Outputs",
             "name": "outputs"
+          },
+          {
+            "kind": {
+              "text": ""
+            },
+            "label": "Script",
+            "name": "script"
+          },
+          {
+            "kind": "names",
+            "label": "Bases",
+            "name": "bases"
           }
         ],
         "unique": false
@@ -10032,13 +10050,19 @@
     {
       "def": {
         "category": "Functions",
-        "description": "Runs a function of this script with its inputs, then goes on; its outputs are what the function gave back.",
+        "description": "Runs a function of this script with its inputs, then goes on; its outputs are what the function gave back. With a component linked, a function of that component's script (Script): it runs there after this step, with these inputs, and what it gives back stays with it.",
         "inputs": [
           {
             "default": null,
             "label": "Run",
             "name": "run",
             "type": "flow"
+          },
+          {
+            "default": null,
+            "label": "Component",
+            "name": "component",
+            "type": "component"
           },
           {
             "default": {
@@ -10232,6 +10256,18 @@
             "kind": "names",
             "label": "Outputs",
             "name": "outputs"
+          },
+          {
+            "kind": {
+              "text": ""
+            },
+            "label": "Script",
+            "name": "script"
+          },
+          {
+            "kind": "names",
+            "label": "Bases",
+            "name": "bases"
           }
         ],
         "unique": false
@@ -10272,13 +10308,19 @@
     {
       "def": {
         "category": "Functions",
-        "description": "Runs a function of this script with its inputs, then goes on; its outputs are what the function gave back.",
+        "description": "Runs a function of this script with its inputs, then goes on; its outputs are what the function gave back. With a component linked, a function of that component's script (Script): it runs there after this step, with these inputs, and what it gives back stays with it.",
         "inputs": [
           {
             "default": null,
             "label": "Run",
             "name": "run",
             "type": "flow"
+          },
+          {
+            "default": null,
+            "label": "Component",
+            "name": "component",
+            "type": "component"
           }
         ],
         "kind": "callFunction",
@@ -10308,6 +10350,18 @@
             "kind": "names",
             "label": "Outputs",
             "name": "outputs"
+          },
+          {
+            "kind": {
+              "text": ""
+            },
+            "label": "Script",
+            "name": "script"
+          },
+          {
+            "kind": "names",
+            "label": "Bases",
+            "name": "bases"
           }
         ],
         "unique": false

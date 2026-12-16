@@ -1905,6 +1905,8 @@ pub struct Description {
     /// The script it derives from, by name (`"base": "Mover"`): its components are of that script's
     /// type too, so they go wherever a component of that type goes.
     pub base: Option<String>,
+    /// The functions it lets other scripts and behaviour trees call.
+    pub functions: Vec<DeclaredFunction>,
 }
 
 /// Most characters a declared base script's name has.
@@ -1926,6 +1928,22 @@ pub struct DeclaredEvent {
     pub name: String,
     pub params: Vec<String>,
 }
+
+/// A function a script lets others call (`"functions"` in its description): its name, inputs and
+/// outputs as `name:type`, whether another script calls it through its component (the message
+/// `invoke:` and the name, its inputs as the message's values) and whether a behaviour tree's Run
+/// Function does (the message `call:` and the name).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeclaredFunction {
+    pub name: String,
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
+    pub invoke: bool,
+    pub tree: bool,
+}
+
+/// Most functions a description lists.
+pub const MAX_DECLARED_FUNCTIONS: usize = 64;
 
 /// Most events a description lists.
 pub const MAX_DECLARED_EVENTS: usize = 64;

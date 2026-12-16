@@ -502,7 +502,7 @@ fn as_variant(node: &Node) -> Option<&'static NodeDef> {
 }
 
 /// Function node pin sets made so far, by node kind, inputs and outputs.
-type FunctionVariants = Vec<(String, Vec<String>, Vec<String>, &'static NodeDef)>;
+type FunctionVariants = Vec<(String, Vec<String>, Vec<String>, Option<ComponentType>, &'static NodeDef)>;
 static FUNCTION_VARIANTS: std::sync::Mutex<FunctionVariants> = std::sync::Mutex::new(Vec::new());
 
 /// The pins a list of `name:type` entries becomes; an entry of an unknown type is left out.
@@ -536,6 +536,10 @@ fn typed_pins(entries: &[String], with_defaults: bool) -> Vec<PinDef> {
         .collect()
 }
 
+/// What Call Function takes to call a function of another script: its component, of any type
+/// until the script is chosen. Unlinked, the function is this script's own.
+pub(super) const CALL_COMPONENT_IN: PinDef = PinDef::new("component", "Component", PinType::Component);
+
 /// The pins of a Function, Return or Call Function node: the function's inputs and outputs as the
 /// node keeps them (`inputs` and `outputs`, each `name:type`).
 pub(super) fn function_variant(node: &Node) -> Option<&'static NodeDef> {
@@ -549,8 +553,10 @@ pub(super) fn function_variant(node: &Node) -> Option<&'static NodeDef> {
     } else {
         (list("inputs"), list("outputs"))
     };
+    // A Call Function naming another script's function takes a component of that script's type.
+    let called = (node.kind == "callFunction").then(|| named_component_type(node, "script", "")).flatten();
     let mut made = FUNCTION_VARIANTS.lock().ok()?;
-    if let Some((_, _, _, def)) = made.iter().find(|(kind, i, o, _)| *kind == node.kind && *i == inputs && *o == outputs) {
+    if let Some((.., def)) = made.iter().find(|(kind, i, o, t, _)| *kind == node.kind && *i == inputs && *o == outputs && *t == called) {
         return Some(def);
     }
     if made.len() >= MAX_SCRIPT_VARIANTS {
@@ -570,10 +576,14 @@ pub(super) fn function_variant(node: &Node) -> Option<&'static NodeDef> {
             NodeDef { inputs: leak_pins(ins), ..*base }
         }
         "callFunction" => {
-            let mut ins = vec![RUN];
+            let component = called.map_or(CALL_COMPONENT_IN, |ty| PinDef::new("component", ty.label(), PinType::ComponentOf(ty)));
+            let mut ins = vec![RUN, component];
             ins.extend(typed_pins(&inputs, true));
             let mut outs = vec![THEN];
-            outs.extend(typed_pins(&outputs, false));
+            // What another script's function gives back stays with it.
+            if called.is_none() {
+                outs.extend(typed_pins(&outputs, false));
+            }
             NodeDef { inputs: leak_pins(ins), outputs: leak_pins(outs), ..*base }
         }
         "eventStart" => {
@@ -599,6 +609,6 @@ pub(super) fn function_variant(node: &Node) -> Option<&'static NodeDef> {
         _ => return None,
     };
     let def: &'static NodeDef = Box::leak(Box::new(def));
-    made.push((node.kind.clone(), inputs, outputs, def));
+    made.push((node.kind.clone(), inputs, outputs, called, def));
     Some(def)
 }

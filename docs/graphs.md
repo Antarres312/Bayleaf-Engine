@@ -206,7 +206,9 @@ Running, Succeeded or Failed; a node still running is carried on from where it w
   scripts, heard within Heard Within when that is above 0; **Spawn** places a prefab (or the one a
   value linked into Prefab Value holds; it fails when that is empty) and keeps the new object in a
   value; **Run Function** asks the object's
-  scripts to run a function: a visual script's function of that name, or a Rust script's answer to the
+  scripts to run a function (typed, or chosen from the list beside it: the functions a tree can
+  call that the scripts on the objects running this tree declare, every project script's when none
+  does; `graph.functions` with `object` gives agents the same): a visual script's function of that name, or a Rust script's answer to the
   message `call:` and the name. A visual script's function takes its inputs from the tree values of
   the same names (as the tree holds them when it calls; one the tree lacks is zero or none) and keeps
   what it gives back in the tree values named as its outputs (text, files, lists and maps too: a list
@@ -466,6 +468,19 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   gives back its outputs (a function that ends without one gives back zeros). **Call Function** runs
   it with its inputs and then goes on, with what it gave back as outputs. A function may call
   itself. The nodes' pins follow the function when its inputs or outputs change (graph version 4).
+- **Calling another script's function.** Call Function has a Component input. Unlinked, it runs
+  this script's function, as above. With a script's component linked (Get Component naming Health,
+  a Health variable, As Health), its Function list holds the functions that script, and the
+  scripts it derives from, let others call; choosing one names the script (`script`, with its
+  `bases`) and the node takes the function's inputs. A component of any type linked lists every
+  script's. The function then runs on that component after this step: the node sends it the
+  message `invoke:` and the function's name, with its inputs as the message's values, and goes on
+  at once. What such a function gives back stays with it, so the node has no outputs, and its
+  inputs are single values (no lists, maps or components). A visual script lets others call each
+  of its functions whose inputs are single values, and lists them in its description
+  (`"functions"`, `docs/script-abi.md`); `graph.functions` lists them for agents, and
+  `graph.node.set` naming the script and then the function fills in the node's inputs. A Call
+  Function naming a script with nothing linked calls the one on this object.
 - **Events** are named happenings an object's scripts answer, triggered by other scripts, by the
   interface or by the script itself. An event has a name and typed values (the types of variables)
   and is declared in the script that answers it (graph version 7, `events`). Its **On Event** node
@@ -588,6 +603,7 @@ a graph's step makes that graph the one in use again. Closing a graph takes its 
 | `graph.function.remove` | `{name}`; its nodes stay and say they name no function | yes |
 | `graph.menu.set` | `{path}`: a visual script's menu path; empty puts it under Scripts | yes |
 | `graph.base.set` | `{base}`: the script a visual script derives from, by name; empty for none | yes |
+| `graph.functions` | `{script?, object?}`: the functions scripts let others call: the named script's and its bases', else those of the scripts on the object, else every project script's: `{functions: [{script, name, inputs, outputs, invoke, tree}]}`, `invoke` when Call Function calls it through a component, `tree` when Run Function does | no |
 | `graph.types` | `{type?}`: the component types (built-in components, then the project's scripts), or the one named: `{types: [{id, code, label, bases, valueType, script?, nodes: [{label, kind, values, input}]}]}`, `nodes` being the nodes a component of it goes into as its own and its bases' | no |
 | `graph.node.fileChoices` | `{path}` (a file of the project), `{object}` or `{variable}` (a list or map of the visual script): what the graph can make that uses it, the likeliest first, `{choices: [{index, label, kinds, note}]}` | no |
 | `graph.node.fromFile` | `{path}`, `{object}` or `{variable}`, `{position, choice?}`: makes that choice's nodes, naming the file, object, list or map, linked; returns `{node, nodes, label}` | yes |

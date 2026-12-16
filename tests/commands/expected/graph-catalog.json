@@ -2258,12 +2258,17 @@
         },
         {
           "category": "Functions",
-          "description": "Runs a function of this script with its inputs, then goes on; its outputs are what the function gave back.",
+          "description": "Runs a function of this script with its inputs, then goes on; its outputs are what the function gave back. With a component linked, a function of that component's script (Script): it runs there after this step, with these inputs, and what it gives back stays with it.",
           "inputs": [
             {
               "label": "Run",
               "name": "run",
               "type": "flow"
+            },
+            {
+              "label": "Component",
+              "name": "component",
+              "type": "component"
             }
           ],
           "kind": "callFunction",
@@ -2287,6 +2292,14 @@
             {
               "label": "Outputs",
               "name": "outputs"
+            },
+            {
+              "label": "Script",
+              "name": "script"
+            },
+            {
+              "label": "Bases",
+              "name": "bases"
             }
           ]
         },

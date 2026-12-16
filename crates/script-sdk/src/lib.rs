@@ -160,6 +160,38 @@ pub fn with_drawing(mut description: String, draws: bool, selected: bool) -> Str
     description
 }
 
+/// A description (see [`describe`]) with the script it derives from (`"base"`) and the functions
+/// it lets others call (`"functions"`), when it says.
+pub fn with_callable(mut description: String, base: &str, functions: &[Function]) -> String {
+    if (base.is_empty() && functions.is_empty()) || !description.ends_with('}') {
+        return description;
+    }
+    description.pop();
+    if !base.is_empty() {
+        description.push_str(&format!(", \"base\": \"{}\"", escape(base)));
+    }
+    if !functions.is_empty() {
+        let values =
+            |list: &[(&str, ValueKind)]| list.iter().map(|(name, kind)| format!("\"{}:{}\"", escape(name), kind.code())).collect::<Vec<_>>().join(", ");
+        let listed: Vec<String> = functions
+            .iter()
+            .map(|f| {
+                format!(
+                    "{{\"name\": \"{}\", \"inputs\": [{}], \"outputs\": [{}], \"invoke\": {}, \"tree\": {}}}",
+                    escape(f.name),
+                    values(f.inputs),
+                    values(f.outputs),
+                    f.invoke,
+                    f.tree
+                )
+            })
+            .collect();
+        description.push_str(&format!(", \"functions\": [{}]", listed.join(", ")));
+    }
+    description.push('}');
+    description
+}
+
 /// A number property ([`Property::Number`]) as the scene sets it, else its default; a whole number
 /// or true/false reads as a number too. `None` when the script declares no such property.
 pub fn property(name: &str) -> Option<f32> {
@@ -1119,6 +1151,24 @@ impl ValueKind {
     }
 }
 
+/// A function a script lets others call ([`Script::FUNCTIONS`]): its name, its inputs and outputs
+/// in order, whether a visual script's Call Function calls it through the script's component
+/// (`invoke`: [`Script::message`] gets [`INVOKE`] and the name, the inputs as the message's values,
+/// read with [`event`]) and whether a behaviour tree's Run Function does (`tree`: the message
+/// `call:` and the name).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Function {
+    pub name: &'static str,
+    pub inputs: &'static [(&'static str, ValueKind)],
+    pub outputs: &'static [(&'static str, ValueKind)],
+    pub invoke: bool,
+    pub tree: bool,
+}
+
+/// What the message calling a function of the script through its component starts with
+/// (`invoke:hurt`).
+pub const INVOKE: &str = "invoke:";
+
 /// An event a script declares ([`Script::EVENTS`]): its name and its values, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Event {
@@ -1706,6 +1756,12 @@ pub trait Script: Default + Send + 'static {
     /// Events this script declares: what other scripts (Rust or visual) and the interface can
     /// trigger on its component, and subscribe to. They arrive in [`Script::message`] under their name.
     const EVENTS: &'static [Event] = &[];
+    /// Functions other scripts and behaviour trees can call (see [`Function`]); the script answers
+    /// their messages in [`Script::message`].
+    const FUNCTIONS: &'static [Function] = &[];
+    /// The script this one derives from, by name (`"Mover"`): its components are then of that
+    /// script's type too. Empty for none.
+    const BASE: &'static str = "";
     /// Runs alone: when the engine runs a step's updates on several threads, this script waits for
     /// the updates before it and runs by itself, with all its objects in one call, seeing what they
     /// set this step, as on one thread. Otherwise its objects may be split across several instances
@@ -1780,16 +1836,20 @@ macro_rules! script {
         pub extern "C" fn bayleaf_describe() -> u64 {
             static DESCRIPTION: ::std::sync::OnceLock<String> = ::std::sync::OnceLock::new();
             let text = DESCRIPTION.get_or_init(|| {
-                $crate::with_drawing(
-                    $crate::describe(
-                        <$ty as $crate::Script>::PROPERTIES,
-                        <$ty as $crate::Script>::MENU,
-                        <$ty as $crate::Script>::INSPECTOR,
-                        <$ty as $crate::Script>::EVENTS,
-                        <$ty as $crate::Script>::ALONE,
+                $crate::with_callable(
+                    $crate::with_drawing(
+                        $crate::describe(
+                            <$ty as $crate::Script>::PROPERTIES,
+                            <$ty as $crate::Script>::MENU,
+                            <$ty as $crate::Script>::INSPECTOR,
+                            <$ty as $crate::Script>::EVENTS,
+                            <$ty as $crate::Script>::ALONE,
+                        ),
+                        <$ty as $crate::Script>::DRAWS,
+                        <$ty as $crate::Script>::DRAWS_SELECTED,
                     ),
-                    <$ty as $crate::Script>::DRAWS,
-                    <$ty as $crate::Script>::DRAWS_SELECTED,
+                    <$ty as $crate::Script>::BASE,
+                    <$ty as $crate::Script>::FUNCTIONS,
                 )
             });
             $crate::pack(text)
@@ -2451,6 +2511,13 @@ mod tests {
         let text = super::describe(&[], "", &[], &events, false);
         assert_eq!(text, r#"{"properties": [], "events": [{"name": "Died", "params": ["by:object", "amount:number"]}]}"#, "events as visual scripts list them");
         assert_eq!(super::describe(&[], "", &[], &[], true), r#"{"properties": [], "alone": true}"#, "a script that runs alone says so");
+        let hurt = [super::Function { name: "hurt", inputs: &[("amount", super::ValueKind::Number)], outputs: &[], invoke: true, tree: false }];
+        let text = super::with_callable(super::describe(&[], "", &[], &[], false), "Mover", &hurt);
+        assert_eq!(
+            text,
+            r#"{"properties": [], "base": "Mover", "functions": [{"name": "hurt", "inputs": ["amount:number"], "outputs": [], "invoke": true, "tree": false}]}"#,
+            "a base and functions as the host reads them"
+        );
     }
 
     /// The same cases as the engine's own filling (`bayleaf_scene::text::fill`), so a text reads

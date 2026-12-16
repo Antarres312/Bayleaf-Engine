@@ -263,7 +263,11 @@ pin or value may be of (each built-in component, then each script of the project
 it derives from, read inside the read roots) with the nodes a component of it goes into, each as
 the `kind` and `values` to give `graph.node.add` and the `input` to link it into; `graph.base.set`
 names the script a visual script derives from, and a variable or a function's input or output of a
-type takes the type's `valueType` (`component/Character`) as its `type`.
+type takes the type's `valueType` (`component/Character`) as its `type`. `graph.functions` lists the
+functions scripts let others call (of a script, of the scripts on an object, or of every script);
+a Call Function calls one on a component once `graph.node.set` names its `script`, then its
+`function` (which fills in its inputs, and is refused when the script declares no such function),
+and a component is linked into its `component` input.
 
 `scene.script.setProperty` takes a value of the property's type: a number, `true`/`false`, three numbers or text
 (an object property's object name); `null` goes back to the script's default.

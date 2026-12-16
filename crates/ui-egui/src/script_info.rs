@@ -56,6 +56,11 @@ impl ScriptInfo {
         self.description(path).ok().and_then(|d| d.base)
     }
 
+    /// The functions the module lets other scripts and behaviour trees call.
+    pub(crate) fn functions(&mut self, path: &Path) -> Vec<bayleaf_engine::script::DeclaredFunction> {
+        self.description(path).map(|d| d.functions).unwrap_or_default()
+    }
+
     /// The events the module declares, which other scripts and the interface can trigger.
     pub(crate) fn events(&mut self, path: &Path) -> Vec<bayleaf_engine::script::DeclaredEvent> {
         self.description(path).map(|d| d.events).unwrap_or_default()

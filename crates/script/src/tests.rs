@@ -1593,3 +1593,34 @@ fn a_game_keeps_no_drawings_and_runs_no_drawing_events() {
     assert!(host.draw(&scene, &[id], 0.0, &input).is_empty());
     assert!(host.take_faults().is_empty());
 }
+
+/// A module whose `bayleaf_describe` gives `json`.
+fn describing(json: &str) -> Vec<u8> {
+    let quoted = json.replace('"', "\\\"");
+    let len = json.len();
+    module(
+        1,
+        &format!(
+            r#"(data (i32.const 400) "{quoted}") (func (export "bayleaf_describe") (result i64) (i64.or (i64.shl (i64.const 400) (i64.const 32)) (i64.const {len})))"#
+        ),
+    )
+}
+
+#[test]
+fn a_script_lists_the_functions_others_call_and_a_malformed_list_is_refused() {
+    let host = super::test_host();
+    let listed = r#"{"properties": [], "functions": [{"name": "hurt", "inputs": ["amount:number", "by:object"]}, {"name": "dig", "outputs": ["found:bool"], "invoke": false, "tree": true}]}"#;
+    let described = host.describe_all("health.wasm", &describing(listed)).unwrap();
+    let hurt = &described.functions[0];
+    assert_eq!((hurt.name.as_str(), hurt.inputs.len(), hurt.invoke, hurt.tree), ("hurt", 2, true, false), "invoke unless it says, tree only if it says");
+    assert!(!described.functions[1].invoke && described.functions[1].tree && described.functions[1].outputs == ["found:bool"]);
+    for bad in [
+        r#"{"properties": [], "functions": [{"name": "two words"}]}"#,
+        r#"{"properties": [], "functions": [{"name": "hurt", "inputs": ["amount:money"]}]}"#,
+        r#"{"properties": [], "functions": [{"name": "hurt"}, {"name": "hurt"}]}"#,
+        r#"{"properties": [], "functions": [{"name": "hurt", "tree": "yes"}]}"#,
+        r#"{"properties": [], "functions": {"name": "hurt"}}"#,
+    ] {
+        assert!(host.describe_all("bad.wasm", &describing(bad)).is_err(), "refused: {bad}");
+    }
+}

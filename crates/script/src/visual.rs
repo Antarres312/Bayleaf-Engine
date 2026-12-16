@@ -15,8 +15,10 @@ use PinType::{Any, Bool, Float, Flow, Vec3};
 mod batch;
 mod collections;
 pub use collections::adopted_item;
+mod calls;
 mod drawing;
 mod fields;
+pub use calls::INVOKE_PREFIX;
 mod members;
 pub use fields::{AS_KIND, BUILTIN, COMPONENTS, ComponentNodes, builtin_named, component_of, named_component_type, script_fields};
 pub use members::{ACTIONS, FIELD_KINDS, TypeNode, type_nodes};
@@ -297,6 +299,16 @@ macro_rules! set_property {
 }
 /// The function a Function, Return or Call Function node belongs to, and its pins (`name:type`),
 /// kept in step with the function by `graph.function.set`.
+/// Call Function's: a function's, and the script whose function it calls (empty for this script's)
+/// with the scripts that one derives from.
+const CALL_SETTINGS: [SettingDef; 5] = [
+    FUNCTION_SETTINGS[0],
+    FUNCTION_SETTINGS[1],
+    FUNCTION_SETTINGS[2],
+    SettingDef { name: "script", label: "Script", kind: SettingKind::Text("") },
+    fields::BASES,
+];
+
 pub(crate) const FUNCTION_SETTINGS: [SettingDef; 3] = [
     SettingDef { name: "function", label: "Function", kind: SettingKind::Name("") },
     SettingDef { name: "inputs", label: "Inputs", kind: SettingKind::Names },
@@ -715,10 +727,10 @@ pub const CATALOG: Catalog = Catalog {
             kind: "callFunction",
             label: "Call Function",
             category: "Functions",
-            description: "Runs a function of this script with its inputs, then goes on; its outputs are what the function gave back.",
-            inputs: &[RUN],
+            description: "Runs a function of this script with its inputs, then goes on; its outputs are what the function gave back. With a component linked, a function of that component's script (Script): it runs there after this step, with these inputs, and what it gives back stays with it.",
+            inputs: &[RUN, fields::CALL_COMPONENT_IN],
             outputs: &[THEN],
-            settings: &FUNCTION_SETTINGS,
+            settings: &CALL_SETTINGS,
             unique: false,
         },
         NodeDef {
@@ -2876,6 +2888,7 @@ fn to_wat_with(graph: &Graph, trace: bool) -> Result<String, Vec<Problem>> {
     let drawn = drawing::Events::compile(&mut c, graph, &mut problems);
     let functions = compile_functions(&mut c, &mut problems);
     answer_calls(&mut c, &functions, &mut message);
+    calls::answer_invokes(&mut c, &functions, &mut message);
     // A variable node names one value, never a list or map.
     for node in graph.nodes.iter().filter(|n| VariableType::ALL.iter().any(|ty| typed_variable_kinds(*ty).contains(&n.kind.as_str()))) {
         let name = c.setting_text(node.id, "name", "");
@@ -3322,7 +3335,6 @@ impl Compiler<'_> {
         if name.is_empty() {
             return Err(Problem::on(node, "choose the event to trigger"));
         }
-        let (at, len) = self.text(name.as_bytes());
         // To one component, or to an object (else every object).
         let to_component = self.graph.node(node).is_some_and(|n| n.kind == "triggerComponentEvent");
         let send = if to_component {
@@ -3332,6 +3344,14 @@ impl Compiler<'_> {
             format!("(call $event_send {}", self.target(node, Ok("(i32.const -1)"))?)
         };
         let params = self.event_params(node);
+        self.send_values(node, &send, &name, &params, indent, code)
+    }
+
+    /// Sends the message `name` with `params`' values, from the node's inputs of those names, through
+    /// `send` (the call up to its name: `event_send` and an object, or `event_send_to` and a
+    /// component): per value a kind and three words, in memory taken for this call.
+    fn send_values(&mut self, node: u32, send: &str, name: &str, params: &[bayleaf_graph::Param], indent: &str, code: &mut String) -> Result<(), Problem> {
+        let (at, len) = self.text(name.as_bytes());
         let list = format!("$events_{node}");
         self.global(format!("(global {list} (mut i32) (i32.const 0))"));
         let _ = writeln!(code, "{indent}(global.set {list} (call $alloc (i32.const {})))", params.len().max(1) * 16);
@@ -4069,7 +4089,11 @@ impl Compiler<'_> {
                 };
                 let _ = writeln!(code, "{indent}(drop {set})");
             }
+            "callFunction" if calls::calls_other(n) => self.call_component_function(next, &indent, &mut code)?,
             "callFunction" => {
+                if self.graph.link_into(next, "component").is_some() {
+                    return Err(Problem::on(next, "choose a function of the linked component's script"));
+                }
                 let function = self.function_of(next)?;
                 let mut args = Vec::new();
                 for param in &function.inputs {
@@ -4403,6 +4427,9 @@ impl Compiler<'_> {
                 val_of(param, (0..wasm_types(param).len()).map(|j| format!("(local.get $a{k}_{j})")).collect())
             }
             "callFunction" => {
+                if self.graph.node(node).is_some_and(calls::calls_other) {
+                    return Err(Problem::on(node, "a function of another script runs after this step: what it gives back stays with it"));
+                }
                 let function = self.function_of(node)?;
                 let (k, param) = function
                     .outputs
@@ -5022,6 +5049,10 @@ fn description(graph: &Graph, properties: &[(String, String, serde_json::Value)]
     if !graph.events.is_empty() {
         description["events"] = graph.events.iter().map(|e| serde_json::json!({ "name": e.name, "params": bayleaf_graph::param_pins(&e.params) })).collect();
     }
+    let functions = calls::described_functions(graph);
+    if !functions.is_empty() {
+        description["functions"] = serde_json::Value::Array(functions);
+    }
     if !graph.base.is_empty() {
         description["base"] = serde_json::json!(graph.base);
     }
@@ -5097,7 +5128,12 @@ fn with_trace_points(module: &str) -> String {
 /// The values an On Event or Trigger Event node keeps (`params`, each `name:type`, a list's
 /// `name:list:type`), in order.
 fn event_params_of(graph: &Graph, node: u32) -> Vec<bayleaf_graph::Param> {
-    let listed = graph.value(node, "params").and_then(serde_json::Value::as_array);
+    event_params_in(graph, node, "params")
+}
+
+/// The values a node keeps in its setting `key` (each `name:type`), in order.
+fn event_params_in(graph: &Graph, node: u32, key: &str) -> Vec<bayleaf_graph::Param> {
+    let listed = graph.value(node, key).and_then(serde_json::Value::as_array);
     listed
         .into_iter()
         .flatten()

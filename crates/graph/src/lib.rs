@@ -1377,6 +1377,8 @@ impl Graph {
             .nodes
             .iter()
             .filter(|n| kinds.contains(&n.kind.as_str()) && n.values.get("function").and_then(Value::as_str) == Some(name))
+            // A node calling a function of another script (`script`) does not name this graph's.
+            .filter(|n| n.values.get("script").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty()))
             .map(|n| n.id)
             .collect();
         for id in named {

@@ -134,6 +134,11 @@ struct SearchChoices {
     events: Vec<(String, Vec<bayleaf_engine::script::DeclaredEvent>)>,
     /// The scripts each of the project's scripts derives from, nearest first, by the script's name.
     bases: Vec<(String, Vec<String>)>,
+    /// The functions each of the project's scripts lets others call, by the script's name.
+    functions: Vec<(String, Vec<bayleaf_engine::script::DeclaredFunction>)>,
+    /// The scripts on the objects that run the open behaviour tree, by name: whose functions its
+    /// Run Function calls (empty when no object runs it).
+    tree_scripts: Vec<String>,
     tags: Vec<String>,
     /// The project's enums, and those Enum Value nodes name, read (or why they cannot be).
     enum_files: Vec<String>,
@@ -395,6 +400,7 @@ impl SearchChoices {
         let mut events: Vec<(String, Vec<bayleaf_engine::script::DeclaredEvent>)> = Vec::new();
         let mut scripts: Vec<(String, Vec<String>)> = Vec::new();
         let mut declared_bases: Vec<(String, Option<String>)> = Vec::new();
+        let mut functions: Vec<(String, Vec<bayleaf_engine::script::DeclaredFunction>)> = Vec::new();
         for module in editor.project.script_files() {
             let name = script_name(&module);
             if scripts.iter().any(|(n, _)| *n == name) {
@@ -403,6 +409,10 @@ impl SearchChoices {
             let declared = editor.script_info.events(&dir.join(&module));
             if !declared.is_empty() {
                 events.push((name.clone(), declared));
+            }
+            let callable = editor.script_info.functions(&dir.join(&module));
+            if !callable.is_empty() {
+                functions.push((name.clone(), callable));
             }
             // A script that cannot be read (not built yet, or broken) is left out, so nodes keep its
             // last known properties.
@@ -422,8 +432,49 @@ impl SearchChoices {
             .collect();
         tags.sort_unstable();
         tags.dedup();
-        Self { components, scripts, events, bases, tags, enum_files: Vec::new(), enums: Vec::new(), files: Vec::new() }
+        let tree_scripts = tree_scripts(editor);
+        Self { components, scripts, events, bases, functions, tree_scripts, tags, enum_files: Vec::new(), enums: Vec::new(), files: Vec::new() }
     }
+
+    /// The functions `script` lets others call, then those of the scripts it derives from (one of
+    /// its own hides a base's of the same name), each with the script declaring it.
+    fn functions_of(&self, script: &str) -> Vec<(String, &bayleaf_engine::script::DeclaredFunction)> {
+        let bases = self.bases.iter().find(|(n, _)| n.eq_ignore_ascii_case(script)).map(|(_, b)| b.clone()).unwrap_or_default();
+        let mut out: Vec<(String, &bayleaf_engine::script::DeclaredFunction)> = Vec::new();
+        for each in std::iter::once(script.to_owned()).chain(bases) {
+            let Some((name, declared)) = self.functions.iter().find(|(n, _)| n.eq_ignore_ascii_case(&each)) else { continue };
+            for function in declared {
+                if !out.iter().any(|(_, f)| f.name == function.name) {
+                    out.push((name.clone(), function));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The scripts on the objects of the scene that run the open behaviour tree, by name, once each.
+fn tree_scripts(editor: &Editor) -> Vec<String> {
+    let Some(path) = editor.session.graph().filter(|d| d.graph.domain == bayleaf_engine::behaviour_tree::CATALOG.domain).and_then(|d| d.path.clone()) else {
+        return Vec::new();
+    };
+    let path = path.to_string_lossy().replace('\\', "/").to_lowercase();
+    let scene = editor.session.scene();
+    let mut out: Vec<String> = Vec::new();
+    for (id, _) in scene.world_matrices() {
+        let Some(tree) = scene.get::<bayleaf_engine::scene::components::BehaviourTree>(id) else { continue };
+        let tree = tree.tree.replace('\\', "/").to_lowercase();
+        if tree.is_empty() || !path.ends_with(&tree) {
+            continue;
+        }
+        for script in scene.get::<bayleaf_engine::scene::components::Scripts>(id).map(|s| s.0.clone()).unwrap_or_default() {
+            let name = script.display_name();
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    out
 }
 
 impl Default for GraphView {
@@ -603,11 +654,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
         view.selected = vec![node];
         view.focus_node = Some(node);
     }
-    view.search = if doc.graph.nodes.iter().any(|n| SEARCH_KINDS.contains(&n.kind.as_str()) || TYPED_KINDS.iter().any(|(kind, _)| *kind == n.kind)) {
-        SearchChoices::gather(editor)
-    } else {
-        SearchChoices::default()
-    };
+    // Call Function and Run Function list the functions scripts declare.
+    let reads_scripts =
+        |kind: &str| SEARCH_KINDS.contains(&kind) || TYPED_KINDS.iter().any(|(k, _)| *k == kind) || matches!(kind, "callFunction" | "runFunction");
+    view.search = if doc.graph.nodes.iter().any(|n| reads_scripts(&n.kind)) { SearchChoices::gather(editor) } else { SearchChoices::default() };
     // The project's files each file setting of the graph's nodes can name, from the whole project.
     let has_setting = |name: &str| doc.graph.nodes.iter().any(|n| catalog.nodes.iter().any(|d| d.kind == n.kind && d.settings.iter().any(|s| s.name == name)));
     if doc.graph.nodes.iter().any(|n| n.kind == "dataFile") {
@@ -2087,7 +2137,20 @@ fn setting_row(
         return;
     }
     if setting.name == "function" && bayleaf_engine::script::visual::FUNCTION_KINDS.contains(&node.kind.as_str()) {
-        function_picker(ui, lists.graph, node, setting, field, requests);
+        function_picker(ui, lists, node, setting, field, requests);
+        return;
+    }
+    // The script whose function a Call Function calls follows the function chosen.
+    if setting.name == "script" && node.kind == "callFunction" {
+        let shown = node.values.get("script").and_then(Value::as_str).filter(|s| !s.is_empty()).map_or_else(|| tl("This script").to_owned(), str::to_owned);
+        let response = ui.put(field, egui::Label::new(egui::RichText::new(shown.clone()).color(theme::tokens(ui).text_muted)).truncate());
+        labelled(ui, &response, &crate::i18n::tf("Script of node {id}: {current}", &[("id", &node.id.to_string()), ("current", &shown)]));
+        return;
+    }
+    // A behaviour tree's Run Function names a function of its object's scripts: typed, or chosen
+    // from those they declare.
+    if setting.name == "function" && node.kind == "runFunction" {
+        tree_function_field(ui, lists.search, node, setting, field, requests);
         return;
     }
     // A Property or Set Property node picks a property; its Value takes that one's type.
@@ -2352,8 +2415,15 @@ fn variable_picker(
 
 /// A Function, Return or Call Function node picks one of the script's functions; its pins follow
 /// the function's inputs and outputs.
-fn function_picker(ui: &mut egui::Ui, graph: &Graph, node: &Node, setting: &bayleaf_engine::graph::SettingDef, field: Rect, requests: &mut Requests) {
+fn function_picker(ui: &mut egui::Ui, lists: &Lists<'_>, node: &Node, setting: &bayleaf_engine::graph::SettingDef, field: Rect, requests: &mut Requests) {
+    let graph = lists.graph;
     let current = node.values.get("function").and_then(Value::as_str).unwrap_or_default().to_owned();
+    if node.kind == "callFunction"
+        && let Some(scripts) = called_scripts(lists, node)
+    {
+        other_function_picker(ui, lists.search, node, &scripts, setting, field, requests);
+        return;
+    }
     let shown = if current.is_empty() { tl("Choose a function").to_owned() } else { current.clone() };
     let response = ui.put(field, |ui: &mut egui::Ui| {
         craft_ui::ComboBox::from_id_salt(("function", node.id))
@@ -2384,6 +2454,127 @@ fn function_picker(ui: &mut egui::Ui, graph: &Graph, node: &Node, setting: &bayl
         &response,
         &crate::i18n::tf("{setting} of node {id}: {current}", &[("setting", tl(setting.label)), ("id", &node.id.to_string()), ("current", &current)]),
     );
+}
+
+/// The scripts whose functions a Call Function can call when it calls another script's: the one
+/// it names, else that of the typed component linked in, else (a component of any type linked)
+/// every script that declares functions. `None` when it calls this script's own.
+fn called_scripts(lists: &Lists<'_>, node: &Node) -> Option<Vec<String>> {
+    if let Some(named) = node.values.get("script").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+        return Some(vec![named.to_owned()]);
+    }
+    let link = lists.graph.link_into(node.id, "component")?;
+    let from = lists.graph.node(link.from.node)?;
+    let ty = bayleaf_engine::script::visual::CATALOG.def_of(from).and_then(|d| d.output(&link.from.pin)).map(|p| p.ty);
+    match ty {
+        Some(bayleaf_engine::graph::PinType::ComponentOf(ty)) => Some(ty.script_name().map(str::to_owned).into_iter().collect()),
+        _ => Some(lists.search.functions.iter().map(|(name, _)| name.clone()).collect()),
+    }
+}
+
+/// Call Function on another script's component: picks one of the functions `scripts` let others
+/// call (their bases' too). Choosing names the script, then the function, as one undo step; the
+/// node's inputs follow the function.
+fn other_function_picker(
+    ui: &mut egui::Ui,
+    search: &SearchChoices,
+    node: &Node,
+    scripts: &[String],
+    setting: &bayleaf_engine::graph::SettingDef,
+    field: Rect,
+    requests: &mut Requests,
+) {
+    let current = node.values.get("function").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let script = node.values.get("script").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let shown = if current.is_empty() { tl("Choose a function").to_owned() } else { format!("{current} · {script}") };
+    let response = ui.put(field, |ui: &mut egui::Ui| {
+        craft_ui::ComboBox::from_id_salt(("function", node.id))
+            .width(field.width())
+            .truncate()
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                let t = theme::tokens(ui);
+                let mut any = false;
+                for name in scripts {
+                    let callable: Vec<_> = search.functions_of(name).into_iter().filter(|(_, f)| f.invoke).collect();
+                    if callable.is_empty() {
+                        continue;
+                    }
+                    any = true;
+                    ui.label(egui::RichText::new(name.as_str()).small().color(t.text_muted));
+                    for (declared_by, function) in callable {
+                        let picked = function.name == current && name.eq_ignore_ascii_case(&script);
+                        let label = if declared_by.eq_ignore_ascii_case(name) { function.name.clone() } else { format!("{} · {declared_by}", function.name) };
+                        if ui.selectable_label(picked, label).clicked() && !picked {
+                            let key = format!("call function {} {} {}", node.id, name, function.name);
+                            requests.merge("graph.node.set", json!({ "node": node.id, "name": "script", "value": name }), key.clone());
+                            requests.merge("graph.node.set", json!({ "node": node.id, "name": "function", "value": function.name }), key);
+                        }
+                    }
+                }
+                if !any {
+                    ui.label(egui::RichText::new(tl("The script declares no function others can call")).small());
+                }
+            })
+            .response
+    });
+    labelled(
+        ui,
+        &response,
+        &crate::i18n::tf("{setting} of node {id}: {current}", &[("setting", tl(setting.label)), ("id", &node.id.to_string()), ("current", &current)]),
+    );
+}
+
+/// Run Function's function: typed, or chosen from those the scripts on the objects running this
+/// tree let a tree call (every project script's when no object runs it yet).
+fn tree_function_field(
+    ui: &mut egui::Ui,
+    search: &SearchChoices,
+    node: &Node,
+    setting: &bayleaf_engine::graph::SettingDef,
+    field: Rect,
+    requests: &mut Requests,
+) {
+    let key = format!("graph set {} {}", node.id, setting.name);
+    let mut text = node.values.get(setting.name).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let button_width = field.height().max(20.0);
+    let text_rect = Rect::from_min_max(field.min, pos2(field.right() - button_width - 2.0, field.bottom()));
+    let response = text_field(ui, text_rect, &mut text);
+    labelled(ui, &response, &crate::i18n::tf("{setting} of node {id}", &[("setting", tl(setting.label)), ("id", &node.id.to_string())]));
+    if response.changed() {
+        requests.merge("graph.node.set", json!({ "node": node.id, "name": setting.name, "value": text }), key);
+    }
+    if response.lost_focus() {
+        requests.end_gesture = true;
+    }
+    let scripts: Vec<String> =
+        if search.tree_scripts.is_empty() { search.functions.iter().map(|(name, _)| name.clone()).collect() } else { search.tree_scripts.clone() };
+    let button = Rect::from_min_max(pos2(field.right() - button_width, field.top()), field.max);
+    let response = ui.put(button, |ui: &mut egui::Ui| {
+        ui.menu_button("…", |ui| {
+            let t = theme::tokens(ui);
+            let mut any = false;
+            for name in &scripts {
+                let callable: Vec<_> = search.functions_of(name).into_iter().filter(|(_, f)| f.tree).collect();
+                if callable.is_empty() {
+                    continue;
+                }
+                any = true;
+                ui.label(egui::RichText::new(name.as_str()).small().color(t.text_muted));
+                for (_, function) in callable {
+                    if ui.selectable_label(function.name == text, &function.name).clicked() {
+                        requests.run("graph.node.set", json!({ "node": node.id, "name": setting.name, "value": function.name }));
+                        ui.close();
+                    }
+                }
+            }
+            if !any {
+                ui.label(egui::RichText::new(tl("No script on the tree's objects declares a function a tree can call")).small());
+            }
+        })
+        .response
+    });
+    labelled(ui, &response, &crate::i18n::tf("Functions of the scripts for node {id}", &[("id", &node.id.to_string())]));
 }
 
 /// On Event and Trigger Event pick one of this script's events; the node's pins follow it.

@@ -9930,3 +9930,51 @@ fn with_a_gpu_a_collider_behind_a_wall_shows_fainter_in_the_scene_view_than_one_
     assert!(front > behind * 3 / 2, "the collider behind the wall is fainter: {front} against {behind}");
     harness.check_accessibility();
 }
+
+/// Call Function with a Health linked in lists Health's functions; choosing one names the script
+/// and the node takes the function's inputs. A behaviour tree's Run Function lists them too.
+#[test]
+fn call_function_on_a_script_s_component_picks_from_that_script_s_functions() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-call-function-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut harness = harness();
+    let editor = harness.state_mut();
+    editor.dispatch("project.new", &json!({ "path": dir }), None);
+    // Health declares hurt(amount).
+    editor.dispatch("graph.new", &json!({ "domain": "script" }), None);
+    editor.dispatch("graph.function.add", &json!({ "name": "hurt" }), None);
+    editor.dispatch("graph.function.set", &json!({ "name": "hurt", "inputs": [{ "name": "amount", "type": "number" }] }), None);
+    editor.dispatch("graph.save", &json!({ "path": dir.join("health.bscript") }), None);
+    editor.dispatch("graph.new", &json!({ "domain": "script" }), None);
+    let id = |v: Option<serde_json::Value>| v.unwrap()["node"].as_u64().unwrap() as u32;
+    let get = id(editor.dispatch(
+        "graph.node.add",
+        &json!({ "kind": "getComponent", "position": [40, 260], "values": { "component": "Health", "fields": [] } }),
+        None,
+    ));
+    let call = id(editor.dispatch("graph.node.add", &json!({ "kind": "callFunction", "position": [340, 260] }), None));
+    editor.dispatch("graph.link.add", &json!({ "from": { "node": get, "pin": "component" }, "to": { "node": call, "pin": "component" } }), None).unwrap();
+    editor.project.rescan_soon();
+    harness.run_steps(2);
+    harness.get_by_label_contains(&format!("Function of node {call}:")).focus();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.query_by_label("No functions yet: Add Function in the panel beside the graph").is_none(), "not this script's own functions");
+    harness.get_by_label("hurt").click();
+    harness.run();
+    let g = graph(&harness);
+    assert_eq!(g.value(call, "script").and_then(serde_json::Value::as_str), Some("Health"));
+    assert_eq!(g.value(call, "inputs"), Some(&json!(["amount:number"])), "the node takes hurt's inputs");
+    assert!(harness.query_by_label_contains(&format!("Input Amount (Number) of Call Function {call}")).is_some(), "as pins");
+
+    let editor = harness.state_mut();
+    editor.dispatch("graph.new", &json!({ "domain": "behaviour" }), None);
+    let run = id(editor.dispatch("graph.node.add", &json!({ "kind": "runFunction", "position": [340, 260] }), None));
+    harness.run_steps(2);
+    harness.get_by_label(&format!("Functions of the scripts for node {run}")).click();
+    harness.run();
+    harness.get_by_label("hurt").click();
+    harness.run();
+    assert_eq!(graph(&harness).value(run, "function").and_then(serde_json::Value::as_str), Some("hurt"), "a tree's Run Function picks it too");
+    std::fs::remove_dir_all(&dir).ok();
+}

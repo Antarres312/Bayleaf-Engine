@@ -143,3 +143,92 @@ pub fn types(session: &Session, named: Option<&str>) -> Result<serde_json::Value
     }
     Ok(serde_json::json!({ "types": out }))
 }
+
+/// The functions the script `name` lets others call, then those of the scripts it derives from
+/// (a function it declares itself hides a base's of the same name), each with the script that
+/// declares it.
+pub fn functions_of(scripts: &[ScriptType], name: &str) -> Vec<(String, bayleaf_script::DeclaredFunction)> {
+    let mut out: Vec<(String, bayleaf_script::DeclaredFunction)> = Vec::new();
+    for each in std::iter::once(name.to_owned()).chain(bases_of(scripts, name)) {
+        let Some(script) = scripts.iter().find(|s| s.name.eq_ignore_ascii_case(&each)) else { continue };
+        for function in script.description.iter().flat_map(|d| d.functions.iter()) {
+            if !out.iter().any(|(_, f)| f.name == function.name) {
+                out.push((script.name.clone(), function.clone()));
+            }
+        }
+    }
+    out
+}
+
+fn function_json(script: &str, function: &bayleaf_script::DeclaredFunction) -> serde_json::Value {
+    serde_json::json!({
+        "script": script,
+        "name": function.name,
+        "inputs": function.inputs,
+        "outputs": function.outputs,
+        "invoke": function.invoke,
+        "tree": function.tree,
+    })
+}
+
+/// `graph.functions`: the functions scripts let others call: those of the script named (its
+/// bases' too), else of the scripts on the object given (as a behaviour tree on it calls them),
+/// else of every script of the project. Each with the script declaring it, its inputs and outputs
+/// (`name:type`), whether a script calls it through a component (`invoke`) and whether a tree's
+/// Run Function does (`tree`).
+pub fn functions(session: &Session, script: Option<&str>, object: Option<bayleaf_core::StableId>) -> Result<serde_json::Value, String> {
+    let scripts = project_scripts(session);
+    let names: Vec<String> = match (script, object) {
+        (Some(name), _) => {
+            let found = scripts.iter().find(|s| s.name.eq_ignore_ascii_case(name.trim())).ok_or_else(|| format!("the project has no script {name}"))?;
+            vec![found.name.clone()]
+        }
+        (None, Some(id)) => {
+            if session.scene.name(id).is_none() {
+                return Err(format!("there is no object {id}"));
+            }
+            let on = session.scene.get::<bayleaf_scene::components::Scripts>(id).map(|s| s.0.clone()).unwrap_or_default();
+            on.iter().map(bayleaf_scene::components::ScriptRef::display_name).collect()
+        }
+        (None, None) => scripts.iter().map(|s| s.name.clone()).collect(),
+    };
+    let mut out: Vec<serde_json::Value> = Vec::new();
+    for name in &names {
+        for (declared_by, function) in functions_of(&scripts, name) {
+            out.push(function_json(&declared_by, &function));
+        }
+    }
+    Ok(serde_json::json!({ "functions": out }))
+}
+
+/// What a Call Function naming another script's function takes from the project.
+#[derive(Clone, Debug)]
+pub struct CalledFunction {
+    /// The scripts the called one derives from, nearest first.
+    pub bases: Vec<String>,
+    /// The function's inputs as the script declares them (`name:type`).
+    pub inputs: Vec<String>,
+}
+
+/// Call Function naming a function of another script (`script`): the script's line of bases, and
+/// the function's inputs as that script declares them. Nothing when the script cannot be read
+/// (a Rust script not built yet), so the node keeps what it has; an error when it can be and does
+/// not declare the function.
+pub fn called_function(session: &Session, script: &str, function: &str) -> Result<Option<CalledFunction>, String> {
+    let scripts = project_scripts(session);
+    let Some(found) = scripts.iter().find(|s| s.name.eq_ignore_ascii_case(script.trim())) else {
+        return Err(format!("the project has no script {script}"));
+    };
+    if found.description.is_none() {
+        return Ok(None);
+    }
+    let declared = functions_of(&scripts, &found.name);
+    let (_, called) = declared.iter().find(|(_, f)| f.name == function).ok_or_else(|| {
+        let names: Vec<&str> = declared.iter().map(|(_, f)| f.name.as_str()).collect();
+        format!("{} declares no function {function} (it declares: {})", found.name, if names.is_empty() { "none".to_owned() } else { names.join(", ") })
+    })?;
+    if !called.invoke {
+        return Err(format!("{}'s {function} is not called through a component", found.name));
+    }
+    Ok(Some(CalledFunction { bases: bases_of(&scripts, &found.name), inputs: called.inputs.clone() }))
+}

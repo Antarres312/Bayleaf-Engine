@@ -79,7 +79,56 @@ fn describe_instance(store: &mut Store<HostState>, instance: &rt::Instance, name
         Some(serde_json::Value::String(base)) => Some(crate::declared_base(base).map_err(invalid)?),
         Some(other) => return Err(invalid(format!("base must be a script's name, not {other}"))),
     };
-    Ok(Description { properties: out, menu, inspector, events, kept, alone, draw, draw_selected, base })
+    let functions = described_functions(value.get("functions")).map_err(invalid)?;
+    Ok(Description { properties: out, menu, inspector, events, kept, alone, draw, draw_selected, base, functions })
+}
+
+/// The functions a description lists: each `{"name", "inputs", "outputs", "invoke", "tree"}`, the
+/// inputs and outputs `name:type` (none when left out), `invoke` true and `tree` false when left
+/// out.
+fn described_functions(value: Option<&serde_json::Value>) -> Result<Vec<crate::DeclaredFunction>, String> {
+    let Some(list) = value else { return Ok(Vec::new()) };
+    let list = list.as_array().ok_or("functions must be a list")?;
+    if list.len() > crate::MAX_DECLARED_FUNCTIONS {
+        return Err(format!("at most {} functions", crate::MAX_DECLARED_FUNCTIONS));
+    }
+    let mut out: Vec<crate::DeclaredFunction> = Vec::new();
+    for entry in list {
+        let name = entry.get("name").and_then(serde_json::Value::as_str).unwrap_or_default();
+        let fits = !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !fits || out.iter().any(|f| f.name == name) {
+            return Err(format!("function {name:?} needs a name of 1 to 64 letters, digits or _, once"));
+        }
+        let pins = |key: &str| -> Result<Vec<String>, String> {
+            let listed: Vec<String> = match entry.get(key) {
+                None => Vec::new(),
+                Some(serde_json::Value::Array(items)) => items
+                    .iter()
+                    .map(|p| p.as_str().map(str::to_owned).ok_or(()))
+                    .collect::<Result<_, ()>>()
+                    .map_err(|()| format!("function {name}: {key} are name:type"))?,
+                Some(_) => return Err(format!("function {name}: {key} must be a list")),
+            };
+            let typed = |p: &String| p.split_once(':').is_some_and(|(n, t)| !n.is_empty() && bayleaf_graph::VariableType::from_shaped_code(t).is_some());
+            if listed.len() > bayleaf_graph::MAX_PARAMS || !listed.iter().all(typed) {
+                return Err(format!("function {name}: at most {} {key}, each name:type", bayleaf_graph::MAX_PARAMS));
+            }
+            Ok(listed)
+        };
+        let flag = |key: &str, default: bool| match entry.get(key) {
+            None => Ok(default),
+            Some(serde_json::Value::Bool(on)) => Ok(*on),
+            Some(other) => Err(format!("function {name}: {key} must be true or false, not {other}")),
+        };
+        out.push(crate::DeclaredFunction {
+            name: name.to_owned(),
+            inputs: pins("inputs")?,
+            outputs: pins("outputs")?,
+            invoke: flag("invoke", true)?,
+            tree: flag("tree", false)?,
+        });
+    }
+    Ok(out)
 }
 
 /// Properties (or variables) a description lists: each `[name, default]` or `[name, default, type]`,

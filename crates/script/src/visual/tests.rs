@@ -4015,3 +4015,62 @@ fn a_component_type_gives_its_own_field_and_action_nodes_and_a_derived_script_an
     let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
     assert_eq!(logs, ["speed 2", "height 2.5", "grounded false"], "a Spin answers as a Mover, and a Character goes in as itself");
 }
+
+#[test]
+fn call_function_on_a_component_runs_that_script_s_function_with_its_inputs_after_the_step() {
+    use bayleaf_scene::components::Scripts;
+    // Health's hurt(amount) logs what it took and gives back what is left.
+    let mut health = Builder::new();
+    declare(&mut health, "hurt", &[("amount", VariableType::Number)], &[("left", VariableType::Number)]);
+    let begin = function_node(&mut health, "functionStart", "hurt");
+    let said = health.node("log", json!({ "message": "hurt" }));
+    health.link(begin, "then", said, "run");
+    health.link(begin, "amount", said, "value");
+    let give = function_node(&mut health, "functionReturn", "hurt");
+    health.link(said, "then", give, "run");
+    declare(&mut health, "many", &[("names", VariableType::Text)], &[]);
+    // The caller hurts the Boss's Health by 3 through its component, and its own Health by 1.
+    let mut caller = Builder::new();
+    let start = caller.node("start", json!({}));
+    let boss = caller.node("findNamed", json!({ "name": "Boss" }));
+    let boss_health = caller.node("getComponent", json!({ "component": "Health", "fields": [] }));
+    caller.link(boss, "object", boss_health, "target");
+    let call = caller.node("callFunction", json!({ "script": "Health", "function": "hurt", "inputs": ["amount:number"], "outputs": [] }));
+    caller.link(start, "then", call, "run");
+    caller.link(boss_health, "component", call, "component");
+    caller.set_value_for_tests(call, "amount", json!(3.0));
+    let mine = caller.node("callFunction", json!({ "script": "Health", "function": "hurt", "inputs": ["amount:number"], "outputs": [] }));
+    caller.link(call, "then", mine, "run");
+    caller.set_value_for_tests(mine, "amount", json!(1.0));
+    // Its pins follow the function's inputs, and its Component takes a Health.
+    let def = CATALOG.def_of(caller.0.node(call).unwrap()).unwrap();
+    assert!(def.input("amount").is_some() && def.input("component").and_then(|p| p.ty.component_type()).is_some_and(|t| t.label() == "Health"));
+
+    let description = crate::ScriptHost::new().describe_all("health.bscript", &health.bytes()).unwrap();
+    let hurt = description.functions.iter().find(|f| f.name == "hurt").expect("hurt is listed");
+    assert!(hurt.invoke && hurt.inputs == ["amount:number"] && hurt.outputs == ["left:number"], "{hurt:?}");
+
+    let mut scene = Scene::new();
+    let input = Arc::new(Input::default());
+    let boss_id = scene.create_object(None, "Boss").unwrap();
+    let me = scene.create_object(None, "Me").unwrap();
+    let script = |module: &str| ScriptRef { module: module.to_owned(), properties: BTreeMap::new() };
+    scene.set(boss_id, Scripts(vec![script("health.bscript")])).unwrap();
+    scene.set(me, Scripts(vec![script("caller.bscript"), script("health.bscript")])).unwrap();
+    let mut host = ScriptHost::new();
+    host.load_bytes(boss_id, 0, Path::new("health.bscript"), None, &health.bytes(), &script("health.bscript"), &mut scene, 0.0, &input).unwrap();
+    host.load_bytes(me, 0, Path::new("caller.bscript"), None, &caller.bytes(), &script("caller.bscript"), &mut scene, 0.0, &input).unwrap();
+    host.load_bytes(me, 1, Path::new("health.bscript"), None, &health.bytes(), &script("health.bscript"), &mut scene, 0.0, &input).unwrap();
+    host.update(&mut scene, 0.1, 0.0, &input);
+    host.update(&mut scene, 0.1, 0.1, &input);
+    assert!(host.take_faults().is_empty());
+    let mut logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    logs.sort();
+    assert_eq!(logs, ["hurt 1", "hurt 3"], "each Health ran hurt once, with the input sent to it");
+
+    // A call to another script's function gives nothing back.
+    let read = caller.node("log", json!({ "message": "left" }));
+    caller.link(mine, "then", read, "run");
+    let def = CATALOG.def_of(caller.0.node(mine).unwrap()).unwrap();
+    assert!(def.output("left").is_none(), "no outputs while it calls another script");
+}

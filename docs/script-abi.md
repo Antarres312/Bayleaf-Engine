@@ -390,6 +390,20 @@ and `Component::this()` give one, `trigger_event`, `subscribe` and `unsubscribe`
 `event::source()` says where a subscribed event happened, and `Script::EVENTS` declares a Rust
 script's events as visual scripts declare theirs.
 
+A script lets others call its functions by listing them in `bayleaf_describe`: `"functions":
+[{"name": "hurt", "inputs": ["amount:number"], "outputs": ["left:number"], "invoke": true, "tree":
+false}]` (at most 64; a name of 1 to 64 letters, digits or `_`, once; inputs and outputs `name:type`
+as a visual script's function keeps them, at most 16 each, none when left out; `invoke` true and `tree`
+false when left out). With `invoke`, a visual script's Call Function on the script's component
+calls it: the component gets the message `invoke:` and the name in `bayleaf_message` after the
+caller's step, its inputs as the message's values in order (read with `event_*`, as an event's), and
+what the function gives back is not returned to the caller. With `tree`, a behaviour tree's Run
+Function lists it and calls it with the message `call:` and the name. Visual scripts list their
+own functions and answer both messages themselves; a Rust script answers the messages it lists. In
+the Rust SDK, `Script::FUNCTIONS` lists them (`Function { name, inputs, outputs, invoke, tree }`,
+the values as `Event`'s), `Script::message` gets `INVOKE` (`"invoke:"`) and the name, and
+`Script::BASE` names the script it derives from.
+
 A script may derive from another, by name: `"base": "Mover"` in `bayleaf_describe` (1 to 64
 characters, none of them `<`, `:`, `,` or `/`). Its components are then of the base's type too:
 visual scripts link them into pins of that type, and `component_is` (below) says so while the game
