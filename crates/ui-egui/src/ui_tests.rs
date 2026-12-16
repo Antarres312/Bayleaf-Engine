@@ -9826,6 +9826,59 @@ fn a_reflection_volume_s_card_captures_it_now_and_warns_when_it_draws_every_fram
     harness.check_accessibility();
 }
 
+#[test]
+fn a_variable_holds_a_component_of_a_type_from_the_panel_s_component_menu() {
+    let mut harness = graph_harness("script");
+    harness.get_by_label("Add Variable").click();
+    harness.run();
+    // Components are a menu of their own: any component, then each built-in type and script.
+    harness.get_all_by_label("Component").last().expect("the Component menu").click();
+    harness.run();
+    assert!(harness.query_by_label("Any Component").is_some(), "any component is offered first");
+    harness.get_all_by_label("Character").last().expect("the Character type").click();
+    harness.run();
+    let character = bayleaf_engine::graph::VariableType::from_code("component/Character");
+    assert_eq!(graph(&harness).variable("component").map(|v| v.ty), character);
+    assert!(harness.query_by_label("Type of component: Character").is_some(), "the button says which type it holds");
+    harness.get_by_label("Get component").click();
+    harness.run();
+    let g = graph(&harness);
+    let node = g.nodes.iter().find(|n| n.kind == "variable").expect("Get places a Variable node");
+    let value = bayleaf_engine::script::visual::CATALOG.def_of(node).and_then(|d| d.output("value")).map(|p| p.ty);
+    assert_eq!(value.and_then(|ty| ty.component_type()).map(|ty| ty.label()), Some("Character"), "its Value pin gives a Character");
+    assert!(harness.query_by_label_contains("this visual script compiles").is_some(), "{}", harness.state().status);
+}
+
+#[test]
+fn a_component_pin_offers_its_type_s_own_nodes_and_links_the_one_chosen() {
+    let mut harness = graph_harness("script");
+    let get = harness
+        .state_mut()
+        .dispatch("graph.node.add", &json!({ "kind": "getComponent", "position": [300, 200], "values": { "component": "Character" } }), None)
+        .unwrap()["node"]
+        .as_u64()
+        .unwrap() as u32;
+    harness.run();
+    // Start a link on the Character pin (by keyboard as well as by a click), then Add Node.
+    harness.get_by_label_contains(&format!("Output Component (Character) of Get Component {get}")).focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    harness.get_by_label("Add Node").click();
+    harness.run();
+    harness.run();
+    for own in ["On Ground", "Walk", "Character Height", "As Character"] {
+        assert!(harness.query_by_label(own).is_some(), "a Character's own node {own} is offered");
+    }
+    assert!(harness.query_by_label("Set Character Height").is_none(), "physics reads a Character's fields when play starts");
+    assert!(harness.query_by_label("Destroy Object").is_none(), "only nodes that take a component or the type's own are offered");
+    harness.get_by_label("On Ground").click();
+    harness.run();
+    let g = graph(&harness);
+    let on_ground = g.nodes.iter().find(|n| n.kind == "onGround").expect("On Ground is added");
+    assert!(g.links.iter().any(|l| l.from.node == get && l.to.node == on_ground.id && l.to.pin == "target"), "and linked from the Character");
+}
+
 /// The Scene view draws the part of an overlay a surface covers fainter and dashed: a collider
 /// behind a wall shows weaker than one in front of it, once the picture of what covers what has
 /// come back from the GPU, a frame or so after the scene was drawn.
@@ -9876,4 +9929,52 @@ fn with_a_gpu_a_collider_behind_a_wall_shows_fainter_in_the_scene_view_than_one_
     assert!(seen > 20 && covered > 20, "both colliders show: {seen} and {covered} pixels");
     assert!(front > behind * 3 / 2, "the collider behind the wall is fainter: {front} against {behind}");
     harness.check_accessibility();
+}
+
+/// Call Function with a Health linked in lists Health's functions; choosing one names the script
+/// and the node takes the function's inputs. A behaviour tree's Run Function lists them too.
+#[test]
+fn call_function_on_a_script_s_component_picks_from_that_script_s_functions() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-call-function-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut harness = harness();
+    let editor = harness.state_mut();
+    editor.dispatch("project.new", &json!({ "path": dir }), None);
+    // Health declares hurt(amount).
+    editor.dispatch("graph.new", &json!({ "domain": "script" }), None);
+    editor.dispatch("graph.function.add", &json!({ "name": "hurt" }), None);
+    editor.dispatch("graph.function.set", &json!({ "name": "hurt", "inputs": [{ "name": "amount", "type": "number" }] }), None);
+    editor.dispatch("graph.save", &json!({ "path": dir.join("health.bscript") }), None);
+    editor.dispatch("graph.new", &json!({ "domain": "script" }), None);
+    let id = |v: Option<serde_json::Value>| v.unwrap()["node"].as_u64().unwrap() as u32;
+    let get = id(editor.dispatch(
+        "graph.node.add",
+        &json!({ "kind": "getComponent", "position": [40, 260], "values": { "component": "Health", "fields": [] } }),
+        None,
+    ));
+    let call = id(editor.dispatch("graph.node.add", &json!({ "kind": "callFunction", "position": [340, 260] }), None));
+    editor.dispatch("graph.link.add", &json!({ "from": { "node": get, "pin": "component" }, "to": { "node": call, "pin": "component" } }), None).unwrap();
+    editor.project.rescan_soon();
+    harness.run_steps(2);
+    harness.get_by_label_contains(&format!("Function of node {call}:")).focus();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.query_by_label("No functions yet: Add Function in the panel beside the graph").is_none(), "not this script's own functions");
+    harness.get_by_label("hurt").click();
+    harness.run();
+    let g = graph(&harness);
+    assert_eq!(g.value(call, "script").and_then(serde_json::Value::as_str), Some("Health"));
+    assert_eq!(g.value(call, "inputs"), Some(&json!(["amount:number"])), "the node takes hurt's inputs");
+    assert!(harness.query_by_label_contains(&format!("Input Amount (Number) of Call Function {call}")).is_some(), "as pins");
+
+    let editor = harness.state_mut();
+    editor.dispatch("graph.new", &json!({ "domain": "behaviour" }), None);
+    let run = id(editor.dispatch("graph.node.add", &json!({ "kind": "runFunction", "position": [340, 260] }), None));
+    harness.run_steps(2);
+    harness.get_by_label(&format!("Functions of the scripts for node {run}")).click();
+    harness.run();
+    harness.get_by_label("hurt").click();
+    harness.run();
+    assert_eq!(graph(&harness).value(run, "function").and_then(serde_json::Value::as_str), Some("hurt"), "a tree's Run Function picks it too");
+    std::fs::remove_dir_all(&dir).ok();
 }

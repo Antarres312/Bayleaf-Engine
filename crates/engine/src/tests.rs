@@ -69,6 +69,9 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"name": "../../etc", "to": "", "files": ["../../outside.png"], "pack": 7, "packs": [1], "tagged": "no"}),
         json!({"path": "../../outside", "color": "chartreuse", "badge": 7}),
         json!({"path": "C:/Windows", "color": "red", "badge": "star"}),
+        json!({"base": "a<b:c", "type": "../../etc", "node": u32::MAX, "object": u64::MAX, "function": "\u{0}"}),
+        json!({"script": "../../etc", "object": "0".repeat(32)}),
+        json!({"script": "x".repeat(10_000), "object": "not-hex"}),
         json!({"path": "../../outside.btext", "key": "{bad key}", "language": "english", "text": 5, "to": "../../outside.csv", "from": "../../etc/passwd.tsv"}),
         json!({"file": "../../outside.png", "language": "../pl", "standIn": "C:/Windows/win.ini"}),
         json!({"file": format!("{}.png", "x".repeat(10_000)), "language": "pl", "standIn": "\u{0}.wav"}),
@@ -7295,6 +7298,39 @@ fn screen_reflections_and_flat_mirrors_are_set_and_seen_by_command_alone() {
     std::fs::remove_dir_all(&base).ok();
 }
 
+#[test]
+fn graph_types_lists_a_type_s_own_nodes_and_node_add_makes_one_with_its_values() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    registry.execute(&mut session, "graph.new", &json!({"domain": "script"})).unwrap();
+    let listed = registry.execute(&mut session, "graph.types", &json!({"type": "Character"})).unwrap();
+    let character = &listed["types"][0];
+    assert_eq!(character["valueType"], json!("component/Character"));
+    let nodes = character["nodes"].as_array().unwrap();
+    let labels: Vec<&str> = nodes.iter().filter_map(|n| n["label"].as_str()).collect();
+    for own in ["Walk", "Jump", "On Ground", "Character Velocity", "Set Character Velocity", "Push Character", "Character Height"] {
+        assert!(labels.contains(&own), "{own} is a Character's: {labels:?}");
+    }
+    assert!(!labels.iter().any(|l| l.starts_with("Set Character Height")), "physics fields are not set in play");
+    assert!(registry.execute(&mut session, "graph.types", &json!({"type": "Nobody"})).is_err(), "a type that is not there is said");
+    // Each listed node is made with its values and takes a Character where it says.
+    let height = nodes.iter().find(|n| n["label"] == "Character Height").unwrap();
+    let made = registry.execute(&mut session, "graph.node.add", &json!({"kind": height["kind"], "position": [0, 0], "values": height["values"]})).unwrap();
+    let get =
+        registry.execute(&mut session, "graph.node.add", &json!({"kind": "getComponent", "position": [0, 0], "values": {"component": "Character"}})).unwrap();
+    registry
+        .execute(
+            &mut session,
+            "graph.link.add",
+            &json!({"from": {"node": get["node"], "pin": "component"}, "to": {"node": made["node"], "pin": height["input"]}}),
+        )
+        .unwrap();
+    let point_light =
+        registry.execute(&mut session, "graph.node.add", &json!({"kind": "getComponent", "position": [0, 0], "values": {"component": "Point Light"}})).unwrap();
+    let refused = json!({"from": {"node": point_light["node"], "pin": "component"}, "to": {"node": made["node"], "pin": height["input"]}});
+    assert!(registry.execute(&mut session, "graph.link.add", &refused).is_err(), "a Point Light is no Character");
+}
+
 /// `scene.render` with overlays draws a physics shape's lines over the picture: one in front of a
 /// wall as it is, one behind the wall fainter, and says how many parts showed in each look.
 #[test]
@@ -7335,4 +7371,93 @@ fn a_rendered_collider_behind_a_wall_is_drawn_fainter_than_one_in_front_of_it() 
     assert!(pixels > 20, "the shape behind the wall still shows: {pixels} pixels");
     assert!(front > behind * 3 / 2, "the shape in front is drawn brighter than the one behind: {front} against {behind}");
     std::fs::remove_dir_all(&base).ok();
+}
+/// A script made by commands alone keeps a Character in a variable of any component, gets it
+/// back with As Character and reads its height, then calls a function of the Boss's Health
+/// through its component; in play mode both happen.
+#[test]
+fn a_script_built_by_commands_casts_a_character_and_calls_another_script_s_function() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap();
+    let add = |session: &mut Session, kind: &str, values: Value| {
+        run(session, "graph.node.add", json!({"kind": kind, "position": [0, 0], "values": values}))["node"].as_u64().unwrap()
+    };
+    let dir = std::env::temp_dir().join(format!("bayleaf-component-calls-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    run(&mut session, "scene.saveAs", json!({"path": dir.join("calls.bscene")}));
+
+    // Health: hurt(amount) logs what it took.
+    run(&mut session, "graph.new", json!({"domain": "script"}));
+    run(&mut session, "graph.function.add", json!({"name": "hurt"}));
+    run(&mut session, "graph.function.set", json!({"name": "hurt", "inputs": [{"name": "amount", "type": "number"}]}));
+    let begin = add(&mut session, "functionStart", json!({}));
+    run(&mut session, "graph.node.set", json!({"node": begin, "name": "function", "value": "hurt"}));
+    run(&mut session, "graph.node.set", json!({"node": begin, "name": "inputs", "value": ["amount:number"]}));
+    let said = add(&mut session, "log", json!({"message": "hurt"}));
+    run(&mut session, "graph.link.add", pins(begin, "then", said, "run"));
+    run(&mut session, "graph.link.add", pins(begin, "amount", said, "value"));
+    run(&mut session, "graph.save", json!({"path": dir.join("health.bscript")}));
+    let listed = run(&mut session, "graph.functions", json!({"script": "Health"}));
+    let hurt = &listed["functions"][0];
+    assert_eq!((hurt["name"].as_str(), hurt["invoke"].as_bool()), (Some("hurt"), Some(true)), "{listed}");
+
+    let character = json!({"height": 1.8, "radius": 0.4, "maxSlope": 45, "stepHeight": 0.3});
+    let hero = create(&registry, &mut session, json!({"name": "Hero", "components": {"characterBody": character}}));
+    let boss = create(&registry, &mut session, json!({"name": "Boss", "components": {"scripts": [{"module": "health.bscript"}]}}));
+    let on_boss = run(&mut session, "graph.functions", json!({"object": boss}));
+    assert!(on_boss["functions"].as_array().is_some_and(|f| f.iter().any(|f| f["name"] == "hurt")), "the Boss's scripts' functions: {on_boss}");
+
+    // The caller: held = the Hero's Character; As Character; log its height; Health.hurt(3) on the Boss.
+    run(&mut session, "graph.new", json!({"domain": "script"}));
+    run(&mut session, "graph.variable.add", json!({"name": "held", "type": "component"}));
+    let start = session.graph().unwrap().graph.nodes.iter().find(|n| n.kind == "start").map(|n| u64::from(n.id));
+    let start = start.unwrap_or_else(|| add(&mut session, "start", json!({})));
+    let find_hero = add(&mut session, "findNamed", json!({"name": "Hero"}));
+    let get_character = add(&mut session, "getComponent", json!({"component": "Character"}));
+    run(&mut session, "graph.link.add", pins(find_hero, "object", get_character, "target"));
+    let keep = add(&mut session, "setVariable", json!({}));
+    run(&mut session, "graph.node.set", json!({"node": keep, "name": "name", "value": "held"}));
+    run(&mut session, "graph.link.add", pins(start, "then", keep, "run"));
+    run(&mut session, "graph.link.add", pins(get_character, "component", keep, "value"));
+    let held = add(&mut session, "variable", json!({}));
+    run(&mut session, "graph.node.set", json!({"node": held, "name": "name", "value": "held"}));
+    let cast = add(&mut session, "asComponent", json!({"type": "Character"}));
+    run(&mut session, "graph.link.add", pins(held, "value", cast, "component"));
+    // The Character's own nodes come from graph.types; a component of any type does not go in.
+    let types = run(&mut session, "graph.types", json!({"type": "Character"}));
+    let height = types["types"][0]["nodes"].as_array().unwrap().iter().find(|n| n["label"] == "Character Height").cloned().unwrap();
+    let read = add(&mut session, height["kind"].as_str().unwrap(), height["values"].clone());
+    let input = height["input"].as_str().unwrap();
+    assert!(registry.execute(&mut session, "graph.link.add", &pins(held, "value", read, input)).is_err(), "any component needs As first");
+    run(&mut session, "graph.link.add", pins(cast, "component", read, input));
+    let told = add(&mut session, "log", json!({"message": "height"}));
+    run(&mut session, "graph.link.add", pins(keep, "then", told, "run"));
+    run(&mut session, "graph.link.add", pins(read, "value", told, "value"));
+
+    let find_boss = add(&mut session, "findNamed", json!({"name": "Boss"}));
+    let get_health = add(&mut session, "getComponent", json!({"component": "Health", "fields": []}));
+    run(&mut session, "graph.link.add", pins(find_boss, "object", get_health, "target"));
+    let call = add(&mut session, "callFunction", json!({}));
+    run(&mut session, "graph.node.set", json!({"node": call, "name": "script", "value": "Health"}));
+    let before = session.graph().cloned();
+    let missing = json!({"node": call, "name": "function", "value": "heal"});
+    assert!(registry.execute(&mut session, "graph.node.set", &missing).is_err(), "Health declares no heal");
+    assert_eq!(session.graph().cloned(), before, "a refused function changes nothing");
+    run(&mut session, "graph.node.set", json!({"node": call, "name": "function", "value": "hurt"}));
+    run(&mut session, "graph.node.set", json!({"node": call, "name": "amount", "value": 3}));
+    run(&mut session, "graph.link.add", pins(get_health, "component", call, "component"));
+    assert!(registry.execute(&mut session, "graph.link.add", &pins(get_character, "component", call, "component")).is_err(), "a Character is no Health");
+    run(&mut session, "graph.link.add", pins(told, "then", call, "run"));
+    run(&mut session, "graph.save", json!({"path": dir.join("caller.bscript")}));
+    run(&mut session, "scene.script.add", json!({"id": hero, "module": "caller.bscript"}));
+
+    run(&mut session, "play.start", Value::Null);
+    run(&mut session, "play.step", json!({"seconds": 0.1, "steps": 2}));
+    let console: Vec<String> = session.console().iter().map(|l| l.text.clone()).collect();
+    assert!(console.iter().any(|l| l.contains("height 1.8")), "the Character came back through As: {console:?}");
+    assert!(console.iter().any(|l| l.contains("hurt 3")), "the Boss's Health ran hurt with the input: {console:?}");
+    assert!(!session.console().iter().any(|l| l.level == crate::Level::Error), "{console:?}");
+    run(&mut session, "play.stop", Value::Null);
+    std::fs::remove_dir_all(&dir).ok();
 }

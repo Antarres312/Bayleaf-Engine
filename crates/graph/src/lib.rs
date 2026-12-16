@@ -27,13 +27,14 @@ pub const FORMAT: &str = "bayleaf.graph";
 /// (`type`); version 13 added settings that hold points of a plane (animation states' Mix on a
 /// Plane, `mixPlane`, and its `points`); version 14 let a ranged property take typed values past
 /// its range (`inspector.overridable`); version 15 made a visual script's list and map nodes, but
-/// Get List and Get Map, work only on what is linked into their List or Map pin (no `name`). Older
+/// Get List and Get Map, work only on what is linked into their List or Map pin (no `name`); version 16 let a visual script name the script it derives from (`base`) and
+/// let values be components of a type (`component`, `component/Character`). Older
 /// files still read: a Menu Path node becomes `menu`, and a catalog's `upgrade`
 /// moves what its own nodes kept (a visual script's Property nodes' defaults become `properties`,
 /// its typed nodes become Variable, Set Variable, Property and Set Property, Interface Value and
 /// Set Interface Value, and a list or map node naming a list or map gets a Get List or Get Map
 /// linked in).
-pub const VERSION: u32 = 15;
+pub const VERSION: u32 = 16;
 /// The node kind versions before 3 kept a visual script's menu path in, as its `path` value.
 const OLD_MENU_NODE: &str = "menuPath";
 /// Longest `menu`, in characters.
@@ -94,6 +95,165 @@ pub enum PinType {
     /// object, for inputs that write or convert whatever they are given (Log, To Text). No output
     /// is of this type.
     Value,
+    /// A component of one type (visual scripts): a built-in component such as a Character, or a
+    /// script, on an object, or none. It goes into a pin of its own type, of a type it derives
+    /// from, or into a [`PinType::Component`] pin; the other way takes an As node.
+    ComponentOf(ComponentType),
+}
+
+/// Most types a component type's line holds: itself and the types it derives from.
+pub const MAX_TYPE_DEPTH: usize = 16;
+/// Longest script name a component type holds, in characters.
+pub const MAX_TYPE_NAME: usize = 64;
+/// What a script's type id starts with; a built-in component's id is its name without spaces.
+pub const SCRIPT_TYPE: &str = "script.";
+
+/// A component's type, with the types it derives from: a built-in component (`Character`,
+/// `PointLight`) or a script (`script.Spin`), then its base, then that one's base, and so on.
+/// Component, the root every type derives from, is not listed. Its code (`script.Spin<script.Mover`)
+/// is how files and node settings keep it, so a graph says what each pin carries without reading
+/// other files; two types are the same when their codes are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ComponentType(&'static [&'static str]);
+
+/// The component types read from codes so far, kept for the program's life (each is made once).
+static TYPES: std::sync::Mutex<Vec<&'static [&'static str]>> = std::sync::Mutex::new(Vec::new());
+/// Most distinct types read from codes; past it a new code reads as no type.
+const MAX_TYPES: usize = 4096;
+
+/// A type id's search key: lower case, without spaces, `_` or `-` (as scripts are found by name).
+fn type_key(id: &str) -> String {
+    id.chars().filter(|c| !matches!(c, ' ' | '_' | '-')).flat_map(char::to_lowercase).collect()
+}
+
+/// Whether `id` can be a type id: a built-in's letters and digits, or `script.` and a name of 1 to
+/// [`MAX_TYPE_NAME`] characters without `<`, `:`, `,`, `/` or control characters.
+fn valid_type_id(id: &str) -> bool {
+    match id.strip_prefix(SCRIPT_TYPE) {
+        Some(name) => {
+            (1..=MAX_TYPE_NAME).contains(&name.chars().count())
+                && !name.trim().is_empty()
+                && !name.chars().any(|c| c.is_control() || matches!(c, '<' | ':' | ',' | '/'))
+        }
+        None => !id.is_empty() && id.len() <= MAX_TYPE_NAME && id.chars().all(|c| c.is_ascii_alphanumeric()),
+    }
+}
+
+impl ComponentType {
+    /// A type from its line of ids, the type itself first; for built-in types written in code.
+    pub const fn of(lineage: &'static [&'static str]) -> Self {
+        Self(lineage)
+    }
+
+    /// The type a code names (`Character`, `script.Spin<script.Mover`), if it is one: each id valid,
+    /// at most [`MAX_TYPE_DEPTH`] of them, none twice.
+    pub fn parse(code: &str) -> Option<Self> {
+        let ids: Vec<&str> = code.split('<').map(str::trim).collect();
+        if ids.len() > MAX_TYPE_DEPTH || !ids.iter().all(|id| valid_type_id(id)) {
+            return None;
+        }
+        let keys: Vec<String> = ids.iter().map(|id| type_key(id)).collect();
+        if keys.iter().enumerate().any(|(i, k)| keys[..i].contains(k)) {
+            return None;
+        }
+        let mut made = TYPES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(kept) = made.iter().find(|kept| kept.len() == ids.len() && kept.iter().zip(&ids).all(|(a, b)| a == b)) {
+            return Some(Self(kept));
+        }
+        if made.len() >= MAX_TYPES {
+            return None;
+        }
+        let leaked: &'static [&'static str] =
+            Box::leak(ids.iter().map(|id| &*Box::leak((*id).to_owned().into_boxed_str())).collect::<Vec<_>>().into_boxed_slice());
+        made.push(leaked);
+        Some(Self(leaked))
+    }
+
+    /// A script's type: the script named `name`, deriving from `bases` (nearest first).
+    pub fn script(name: &str, bases: &[String]) -> Option<Self> {
+        let code = std::iter::once(name).chain(bases.iter().map(String::as_str)).map(|n| format!("{SCRIPT_TYPE}{}", n.trim())).collect::<Vec<_>>().join("<");
+        Self::parse(&code)
+    }
+
+    /// The code files and settings keep it as: its ids joined by `<`.
+    pub fn code(self) -> String {
+        self.0.join("<")
+    }
+
+    /// Its own id: `Character`, `script.Spin`.
+    pub fn id(self) -> &'static str {
+        self.0.first().copied().unwrap_or("")
+    }
+
+    /// The ids of the types it derives from, nearest first.
+    pub fn bases(self) -> &'static [&'static str] {
+        self.0.get(1..).unwrap_or(&[])
+    }
+
+    /// The name of the script it is, if it is a script's type.
+    pub fn script_name(self) -> Option<&'static str> {
+        self.id().strip_prefix(SCRIPT_TYPE)
+    }
+
+    /// Whether it is `other` or derives from it (ids compared as scripts are found: case, spaces,
+    /// `_` and `-` do not matter).
+    pub fn is_a(self, other: ComponentType) -> bool {
+        let goal = type_key(other.id());
+        self.0.iter().any(|id| type_key(id) == goal)
+    }
+
+    /// English name shown to people: a script's name, or a built-in's id with spaces between its
+    /// words (`PointLight` is Point Light, `Light2D` Light 2D).
+    pub fn label(self) -> &'static str {
+        type_label(self.id())
+    }
+}
+
+/// The English name of a type id (see [`ComponentType::label`]), made once per id.
+pub fn type_label(id: &str) -> &'static str {
+    static LABELS: std::sync::Mutex<BTreeMap<String, &'static str>> = std::sync::Mutex::new(BTreeMap::new());
+    let mut labels = LABELS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(label) = labels.get(id) {
+        return label;
+    }
+    let label = match id.strip_prefix(SCRIPT_TYPE) {
+        Some(name) => name.to_owned(),
+        None => {
+            let mut out = String::new();
+            let mut previous: Option<char> = None;
+            for c in id.chars() {
+                let split = match previous {
+                    Some(p) => (c.is_ascii_uppercase() && p.is_ascii_lowercase()) || (c.is_ascii_digit() && p.is_ascii_alphabetic()),
+                    None => false,
+                };
+                if split {
+                    out.push(' ');
+                }
+                out.push(c);
+                previous = Some(c);
+            }
+            out
+        }
+    };
+    if labels.len() >= MAX_TYPES {
+        return "Component";
+    }
+    let label: &'static str = Box::leak(label.into_boxed_str());
+    labels.insert(id.to_owned(), label);
+    label
+}
+
+impl Serialize for ComponentType {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.code())
+    }
+}
+
+impl<'de> Deserialize<'de> for ComponentType {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let code = String::deserialize(deserializer)?;
+        ComponentType::parse(&code).ok_or_else(|| serde::de::Error::custom(format!("{code:?} is not a component type")))
+    }
 }
 
 impl PinType {
@@ -111,6 +271,7 @@ impl PinType {
             PinType::Text => "Text",
             PinType::Int => "Whole Number",
             PinType::Component => "Component",
+            PinType::ComponentOf(ty) => ty.label(),
             PinType::List(item) => item.list_label(),
             PinType::Map(key, item) => item.map_label(key),
             PinType::Motion => "Motion",
@@ -122,8 +283,12 @@ impl PinType {
     /// and colours; vectors and colours convert into each other. Whether an `Any` output really
     /// fits is checked when the graph is compiled.
     pub fn connects_to(self, to: PinType) -> bool {
-        use PinType::{Any, Behaviour, Bool, Color, Component, Float, Flow, Int, List, Map, Motion, Object, Text, Value, Vec3};
+        use PinType::{Any, Behaviour, Bool, Color, Component, ComponentOf, Float, Flow, Int, List, Map, Motion, Object, Text, Value, Vec3};
         match (self, to) {
+            // A typed component goes into its own type, a type it derives from, or any component.
+            (ComponentOf(a), ComponentOf(b)) => a.is_a(b),
+            (ComponentOf(_), Component) => true,
+            (ComponentOf(_), _) | (_, ComponentOf(_)) => false,
             // Any one value goes into an input that takes any.
             (Float | Vec3 | Color | Bool | Any | Object | Text | Int | Value, Value) => true,
             (_, Value) | (Value, _) => false,
@@ -152,10 +317,26 @@ impl PinType {
     /// Whether a link may go from this type into `to` in a domain whose catalog says `converts`:
     /// there, besides what [`Self::connects_to`] allows, values that turn into another type with
     /// nothing lost do so on their own (true/false into a whole number or a number as 1 or 0, a
-    /// whole number or true/false into text). A conversion that loses something or can fail takes
-    /// a node (To Whole Number, To True/False, To Text, Text to Number).
+    /// whole number or true/false into text, a component into the object it is on). A conversion
+    /// that loses something or can fail takes a node (To Whole Number, To True/False, To Text, Text
+    /// to Number, As a component type).
     pub fn links_to(self, to: PinType, converts: bool) -> bool {
-        self.connects_to(to) || converts && matches!((self, to), (PinType::Bool, PinType::Int | PinType::Float) | (PinType::Int | PinType::Bool, PinType::Text))
+        self.connects_to(to)
+            || converts
+                && matches!(
+                    (self, to),
+                    (PinType::Bool, PinType::Int | PinType::Float)
+                        | (PinType::Int | PinType::Bool, PinType::Text)
+                        | (PinType::Component | PinType::ComponentOf(_), PinType::Object)
+                )
+    }
+
+    /// The component type it carries, if it is a typed component pin.
+    pub fn component_type(self) -> Option<ComponentType> {
+        match self {
+            PinType::ComponentOf(ty) => Some(ty),
+            _ => None,
+        }
     }
 }
 
@@ -501,6 +682,20 @@ pub struct Graph {
     /// Properties a visual script declares: values the Inspector sets per object, with defaults.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub properties: Vec<Property>,
+    /// The script a visual script derives from, by name; empty for none. Its components are of
+    /// that script's type too.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub base: String,
+}
+
+/// Whether `name` can be a base script's name: empty (none), or 1 to [`MAX_TYPE_NAME`] characters
+/// without `<`, `:`, `,`, `/` or control characters.
+pub fn check_base(name: &str) -> Result<(), String> {
+    if name.is_empty() || ComponentType::script(name, &[]).is_some() && name.trim() == name {
+        Ok(())
+    } else {
+        Err(format!("base {name:?} must be a script's name of 1 to {MAX_TYPE_NAME} characters, without < : , or / and without spaces around it"))
+    }
 }
 
 /// A property a visual script declares: a value the Inspector sets per object, its type and the
@@ -565,9 +760,9 @@ impl PropertyOptions {
 /// Most properties a graph declares.
 pub const MAX_PROPERTIES: usize = 256;
 
-/// What a variable holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// What a variable holds. Files keep it as a word (`number`, `trueFalse`), a component of any type as
+/// `component` and one of a type as `component/` and the type's code (`component/Character`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VariableType {
     Number,
     Vector,
@@ -586,10 +781,84 @@ pub enum VariableType {
     Material,
     /// A data file (`.bdata`) by its path in the project; empty for none. Nodes read it as text.
     Data,
+    /// A component on an object of the scene: of any type, or of one type (and the types derived
+    /// from it). It starts as none and is set while the game plays.
+    Component(Option<ComponentType>),
+}
+
+/// The words files keep the types other than components as.
+const TYPE_WORDS: [(VariableType, &str); 11] = [
+    (VariableType::Number, "number"),
+    (VariableType::Vector, "vector"),
+    (VariableType::TrueFalse, "trueFalse"),
+    (VariableType::WholeNumber, "wholeNumber"),
+    (VariableType::Text, "text"),
+    (VariableType::Object, "object"),
+    (VariableType::Color, "color"),
+    (VariableType::Prefab, "prefab"),
+    (VariableType::Sound, "sound"),
+    (VariableType::Material, "material"),
+    (VariableType::Data, "data"),
+];
+
+/// What a component type's codes start with, in files and on nodes.
+const COMPONENT_WORD: &str = "component";
+
+/// Text made once per value and kept for the program's life (a component type's codes and
+/// labels), at most [`MAX_TYPES`] of each kind.
+fn interned(kind: &'static str, key: String, make: impl FnOnce() -> String) -> &'static str {
+    static MADE: std::sync::Mutex<BTreeMap<(&'static str, String), &'static str>> = std::sync::Mutex::new(BTreeMap::new());
+    let mut made = MADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(text) = made.get(&(kind, key.clone())) {
+        return text;
+    }
+    if made.len() >= MAX_TYPES * 4 {
+        return "component";
+    }
+    let text: &'static str = Box::leak(make().into_boxed_str());
+    made.insert((kind, key), text);
+    text
+}
+
+impl Serialize for VariableType {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            VariableType::Component(_) => serializer.serialize_str(self.code()),
+            other => serializer.serialize_str(TYPE_WORDS.iter().find(|(t, _)| t == other).map_or("number", |(_, w)| w)),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for VariableType {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let word = String::deserialize(deserializer)?;
+        TYPE_WORDS
+            .iter()
+            .find(|(_, w)| *w == word)
+            .map(|(t, _)| *t)
+            .or_else(|| VariableType::component_from_code(&word))
+            .ok_or_else(|| serde::de::Error::custom(format!("{word:?} is not a type")))
+    }
 }
 
 impl VariableType {
-    pub const ALL: [VariableType; 11] = [
+    /// A component of any type (`component`) or of one (`component/Character`), from its code.
+    fn component_from_code(code: &str) -> Option<VariableType> {
+        if code == COMPONENT_WORD {
+            return Some(VariableType::Component(None));
+        }
+        let typed = code.strip_prefix(COMPONENT_WORD)?.strip_prefix('/')?;
+        ComponentType::parse(typed).map(|t| VariableType::Component(Some(t)))
+    }
+
+    /// Whether it is a component, of any type or of one.
+    pub fn is_component(self) -> bool {
+        matches!(self, VariableType::Component(_))
+    }
+
+    /// The types variables may be of, bar the components of one type (which come from the
+    /// project): the plain types, then a component of any type.
+    pub const ALL: [VariableType; 12] = [
         VariableType::Number,
         VariableType::WholeNumber,
         VariableType::Vector,
@@ -601,9 +870,10 @@ impl VariableType {
         VariableType::Sound,
         VariableType::Material,
         VariableType::Data,
+        VariableType::Component(None),
     ];
 
-    /// The types a map's keys may be: all but the files.
+    /// The types a map's keys may be: all but the files and components.
     pub const KEYS: [VariableType; 7] = [
         VariableType::Number,
         VariableType::WholeNumber,
@@ -639,11 +909,13 @@ impl VariableType {
             VariableType::Sound => "sound",
             VariableType::Material => "material",
             VariableType::Data => "data",
+            VariableType::Component(None) => COMPONENT_WORD,
+            VariableType::Component(Some(t)) => interned("code", t.code(), || format!("{COMPONENT_WORD}/{}", t.code())),
         }
     }
 
     pub fn from_code(code: &str) -> Option<VariableType> {
-        VariableType::ALL.into_iter().find(|t| t.code() == code)
+        VariableType::ALL.into_iter().find(|t| t.code() == code).or_else(|| VariableType::component_from_code(code))
     }
 
     /// English name shown to people.
@@ -660,6 +932,8 @@ impl VariableType {
             VariableType::Sound => "Sound",
             VariableType::Material => "Material",
             VariableType::Data => "Data File",
+            VariableType::Component(None) => "Component",
+            VariableType::Component(Some(t)) => t.label(),
         }
     }
 
@@ -682,7 +956,7 @@ impl VariableType {
             VariableType::TrueFalse => Value::Bool(false),
             VariableType::WholeNumber => Value::from(0),
             VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => Value::from(""),
-            VariableType::Object => Value::Null,
+            VariableType::Object | VariableType::Component(_) => Value::Null,
             VariableType::Color => serde_json::json!([1.0, 1.0, 1.0]),
         }
     }
@@ -697,7 +971,7 @@ impl VariableType {
             VariableType::TrueFalse => value.is_boolean(),
             VariableType::WholeNumber => value.as_i64().is_some_and(|n| i32::try_from(n).is_ok()),
             VariableType::Text => value.as_str().is_some_and(|t| t.chars().count() <= MAX_TEXT),
-            VariableType::Object => value.is_null(),
+            VariableType::Object | VariableType::Component(_) => value.is_null(),
             // A file's path, or empty for none.
             _ => value.as_str().is_some_and(|t| t.is_empty() || t.len() <= MAX_PATH && self.extensions().iter().any(|e| has_extension(t, e))),
         }
@@ -717,6 +991,7 @@ impl VariableType {
             VariableType::Sound => "List of Sound",
             VariableType::Material => "List of Material",
             VariableType::Data => "List of Data File",
+            VariableType::Component(_) => interned("list", self.code().to_owned(), || format!("List of {}", self.label())),
         }
     }
 
@@ -730,6 +1005,9 @@ impl VariableType {
                 .map(|(k, v)| (k, v, &*Box::leak(format!("Map from {} to {}", k.label(), v.label()).into_boxed_str())))
                 .collect()
         });
+        if self.is_component() || key.is_component() {
+            return interned("map", format!("{}|{}", key.code(), self.code()), || format!("Map from {} to {}", key.label(), self.label()));
+        }
         labels.iter().find(|(k, v, _)| *k == key && *v == self).map_or("Map", |(_, _, label)| label)
     }
 
@@ -746,6 +1024,8 @@ impl VariableType {
                 VariableType::WholeNumber => PinType::Int,
                 VariableType::Object => PinType::Object,
                 VariableType::Color => PinType::Color,
+                VariableType::Component(None) => PinType::Component,
+                VariableType::Component(Some(t)) => PinType::ComponentOf(t),
                 _ => PinType::Text,
             },
         }
@@ -781,8 +1061,8 @@ impl VariableType {
         let number = |t: &str| t.trim().parse::<f32>().is_ok_and(f32::is_finite);
         match self {
             VariableType::Text | VariableType::Object => key.chars().count() <= MAX_TEXT,
-            // A map's keys are never files ([`Self::KEYS`]).
-            VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => false,
+            // A map's keys are never files or components ([`Self::KEYS`]).
+            VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Component(_) => false,
             VariableType::Number => number(key),
             VariableType::WholeNumber => key.trim().parse::<i32>().is_ok(),
             VariableType::TrueFalse => matches!(key, "true" | "false"),
@@ -797,9 +1077,13 @@ impl VariableType {
     /// text and objects, `0`, `1`… for numbers, `false` then `true`, `0,0,0`, `1,0,0`… for vectors.
     pub fn fresh_key(self, taken: impl Fn(&str) -> bool) -> Option<String> {
         let candidates: Vec<String> = match self {
-            VariableType::Text | VariableType::Object | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
-                (1..=MAX_ITEMS + 1).map(|n| if n == 1 { "key".to_owned() } else { format!("key{n}") }).collect()
-            }
+            VariableType::Text
+            | VariableType::Object
+            | VariableType::Prefab
+            | VariableType::Sound
+            | VariableType::Material
+            | VariableType::Data
+            | VariableType::Component(_) => (1..=MAX_ITEMS + 1).map(|n| if n == 1 { "key".to_owned() } else { format!("key{n}") }).collect(),
             VariableType::Number | VariableType::WholeNumber => (0..=MAX_ITEMS).map(|n| n.to_string()).collect(),
             VariableType::TrueFalse => vec!["false".to_owned(), "true".to_owned()],
             VariableType::Vector | VariableType::Color => (0..=MAX_ITEMS).map(|n| format!("{n},0,0")).collect(),
@@ -1093,6 +1377,8 @@ impl Graph {
             .nodes
             .iter()
             .filter(|n| kinds.contains(&n.kind.as_str()) && n.values.get("function").and_then(Value::as_str) == Some(name))
+            // A node calling a function of another script (`script`) does not name this graph's.
+            .filter(|n| n.values.get("script").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty()))
             .map(|n| n.id)
             .collect();
         for id in named {
@@ -1334,6 +1620,7 @@ impl Graph {
             functions: Vec::new(),
             events: Vec::new(),
             properties: Vec::new(),
+            base: String::new(),
         }
     }
 
@@ -1460,6 +1747,7 @@ impl Graph {
         if self.menu.chars().count() > MAX_MENU {
             return Err(GraphError::Format(format!("the menu path is at most {MAX_MENU} characters")));
         }
+        check_base(&self.base).map_err(GraphError::Format)?;
         if self.variables.len() > MAX_VARIABLES {
             return Err(GraphError::Format(format!("a graph declares at most {MAX_VARIABLES} variables")));
         }
@@ -1888,7 +2176,14 @@ fn other_type(ty: PinType, value: &Value) -> bool {
         PinType::Vec3 | PinType::Color => !value.is_array(),
         PinType::Bool => !value.is_boolean(),
         PinType::Text => !value.is_string(),
-        PinType::Flow | PinType::Object | PinType::Component | PinType::List(_) | PinType::Map(..) | PinType::Motion | PinType::Behaviour => true,
+        PinType::Flow
+        | PinType::Object
+        | PinType::Component
+        | PinType::ComponentOf(_)
+        | PinType::List(_)
+        | PinType::Map(..)
+        | PinType::Motion
+        | PinType::Behaviour => true,
     }
 }
 
@@ -1943,7 +2238,7 @@ fn check_value(def: &NodeDef, name: &str, value: &Value) -> Result<(), GraphErro
         PinType::Bool if value.is_boolean() => Ok(()),
         PinType::Bool => Err(bad("true or false")),
         PinType::Object => Err(GraphError::Refused(format!("{} · {name} takes an object only from a link", def.label))),
-        PinType::Component => Err(GraphError::Refused(format!("{} · {name} takes a component only from a link", def.label))),
+        PinType::Component | PinType::ComponentOf(_) => Err(GraphError::Refused(format!("{} · {name} takes a component only from a link", def.label))),
         PinType::List(_) | PinType::Map(..) => Err(GraphError::Refused(format!("{} · {name} takes a list or map only from a link", def.label))),
         PinType::Motion => Err(GraphError::Refused(format!("{} · {name} takes a motion only from a link", def.label))),
         PinType::Behaviour => Err(GraphError::Refused(format!("{} · {name} takes a tree node only from a link", def.label))),

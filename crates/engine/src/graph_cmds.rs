@@ -107,7 +107,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             graph_list,
         ),
         spec("graph.activate", "Use Graph", "{id} or {path}: makes that open graph the one the graph.* commands work on", Mutates::No, graph_activate),
-        spec("graph.node.add", "Add Node", "{kind, position: [x, y]}", Mutates::Graph, node_add),
+        spec("graph.node.add", "Add Node", "{kind, position: [x, y], values?: {name: value}}", Mutates::Graph, node_add),
         spec("graph.node.remove", "Remove Node", "{node}", Mutates::Graph, node_remove),
         spec("graph.node.move", "Move Node", "{node, position: [x, y]}", Mutates::Graph, node_move),
         spec("graph.node.set", "Set Node Value", "{node, name, value} (null restores the default)", Mutates::Graph, node_set),
@@ -140,7 +140,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "graph.variable.add",
             "Add Variable",
-            "{name, type: \"number\" | \"wholeNumber\" | \"vector\" | \"trueFalse\" | \"text\" | \"object\" | \"color\" | \"prefab\" | \"sound\" | \"material\" | \"data\", shape?, key?, start?}: declares a variable of a visual script, starting at start (else zero); a file type (prefab, sound, material, data) holds a path in the project of a file of that kind, or \"\" for none, which nodes read as text; shape \"list\" or \"map\" makes it a list (items in order, by index from 0) or a map (values under keys of type key, else text; not a file type) of that type, starting empty or with start ([...] or {...}); in a behaviour tree it declares a tree value, of one number, whole number, true/false, vector, object, text or file, or a list of them, or a map of them by text",
+            "{name, type: \"number\" | \"wholeNumber\" | \"vector\" | \"trueFalse\" | \"text\" | \"object\" | \"color\" | \"prefab\" | \"sound\" | \"material\" | \"data\" | \"component\" | a component type's valueType (\"component/Character\", from graph.types), shape?, key?, start?}: declares a variable of a visual script, starting at start (else zero; a component starts as none); a file type (prefab, sound, material, data) holds a path in the project of a file of that kind, or \"\" for none, which nodes read as text; shape \"list\" or \"map\" makes it a list (items in order, by index from 0) or a map (values under keys of type key, else text; not a file type) of that type, starting empty or with start ([...] or {...}); in a behaviour tree it declares a tree value, of one number, whole number, true/false, vector, object, text or file, or a list of them, or a map of them by text",
             Mutates::Graph,
             variable_add,
         ),
@@ -203,6 +203,27 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "{path}: where Add Component lists the visual script (Light/Flicker); empty for under Scripts",
             Mutates::Graph,
             menu_set,
+        ),
+        spec(
+            "graph.types",
+            "List Component Types",
+            "{type?}: every component type pins and values may be of (the built-in components, then the project's scripts), or only the one named: its id, code, label, bases, valueType (for variables and functions) and the nodes a component of it goes into, its bases' too ({label, kind, values, input}: graph.node.add with kind and values, then a link into input)",
+            Mutates::No,
+            types,
+        ),
+        spec(
+            "graph.functions",
+            "List Script Functions",
+            "{script?, object?}: the functions scripts let others call: the named script's (its bases' too), else those of the scripts on the object (what a behaviour tree's Run Function on it calls), else every project script's. Each {script, name, inputs, outputs, invoke, tree}: invoke when Call Function calls it through a component (graph.node.set script, then function, fills the node's inputs), tree when Run Function does",
+            Mutates::No,
+            functions,
+        ),
+        spec(
+            "graph.base.set",
+            "Set Base Script",
+            "{base}: the script the visual script derives from, by name (Mover); empty for none. Its components are then of that script's type too",
+            Mutates::Graph,
+            base_set,
         ),
     ]
 }
@@ -601,6 +622,46 @@ fn menu_set(session: &mut Session, params: &Value) -> Result<Value, CommandError
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct BaseParams {
+    base: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TypesParams {
+    #[serde(default, rename = "type")]
+    ty: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FunctionsParams {
+    #[serde(default)]
+    script: Option<String>,
+    #[serde(default)]
+    object: Option<bayleaf_core::StableId>,
+}
+
+fn functions(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: FunctionsParams = parse(params)?;
+    crate::component_types::functions(session, p.script.as_deref(), p.object).map_err(CommandError::Failed)
+}
+
+fn types(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: TypesParams = parse(params)?;
+    crate::component_types::types(session, p.ty.as_deref()).map_err(CommandError::Failed)
+}
+
+fn base_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: BaseParams = parse(params)?;
+    let base = p.base.trim().to_owned();
+    bayleaf_graph::check_base(&base).map_err(CommandError::BadParams)?;
+    open_script(session)?.base = base.clone();
+    Ok(json!({ "base": base }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CommentAddParams {
     position: [f32; 2],
     #[serde(default)]
@@ -836,6 +897,9 @@ struct AddParams {
     kind: String,
     #[serde(default)]
     position: [f32; 2],
+    /// Settings and input values it is made with, by name, as graph.node.set sets them.
+    #[serde(default)]
+    values: serde_json::Map<String, Value>,
 }
 
 fn node_add(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -848,6 +912,9 @@ fn node_add(session: &mut Session, params: &Value) -> Result<Value, CommandError
     let (graph, catalog) = open(session)?;
     let mut trial = graph.clone();
     let id = trial.add_node(catalog, &p.kind, p.position).map_err(failed)?;
+    for (name, value) in p.values {
+        trial.set_value(catalog, id, &name, value).map_err(failed)?;
+    }
     follow_name(&mut trial, catalog, id)?;
     *graph = trial;
     Ok(json!({ "node": id }))
@@ -920,14 +987,39 @@ struct SetParams {
 
 fn node_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: SetParams = parse(params)?;
+    let called = called_after(session, &p)?;
     let (graph, catalog) = open(session)?;
     let mut trial = graph.clone();
     trial.set_value(catalog, p.node, &p.name, p.value).map_err(failed)?;
     if p.name == "name" {
         follow_name(&mut trial, catalog, p.node)?;
     }
+    // A Call Function naming another script's function takes that function's inputs, and a
+    // component of that script's type.
+    if let Some(called) = called {
+        trial.set_value(catalog, p.node, "bases", json!(called.bases)).map_err(failed)?;
+        trial.set_value(catalog, p.node, "inputs", json!(called.inputs)).map_err(failed)?;
+        trial.set_value(catalog, p.node, "outputs", json!([])).map_err(failed)?;
+        trial.drop_unfit_links(catalog, p.node);
+    }
     *graph = trial;
     Ok(json!({}))
+}
+
+/// What a Call Function calls once `p` is set, when it names another script's function and the
+/// project can tell: that script's bases and the function's inputs.
+fn called_after(session: &Session, p: &SetParams) -> Result<Option<crate::component_types::CalledFunction>, CommandError> {
+    let Some(doc) = session.graph.as_ref() else { return Ok(None) };
+    let Some(node) = doc.graph.node(p.node).filter(|n| n.kind == "callFunction") else { return Ok(None) };
+    if !matches!(p.name.as_str(), "script" | "function") {
+        return Ok(None);
+    }
+    let text = |key: &str| if p.name == key { p.value.as_str().map(str::to_owned) } else { node.values.get(key).and_then(Value::as_str).map(str::to_owned) };
+    let (Some(script), Some(function)) = (text("script"), text("function")) else { return Ok(None) };
+    if script.trim().is_empty() || function.trim().is_empty() {
+        return Ok(None);
+    }
+    crate::component_types::called_function(session, &script, &function).map_err(CommandError::Failed)
 }
 
 #[derive(Deserialize)]

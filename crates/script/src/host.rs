@@ -73,7 +73,62 @@ fn describe_instance(store: &mut Store<HostState>, instance: &rt::Instance, name
     };
     let alone = flag("alone")?;
     let (draw, draw_selected) = (flag("draw")?, flag("drawSelected")?);
-    Ok(Description { properties: out, menu, inspector, events, kept, alone, draw, draw_selected })
+    let base = match value.get("base") {
+        None => None,
+        Some(serde_json::Value::String(base)) if base.trim().is_empty() => None,
+        Some(serde_json::Value::String(base)) => Some(crate::declared_base(base).map_err(invalid)?),
+        Some(other) => return Err(invalid(format!("base must be a script's name, not {other}"))),
+    };
+    let functions = described_functions(value.get("functions")).map_err(invalid)?;
+    Ok(Description { properties: out, menu, inspector, events, kept, alone, draw, draw_selected, base, functions })
+}
+
+/// The functions a description lists: each `{"name", "inputs", "outputs", "invoke", "tree"}`, the
+/// inputs and outputs `name:type` (none when left out), `invoke` true and `tree` false when left
+/// out.
+fn described_functions(value: Option<&serde_json::Value>) -> Result<Vec<crate::DeclaredFunction>, String> {
+    let Some(list) = value else { return Ok(Vec::new()) };
+    let list = list.as_array().ok_or("functions must be a list")?;
+    if list.len() > crate::MAX_DECLARED_FUNCTIONS {
+        return Err(format!("at most {} functions", crate::MAX_DECLARED_FUNCTIONS));
+    }
+    let mut out: Vec<crate::DeclaredFunction> = Vec::new();
+    for entry in list {
+        let name = entry.get("name").and_then(serde_json::Value::as_str).unwrap_or_default();
+        let fits = !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !fits || out.iter().any(|f| f.name == name) {
+            return Err(format!("function {name:?} needs a name of 1 to 64 letters, digits or _, once"));
+        }
+        let pins = |key: &str| -> Result<Vec<String>, String> {
+            let listed: Vec<String> = match entry.get(key) {
+                None => Vec::new(),
+                Some(serde_json::Value::Array(items)) => items
+                    .iter()
+                    .map(|p| p.as_str().map(str::to_owned).ok_or(()))
+                    .collect::<Result<_, ()>>()
+                    .map_err(|()| format!("function {name}: {key} are name:type"))?,
+                Some(_) => return Err(format!("function {name}: {key} must be a list")),
+            };
+            let typed = |p: &String| p.split_once(':').is_some_and(|(n, t)| !n.is_empty() && bayleaf_graph::VariableType::from_shaped_code(t).is_some());
+            if listed.len() > bayleaf_graph::MAX_PARAMS || !listed.iter().all(typed) {
+                return Err(format!("function {name}: at most {} {key}, each name:type", bayleaf_graph::MAX_PARAMS));
+            }
+            Ok(listed)
+        };
+        let flag = |key: &str, default: bool| match entry.get(key) {
+            None => Ok(default),
+            Some(serde_json::Value::Bool(on)) => Ok(*on),
+            Some(other) => Err(format!("function {name}: {key} must be true or false, not {other}")),
+        };
+        out.push(crate::DeclaredFunction {
+            name: name.to_owned(),
+            inputs: pins("inputs")?,
+            outputs: pins("outputs")?,
+            invoke: flag("invoke", true)?,
+            tree: flag("tree", false)?,
+        });
+    }
+    Ok(out)
 }
 
 /// Properties (or variables) a description lists: each `[name, default]` or `[name, default, type]`,
@@ -258,6 +313,8 @@ pub struct ScriptHost {
     lighting: Arc<serde_json::Value>,
     /// The gravity physics uses; zeros when no physics world runs.
     gravity: [f32; 3],
+    /// The script each loaded script derives from, by their search keys (its description's `base`).
+    bases: Arc<HashMap<String, String>>,
     engine: Engine,
     linker: Linker<HostState>,
     /// Modules by their bytes, so a script on many objects is compiled once.
@@ -350,6 +407,7 @@ impl ScriptHost {
             layer_names: Arc::from(default_layer_names()),
             lighting: Arc::default(),
             gravity: [0.0; 3],
+            bases: Arc::default(),
             modules: HashMap::new(),
             natives: Vec::new(),
             timings: Vec::new(),
@@ -757,6 +815,9 @@ impl ScriptHost {
         let draw_selected = drawing_call(&mut locked, description.draw_selected, "bayleaf_draw_selected");
         drop(locked);
         let script_name = script.display_name();
+        if let Some(base) = &description.base {
+            Arc::make_mut(&mut self.bases).insert(crate::kind_key(&script_name), crate::kind_key(base));
+        }
         self.instances.push(Instance {
             object,
             index,
@@ -1067,6 +1128,9 @@ impl ScriptHost {
                 self.view = Arc::new(view);
             }
         }
+        if !Arc::ptr_eq(&self.view.bases, &self.bases) {
+            Arc::make_mut(&mut self.view).bases = Arc::clone(&self.bases);
+        }
         self.view_mark = scene.transform_mark();
         Arc::clone(&self.view)
     }
@@ -1109,7 +1173,9 @@ impl ScriptHost {
     /// that declares the property.
     fn apply_property_writes(&mut self) {
         for write in std::mem::take(&mut self.property_writes) {
-            for entry in self.instances.iter_mut().filter(|i| i.object == write.object && script_keys(&i.script_name, &i.path).contains(&write.key)) {
+            let bases = Arc::clone(&self.bases);
+            let answers = |i: &Instance| script_keys(&i.script_name, &i.path).iter().any(|k| crate::is_or_derives(&bases, k, &write.key));
+            for entry in self.instances.iter_mut().filter(|i| i.object == write.object && answers(i)) {
                 let mut store = entry.store();
                 let state = store.data_mut();
                 if let Some((ty, slot)) = state.properties.get_mut(&write.name)
@@ -2054,6 +2120,10 @@ fn link_components(linker: &mut Linker<HostState>) -> Result<(), LinkError> {
     linker.func_wrap("bayleaf", "script_component", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32| -> Result<i32, Error> {
         let name = read_text(&mut caller, ptr, len, MAX_MESSAGE_NAME).map_err(|m| fault(&mut caller, format!("script_component: {m}")))?;
         Ok(caller.data().world.script_on(handle, &name))
+    })?;
+    linker.func_wrap("bayleaf", "component_is", |mut caller: Caller<'_, HostState>, handle: i32, script: i32, ptr: i32, len: i32| -> Result<i32, Error> {
+        let name = read_text(&mut caller, ptr, len, MAX_MESSAGE_NAME).map_err(|m| fault(&mut caller, format!("component_is: {m}")))?;
+        Ok(i32::from(caller.data().world.script_is(handle, script, &name)))
     })?;
     linker.func_wrap("bayleaf", "self_component", |caller: Caller<'_, HostState>| -> i32 { i32::try_from(caller.data().index + 1).unwrap_or(0) })?;
     linker.func_wrap(
@@ -3412,7 +3482,7 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                     // A script on the object, by its name: its properties are numbers.
                     None => {
                         let key = kind_key(&component);
-                        let script = world.object(handle).and_then(|(id, _)| world.scripts.get(&id)?.iter().find(|s| s.keys.contains(&key)));
+                        let script = world.object(handle).and_then(|(id, _)| world.scripts.get(&id)?.iter().find(|s| s.answers(&world.bases, &key)));
                         match script {
                             Some(_) if field.is_empty() => Some([0.0; 3]),
                             Some(s) => s.properties.get(&field).and_then(|(_, v)| v.numbers()),
@@ -3449,7 +3519,8 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                     // Text and objects are not set through numbers.
                     let declares = world.scripts.get(&object).is_some_and(|scripts| {
                         scripts.iter().any(|s| {
-                            s.keys.contains(&key) && s.properties.get(&field).is_some_and(|(ty, _)| PropertyValue::from_numbers(*ty, [0.0; 3]).is_some())
+                            s.answers(&world.bases, &key)
+                                && s.properties.get(&field).is_some_and(|(ty, _)| PropertyValue::from_numbers(*ty, [0.0; 3]).is_some())
                         })
                     });
                     let state = caller.data_mut();

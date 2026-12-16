@@ -1212,7 +1212,7 @@
     "label": "Add Node",
     "menu": "",
     "shortcut": "",
-    "params": "{kind, position: [x, y]}",
+    "params": "{kind, position: [x, y], values?: {name: value}}",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open or create a graph first"
@@ -1332,7 +1332,7 @@
     "label": "Add Variable",
     "menu": "",
     "shortcut": "",
-    "params": "{name, type: \"number\" | \"wholeNumber\" | \"vector\" | \"trueFalse\" | \"text\" | \"object\" | \"color\" | \"prefab\" | \"sound\" | \"material\" | \"data\", shape?, key?, start?}: declares a variable of a visual script, starting at start (else zero); a file type (prefab, sound, material, data) holds a path in the project of a file of that kind, or \"\" for none, which nodes read as text; shape \"list\" or \"map\" makes it a list (items in order, by index from 0) or a map (values under keys of type key, else text; not a file type) of that type, starting empty or with start ([...] or {...}); in a behaviour tree it declares a tree value, of one number, whole number, true/false, vector, object, text or file, or a list of them, or a map of them by text",
+    "params": "{name, type: \"number\" | \"wholeNumber\" | \"vector\" | \"trueFalse\" | \"text\" | \"object\" | \"color\" | \"prefab\" | \"sound\" | \"material\" | \"data\" | \"component\" | a component type's valueType (\"component/Character\", from graph.types), shape?, key?, start?}: declares a variable of a visual script, starting at start (else zero; a component starts as none); a file type (prefab, sound, material, data) holds a path in the project of a file of that kind, or \"\" for none, which nodes read as text; shape \"list\" or \"map\" makes it a list (items in order, by index from 0) or a map (values under keys of type key, else text; not a file type) of that type, starting empty or with start ([...] or {...}); in a behaviour tree it declares a tree value, of one number, whole number, true/false, vector, object, text or file, or a list of them, or a map of them by text",
     "prompt": "none",
     "enabled": true
   },
@@ -1441,6 +1441,33 @@
     "menu": "",
     "shortcut": "",
     "params": "{path}: where Add Component lists the visual script (Light/Flicker); empty for under Scripts",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "graph.types",
+    "label": "List Component Types",
+    "menu": "",
+    "shortcut": "",
+    "params": "{type?}: every component type pins and values may be of (the built-in components, then the project's scripts), or only the one named: its id, code, label, bases, valueType (for variables and functions) and the nodes a component of it goes into, its bases' too ({label, kind, values, input}: graph.node.add with kind and values, then a link into input)",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "graph.functions",
+    "label": "List Script Functions",
+    "menu": "",
+    "shortcut": "",
+    "params": "{script?, object?}: the functions scripts let others call: the named script's (its bases' too), else those of the scripts on the object (what a behaviour tree's Run Function on it calls), else every project script's. Each {script, name, inputs, outputs, invoke, tree}: invoke when Call Function calls it through a component (graph.node.set script, then function, fills the node's inputs), tree when Run Function does",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "graph.base.set",
+    "label": "Set Base Script",
+    "menu": "",
+    "shortcut": "",
+    "params": "{base}: the script the visual script derives from, by name (Mover); empty for none. Its components are then of that script's type too",
     "prompt": "none",
     "enabled": true
   },

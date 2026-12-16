@@ -2258,12 +2258,17 @@
         },
         {
           "category": "Functions",
-          "description": "Runs a function of this script with its inputs, then goes on; its outputs are what the function gave back.",
+          "description": "Runs a function of this script with its inputs, then goes on; its outputs are what the function gave back. With a component linked, a function of that component's script (Script): it runs there after this step, with these inputs, and what it gives back stays with it.",
           "inputs": [
             {
               "label": "Run",
               "name": "run",
               "type": "flow"
+            },
+            {
+              "label": "Component",
+              "name": "component",
+              "type": "component"
             }
           ],
           "kind": "callFunction",
@@ -2287,6 +2292,14 @@
             {
               "label": "Outputs",
               "name": "outputs"
+            },
+            {
+              "label": "Script",
+              "name": "script"
+            },
+            {
+              "label": "Bases",
+              "name": "bases"
             }
           ]
         },
@@ -2367,6 +2380,127 @@
             }
           ],
           "settings": []
+        },
+        {
+          "category": "Find",
+          "description": "The linked component as one of the type named in Type, and whether it is one: a component of that type or of a type derived from it. A component of any type goes in; one of another type, or none, gives none and Found false.",
+          "inputs": [
+            {
+              "label": "Component",
+              "name": "component",
+              "type": "component"
+            }
+          ],
+          "kind": "asComponent",
+          "label": "As Component",
+          "outputs": [
+            {
+              "label": "Found",
+              "name": "found",
+              "type": "bool"
+            },
+            {
+              "label": "Component",
+              "name": "component",
+              "type": "component"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Type",
+              "name": "type"
+            },
+            {
+              "label": "Bases",
+              "name": "bases"
+            }
+          ]
+        },
+        {
+          "category": "Components",
+          "description": "Reads one field of a component of the type named in Type: the linked component, else this object's. A built-in component's field, or a script's number, whole number, true/false, vector or colour property. 0 (false) when there is none.",
+          "inputs": [
+            {
+              "label": "Component",
+              "name": "component",
+              "type": "component"
+            }
+          ],
+          "kind": "componentField",
+          "label": "Get Field",
+          "outputs": [
+            {
+              "label": "Value",
+              "name": "value",
+              "type": "float"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Type",
+              "name": "type"
+            },
+            {
+              "label": "Field",
+              "name": "field"
+            },
+            {
+              "label": "Fields",
+              "name": "fields"
+            },
+            {
+              "label": "Bases",
+              "name": "bases"
+            }
+          ]
+        },
+        {
+          "category": "Components",
+          "description": "Sets one field of a component of the type named in Type (the linked component, else this object's), for the rest of play. Rigid Body, Collider and Character fields are read only in play: physics reads them when play starts.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Component",
+              "name": "component",
+              "type": "component"
+            },
+            {
+              "label": "Value",
+              "name": "value",
+              "type": "float"
+            }
+          ],
+          "kind": "setComponentField",
+          "label": "Set Field",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Type",
+              "name": "type"
+            },
+            {
+              "label": "Field",
+              "name": "field"
+            },
+            {
+              "label": "Fields",
+              "name": "fields"
+            },
+            {
+              "label": "Bases",
+              "name": "bases"
+            }
+          ]
         },
         {
           "category": "Find",
@@ -3635,6 +3769,10 @@
             {
               "label": "Fields",
               "name": "fields"
+            },
+            {
+              "label": "Bases",
+              "name": "bases"
             }
           ]
         },
@@ -3665,6 +3803,10 @@
             {
               "label": "Fields",
               "name": "fields"
+            },
+            {
+              "label": "Bases",
+              "name": "bases"
             }
           ]
         },
@@ -3700,6 +3842,10 @@
             {
               "label": "Fields",
               "name": "fields"
+            },
+            {
+              "label": "Bases",
+              "name": "bases"
             }
           ]
         },
@@ -5382,8 +5528,14 @@
         },
         {
           "category": "Physics",
-          "description": "True while this object's character stands on something.",
-          "inputs": [],
+          "description": "True while a character stands on something (the linked object or Character, else the first one named in Object Name, else this object).",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
           "kind": "onGround",
           "label": "On Ground",
           "outputs": [
@@ -5393,12 +5545,23 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [
+            {
+              "label": "Object Name",
+              "name": "object"
+            }
+          ]
         },
         {
           "category": "Physics",
-          "description": "The velocity this object's character carries from step to step, as the step began: what jumps, gravity and pushes gave it, without its walking (0 when it is not a character).",
-          "inputs": [],
+          "description": "The velocity a character carries from step to step (the linked object or Character, else the first one named in Object Name, else this object), as the step began: what jumps, gravity and pushes gave it, without its walking (0 when it is not a character).",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
           "kind": "characterVelocity",
           "label": "Character Velocity",
           "outputs": [
@@ -5408,7 +5571,12 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [
+            {
+              "label": "Object Name",
+              "name": "object"
+            }
+          ]
         },
         {
           "category": "Physics",
@@ -5571,8 +5739,14 @@
         },
         {
           "category": "Physics",
-          "description": "This object's physics velocity as the step began (0 without a body).",
-          "inputs": [],
+          "description": "A physics body's velocity as the step began (the linked object or Rigid Body, else the first one named in Object Name, else this object; 0 without a body).",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
           "kind": "velocity",
           "label": "Velocity",
           "outputs": [
@@ -5582,7 +5756,12 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [
+            {
+              "label": "Object Name",
+              "name": "object"
+            }
+          ]
         },
         {
           "category": "Navigation",

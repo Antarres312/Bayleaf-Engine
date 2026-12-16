@@ -196,7 +196,7 @@ pub fn choices(session: &Session, graph: &Graph, dropped: &Dropped) -> Result<Ve
     let full = session.script_dir().join(path);
     let file = json!(path);
     let found = match (graph.domain.as_str(), FileKind::of(path)) {
-        (_, FileKind::Script) => script_choices(path, &full),
+        (_, FileKind::Script) => script_choices(session, path, &full),
         (_, FileKind::Prefab) => vec![DropChoice::one("Spawn Prefab", "spawn", vec![("prefab", file)])],
         (_, FileKind::Sound) => vec![DropChoice::one("Play Sound At", "playSoundAt", vec![("sound", file)])],
         (_, FileKind::DataFile) => {
@@ -296,21 +296,27 @@ pub fn component_fields(properties: &[bayleaf_scene::components::DeclaredPropert
 /// A script: Get Component naming it (its properties as pins), Try Get Component, Set Component Values,
 /// and for each event it declares a Trigger Component Event and a Subscribe to Event, each fed by a
 /// Get Component. A script that cannot be read yet (not built) gives the first three, without pins.
-fn script_choices(module: &str, full: &Path) -> Vec<DropChoice> {
+fn script_choices(session: &Session, module: &str, full: &Path) -> Vec<DropChoice> {
     let name = bayleaf_scene::components::ScriptRef { module: module.to_owned(), properties: Default::default() }.display_name();
     let file = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let described = bayleaf_script::module_bytes(full)
         .map_err(|e| e.to_string())
         .and_then(|bytes| bayleaf_script::ScriptHost::new().describe_all(&file, &bytes).map_err(|e| e.to_string()));
+    // The scripts it derives from, read from the project only when it says it has a base.
+    let bases = match &described {
+        Ok(d) if d.base.is_some() => crate::component_types::bases_of(&crate::component_types::project_scripts(session), &name),
+        _ => Vec::new(),
+    };
     let (fields, events, unread) = match described {
         Ok(d) => (component_fields(&d.properties), d.events, false),
         Err(_) => (Vec::new(), Vec::new(), true),
     };
     let component = |label: &'static str, kind: &'static str| {
-        let choice = DropChoice::one(label, kind, vec![("fields", json!(fields)), ("component", json!(name))]).detail(&name);
+        let choice = DropChoice::one(label, kind, vec![("fields", json!(fields)), ("component", json!(name)), ("bases", json!(bases))]).detail(&name);
         if unread { choice.note("The script cannot be read yet (it may need building), so its properties show once it can") } else { choice }
     };
-    let get = Planned { kind: "getComponent", offset: FEEDER_OFFSET, values: vec![("fields", json!(fields)), ("component", json!(name))] };
+    let get =
+        Planned { kind: "getComponent", offset: FEEDER_OFFSET, values: vec![("fields", json!(fields)), ("component", json!(name)), ("bases", json!(bases))] };
     let mut out =
         vec![component("Get Component", "getComponent"), component("Try Get Component", "tryGetComponent"), component("Set Component Values", "setComponent")];
     for event in &events {

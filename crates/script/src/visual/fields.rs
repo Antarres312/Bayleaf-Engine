@@ -7,7 +7,7 @@
 //! pins. The node keeps the property names in its `fields` setting, chosen in the editor from what
 //! the script declares, so a graph compiles without reading other scripts.
 
-use bayleaf_graph::{Node, NodeDef, PinDef, PinDefault, PinType};
+use bayleaf_graph::{ComponentType, Node, NodeDef, PinDef, PinDefault, PinType};
 
 use super::{RUN, TARGET, THEN};
 use PinType::{Bool, Color, Float, Vec3};
@@ -17,6 +17,9 @@ pub(super) const COMPONENT: bayleaf_graph::SettingDef =
     bayleaf_graph::SettingDef { name: "component", label: "Component", kind: bayleaf_graph::SettingKind::Text("Point Light") };
 /// The properties of the script a node names, kept by the node.
 pub(super) const FIELDS: bayleaf_graph::SettingDef = bayleaf_graph::SettingDef { name: "fields", label: "Fields", kind: bayleaf_graph::SettingKind::Names };
+/// The scripts the script a node names derives from, nearest first, kept by the node (as the
+/// editor read them from the scripts), so its Component pin carries the whole type.
+pub(super) const BASES: bayleaf_graph::SettingDef = bayleaf_graph::SettingDef { name: "bases", label: "Bases", kind: bayleaf_graph::SettingKind::Names };
 
 /// The data shape whose fields a Data File node shows (`.bshape`), chosen in the editor.
 pub(super) const DATA_SHAPE: bayleaf_graph::SettingDef =
@@ -35,6 +38,9 @@ pub struct ComponentNodes {
     pub name: &'static str,
     /// Its name in the editor (`Point Light`).
     pub label: &'static str,
+    /// Its type (`PointLight`): what its Component pins carry.
+    pub ty: ComponentType,
+    fields: &'static [PinDef],
     get: NodeDef,
     try_get: NodeDef,
     set: NodeDef,
@@ -49,23 +55,35 @@ impl ComponentNodes {
 
     /// Its fields, as Get Component shows them.
     pub fn fields(&self) -> &'static [PinDef] {
-        self.get.outputs
+        self.fields
+    }
+
+    /// What it is as a component value: [`BUILTIN`] and its place in [`COMPONENTS`].
+    pub fn code(&self) -> u32 {
+        let place = COMPONENTS.iter().position(|c| c.name == self.name).unwrap_or(0);
+        BUILTIN | u32::try_from(place).unwrap_or(0)
     }
 }
 
+/// A built-in component as a component value keeps it, in place of a script's place plus one: this
+/// bit and its place in [`COMPONENTS`].
+pub const BUILTIN: u32 = 0x4000_0000;
+
 macro_rules! component {
-    ($name:literal, $label:literal, [$(($field:literal, $field_label:literal, $ty:expr)),* $(,)?]) => {
+    ($name:literal, $ty:literal, $label:literal, [$(($field:literal, $field_label:literal, $fty:expr)),* $(,)?]) => {
         ComponentNodes {
             name: $name,
             label: $label,
+            ty: ComponentType::of(&[$ty]),
+            fields: &[$(PinDef::new($field, $field_label, $fty)),*],
             get: NodeDef {
                 kind: "getComponent",
                 label: "Get Component",
                 category: "Find",
                 description: GET,
                 inputs: &[TARGET],
-                outputs: &[$(PinDef::new($field, $field_label, $ty)),*],
-                settings: &[COMPONENT, FIELDS],
+                outputs: &[PinDef::new("component", "Component", PinType::ComponentOf(ComponentType::of(&[$ty]))), $(PinDef::new($field, $field_label, $fty)),*],
+                settings: &[COMPONENT, FIELDS, BASES],
                 unique: false,
             },
             try_get: NodeDef {
@@ -74,8 +92,12 @@ macro_rules! component {
                 category: "Find",
                 description: TRY_GET,
                 inputs: &[TARGET],
-                outputs: &[PinDef::new("found", "Found", Bool), $(PinDef::new($field, $field_label, $ty)),*],
-                settings: &[COMPONENT, FIELDS],
+                outputs: &[
+                    PinDef::new("found", "Found", Bool),
+                    PinDef::new("component", "Component", PinType::ComponentOf(ComponentType::of(&[$ty]))),
+                    $(PinDef::new($field, $field_label, $fty)),*
+                ],
+                settings: &[COMPONENT, FIELDS, BASES],
                 unique: false,
             },
             set: NodeDef {
@@ -83,9 +105,9 @@ macro_rules! component {
                 label: "Set Component Values",
                 category: "Actions",
                 description: SET,
-                inputs: &[RUN, TARGET, $(PinDef::with($field, $field_label, $ty, PinDefault::Implicit("unchanged"))),*],
+                inputs: &[RUN, TARGET, $(PinDef::with($field, $field_label, $fty, PinDefault::Implicit("unchanged"))),*],
                 outputs: &[THEN],
-                settings: &[COMPONENT, FIELDS],
+                settings: &[COMPONENT, FIELDS, BASES],
                 unique: false,
             },
         }
@@ -94,18 +116,25 @@ macro_rules! component {
 
 /// Every component whose fields visual scripts can read and set.
 pub const COMPONENTS: &[ComponentNodes] = &[
-    component!("transform", "Transform", [("position", "Position", Vec3), ("rotation", "Rotation", Vec3), ("scale", "Scale", Vec3)]),
-    component!("mesh", "Mesh", [("color", "Color", Color), ("metallic", "Metallic", Float), ("roughness", "Roughness", Float)]),
-    component!("sprite", "Sprite", [("color", "Color", Color)]),
-    component!("camera", "Camera", [("fov", "Field of View", Float), ("size", "Size", Float), ("near", "Near", Float), ("far", "Far", Float)]),
-    component!("directionalLight", "Directional Light", [("color", "Color", Color), ("intensity", "Intensity", Float), ("shadows", "Shadows", Bool)]),
+    component!("transform", "Transform", "Transform", [("position", "Position", Vec3), ("rotation", "Rotation", Vec3), ("scale", "Scale", Vec3)]),
+    component!("mesh", "Mesh", "Mesh", [("color", "Color", Color), ("metallic", "Metallic", Float), ("roughness", "Roughness", Float)]),
+    component!("sprite", "Sprite", "Sprite", [("color", "Color", Color)]),
+    component!("camera", "Camera", "Camera", [("fov", "Field of View", Float), ("size", "Size", Float), ("near", "Near", Float), ("far", "Far", Float)]),
+    component!(
+        "directionalLight",
+        "DirectionalLight",
+        "Directional Light",
+        [("color", "Color", Color), ("intensity", "Intensity", Float), ("shadows", "Shadows", Bool)]
+    ),
     component!(
         "pointLight",
+        "PointLight",
         "Point Light",
         [("color", "Color", Color), ("intensity", "Intensity", Float), ("range", "Range", Float), ("shadows", "Shadows", Bool)]
     ),
     component!(
         "spotLight",
+        "SpotLight",
         "Spot Light",
         [
             ("color", "Color", Color),
@@ -118,6 +147,7 @@ pub const COMPONENTS: &[ComponentNodes] = &[
     ),
     component!(
         "light2d",
+        "Light2D",
         "Light 2D",
         [
             ("color", "Color", Color),
@@ -131,6 +161,7 @@ pub const COMPONENTS: &[ComponentNodes] = &[
     component!(
         "environment",
         "Environment",
+        "Environment",
         [
             ("skyColor", "Sky Color", Color),
             ("horizonColor", "Horizon Color", Color),
@@ -140,21 +171,39 @@ pub const COMPONENTS: &[ComponentNodes] = &[
             ("showSky", "Show Sky", Bool),
         ]
     ),
-    component!("rigidBody", "Rigid Body", [("mass", "Mass", Float), ("gravityScale", "Gravity Scale", Float), ("lockRotation", "Lock Rotation", Bool)]),
+    component!(
+        "rigidBody",
+        "RigidBody",
+        "Rigid Body",
+        [("mass", "Mass", Float), ("gravityScale", "Gravity Scale", Float), ("lockRotation", "Lock Rotation", Bool)]
+    ),
     component!(
         "collider",
         "Collider",
+        "Collider",
         [("size", "Size", Vec3), ("friction", "Friction", Float), ("restitution", "Restitution", Float), ("trigger", "Trigger", Bool)]
     ),
-    component!("rigidBody2d", "Rigid Body 2D", [("mass", "Mass", Float), ("gravityScale", "Gravity Scale", Float), ("lockRotation", "Lock Rotation", Bool)]),
-    component!("collider2d", "Collider 2D", [("friction", "Friction", Float), ("restitution", "Restitution", Float), ("trigger", "Trigger", Bool)]),
+    component!(
+        "rigidBody2d",
+        "RigidBody2D",
+        "Rigid Body 2D",
+        [("mass", "Mass", Float), ("gravityScale", "Gravity Scale", Float), ("lockRotation", "Lock Rotation", Bool)]
+    ),
+    component!(
+        "collider2d",
+        "Collider2D",
+        "Collider 2D",
+        [("friction", "Friction", Float), ("restitution", "Restitution", Float), ("trigger", "Trigger", Bool)]
+    ),
     component!(
         "characterBody",
+        "Character",
         "Character",
         [("height", "Height", Float), ("radius", "Radius", Float), ("maxSlope", "Max Slope", Float), ("stepHeight", "Step Height", Float)]
     ),
     component!(
         "playerControl",
+        "PlayerControl",
         "Player Control",
         [
             ("speed", "Speed", Float),
@@ -167,6 +216,7 @@ pub const COMPONENTS: &[ComponentNodes] = &[
     component!(
         "joint",
         "Joint",
+        "Joint",
         [
             ("motorSpeed", "Motor Speed", Float),
             ("motorForce", "Motor Force", Float),
@@ -177,6 +227,7 @@ pub const COMPONENTS: &[ComponentNodes] = &[
     ),
     component!(
         "joint2d",
+        "Joint2D",
         "Joint 2D",
         [
             ("motorSpeed", "Motor Speed", Float),
@@ -186,15 +237,43 @@ pub const COMPONENTS: &[ComponentNodes] = &[
             ("upper", "Upper", Float),
         ]
     ),
-    component!("gameRules", "Game Rules", [("respawn", "Respawn", Bool), ("respawnHeight", "Respawn Height", Float), ("timeLimit", "Time Limit", Float)]),
+    component!(
+        "gameRules",
+        "GameRules",
+        "Game Rules",
+        [("respawn", "Respawn", Bool), ("respawnHeight", "Respawn Height", Float), ("timeLimit", "Time Limit", Float)]
+    ),
 ];
+
+/// The built-in component `named` names (by its name, label or type id; case and spaces do not
+/// matter), if visual scripts can read it.
+pub fn builtin_named(named: &str) -> Option<&'static ComponentNodes> {
+    let key = crate::kind_key(named);
+    COMPONENTS.iter().find(|c| crate::kind_key(c.name) == key || crate::kind_key(c.label) == key)
+}
 
 /// The component a node's Component setting names (by its name or label; case and spaces do not
 /// matter), if visual scripts can read it.
 pub fn component_of(node: &Node) -> Option<&'static ComponentNodes> {
-    let named = node.values.get("component").and_then(serde_json::Value::as_str).unwrap_or("Point Light");
-    let key = crate::kind_key(named);
-    COMPONENTS.iter().find(|c| crate::kind_key(c.name) == key || crate::kind_key(c.label) == key)
+    builtin_named(node.values.get("component").and_then(serde_json::Value::as_str).unwrap_or("Point Light"))
+}
+
+/// The names a node keeps in a list-of-names setting.
+pub(super) fn kept_names(node: &Node, key: &str) -> Vec<String> {
+    node.values.get(key).and_then(serde_json::Value::as_array).map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect()).unwrap_or_default()
+}
+
+/// The component type a node names in `setting` (`default` when it has none): a built-in
+/// component, else the script of that name, deriving from the scripts the node keeps in `bases`.
+pub fn named_component_type(node: &Node, setting: &str, default: &str) -> Option<ComponentType> {
+    let named = node.values.get(setting).and_then(serde_json::Value::as_str).unwrap_or(default);
+    if let Some(builtin) = builtin_named(named) {
+        return Some(builtin.ty);
+    }
+    if named.trim().is_empty() {
+        return None;
+    }
+    ComponentType::script(named, &kept_names(node, "bases"))
 }
 
 /// The property names a node keeps for the script it names, if it names a script.
@@ -206,23 +285,24 @@ pub fn script_fields(node: &Node) -> Option<Vec<String>> {
     Some(names.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect())
 }
 
-/// A script's Get Component also gives the script itself, as a component.
-const COMPONENT_OUT: PinDef = PinDef::new("component", "Component", PinType::Component);
-
 /// Most distinct script pin sets kept at once; each is made once and kept for the program's life.
 const MAX_SCRIPT_VARIANTS: usize = 1024;
 
-/// Script variants made so far, by node kind and property names.
-static SCRIPT_VARIANTS: std::sync::Mutex<Vec<(String, Vec<String>, &'static NodeDef)>> = std::sync::Mutex::new(Vec::new());
+/// Script variants made so far, by node kind, the script's type and property names.
+type ScriptVariants = Vec<(String, Option<ComponentType>, Vec<String>, &'static NodeDef)>;
+static SCRIPT_VARIANTS: std::sync::Mutex<ScriptVariants> = std::sync::Mutex::new(Vec::new());
 
 /// The pins of a node that names a script: one pin per property, typed as `name:type` says
 /// (`speed`, a number, or `count:whole`, `on:bool`, `offset:vector`, `tint:color`). Text and object
 /// properties have no pin: fields are read and set as numbers.
 fn script_variant(node: &Node, fields: Vec<String>) -> Option<&'static NodeDef> {
+    let ty = named_component_type(node, "component", "");
     let mut made = SCRIPT_VARIANTS.lock().ok()?;
-    if let Some((_, _, def)) = made.iter().find(|(kind, names, _)| *kind == node.kind && *names == fields) {
+    if let Some((_, _, _, def)) = made.iter().find(|(kind, t, names, _)| *kind == node.kind && *t == ty && *names == fields) {
         return Some(def);
     }
+    // The script itself, as a component of its type (of any type while it names none).
+    let component_out = PinDef::new("component", "Component", ty.map_or(PinType::Component, PinType::ComponentOf));
     if made.len() >= MAX_SCRIPT_VARIANTS {
         return None;
     }
@@ -251,12 +331,12 @@ fn script_variant(node: &Node, fields: Vec<String>) -> Option<&'static NodeDef> 
             category: "Find",
             description: GET,
             inputs: &[TARGET],
-            outputs: Box::leak([vec![COMPONENT_OUT], pins(PinDefault::None)].concat().into_boxed_slice()),
-            settings: &[COMPONENT, FIELDS],
+            outputs: Box::leak([vec![component_out], pins(PinDefault::None)].concat().into_boxed_slice()),
+            settings: &[COMPONENT, FIELDS, BASES],
             unique: false,
         },
         "tryGetComponent" => {
-            let mut outputs = vec![PinDef::new("found", "Found", Bool), COMPONENT_OUT];
+            let mut outputs = vec![PinDef::new("found", "Found", Bool), component_out];
             outputs.extend(pins(PinDefault::None));
             NodeDef {
                 kind: "tryGetComponent",
@@ -265,7 +345,7 @@ fn script_variant(node: &Node, fields: Vec<String>) -> Option<&'static NodeDef> 
                 description: TRY_GET,
                 inputs: &[TARGET],
                 outputs: Box::leak(outputs.into_boxed_slice()),
-                settings: &[COMPONENT, FIELDS],
+                settings: &[COMPONENT, FIELDS, BASES],
                 unique: false,
             }
         }
@@ -279,14 +359,14 @@ fn script_variant(node: &Node, fields: Vec<String>) -> Option<&'static NodeDef> 
                 description: SET,
                 inputs: Box::leak(inputs.into_boxed_slice()),
                 outputs: &[THEN],
-                settings: &[COMPONENT, FIELDS],
+                settings: &[COMPONENT, FIELDS, BASES],
                 unique: false,
             }
         }
         _ => return None,
     };
     let def: &'static NodeDef = Box::leak(Box::new(def));
-    made.push((node.kind.clone(), fields, def));
+    made.push((node.kind.clone(), ty, fields, def));
     Some(def)
 }
 
@@ -366,6 +446,12 @@ pub fn variant(node: &Node) -> Option<&'static NodeDef> {
     if node.kind == "dataFile" {
         return data_variant(node);
     }
+    if node.kind == AS_KIND {
+        return as_variant(node);
+    }
+    if super::FIELD_KINDS.contains(&node.kind.as_str()) {
+        return super::members::variant(node);
+    }
     if !matches!(node.kind.as_str(), "getComponent" | "tryGetComponent" | "setComponent") {
         return None;
     }
@@ -378,8 +464,45 @@ pub fn variant(node: &Node) -> Option<&'static NodeDef> {
     }
 }
 
+/// The kind of As nodes: a component as one of a type, if it is one.
+pub const AS_KIND: &str = "asComponent";
+/// The type an As node asks for: a built-in component, or a script by its name.
+pub(super) const AS_TYPE: bayleaf_graph::SettingDef =
+    bayleaf_graph::SettingDef { name: "type", label: "Type", kind: bayleaf_graph::SettingKind::Text("Character") };
+pub(super) const AS: &str = "The linked component as one of the type named in Type, and whether it is one: a component of that type or of a type derived from it. A component of any type goes in; one of another type, or none, gives none and Found false.";
+/// What an As node takes: a component of any type.
+pub(super) const ANY_COMPONENT_IN: PinDef = PinDef::new("component", "Component", PinType::Component);
+
+/// As node pin sets made so far, by type.
+static AS_VARIANTS: std::sync::Mutex<Vec<(ComponentType, &'static NodeDef)>> = std::sync::Mutex::new(Vec::new());
+
+/// The pins of an As node: Found, and the component as one of its type (`As Character`).
+fn as_variant(node: &Node) -> Option<&'static NodeDef> {
+    let ty = named_component_type(node, "type", "Character")?;
+    let mut made = AS_VARIANTS.lock().ok()?;
+    if let Some((_, def)) = made.iter().find(|(t, _)| *t == ty) {
+        return Some(def);
+    }
+    if made.len() >= MAX_SCRIPT_VARIANTS {
+        return None;
+    }
+    let outputs = [PinDef::new("found", "Found", Bool), PinDef::new("component", ty.label(), PinType::ComponentOf(ty))];
+    let def: &'static NodeDef = Box::leak(Box::new(NodeDef {
+        kind: AS_KIND,
+        label: Box::leak(format!("As {}", ty.label()).into_boxed_str()),
+        category: "Find",
+        description: AS,
+        inputs: &[ANY_COMPONENT_IN],
+        outputs: Box::leak(Box::new(outputs)),
+        settings: &[AS_TYPE, BASES],
+        unique: false,
+    }));
+    made.push((ty, def));
+    Some(def)
+}
+
 /// Function node pin sets made so far, by node kind, inputs and outputs.
-type FunctionVariants = Vec<(String, Vec<String>, Vec<String>, &'static NodeDef)>;
+type FunctionVariants = Vec<(String, Vec<String>, Vec<String>, Option<ComponentType>, &'static NodeDef)>;
 static FUNCTION_VARIANTS: std::sync::Mutex<FunctionVariants> = std::sync::Mutex::new(Vec::new());
 
 /// The pins a list of `name:type` entries becomes; an entry of an unknown type is left out.
@@ -401,13 +524,21 @@ fn typed_pins(entries: &[String], with_defaults: bool) -> Vec<PinDef> {
                 "color" => (Color, PinDefault::Color([1.0; 3])),
                 "text" => (PinType::Text, PinDefault::Text("")),
                 "object" => (PinType::Object, PinDefault::None),
-                _ => return None,
+                // A component, of any type or of one.
+                other => match bayleaf_graph::VariableType::from_code(other) {
+                    Some(ty) if ty.is_component() => (ty.pin(bayleaf_graph::Shape::Single, ty), PinDefault::None),
+                    _ => return None,
+                },
             };
             let default = if with_defaults { default } else { PinDefault::None };
             Some(PinDef { name: leak(name.to_owned()), label: leak(super::title(name)), ty, default })
         })
         .collect()
 }
+
+/// What Call Function takes to call a function of another script: its component, of any type
+/// until the script is chosen. Unlinked, the function is this script's own.
+pub(super) const CALL_COMPONENT_IN: PinDef = PinDef::new("component", "Component", PinType::Component);
 
 /// The pins of a Function, Return or Call Function node: the function's inputs and outputs as the
 /// node keeps them (`inputs` and `outputs`, each `name:type`).
@@ -422,8 +553,10 @@ pub(super) fn function_variant(node: &Node) -> Option<&'static NodeDef> {
     } else {
         (list("inputs"), list("outputs"))
     };
+    // A Call Function naming another script's function takes a component of that script's type.
+    let called = (node.kind == "callFunction").then(|| named_component_type(node, "script", "")).flatten();
     let mut made = FUNCTION_VARIANTS.lock().ok()?;
-    if let Some((_, _, _, def)) = made.iter().find(|(kind, i, o, _)| *kind == node.kind && *i == inputs && *o == outputs) {
+    if let Some((.., def)) = made.iter().find(|(kind, i, o, t, _)| *kind == node.kind && *i == inputs && *o == outputs && *t == called) {
         return Some(def);
     }
     if made.len() >= MAX_SCRIPT_VARIANTS {
@@ -443,10 +576,14 @@ pub(super) fn function_variant(node: &Node) -> Option<&'static NodeDef> {
             NodeDef { inputs: leak_pins(ins), ..*base }
         }
         "callFunction" => {
-            let mut ins = vec![RUN];
+            let component = called.map_or(CALL_COMPONENT_IN, |ty| PinDef::new("component", ty.label(), PinType::ComponentOf(ty)));
+            let mut ins = vec![RUN, component];
             ins.extend(typed_pins(&inputs, true));
             let mut outs = vec![THEN];
-            outs.extend(typed_pins(&outputs, false));
+            // What another script's function gives back stays with it.
+            if called.is_none() {
+                outs.extend(typed_pins(&outputs, false));
+            }
             NodeDef { inputs: leak_pins(ins), outputs: leak_pins(outs), ..*base }
         }
         "eventStart" => {
@@ -472,6 +609,6 @@ pub(super) fn function_variant(node: &Node) -> Option<&'static NodeDef> {
         _ => return None,
     };
     let def: &'static NodeDef = Box::leak(Box::new(def));
-    made.push((node.kind.clone(), inputs, outputs, def));
+    made.push((node.kind.clone(), inputs, outputs, called, def));
     Some(def)
 }

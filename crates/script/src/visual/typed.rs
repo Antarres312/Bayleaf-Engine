@@ -12,7 +12,7 @@
 
 use std::borrow::Cow;
 
-use bayleaf_graph::{Graph, Node, NodeDef, Problem, VariableType};
+use bayleaf_graph::{ComponentType, Graph, Node, NodeDef, PinDef, PinType, Problem, VariableType};
 
 use super::{CATALOG, TYPED_NODES, typed_property_kinds, typed_variable_kinds};
 
@@ -93,6 +93,34 @@ static MADE: std::sync::Mutex<Vec<(&'static str, &'static str, &'static NodeDef)
 /// The pins a unified node takes from its type (the catalog's are a number's), and an old typed
 /// node's own definition, which only the compiler's copy of a graph holds.
 pub(super) fn variant(node: &Node) -> Option<&'static NodeDef> {
+    let def = plain_variant(node)?;
+    match item_type(node) {
+        VariableType::Component(Some(ty)) if def.inputs.iter().chain(def.outputs).any(|p| p.ty == PinType::Component) => retyped(def, ty),
+        _ => Some(def),
+    }
+}
+
+/// Definitions whose Component pins hold one type, by the definition they retype and the type.
+static RETYPED: std::sync::Mutex<Vec<(usize, ComponentType, &'static NodeDef)>> = std::sync::Mutex::new(Vec::new());
+
+/// `def` with its Component pins of type `ty`: a Variable of a Character gives a Character.
+fn retyped(def: &'static NodeDef, ty: ComponentType) -> Option<&'static NodeDef> {
+    let key = std::ptr::from_ref(def) as usize;
+    let mut made = RETYPED.lock().ok()?;
+    if let Some((_, _, made)) = made.iter().find(|(d, t, _)| *d == key && *t == ty) {
+        return Some(made);
+    }
+    let pins = |pins: &'static [PinDef]| -> &'static [PinDef] {
+        Box::leak(pins.iter().map(|p| if p.ty == PinType::Component { PinDef { ty: PinType::ComponentOf(ty), ..*p } } else { *p }).collect::<Box<[_]>>())
+    };
+    // At most one per definition and component type, and types are bounded, so the leak is too.
+    let def: &'static NodeDef = Box::leak(Box::new(NodeDef { inputs: pins(def.inputs), outputs: pins(def.outputs), ..*def }));
+    made.push((key, ty, def));
+    Some(def)
+}
+
+/// The definition a unified node takes from its type, before a component type retypes it.
+fn plain_variant(node: &Node) -> Option<&'static NodeDef> {
     if let Some(def) = TYPED_NODES.iter().find(|d| d.kind == node.kind) {
         return Some(def);
     }

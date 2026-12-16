@@ -184,6 +184,7 @@ const HOST_FUNCTIONS: &[(&str, &str, &str)] = &[
     ("event_object", "i32", "i32"),
     ("event_text", "i32 i32 i32", "i32"),
     ("script_component", "i32 i32 i32", "i32"),
+    ("component_is", "i32 i32 i32 i32", "i32"),
     ("self_component", "", "i32"),
     ("event_send_to", "i32 i32 i32 i32 i32 i32", "i32"),
     ("event_subscribe", "i32 i32 i32 i32", "i32"),
