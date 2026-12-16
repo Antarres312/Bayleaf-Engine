@@ -483,12 +483,24 @@ pub struct Look {
     /// Lit from all around by the light map of the frame's baked area of this place in
     /// [`Frame::baked_lights`], read at its second texture coordinates (see [`crate::light_map`]).
     pub light_map: Option<u8>,
+    /// A Flat Mirror's shape: reflects the picture of the frame's mirror of this place in
+    /// [`Frame::mirrors`] (see [`crate::mirrors`]).
+    pub mirror: Option<u8>,
 }
 
 impl Look {
     /// Nothing added: both sides show, alpha as the colour says.
-    pub const PLAIN: Look =
-        Look { emissive: Vec3::ZERO, occlusion: 0.0, alpha: None, double_sided: true, second_uvs: 0, uv_rotation: 0.0, wind: 0.0, light_map: None };
+    pub const PLAIN: Look = Look {
+        emissive: Vec3::ZERO,
+        occlusion: 0.0,
+        alpha: None,
+        double_sided: true,
+        second_uvs: 0,
+        uv_rotation: 0.0,
+        wind: 0.0,
+        light_map: None,
+        mirror: None,
+    };
 }
 
 /// Where a sprite draws among the others (see the Sprite component), and how its image is cut.
@@ -877,6 +889,13 @@ pub struct Frame {
     /// Reflection Volumes: the nearest the camera, up to [`MAX_REFLECTION_VOLUMES`], smallest
     /// first. Shiny surfaces inside their boxes reflect the scene they drew around them.
     pub reflection_volumes: Vec<ReflectionVolumeItem>,
+    /// Flat Mirrors the camera sees, nearest it first, up to [`crate::mirrors::MAX_FLAT_MIRRORS`]:
+    /// each draws the scene again, mirrored, for its shapes to reflect.
+    pub mirrors: Vec<crate::mirrors::FlatMirrorItem>,
+    /// Only what lies on the front side of this plane is drawn (xyz its normal, w so that a point
+    /// `p` on it has `normal · p + w = 0`, in the frame's space): a mirror's picture, cut off at
+    /// the mirror. It is the camera's near plane, which must lie in front of the eye.
+    pub clip_plane: Option<Vec4>,
     /// Particle systems the GPU moves and draws (see [`crate::particle_system`]).
     pub particle_systems: Vec<crate::particle_system::ParticleSystem>,
     /// Objects whose shapes never move, with their places in the world: the renderer draws them
@@ -911,6 +930,7 @@ impl Frame {
         self.mode = mode;
         if !mode.shows_effects() {
             self.post = crate::PostSettings::default();
+            self.mirrors.clear();
         }
     }
 }
@@ -1635,6 +1655,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     let post = frame_post(scene, &options, assets, camera.origin + camera.position.as_dvec3());
     let baked_lights = nearest_baked(baked_lights, camera.position);
     light_mapped(&mut items, &still, &baked_lights, assets);
+    let mirrors = crate::mirrors::of_scene(scene, &mut items, &camera);
     // Half of what lies fogDistance away is hidden: 1 - exp(-density * distance) = 0.5.
     let fog = match environment {
         Some(env) if env.fog_distance > 0.0 => (Vec3::from(env.horizon_color), std::f32::consts::LN_2 / env.fog_distance),
@@ -1655,6 +1676,8 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         sky_image,
         baked_lights,
         reflection_volumes: nearest_reflections(reflection_volumes, camera.position),
+        mirrors,
+        clip_plane: None,
         particle_systems: Vec::new(),
         still,
         hide_covered: true,
@@ -1690,6 +1713,7 @@ fn apply_model_material(item: &mut DrawItem, own: &bayleaf_assets::ModelMaterial
         uv_rotation: own.uv_transform.map_or(0.0, |t| t.rotation),
         wind: 0.0,
         light_map: None,
+        mirror: None,
     };
 }
 
@@ -1742,6 +1766,8 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         sky_image: None,
         baked_lights: Vec::new(),
         reflection_volumes: Vec::new(),
+        mirrors: Vec::new(),
+        clip_plane: None,
         particle_systems: Vec::new(),
         still: std::collections::HashMap::new(),
         hide_covered: true,

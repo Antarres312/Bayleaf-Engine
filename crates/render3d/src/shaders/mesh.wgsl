@@ -39,7 +39,7 @@ struct InstanceIn {
     // rgb: light given off, a: how much of the occlusion image applies.
     @location(6) glow: vec4<f32>,
     // x: the slots that read the second texture coordinates (bits; bit 5: the second set is the
-    // one moved), y: the texture coordinates' turn, z: alpha (-1 ignored, 0 blended, else the
+    // one moved), plus 256 times a Flat Mirror's place plus 1, y: the texture coordinates' turn, z: alpha (-1 ignored, 0 blended, else the
     // cutoff), w: 1 when only the front shows, plus 2 when mirrored.
     @location(7) look: vec4<f32>,
     @location(9) color: vec4<f32>,
@@ -440,6 +440,10 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
     if (volumes.w > 0.0) {
         env = volumes.rgb + env * (1.0 - volumes.w);
     }
+    // A Flat Mirror's shape: what its mirrored camera saw, in place of all that. Screen reflections
+    // leave it alone (its weight for them is none).
+    let mirrored = select(vec4<f32>(0.0), bl_mirrored(u32(in.look.x) >> 8u, in.world_pos, n, roughness), !lighting_only);
+    env = mix(env, mirrored.rgb, mirrored.w);
     // A still shape in a light map takes the light baked for its own surface, a texel at a time,
     // in place of the points' (sharper shadows of the sky on large surfaces).
     let mapped = bl_light_map(sides, in.uv2);
@@ -455,6 +459,8 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
     let occlusion = clamp(s.occlusion, 0.0, 1.0);
     var color = (ambient * (vec3<f32>(1.0) - ambient_f) * (1.0 - metallic) * base + env * ambient_f) * occlusion;
     let weight = select(ambient_f * occlusion, vec3<f32>(0.0), lighting_only);
+    // What screen reflections may replace: none of a Flat Mirror's.
+    let screen_weight = weight * (1.0 - mirrored.w);
     let lights = select(count + extra, 0u, unlit_view || !lit);
     for (var index = 0u; index < lights; index = index + 1u) {
         // The first lights light every point; then those of the point's cluster.
@@ -483,10 +489,10 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
         return Shaded(vec4<f32>(color, alpha), vec3<f32>(0.0), weight, n, roughness);
     }
     if (unlit_view) {
-        return Shaded(vec4<f32>(color + max(s.emissive, vec3<f32>(0.0)), alpha), env * weight, weight, n, roughness);
+        return Shaded(vec4<f32>(color + max(s.emissive, vec3<f32>(0.0)), alpha), env * screen_weight, screen_weight, n, roughness);
     }
     color = fogged(color + max(s.emissive, vec3<f32>(0.0)), in.world_pos);
-    return Shaded(vec4<f32>(color, alpha), env * weight, weight, n, roughness);
+    return Shaded(vec4<f32>(color, alpha), env * screen_weight, screen_weight, n, roughness);
 }
 
 // Outlines (a material's outline option): the back faces, grown along their normals by the

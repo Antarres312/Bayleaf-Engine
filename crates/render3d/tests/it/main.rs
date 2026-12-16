@@ -2704,3 +2704,110 @@ fn screen_reflections_show_a_shape_above_a_mirror_floor_where_the_sky_was() {
     let (before, after) = (plain.pixel(top.0, top.1).unwrap(), reflected.pixel(top.0, top.1).unwrap());
     assert!(brightness(before).abs_diff(brightness(after)) < 12, "a rough shape is left alone: {before:?} {after:?}");
 }
+
+/// A mirror cube (metallic 1, roughness 0) turned so one face looks toward a red cube beside it, a
+/// green and a blue cube about, on a grey floor under a blue sky; and a camera that sees the face
+/// turned toward the red cube, and the red cube itself.
+fn mirror_cube_scene() -> (Scene, CameraView) {
+    let mut scene = Scene::new();
+    let env = json!({"skyColor": [0.0, 0.1, 1.0], "horizonColor": [0.0, 0.2, 1.0], "groundColor": [0.0, 0.1, 0.8], "ambient": 1, "showSky": true});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let floor =
+        object(&mut scene, "mesh", json!({"model": "shapes/Plane.glb", "color": [0.5, 0.5, 0.5, 1], "metallic": 0, "roughness": 0.9}), [0.0; 3], [0.0; 3]);
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [30, 1, 30]})).unwrap();
+    let mirror = object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0}), [0.0; 3], [0.0; 3]);
+    scene.set_component(mirror, "transform", json!({"position": [0, 1, 0], "rotation": [0, 45, 0], "scale": [2, 2, 2]})).unwrap();
+    for (color, position) in [([1, 0, 0, 1], [3.2, 0.75, 0.0]), ([0, 1, 0, 1], [-3.2, 0.75, 0.0]), ([0, 0, 1, 1], [0.0, 0.75, -3.5])] {
+        let cube = object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": color, "metallic": 0, "roughness": 0.9}), [0.0; 3], [0.0; 3]);
+        scene.set_component(cube, "transform", json!({"position": position, "rotation": [0, 0, 0], "scale": [1.5, 1.5, 1.5]})).unwrap();
+    }
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-35.0, -40.0, 0.0]);
+    (scene, CameraView::look_at(Vec3::new(0.0, 2.0, 9.0), Vec3::new(0.5, 0.8, 0.0), 50.0, 1.0))
+}
+
+/// The middle of the mirror cube's face turned toward the red cube (+X and +Z, the cube turned 45
+/// degrees), in the world.
+const MIRROR_FACE: Vec3 = Vec3::new(std::f32::consts::FRAC_1_SQRT_2, 1.0, std::f32::consts::FRAC_1_SQRT_2);
+
+/// Screen reflections as the user's settings have them: few steps.
+fn screen_reflections(frame: &mut bayleaf_render::Frame) {
+    frame.post.reflections = 1.0;
+    frame.post.reflection_distance = 20.0;
+    frame.post.reflection_steps = 5;
+}
+
+#[test]
+fn screen_reflections_show_a_neighbouring_cube_in_a_mirror_cube_s_face() {
+    let Some(gpu) = gpu() else { return };
+    let (scene, camera) = mirror_cube_scene();
+    let mut frame = extract(&scene, camera, OPTIONS);
+    let at = camera_pixel(&frame.camera, MIRROR_FACE, 128);
+    let plain = gpu.render(&frame, 128, 128).unwrap().pixel(at.0, at.1).unwrap();
+    screen_reflections(&mut frame);
+    let reflected = gpu.render(&frame, 128, 128).unwrap().pixel(at.0, at.1).unwrap();
+    assert!(plain[0] < plain[2], "without screen reflections the face mirrors the sky and the floor: {plain:?}");
+    assert!(reflected[0] > reflected[1] + 40 && reflected[0] > reflected[2] + 40, "with them it mirrors the red cube beside it: {reflected:?}");
+}
+
+/// How many times the brightness down a column turns back on itself by more than a few levels each
+/// way: stripes across a reflection make many, a reflected shape's edge only one or two.
+fn wiggles(column: &[u32]) -> usize {
+    let steps: Vec<i64> = column.windows(2).map(|w| i64::from(w[1]) - i64::from(w[0])).filter(|d| d.abs() > 6).collect();
+    steps.windows(2).filter(|s| s[0].signum() != s[1].signum()).count()
+}
+
+#[test]
+fn screen_reflections_on_a_mirror_are_free_of_stripes_across_it() {
+    let Some(gpu) = gpu() else { return };
+    let (scene, camera) = mirror_cube_scene();
+    let mut frame = extract(&scene, camera, OPTIONS);
+    let size = 256;
+    let at = camera_pixel(&frame.camera, MIRROR_FACE, size);
+    let plain = gpu.render(&frame, size, size).unwrap();
+    screen_reflections(&mut frame);
+    let reflected = gpu.render(&frame, size, size).unwrap();
+    // Columns down the middle of the face, from its upper part (the sky past the red cube) through
+    // the red cube to the floor.
+    let column = |image: &bayleaf_render::Image, x: u32| -> Vec<u32> { (at.1 - 20..at.1 + 20).map(|y| brightness(image.pixel(x, y).unwrap())).collect() };
+    for x in [at.0 - 4, at.0, at.0 + 4] {
+        let (before, after) = (wiggles(&column(&plain, x)), wiggles(&column(&reflected, x)));
+        assert!(after <= before + 4, "column {x}: {after} turns down the reflection, {before} without it: {:?}", column(&reflected, x));
+    }
+}
+
+#[test]
+fn a_flat_mirror_floor_shows_what_is_off_the_picture_and_nothing_below_it() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    let env = json!({"skyColor": [0.0, 0.1, 1.0], "horizonColor": [0.0, 0.2, 1.0], "groundColor": [0.0, 0.1, 0.8], "ambient": 1, "showSky": true});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let floor = object(&mut scene, "mesh", json!({"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0}), [0.0; 3], [0.0; 3]);
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [20, 1, 20]})).unwrap();
+    // A large red block above the camera, which looks straight down: off the picture, but in the floor.
+    let red = object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 0, 0, 1], "metallic": 0, "roughness": 0.9}), [0.0; 3], [0.0; 3]);
+    scene.set_component(red, "transform", json!({"position": [0, 12, 0], "rotation": [0, 0, 0], "scale": [12, 12, 12]})).unwrap();
+    // A green post mostly below the floor, poking out of it beside the middle: below the floor it
+    // stands between the mirrored camera and the floor to its right, which must not show it.
+    let green = object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [0, 1, 0, 1], "metallic": 0, "roughness": 0.9}), [0.0; 3], [0.0; 3]);
+    scene.set_component(green, "transform", json!({"position": [1, -1.25, 0], "rotation": [0, 0, 0], "scale": [0.4, 3.5, 1]})).unwrap();
+    // A light shining up, on the cubes' undersides.
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3, "shadows": false}), [0.0; 3], [90.0, 0.0, 0.0]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 5.0, 0.0), Vec3::ZERO, 50.0, 1.0);
+    // The middle of the floor, and a place right of the post, past it from the mirrored camera.
+    let beside = camera_pixel(&camera, Vec3::new(1.6, 0.0, 0.0), 64);
+    let seen = |scene: &Scene| {
+        let mut frame = extract(scene, camera, OPTIONS);
+        screen_reflections(&mut frame);
+        let (image, stats) = gpu.render_counted(&frame, 64, 64, 4).unwrap();
+        (image.pixel(32, 32).unwrap(), image.pixel(beside.0, beside.1).unwrap(), stats.mirrored)
+    };
+    let (screen, _, none) = seen(&scene);
+    assert_eq!(none, 0, "no mirror, nothing drawn again");
+    assert!(screen[0] < screen[2], "screen reflections cannot show what is off the picture: {screen:?}");
+    scene.add_component(floor, "flatMirror").unwrap();
+    let (middle, right, drawn) = seen(&scene);
+    assert_eq!(drawn, 1, "the mirror drew the scene again");
+    let red = |p: [u8; 4]| p[0] > p[1] + 60 && p[0] > p[2] + 60;
+    assert!(red(middle), "the flat mirror shows the red block: {middle:?}");
+    assert!(red(right), "and not the post below the floor between them: {right:?}");
+}

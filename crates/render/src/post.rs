@@ -5,7 +5,8 @@
 //!
 //! Screen reflections come first (`shaders/ssr.wgsl`): from the scene's colour and what the shapes'
 //! surface pass wrote ([`SurfaceBuffers`]) into a colour of their own, which the other effects then
-//! read in place of the scene's.
+//! read in place of the scene's. Their rays walk a pyramid of the picture's nearest depths and read
+//! blurred copies of its colour ([`crate::pyramid`]).
 
 use std::sync::Arc;
 
@@ -51,7 +52,8 @@ pub struct PostSettings {
     pub reflections: f32,
     /// How far those rays go, in world units.
     pub reflection_distance: f32,
-    /// Steps along each ray.
+    /// How hard each ray looks (the post-processing asset's Quality, 4 to 128): see
+    /// [`reflection_steps`] for the steps it takes.
     pub reflection_steps: u32,
 }
 
@@ -137,8 +139,8 @@ impl PostSettings {
 }
 
 /// What screen reflections read of the shapes, drawn by a pass of their own after the scene
-/// (`fs_surface` in the 3D path's shader), and the colour they write: made for a target the first
-/// time it draws them.
+/// (`fs_surface` in the 3D path's shader), what they make of it and the colour they write: made for
+/// a target the first time it draws them (a target of another size has its own).
 pub(crate) struct SurfaceBuffers {
     /// xyz: the normal, w: roughness.
     pub(crate) normal: wgpu::TextureView,
@@ -147,6 +149,17 @@ pub(crate) struct SurfaceBuffers {
     /// rgb: how much of what lies in the mirror direction it shows.
     pub(crate) weight: wgpu::TextureView,
     pub(crate) depth: wgpu::TextureView,
+    /// The nearest depth of each cell, a level a size of cell ([`crate::pyramid`]): all of it, and
+    /// each level.
+    nearest: wgpu::TextureView,
+    nearest_levels: Vec<wgpu::TextureView>,
+    /// The scene's colour and its blurred copies: the texture (its first level is copied from the
+    /// scene's colour), all of it, and each level.
+    color: wgpu::Texture,
+    color_all: wgpu::TextureView,
+    color_levels: Vec<wgpu::TextureView>,
+    /// What the rays found (`fs_trace`).
+    traced: wgpu::TextureView,
     /// The scene's colour with the reflections.
     pub(crate) out: wgpu::TextureView,
 }
@@ -154,37 +167,55 @@ pub(crate) struct SurfaceBuffers {
 /// The formats of [`SurfaceBuffers`]' three colours, in the order the surface pass writes them.
 pub const SURFACE_FORMATS: [wgpu::TextureFormat; 3] = [HDR_FORMAT, HDR_FORMAT, wgpu::TextureFormat::Rgba8Unorm];
 
+/// Most levels of the depth pyramid (cells up to 2048 pixels a side) and of the blurred colours.
+const NEAREST_LEVELS: u32 = 12;
+const COLOR_LEVELS: u32 = 7;
+
 impl SurfaceBuffers {
     pub(crate) fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
-        let make = |label, format| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                })
-                .create_view(&wgpu::TextureViewDescriptor::default())
+        let (width, height) = (width.max(1), height.max(1));
+        let texture = |label, format, levels: u32, usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: levels,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
         };
+        let drawn = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let make = |label, format| texture(label, format, 1, drawn).create_view(&wgpu::TextureViewDescriptor::default());
+        let nearest = texture("bayleaf nearest depths", crate::pyramid::NEAREST_FORMAT, crate::pyramid::levels(width, height, NEAREST_LEVELS), drawn);
+        let color = texture("bayleaf blurred colours", HDR_FORMAT, crate::pyramid::levels(width, height, COLOR_LEVELS), drawn | wgpu::TextureUsages::COPY_DST);
         Self {
             normal: make("bayleaf surface normals", SURFACE_FORMATS[0]),
             reflected: make("bayleaf surface reflections", SURFACE_FORMATS[1]),
             weight: make("bayleaf surface reflection weights", SURFACE_FORMATS[2]),
             depth: make("bayleaf surface depth", crate::gpu::DEPTH_FORMAT),
+            nearest_levels: crate::pyramid::level_views(&nearest, 0),
+            nearest: nearest.create_view(&wgpu::TextureViewDescriptor::default()),
+            color_levels: crate::pyramid::level_views(&color, 0),
+            color_all: color.create_view(&wgpu::TextureViewDescriptor::default()),
+            color,
+            traced: make("bayleaf reflection rays", HDR_FORMAT),
             out: make("bayleaf reflected colour", HDR_FORMAT),
         }
     }
 }
 
-/// The screen reflections' pass.
+/// The screen reflections' passes: the rays (`fs_trace`), then what they found put in place of the
+/// shapes' own reflections (`fs_resolve`).
 struct Reflect {
     layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
+    trace: wgpu::RenderPipeline,
+    resolve: wgpu::RenderPipeline,
     params: wgpu::Buffer,
+    /// Reads the blurred colours between their levels.
+    sampler: wgpu::Sampler,
+    pyramid: crate::pyramid::Pyramid,
 }
 
 impl Reflect {
@@ -210,6 +241,7 @@ impl Reflect {
                     ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                     count: None,
                 },
+                plain(7),
             ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -221,35 +253,52 @@ impl Reflect {
             bind_group_layouts: &[Some(globals_layout), Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("bayleaf screen reflections"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_full"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_reflect"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let make = |entry: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_full"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("bayleaf screen reflections params"),
-            size: 16,
+            size: 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { layout, pipeline, params }
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("bayleaf screen reflections sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        Self { layout, trace: make("fs_trace"), resolve: make("fs_resolve"), params, sampler, pyramid: crate::pyramid::Pyramid::new(device) }
     }
+}
+
+/// The most steps a screen reflection's ray takes through the depth pyramid for a Quality of
+/// `steps` (`bayleaf_scene::post::ScreenReflections::steps`): each step crosses a cell of any size,
+/// so even the lowest Quality follows a ray across the whole picture, and more lets a ray go on
+/// behind more shapes it passes.
+pub(crate) fn reflection_steps(steps: u32) -> u32 {
+    (64 + 2 * steps.min(128)).min(320)
 }
 
 /// Steps of the bloom chain, each half the size of the one before.
@@ -449,7 +498,8 @@ impl Post {
     }
 
     /// Screen reflections: the scene's colour with what smooth shapes' rays meet on it, into
-    /// `surfaces.out`, as `settings` say.
+    /// `surfaces.out`, as `settings` say: the depth pyramid and the blurred colours first, then the
+    /// rays, then what they found in place of the shapes' own reflections.
     pub(crate) fn reflect(
         &self,
         device: &wgpu::Device,
@@ -459,28 +509,47 @@ impl Post {
         globals: &wgpu::BindGroup,
         settings: &PostSettings,
     ) {
+        let reflect = &self.reflect;
+        reflect.pyramid.nearest(device, encoder, &surfaces.depth, &surfaces.nearest_levels);
+        let (width, height) = target.size();
+        encoder.copy_texture_to_texture(
+            target.hdr_texture().as_image_copy(),
+            surfaces.color.as_image_copy(),
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+        reflect.pyramid.blur(device, encoder, &surfaces.color_levels);
         let finite = |v: f32, fallback: f32| if v.is_finite() { v } else { fallback };
         let params = [
             finite(settings.reflections, 0.0).clamp(0.0, 1.0),
             finite(settings.reflection_distance, 20.0).clamp(0.1, 1000.0),
-            settings.reflection_steps.clamp(1, 128) as f32,
+            reflection_steps(settings.reflection_steps) as f32,
+            surfaces.nearest_levels.len() as f32,
+            width as f32,
+            height as f32,
+            surfaces.color_levels.len() as f32,
             0.0,
         ];
-        queue.write_buffer(&self.reflect.params, 0, bytemuck::cast_slice(&params));
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bayleaf screen reflections group"),
-            layout: &self.reflect.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(target.hdr_view()) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&surfaces.normal) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&surfaces.reflected) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&surfaces.weight) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&surfaces.depth) },
-                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 6, resource: self.reflect.params.as_entire_binding() },
-            ],
-        });
-        Self::pass(encoder, &surfaces.out, true, &self.reflect.pipeline, globals, &group);
+        queue.write_buffer(&reflect.params, 0, bytemuck::cast_slice(&params));
+        let group = |traced: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bayleaf screen reflections group"),
+                layout: &reflect.layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&surfaces.color_all) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&surfaces.normal) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&surfaces.reflected) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&surfaces.weight) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&surfaces.nearest) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&reflect.sampler) },
+                    wgpu::BindGroupEntry { binding: 6, resource: reflect.params.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(traced) },
+                ],
+            })
+        };
+        // The rays' pass draws into what they found, so it binds another picture where the
+        // resolve reads them; it does not read it.
+        Self::pass(encoder, &surfaces.traced, true, &reflect.trace, globals, &group(&surfaces.out));
+        Self::pass(encoder, &surfaces.out, true, &reflect.resolve, globals, &group(&surfaces.traced));
     }
 
     fn group(&self, device: &wgpu::Device, source: &wgpu::TextureView, bloom: &wgpu::TextureView, depth: &wgpu::TextureView) -> wgpu::BindGroup {

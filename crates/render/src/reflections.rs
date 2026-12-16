@@ -98,6 +98,8 @@ pub(crate) fn capture_frame(frame: &Frame, volume: &ReflectionVolumeItem) -> Fra
         sky_image: frame.sky_image.clone(),
         baked_lights: frame.baked_lights.clone(),
         reflection_volumes: Vec::new(),
+        mirrors: Vec::new(),
+        clip_plane: None,
         particle_systems: frame.particle_systems.clone(),
         still: frame.still.clone(),
         hide_covered: false,

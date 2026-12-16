@@ -136,6 +136,7 @@ impl ComponentRegistry {
                 ComponentKind::of::<BakedLightArea>(),
                 ComponentKind::of::<Decal>(),
                 ComponentKind::of::<crate::components::ReflectionVolume>(),
+                ComponentKind::of::<crate::components::FlatMirror>(),
                 ComponentKind::of::<RigidBody>(),
                 ComponentKind::of::<Collider>(),
                 ComponentKind::of::<CharacterBody>(),

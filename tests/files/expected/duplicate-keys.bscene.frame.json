@@ -95,6 +95,7 @@
       "shadows": false
     }
   ],
+  "mirrors": [],
   "post": {
     "antialiasing": "off",
     "bloom": 0.0,

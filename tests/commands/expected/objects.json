@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 80
+      "version": 81
     },
     {
       "ids": [
@@ -322,6 +322,11 @@
       {
         "label": "Reflection Volume",
         "name": "reflectionVolume",
+        "removable": true
+      },
+      {
+        "label": "Flat Mirror",
+        "name": "flatMirror",
         "removable": true
       },
       {
@@ -616,7 +621,7 @@
             "parent": null
           }
         ],
-        "version": 80
+        "version": 81
       }
     }
   ]

@@ -7192,3 +7192,104 @@ fn a_graph_file_with_a_default_of_another_type_opens_without_it_and_says_so() {
     assert!(graph.link_into(2, "list").is_some(), "the rest is as the file says");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Better reflections by command alone, as an agent does it: Screen Reflections at a low Quality
+/// in the post-processing asset the scene uses show a red cube in a mirror cube's face, and a Flat
+/// Mirror added to a pool and set (an out-of-range value refused) shows a red block the camera
+/// cannot see; each seen through `scene.render`.
+#[test]
+fn screen_reflections_and_flat_mirrors_are_set_and_seen_by_command_alone() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-mirrors-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let project = base.join("Mirrors");
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap();
+    run(&mut session, "project.new", json!({"path": project}));
+    run(&mut session, "scene.new", json!({}));
+    let made = run(&mut session, "asset.create", json!({"kind": "postProcessing", "folder": project, "name": "mirrors"}));
+    let path = made["path"].as_str().unwrap().to_owned();
+    let mut post = run(&mut session, "post.get", json!({"path": path}))["post"].clone();
+    post["reflections"] = json!({"enabled": true, "intensity": 1, "maxDistance": 20, "steps": 5});
+    run(&mut session, "post.set", json!({"path": path, "post": post}));
+    run(&mut session, "scene.settings.set", json!({"postProcessing": "mirrors.bpost"}));
+
+    let transform = |position: [f32; 3], rotation: [f32; 3], scale: [f32; 3]| json!({"position": position, "rotation": rotation, "scale": scale});
+    let shape =
+        |model: &str, color: [f32; 4], metallic: f32, roughness: f32| json!({"model": model, "color": color, "metallic": metallic, "roughness": roughness});
+    let grey = shape("shapes/Plane.glb", [0.5, 0.5, 0.5, 1.0], 0.0, 0.9);
+    create(&registry, &mut session, json!({"name": "Floor", "components": {"mesh": grey, "transform": transform([0.0; 3], [0.0; 3], [30.0, 1.0, 30.0])}}));
+    // A still pool far behind, with a large red block high above it.
+    let water = shape("shapes/Plane.glb", [1.0; 4], 1.0, 0.0);
+    let pool = create(
+        &registry,
+        &mut session,
+        json!({"name": "Pool", "components": {"mesh": water, "transform": transform([40.0, 0.1, 40.0], [0.0; 3], [10.0, 1.0, 10.0])}}),
+    );
+    let mirror = shape("shapes/Cube.glb", [1.0; 4], 1.0, 0.0);
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Mirror", "components": {"mesh": mirror, "transform": transform([0.0, 1.0, 0.0], [0.0, 45.0, 0.0], [2.0; 3])}}),
+    );
+    let red = shape("shapes/Cube.glb", [1.0, 0.0, 0.0, 1.0], 0.0, 0.9);
+    create(&registry, &mut session, json!({"name": "Red", "components": {"mesh": red, "transform": transform([3.2, 0.75, 0.0], [0.0; 3], [1.5; 3])}}));
+    let block = shape("shapes/Cube.glb", [1.0, 0.0, 0.0, 1.0], 0.0, 0.9);
+    create(&registry, &mut session, json!({"name": "Block", "components": {"mesh": block, "transform": transform([40.0, 40.0, 40.0], [0.0; 3], [30.0; 3])}}));
+    for (name, rotation) in [("Sun", [-35.0, -40.0, 0.0]), ("Up", [90.0, 0.0, 0.0])] {
+        let light = json!({"color": [1, 1, 1], "intensity": 3, "shadows": false});
+        create(&registry, &mut session, json!({"name": name, "components": {"directionalLight": light, "transform": transform([0.0; 3], rotation, [1.0; 3])}}));
+    }
+    let lens = json!({"projection": "perspective", "fov": 50, "size": 5, "near": 0.1, "far": 200});
+    let front = create(
+        &registry,
+        &mut session,
+        json!({"name": "Front", "components": {"camera": lens, "transform": transform([0.0, 2.0, 9.0], [-7.6, -3.2, 0.0], [1.0; 3])}}),
+    );
+    let down = create(
+        &registry,
+        &mut session,
+        json!({"name": "Down", "components": {"camera": lens, "transform": transform([40.0, 5.0, 40.0], [-90.0, 0.0, 0.0], [1.0; 3])}}),
+    );
+
+    let render = |session: &mut Session, name: &str, camera: &str| -> Option<bayleaf_render::assets::Image> {
+        let png = base.join(name);
+        registry.execute(session, "scene.render", &json!({"path": png, "width": 96, "height": 96, "camera": camera})).ok()?;
+        bayleaf_render::assets::load_image(&png).ok()
+    };
+    let pixel = |image: &bayleaf_render::assets::Image, x: u32, y: u32| {
+        let at = ((y * image.width + x) * 4) as usize;
+        [image.rgba[at], image.rgba[at + 1], image.rgba[at + 2]]
+    };
+    let red = |p: [u8; 3]| u32::from(p[0]) > u32::from(p[1]) + 60 && u32::from(p[0]) > u32::from(p[2]) + 60;
+    let reds = |image: &bayleaf_render::assets::Image| {
+        (0..image.height).flat_map(|y| (0..image.width).map(move |x| (x, y))).filter(|&(x, y)| red(pixel(image, x, y))).count()
+    };
+    let effects = |session: &mut Session, on: bool| {
+        run(session, "project.settings.set", json!({"settings": {"graphics": {"effects": {"reflections": on}}}}));
+    };
+
+    // Screen Reflections: the mirror cube's face toward the red cube shows it.
+    effects(&mut session, false);
+    let Some(plain) = render(&mut session, "plain.png", &front) else {
+        assert!(std::env::var_os("BAYLEAF_GPU_REQUIRED").is_none(), "scene.render drew nothing");
+        return; // no GPU here
+    };
+    effects(&mut session, true);
+    let screen = render(&mut session, "screen.png", &front).unwrap();
+    assert!(reds(&screen) > reds(&plain) + 20, "the mirror cube shows the red cube: {} red pixels, {} before", reds(&screen), reds(&plain));
+
+    // A Flat Mirror on the pool: added and set by command, a bad value refused, and seen.
+    let middle = |image: &bayleaf_render::assets::Image| pixel(image, image.width / 2, image.height / 2);
+    let before = middle(&render(&mut session, "pool.png", &down).unwrap());
+    assert!(!red(before), "screen reflections cannot show the block off the picture: {before:?}");
+    run(&mut session, "scene.component.add", json!({"id": pool, "component": "flatMirror"}));
+    let settings = json!({"resolutionScale": 0.5, "intensity": 1, "distortion": 0});
+    run(&mut session, "scene.component.set", json!({"id": pool, "component": "flatMirror", "value": settings}));
+    let mut bad = settings.clone();
+    bad["resolutionScale"] = json!(2);
+    assert!(registry.execute(&mut session, "scene.component.set", &json!({"id": pool, "component": "flatMirror", "value": bad})).is_err(), "out of range");
+    let after = middle(&render(&mut session, "mirror.png", &down).unwrap());
+    assert!(red(after), "the Flat Mirror pool shows the red block above the camera: {after:?}");
+    std::fs::remove_dir_all(&base).ok();
+}
