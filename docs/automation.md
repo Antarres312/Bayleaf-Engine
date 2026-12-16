@@ -121,6 +121,12 @@ On Draw Selected events run too. Scripts whose modules are outside the read root
 changes nothing, records no undo step and is refused, with a reason, where drawings are off (a
 game). A script past the limit, and a script that stops, are said in `engine.console` once.
 
+The undo history: `edit.undo` and `edit.redo` go back and forward a step, and `edit.history` lists
+the steps, `{undo: [...], redo: [...], bytes, budgetBytes, maxSteps}`, the oldest step to undo
+first and the next to redo first, each `{command, kind, bytes}` (`kind` is `scene`, `graph`,
+`timeline` or `terrain`; a scene step also says how many `objects` it holds). A scene step keeps
+only the objects its command touched, so its `bytes` follow the edit, not the scene's size.
+
 Placing and saved views: `scene.object.align {ids, axis, to}` moves objects along `x`, `y` or `z`
 so the boxes around their shapes (children included) share the lowest side (`min`), middle
 (`center`) or highest side (`max`) of the box around them all, and `scene.object.spread {ids,

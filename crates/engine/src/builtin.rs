@@ -1,8 +1,8 @@
-//! Built-in commands that do not belong to a feature area: about, undo and redo.
+//! Built-in commands that do not belong to a feature area: about, undo, redo and the history.
 
 use serde_json::{Value, json};
 
-use crate::{CommandError, CommandSpec, HistoryStep, Mutates, Prompt, Session, Snapshot, always};
+use crate::{CommandError, CommandSpec, HistoryStep, MAX_UNDO_STEPS, Mutates, Prompt, Session, Snapshot, UNDO_BUDGET_BYTES, always, parse};
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
@@ -45,6 +45,17 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             },
             run: redo,
         },
+        CommandSpec {
+            id: "edit.history",
+            label: "Undo History",
+            menu: "",
+            shortcut: "",
+            params: "none",
+            prompt: Prompt::None,
+            mutates: Mutates::No,
+            enabled: always,
+            run: history,
+        },
     ]
 }
 
@@ -68,14 +79,48 @@ fn redo(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     Ok(json!({ "redone": command }))
 }
 
+/// The steps that can be undone (oldest first) and redone (next first), each with the command,
+/// the document it changes, the bytes it keeps and for a scene step the objects it holds.
+fn history(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let _: crate::play::NoParams = parse(params)?;
+    let row = |step: &HistoryStep| {
+        let mut row = json!({ "command": step.command, "kind": step.before.kind(), "bytes": step.before.len() });
+        if let Snapshot::Scene(changes) = &step.before {
+            row["objects"] = json!(changes.iter().map(bayleaf_scene::changes::Changes::objects).sum::<usize>());
+        }
+        row
+    };
+    Ok(json!({
+        "undo": session.undo.iter().map(row).collect::<Vec<_>>(),
+        "redo": session.redo.iter().rev().map(row).collect::<Vec<_>>(),
+        "bytes": session.history_bytes(),
+        "budgetBytes": UNDO_BUDGET_BYTES,
+        "maxSteps": MAX_UNDO_STEPS,
+    }))
+}
+
 /// Puts a snapshot back and returns the state it replaced, for the opposite stack.
 fn restore(session: &mut Session, snapshot: Snapshot) -> Result<Snapshot, CommandError> {
     match snapshot {
-        Snapshot::Scene(_) => {
-            let current = Snapshot::scene(&session.scene);
-            session.scene = snapshot.to_scene()?;
+        // The newest changes go back first. What each replaced does it again, so the opposite
+        // step holds those in the opposite order: the last put back is the first done again.
+        Snapshot::Scene(steps) => {
+            let mut redo = Vec::with_capacity(steps.len());
+            for changes in steps.iter().rev() {
+                match session.scene.undo_changes(changes) {
+                    Ok(again) => redo.push(again),
+                    Err(error) => {
+                        // Left as it was; the scene steps no longer fit it, so they go.
+                        for again in redo.iter().rev() {
+                            let _ = session.scene.undo_changes(again);
+                        }
+                        session.forget(|s| matches!(s, Snapshot::Scene(_)));
+                        return Err(CommandError::Said(crate::msg!("the scene cannot be taken back: {error}; its undo steps were dropped", error = error)));
+                    }
+                }
+            }
             session.dirty = true;
-            Ok(current)
+            Ok(Snapshot::Scene(redo))
         }
         Snapshot::Graph(id, _) => {
             let graph = snapshot.to_graph()?;
