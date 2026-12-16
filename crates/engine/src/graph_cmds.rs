@@ -214,7 +214,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "graph.functions",
             "List Script Functions",
-            "{script?, object?}: the functions scripts let others call: the named script's (its bases' too), else those of the scripts on the object (what a behaviour tree's Run Function on it calls), else every project script's. Each {script, name, inputs, outputs, invoke, tree}: invoke when Call Function calls it through a component (graph.node.set script, then function, fills the node's inputs), tree when Run Function does",
+            "{script?, object?}: the functions scripts let others call: the named script's (its bases' too), else those of the scripts on the object (what a behaviour tree's Run Function on it calls), else every project script's. Each {script, name, inputs, outputs, invoke, tree}: invoke when Call Function calls it through a component (graph.node.set script, then function, fills the node's inputs and outputs, which it gives back at once with Called), tree when Run Function does",
             Mutates::No,
             functions,
         ),
@@ -994,12 +994,12 @@ fn node_set(session: &mut Session, params: &Value) -> Result<Value, CommandError
     if p.name == "name" {
         follow_name(&mut trial, catalog, p.node)?;
     }
-    // A Call Function naming another script's function takes that function's inputs, and a
-    // component of that script's type.
+    // A Call Function naming another script's function takes that function's inputs and gives its
+    // outputs, with a component of that script's type.
     if let Some(called) = called {
         trial.set_value(catalog, p.node, "bases", json!(called.bases)).map_err(failed)?;
         trial.set_value(catalog, p.node, "inputs", json!(called.inputs)).map_err(failed)?;
-        trial.set_value(catalog, p.node, "outputs", json!([])).map_err(failed)?;
+        trial.set_value(catalog, p.node, "outputs", json!(called.outputs)).map_err(failed)?;
         trial.drop_unfit_links(catalog, p.node);
     }
     *graph = trial;
@@ -1007,7 +1007,7 @@ fn node_set(session: &mut Session, params: &Value) -> Result<Value, CommandError
 }
 
 /// What a Call Function calls once `p` is set, when it names another script's function and the
-/// project can tell: that script's bases and the function's inputs.
+/// project can tell: that script's bases and the function's inputs and outputs.
 fn called_after(session: &Session, p: &SetParams) -> Result<Option<crate::component_types::CalledFunction>, CommandError> {
     let Some(doc) = session.graph.as_ref() else { return Ok(None) };
     let Some(node) = doc.graph.node(p.node).filter(|n| n.kind == "callFunction") else { return Ok(None) };

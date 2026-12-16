@@ -176,6 +176,9 @@ mod raw {
         pub fn event_unsubscribe(handle: i32, script: i32, name_ptr: *const u8, name_len: usize) -> i32;
         pub fn event_source() -> i32;
         pub fn event_source_component() -> i32;
+        pub fn call_function(handle: i32, script: i32, name_ptr: *const u8, name_len: usize, values: *const u8, count: i32, out: *mut u8, wanted: i32) -> i32;
+        pub fn call_text(index: i32, out: *mut u8, cap: usize) -> i32;
+        pub fn call_return(values: *const u8, count: i32) -> i32;
         pub fn slot_select(slot: i32) -> i32;
         pub fn frame_get(out: *mut u8, cap: i32) -> i32;
         pub fn frame_set(ptr: *const u8, count: i32);
@@ -1416,6 +1419,56 @@ mod raw {
         plain("event_source_component", &[])
     }
 
+    /// Texts go into the exchange memory first, and the values list where they went; then the
+    /// outputs' places, as `prefilled` asks for them. The answer and the places as written.
+    pub fn call_function(handle: i32, script: i32, name: &[u8], values: &[super::EventSlot<'_>], prefilled: &[u8]) -> (i32, Vec<u8>) {
+        run(|x| {
+            let at = x.put(name)?;
+            let listed = put_event(x, values)?;
+            let list = x.put(&listed)?;
+            let out = x.put(prefilled)?;
+            let wanted = len(prefilled.len() / 16);
+            let answer = x.call("call_function", &[I32(handle), I32(script), at, len(name.len()), list, len(values.len()), out, wanted])?.i32()?;
+            Some((answer, x.get(out, prefilled.len())?))
+        })
+        .unwrap_or((0, Vec::new()))
+    }
+    pub unsafe fn call_text(index: i32, out: *mut u8, cap: usize) -> i32 {
+        let (full, data) = run(|x| {
+            let room = x.room(cap)?;
+            let full = x.call("call_text", &[I32(index), room, len(cap)])?.i32()?;
+            let got = usize::try_from(full).unwrap_or(0).min(cap);
+            Some((full, x.get(room, got)?))
+        })
+        .unwrap_or((0, Vec::new()));
+        if !out.is_null() {
+            // SAFETY: the safe wrapper passes `cap` writable bytes at `out`; `data` is at most `cap` long.
+            unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), out, data.len()) };
+        }
+        full
+    }
+    pub fn call_return(values: &[super::EventSlot<'_>]) -> i32 {
+        run(|x| {
+            let listed = put_event(x, values)?;
+            let list = x.put(&listed)?;
+            x.call("call_return", &[list, len(values.len())])?.i32()
+        })
+        .unwrap_or(0)
+    }
+
+    /// The list `event_send` reads, its texts put in the exchange memory first.
+    fn put_event(x: &mut Exchange, values: &[super::EventSlot<'_>]) -> Option<Vec<u8>> {
+        let mut places = Vec::new();
+        for value in values {
+            if let super::EventSlot::Text(text) = value {
+                let crate::native::Value::I32(place) = x.put(text.as_bytes())? else { return None };
+                places.push(u32::try_from(place).ok()?);
+            }
+        }
+        let mut places = places.into_iter();
+        super::encode_event(values, |_| places.next())
+    }
+
     /// Texts go into the exchange memory first, and the values list where they went.
     pub fn event_send(handle: i32, name: &[u8], values: &[super::EventSlot<'_>]) -> i32 {
         event_send_to(handle, None, name, values)
@@ -1621,8 +1674,10 @@ mod bridge {
     pub fn run<R>(f: impl FnOnce(&mut Exchange<'_>) -> Option<R>) -> Option<R> {
         let current = CURRENT.with(Cell::get)?;
         // SAFETY: `with_bridge` set the pointer from a live `&mut dyn Bridge` on this thread and
-        // clears it before that borrow ends; host calls do not re-enter the script, so no other
-        // reference to the bridge is in use while this one is.
+        // clears it before that borrow ends. A host call may run another script's function
+        // (`call_function`): that script runs under a bridge of its own, set and taken away again
+        // by its own `with_bridge` within the call, and the host never runs this script again in
+        // it, so no other reference to this bridge is in use while this one is.
         let bridge = unsafe { &mut *current };
         f(&mut Exchange { bridge, next: 0 })
     }
@@ -3010,6 +3065,81 @@ pub(crate) fn event_send_to(handle: i32, script: i32, name: &str, values: &[Even
     #[cfg(not(target_arch = "wasm32"))]
     {
         raw::event_send_to(handle, Some(script), name.as_bytes(), values) != 0
+    }
+}
+
+/// An output `call_function` wrote: its value, a text read with `call_text`.
+pub(crate) enum CallSlot {
+    Number(f32),
+    Whole(i32),
+    Flag(bool),
+    Vector([f32; 3]),
+    Text(String),
+    Object(i32),
+}
+
+/// Asks for each output as the function gives it.
+const AS_GIVEN: u32 = u32::MAX;
+
+/// Runs function `name` of the component's script now, with `values`: the host's answer and the
+/// outputs it gave, in order.
+pub(crate) fn call_function(handle: i32, script: i32, name: &str, values: &[EventSlot<'_>]) -> (i32, Vec<CallSlot>) {
+    crate::batch::sync();
+    const PLACES: usize = 16;
+    let mut prefilled = vec![0u8; PLACES * 16];
+    for place in prefilled.as_chunks_mut::<16>().0 {
+        place[..4].copy_from_slice(&AS_GIVEN.to_le_bytes());
+    }
+    #[cfg(target_arch = "wasm32")]
+    let answer = {
+        let Some(listed) = encode_event(values, |text| u32::try_from(text.as_ptr() as usize).ok()) else { return (0, Vec::new()) };
+        // SAFETY: the pointers and lengths describe `name`, `listed` and `prefilled`, and each text
+        // in the list lives for this call; the host reads them and writes only `prefilled`'s bytes.
+        unsafe { raw::call_function(handle, script, name.as_ptr(), name.len(), listed.as_ptr(), values.len() as i32, prefilled.as_mut_ptr(), PLACES as i32) }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let answer = {
+        let (answer, written) = raw::call_function(handle, script, name.as_bytes(), values, &prefilled);
+        if written.len() == prefilled.len() {
+            prefilled = written;
+        }
+        answer
+    };
+    let mut out = Vec::new();
+    for (index, place) in prefilled.as_chunks::<16>().0.iter().enumerate() {
+        let word = |i: usize| u32::from_le_bytes([place[i * 4], place[i * 4 + 1], place[i * 4 + 2], place[i * 4 + 3]]);
+        let number = |i: usize| f32::from_bits(word(i));
+        out.push(match word(0) {
+            0 => CallSlot::Number(number(1)),
+            1 => CallSlot::Whole(word(1) as i32),
+            2 => CallSlot::Flag(word(1) != 0),
+            3 => CallSlot::Vector([number(1), number(2), number(3)]),
+            4 => {
+                let mut bytes = vec![0u8; word(1) as usize];
+                // SAFETY: `bytes` has exactly the text's length in writable bytes.
+                unsafe { raw::call_text(index as i32, bytes.as_mut_ptr(), bytes.len()) };
+                CallSlot::Text(String::from_utf8_lossy(&bytes).into_owned())
+            }
+            5 => CallSlot::Object(word(1) as i32),
+            _ => break,
+        });
+    }
+    (answer, out)
+}
+
+/// Gives back what the function this script answers gives (see [`crate::Script::call`]).
+pub(crate) fn call_return(values: &[EventSlot<'_>]) -> bool {
+    crate::batch::sync();
+    #[cfg(target_arch = "wasm32")]
+    {
+        let Some(listed) = encode_event(values, |text| u32::try_from(text.as_ptr() as usize).ok()) else { return false };
+        // SAFETY: the pointer describes `listed`, and each text in it lives for this call; the host
+        // only reads.
+        unsafe { raw::call_return(listed.as_ptr(), values.len() as i32) != 0 }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        raw::call_return(values) != 0
     }
 }
 

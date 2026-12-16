@@ -18,7 +18,6 @@ pub use collections::adopted_item;
 mod calls;
 mod drawing;
 mod fields;
-pub use calls::INVOKE_PREFIX;
 mod members;
 pub use fields::{AS_KIND, BUILTIN, COMPONENTS, ComponentNodes, builtin_named, component_of, named_component_type, script_fields};
 pub use members::{ACTIONS, FIELD_KINDS, TypeNode, type_nodes};
@@ -727,7 +726,7 @@ pub const CATALOG: Catalog = Catalog {
             kind: "callFunction",
             label: "Call Function",
             category: "Functions",
-            description: "Runs a function of this script with its inputs, then goes on; its outputs are what the function gave back. With a component linked, a function of that component's script (Script): it runs there after this step, with these inputs, and what it gives back stays with it.",
+            description: "Runs a function of this script with its inputs, then goes on; its outputs are what the function gave back. With a component linked, a function of that component's script (Script), at once with these inputs: its outputs are what it gave back, and Called says whether it ran (a component that is none or gone gives zeros).",
             inputs: &[RUN, fields::CALL_COMPONENT_IN],
             outputs: &[THEN],
             settings: &CALL_SETTINGS,
@@ -2888,7 +2887,7 @@ fn to_wat_with(graph: &Graph, trace: bool) -> Result<String, Vec<Problem>> {
     let drawn = drawing::Events::compile(&mut c, graph, &mut problems);
     let functions = compile_functions(&mut c, &mut problems);
     answer_calls(&mut c, &functions, &mut message);
-    calls::answer_invokes(&mut c, &functions, &mut message);
+    let answers = calls::call_answers(&mut c, &functions);
     // A variable node names one value, never a list or map.
     for node in graph.nodes.iter().filter(|n| VariableType::ALL.iter().any(|ty| typed_variable_kinds(*ty).contains(&n.kind.as_str()))) {
         let name = c.setting_text(node.id, "name", "");
@@ -2975,7 +2974,7 @@ fn to_wat_with(graph: &Graph, trace: bool) -> Result<String, Vec<Problem>> {
         out,
         "  (func (export \"bayleaf_describe\") (result i64) (i64.or (i64.shl (i64.const {describe_at}) (i64.const 32)) (i64.const {describe_len})))"
     );
-    out.push_str(&entry_points(graph, layout.as_ref(), heap, &fresh, [&init, &start, &update, &message]));
+    out.push_str(&entry_points(graph, layout.as_ref(), heap, &fresh, [&init, &start, &update, &message], answers.as_ref()));
     out.push_str(&drawn.exports(&fresh));
     out.push_str(&functions);
     let mut out = without_unused_fields(out);
@@ -3006,11 +3005,20 @@ fn starting_texts(c: &mut Compiler<'_>) -> Vec<batch::TextSlot> {
 
 /// The exported functions that run the events' code (`init`, `start`, `update`, `message`): for every
 /// object of the file in one instance when the script can run that way (`layout`), else for one.
-fn entry_points(graph: &Graph, layout: Option<&batch::Layout>, heap: u32, fresh: &str, [init, start, update, message]: [&String; 4]) -> String {
+/// `answers` is the body of `bayleaf_call` and its locals, when other scripts can call a function of
+/// this one (see `calls::call_answers`).
+fn entry_points(
+    graph: &Graph,
+    layout: Option<&batch::Layout>,
+    heap: u32,
+    fresh: &str,
+    [init, start, update, message]: [&String; 4],
+    answers: Option<&(String, String)>,
+) -> String {
     let has_init = graph.nodes.iter().any(|n| n.kind == "init");
     let has_message = graph.nodes.iter().any(|n| takes_messages(&n.kind)) || graph.functions.iter().any(answers_call);
     if let Some(layout) = layout {
-        return layout.exports(heap, has_init.then_some(init.as_str()), start, update, has_message.then_some(message.as_str()));
+        return layout.exports(heap, has_init.then_some(init.as_str()), start, update, has_message.then_some(message.as_str()), answers);
     }
     let mut out = String::new();
     if has_init {
@@ -3021,21 +3029,39 @@ fn entry_points(graph: &Graph, layout: Option<&batch::Layout>, heap: u32, fresh:
     if has_message {
         let _ = writeln!(out, "  (func (export \"bayleaf_message\") (param $value f32)\n{fresh}    (global.set $message (local.get $value))\n{message}  )");
     }
+    if let Some((locals, body)) = answers {
+        let _ = writeln!(out, "  (func (export \"bayleaf_call\") (param $f i32) (result i32){locals}\n{fresh}{body}    (local.get $done))");
+    }
     out
 }
 
 /// The module without the component functions' imports and helpers when nothing in it reads or
 /// sets a component field: the host gathers every object's fields each step for scripts that
 /// import them, so a script that does not should not.
+///
+/// The same for the imports calling other scripts' functions (`call_function`, `call_text`) and
+/// answering such calls (`call_return`): a script that imports `call_function` runs alone when a step
+/// runs on several threads, so only one that calls should.
 fn without_unused_fields(module: String) -> String {
     let body = &module[PRELUDE.len()..];
+    let unused_import = |name: &str| !body.contains(&format!("(call ${name} "));
+    let dropped: Vec<&str> = ["call_function", "call_text", "call_return"].into_iter().filter(|name| unused_import(name)).collect();
     let uses = ["(call $field_value", "(call $set_field", "(call $component_get", "(call $component_set", "(call $builtin_component"];
-    if uses.iter().any(|call| body.contains(call)) {
+    let strip_fields = !uses.iter().any(|call| body.contains(call));
+    if !strip_fields && dropped.is_empty() {
         return module;
     }
     let mut prelude = String::with_capacity(PRELUDE.len());
     let mut skipping = false;
     for line in PRELUDE.lines() {
+        if dropped.iter().any(|name| line.contains(&format!("(import \"bayleaf\" \"{name}\""))) {
+            continue;
+        }
+        if !strip_fields {
+            prelude.push_str(line);
+            prelude.push('\n');
+            continue;
+        }
         if line.contains("(import \"bayleaf\" \"component_get\"") || line.contains("(import \"bayleaf\" \"component_set\"") {
             continue;
         }
@@ -3352,6 +3378,14 @@ impl Compiler<'_> {
     /// component): per value a kind and three words, in memory taken for this call.
     fn send_values(&mut self, node: u32, send: &str, name: &str, params: &[bayleaf_graph::Param], indent: &str, code: &mut String) -> Result<(), Problem> {
         let (at, len) = self.text(name.as_bytes());
+        let list = self.value_list(node, params, indent, code)?;
+        let _ = writeln!(code, "{indent}(drop {send} (i32.const {at}) (i32.const {len}) (global.get {list}) (i32.const {})))", params.len());
+        Ok(())
+    }
+
+    /// `params`' values, from the node's inputs of those names, listed as `event_send` reads them
+    /// (per value a kind and three words) in memory taken for this call: the global holding where.
+    fn value_list(&mut self, node: u32, params: &[bayleaf_graph::Param], indent: &str, code: &mut String) -> Result<String, Problem> {
         let list = format!("$events_{node}");
         self.global(format!("(global {list} (mut i32) (i32.const 0))"));
         let _ = writeln!(code, "{indent}(global.set {list} (call $alloc (i32.const {})))", params.len().max(1) * 16);
@@ -3406,8 +3440,7 @@ impl Compiler<'_> {
                 }
             }
         }
-        let _ = writeln!(code, "{indent}(drop {send} (i32.const {at}) (i32.const {len}) (global.get {list}) (i32.const {})))", params.len());
-        Ok(())
+        Ok(list)
     }
 
     /// Where the file a node works on is, and how long its path: the text linked into its File pin,
@@ -4428,7 +4461,7 @@ impl Compiler<'_> {
             }
             "callFunction" => {
                 if self.graph.node(node).is_some_and(calls::calls_other) {
-                    return Err(Problem::on(node, "a function of another script runs after this step: what it gives back stays with it"));
+                    return self.component_call_output(node, pin);
                 }
                 let function = self.function_of(node)?;
                 let (k, param) = function
@@ -5374,6 +5407,9 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "event_unsubscribe" (func $event_unsubscribe (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "event_source" (func $event_source (result i32)))
   (import "bayleaf" "event_source_component" (func $event_source_component (result i32)))
+  (import "bayleaf" "call_function" (func $call_function (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "call_text" (func $call_text (param i32 i32 i32) (result i32)))
+  (import "bayleaf" "call_return" (func $call_return (param i32 i32) (result i32)))
   (import "bayleaf" "state_get" (func $state_get (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "state_set" (func $state_set (param i32 i32 i32 i32 f64) (result i32)))
   (import "bayleaf" "game_end" (func $game_end (param i32) (result i32)))

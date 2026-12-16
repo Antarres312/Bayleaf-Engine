@@ -580,10 +580,11 @@ pub(super) fn function_variant(node: &Node) -> Option<&'static NodeDef> {
             let mut ins = vec![RUN, component];
             ins.extend(typed_pins(&inputs, true));
             let mut outs = vec![THEN];
-            // What another script's function gives back stays with it.
-            if called.is_none() {
-                outs.extend(typed_pins(&outputs, false));
+            // Calling another script's function, whether it ran comes first.
+            if called.is_some() {
+                outs.push(PinDef::new(super::calls::CALLED, "Called", Bool));
             }
+            outs.extend(typed_pins(&outputs, false));
             NodeDef { inputs: leak_pins(ins), outputs: leak_pins(outs), ..*base }
         }
         "eventStart" => {

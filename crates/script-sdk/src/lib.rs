@@ -1152,10 +1152,13 @@ impl ValueKind {
 }
 
 /// A function a script lets others call ([`Script::FUNCTIONS`]): its name, its inputs and outputs
-/// in order, whether a visual script's Call Function calls it through the script's component
-/// (`invoke`: [`Script::message`] gets [`INVOKE`] and the name, the inputs as the message's values,
-/// read with [`event`]) and whether a behaviour tree's Run Function does (`tree`: the message
-/// `call:` and the name).
+/// in order, whether other scripts call it through the script's component (`invoke`: a visual
+/// script's Call Function, or [`Component::call`]; [`Script::call`] runs it at once and gives back
+/// its outputs) and whether a behaviour tree's Run Function does (`tree`: the message `call:` and
+/// the name, in [`Script::message`]).
+///
+/// Only functions whose inputs and outputs are each one value (not a list, a map or a component)
+/// can be called through a component.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Function {
     pub name: &'static str,
@@ -1165,9 +1168,126 @@ pub struct Function {
     pub tree: bool,
 }
 
-/// What the message calling a function of the script through its component starts with
-/// (`invoke:hurt`).
-pub const INVOKE: &str = "invoke:";
+/// A value a function gives back, or that [`Component::call`] brings back from one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CallValue {
+    Number(f32),
+    Whole(i32),
+    Flag(bool),
+    /// A vector or a colour.
+    Vector([f32; 3]),
+    Text(String),
+    Object(Option<Object>),
+}
+
+impl CallValue {
+    /// As an event's value, to give it to the host.
+    fn as_event(&self) -> abi::EventSlot<'_> {
+        match self {
+            CallValue::Number(v) => abi::EventSlot::Number(*v),
+            CallValue::Whole(v) => abi::EventSlot::Whole(*v),
+            CallValue::Flag(v) => abi::EventSlot::Flag(*v),
+            CallValue::Vector(v) => abi::EventSlot::Vector(*v),
+            CallValue::Text(t) => abi::EventSlot::Text(t),
+            CallValue::Object(o) => abi::EventSlot::Object(o.map_or(0, |o| o.0)),
+        }
+    }
+}
+
+/// What a function another script ran gave back ([`Component::call`]), in the order it declares
+/// its outputs. Each reader converts as an event's values do (a whole number reads as a number) and
+/// gives the type's zero for an output that is not there.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Outputs(Vec<CallValue>);
+
+impl Outputs {
+    /// The output at `index`, as given.
+    pub fn get(&self, index: usize) -> Option<&CallValue> {
+        self.0.get(index)
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn number(&self, index: usize) -> f32 {
+        match self.get(index) {
+            Some(CallValue::Number(v)) => *v,
+            Some(CallValue::Whole(v)) => *v as f32,
+            Some(CallValue::Flag(v)) => f32::from(u8::from(*v)),
+            _ => 0.0,
+        }
+    }
+
+    pub fn whole(&self, index: usize) -> i32 {
+        match self.get(index) {
+            Some(CallValue::Whole(v)) => *v,
+            _ => self.number(index) as i32,
+        }
+    }
+
+    pub fn flag(&self, index: usize) -> bool {
+        match self.get(index) {
+            Some(CallValue::Flag(v)) => *v,
+            _ => self.number(index) != 0.0,
+        }
+    }
+
+    pub fn vector(&self, index: usize) -> [f32; 3] {
+        match self.get(index) {
+            Some(CallValue::Vector(v)) => *v,
+            _ => [0.0; 3],
+        }
+    }
+
+    pub fn text(&self, index: usize) -> &str {
+        match self.get(index) {
+            Some(CallValue::Text(t)) => t,
+            _ => "",
+        }
+    }
+
+    pub fn object(&self, index: usize) -> Option<Object> {
+        match self.get(index) {
+            Some(CallValue::Object(o)) => *o,
+            _ => None,
+        }
+    }
+
+    /// The outputs, as given.
+    pub fn into_vec(self) -> Vec<CallValue> {
+        self.0
+    }
+}
+
+/// Why [`Component::call`] ran nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallError {
+    /// The component's object is gone, or its script does not run (or not yet).
+    NoComponent,
+    /// Its script declares no such function that others may call.
+    NoFunction,
+    /// Its script declares the function but was built before such calls (an older SDK).
+    NotCallable,
+    /// Calls do not run here: a drawing event changes nothing.
+    NotHere,
+}
+
+/// Runs the function at `function` in `T::FUNCTIONS` for a script that calls it through this
+/// script's component (used by [`script!`]): its outputs go back to the host. False when the
+/// script does not answer it.
+#[doc(hidden)]
+pub fn answer_call<T: Script>(script: &mut T, function: i32) -> bool {
+    let Some(declared) = usize::try_from(function).ok().and_then(|i| T::FUNCTIONS.get(i)) else { return false };
+    let Some(outputs) = script.call(declared.name) else { return false };
+    let values: Vec<abi::EventSlot<'_>> = outputs.iter().map(CallValue::as_event).collect();
+    abi::call_return(&values);
+    true
+}
 
 /// An event a script declares ([`Script::EVENTS`]): its name and its values, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1211,6 +1331,36 @@ impl Component {
     /// Stops this script hearing the event it subscribed to.
     pub fn unsubscribe(self, name: &str) -> bool {
         abi::event_subscribe(self.object.0, self.script, name, false)
+    }
+
+    /// Runs the function `name` of this component's script now, with `inputs` in the order it
+    /// declares them, and gives back its outputs; it may be a visual script or a Rust one. The
+    /// function sees the objects as the step began, and what it changes happens after the step, as
+    /// for any script. Calls may nest 16 deep; calling a script that is running higher up the chain
+    /// (this one, say) stops the calling script with an error, as does a function that fails. A
+    /// script that calls functions of other scripts runs alone when a step runs on several threads
+    /// (a Rust script built into a game natively declares [`Script::ALONE`] for that).
+    pub fn call(self, name: &str, inputs: &[EventValue<'_>]) -> Result<Outputs, CallError> {
+        let (answer, outputs) = abi::call_function(self.object.0, self.script, name, &event_slots(inputs));
+        match answer {
+            1 => Ok(Outputs(
+                outputs
+                    .into_iter()
+                    .map(|slot| match slot {
+                        abi::CallSlot::Number(v) => CallValue::Number(v),
+                        abi::CallSlot::Whole(v) => CallValue::Whole(v),
+                        abi::CallSlot::Flag(v) => CallValue::Flag(v),
+                        abi::CallSlot::Vector(v) => CallValue::Vector(v),
+                        abi::CallSlot::Text(t) => CallValue::Text(t),
+                        abi::CallSlot::Object(h) => CallValue::Object(Some(h).filter(|h| *h != 0).map(Object)),
+                    })
+                    .collect(),
+            )),
+            -1 => Err(CallError::NoFunction),
+            -2 => Err(CallError::NotCallable),
+            -3 => Err(CallError::NotHere),
+            _ => Err(CallError::NoComponent),
+        }
     }
 }
 
@@ -1756,8 +1906,8 @@ pub trait Script: Default + Send + 'static {
     /// Events this script declares: what other scripts (Rust or visual) and the interface can
     /// trigger on its component, and subscribe to. They arrive in [`Script::message`] under their name.
     const EVENTS: &'static [Event] = &[];
-    /// Functions other scripts and behaviour trees can call (see [`Function`]); the script answers
-    /// their messages in [`Script::message`].
+    /// Functions other scripts and behaviour trees can call (see [`Function`]): [`Script::call`]
+    /// runs those other scripts call through its component, [`Script::message`] answers a tree's.
     const FUNCTIONS: &'static [Function] = &[];
     /// The script this one derives from, by name (`"Mover"`): its components are then of that
     /// script's type too. Empty for none.
@@ -1799,6 +1949,15 @@ pub trait Script: Default + Send + 'static {
     /// Runs when a script sends a message to this object or to every object.
     fn message(&mut self, name: &str, value: f32) {
         let _ = (name, value);
+    }
+    /// Runs the function `name` of [`Script::FUNCTIONS`] that another script calls through this
+    /// script's component, at once, nested in its call: read the inputs with [`event`]
+    /// (`event::number(0)` is the first) and give back the outputs in the order the function
+    /// declares them. Text given back is copied to the caller. `None` when the script does not
+    /// answer `name`: the caller then gets nothing back.
+    fn call(&mut self, name: &str) -> Option<Vec<CallValue>> {
+        let _ = name;
+        None
     }
     /// Runs each time the Scene view draws, when [`Script::DRAWS`] is set: in the editor (outside
     /// play too, where `init` and `start` have not run) and while playing. Draw with [`draw`]; what
@@ -1930,6 +2089,18 @@ macro_rules! script {
             {
                 $crate::Script::draw_selected(script);
             }
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn bayleaf_call_slot(slot: i32, function: i32) -> i32 {
+            let mut slots = BAYLEAF_SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(Some(script)) = usize::try_from(slot).ok().and_then(|slot| slots.get_mut(slot))
+                && $crate::ready(script, slot)
+            {
+                return i32::from($crate::answer_call(script, function));
+            }
+            0
         }
 
         #[cfg(target_arch = "wasm32")]

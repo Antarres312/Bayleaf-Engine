@@ -511,6 +511,83 @@ mod natives {
     pub mod tree_lists {
         bayleaf_script_sdk::script!(super::TreeLists);
     }
+
+    /// Lets others call greet(name): a line naming them and how many it greeted so far.
+    #[derive(Default)]
+    pub struct Greeter {
+        greeted: i32,
+    }
+
+    impl Script for Greeter {
+        const FUNCTIONS: &'static [bayleaf_script_sdk::Function] = &[bayleaf_script_sdk::Function {
+            name: "greet",
+            inputs: &[("name", bayleaf_script_sdk::ValueKind::Text)],
+            outputs: &[("line", bayleaf_script_sdk::ValueKind::Text), ("count", bayleaf_script_sdk::ValueKind::Whole)],
+            invoke: true,
+            tree: false,
+        }];
+
+        fn call(&mut self, name: &str) -> Option<Vec<bayleaf_script_sdk::CallValue>> {
+            use bayleaf_script_sdk::CallValue;
+            (name == "greet").then(|| {
+                self.greeted += 1;
+                log("greeting");
+                vec![CallValue::Text(format!("hello {}", bayleaf_script_sdk::event::text(0))), CallValue::Whole(self.greeted)]
+            })
+        }
+    }
+
+    /// Calls the Host's Greeter twice in its update and says what came back, then asks for a
+    /// function it lacks and a component that is not there.
+    #[derive(Default)]
+    pub struct Visitor;
+
+    impl Script for Visitor {
+        const ALONE: bool = true;
+
+        fn update(&mut self, _dt: f32) {
+            use bayleaf_script_sdk::{CallError, EventValue, Object};
+            let Some(greeter) = Object::find("Host").and_then(|host| host.component("Greeter")) else { return };
+            let first = greeter.call("greet", &[EventValue::Text("Ann")]);
+            let second = greeter.call("greet", &[EventValue::Text("Bo")]);
+            if let (Ok(first), Ok(second)) = (first, second) {
+                log(&format!("{} {} / {} {}", first.text(0), first.whole(1), second.text(0), second.whole(1)));
+            }
+            let lacking = greeter.call("wave", &[]);
+            let gone = Object::this().and_then(|me| me.component("Greeter")).map(|c| c.call("greet", &[]));
+            log(&format!("{} {}", lacking == Err(CallError::NoFunction), gone.is_none_or(|g| g == Err(CallError::NoComponent))));
+        }
+    }
+
+    pub mod greeter {
+        bayleaf_script_sdk::script!(super::Greeter);
+    }
+    pub mod visitor {
+        bayleaf_script_sdk::script!(super::Visitor);
+    }
+}
+
+/// A Rust script calls a Rust script's function through its component and gets its outputs back
+/// at once, a text whole after a second call; what the called script logs comes first.
+#[test]
+fn a_native_script_calls_another_s_function_and_gets_its_outputs_back() {
+    let mut host = super::test_host();
+    host.set_natives(vec![
+        (std::path::PathBuf::from("scripts/greeter.wasm"), natives::greeter::bayleaf_native()),
+        (std::path::PathBuf::from("scripts/visitor.wasm"), natives::visitor::bayleaf_native()),
+    ]);
+    let mut scene = Scene::new();
+    let greeter = scene.create_object(None, "Host").unwrap();
+    let visitor = scene.create_object(None, "Visitor").unwrap();
+    let script = |module: &str| ScriptRef { module: module.into(), properties: Default::default() };
+    scene.set(greeter, Scripts(vec![script("game/scripts/greeter.wasm")])).unwrap();
+    scene.set(visitor, Scripts(vec![script("game/scripts/visitor.wasm")])).unwrap();
+    load_native(&mut host, &mut scene, greeter, "game/scripts/greeter.wasm").unwrap();
+    load_native(&mut host, &mut scene, visitor, "game/scripts/visitor.wasm").unwrap();
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    assert!(host.take_faults().is_empty());
+    let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(logs, ["greeting", "greeting", "hello Ann 1 / hello Bo 2", "true true"]);
 }
 
 /// A native script reads a tree's text and list values through the SDK, and its changes reach the
@@ -1623,4 +1700,122 @@ fn a_script_lists_the_functions_others_call_and_a_malformed_list_is_refused() {
     ] {
         assert!(host.describe_all("bad.wasm", &describing(bad)).is_err(), "refused: {bad}");
     }
+}
+
+/// A module whose one function, `pass(n)`, others call through its component (`bayleaf_call`):
+/// `answer` is its body, given `$n` (the input) and `$next` (which calls `pass` on another object's
+/// first script, see below), leaving the output on the stack. On the first object, its update calls
+/// `start` and logs "reached" when it gives `expect`.
+fn caller_module(answer: &str, start: &str, expect: i32) -> Vec<u8> {
+    let json = r#"{"properties": [], "functions": [{"name": "pass", "inputs": ["n:whole"], "outputs": ["n:whole"]}]}"#;
+    let (quoted, len) = (json.replace('"', "\\\""), json.len());
+    let text = format!(
+        r#"(module
+  (import "bayleaf" "log" (func $log (param i32 i32)))
+  (import "bayleaf" "self_handle" (func $self (result i32)))
+  (import "bayleaf" "event_whole" (func $whole (param i32) (result i32)))
+  (import "bayleaf" "call_function" (func $call (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "call_return" (func $give (param i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 100) "pass")
+  (data (i32.const 120) "reached")
+  (data (i32.const 400) "{quoted}")
+  (func (export "bayleaf_abi") (result i32) i32.const 1)
+  (func (export "bayleaf_describe") (result i64) (i64.or (i64.shl (i64.const 400) (i64.const 32)) (i64.const {len})))
+  ;; pass(n) on the first script of the object with handle $h: what it gave back, or n when nothing ran.
+  (func $next (param $h i32) (param $n i32) (result i32)
+    (i32.store (i32.const 200) (i32.const 1))
+    (i32.store (i32.const 204) (local.get $n))
+    (i32.store (i32.const 240) (i32.const 1))
+    (if (result i32) (i32.eq (call $call (local.get $h) (i32.const 1) (i32.const 100) (i32.const 4) (i32.const 200) (i32.const 1) (i32.const 240) (i32.const 1)) (i32.const 1))
+      (then (i32.load (i32.const 244)))
+      (else (local.get $n))))
+  (func (export "bayleaf_call") (param $f i32) (result i32) (local $n i32)
+    (local.set $n (call $whole (i32.const 0)))
+    (i32.store (i32.const 300) (i32.const 1))
+    (i32.store (i32.const 304) {answer})
+    (drop (call $give (i32.const 300) (i32.const 1)))
+    (i32.const 1))
+  (func (export "bayleaf_update") (param f32) (local $n i32)
+    (if (i32.eq (call $self) (i32.const 1))
+      (then (if (i32.eq {start} (i32.const {expect})) (then (call $log (i32.const 120) (i32.const 7))))))))"#
+    );
+    wat::parse_str(text).unwrap()
+}
+
+/// `objects` objects in a row, each running `bytes`; the host after one step, and the ids.
+fn row_of(objects: usize, bytes: &[u8]) -> (ScriptHost, Vec<StableId>) {
+    let mut scene = Scene::new();
+    let ids: Vec<StableId> = (1..=objects).map(|i| scene.create_object(None, &format!("R{i}")).unwrap()).collect();
+    let script = ScriptRef { module: "relay.wasm".into(), properties: BTreeMap::new() };
+    for id in &ids {
+        scene.set(*id, Scripts(vec![script.clone()])).unwrap();
+    }
+    let mut host = super::test_host();
+    for id in &ids {
+        load(&mut host, &mut scene, *id, &script, bytes).unwrap();
+    }
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    (host, ids)
+}
+
+/// Each object's `pass` adds one and passes it on to the next object's, at once: the first gets
+/// back how many ran.
+const RELAY: (&str, &str) =
+    ("(call $next (i32.add (call $self) (i32.const 1)) (i32.add (local.get $n) (i32.const 1)))", "(call $next (i32.const 2) (i32.const 1))");
+
+#[test]
+fn a_script_calls_another_s_function_at_once_and_calls_nest_up_to_the_limit() {
+    let deepest = crate::MAX_CALL_DEPTH + 1;
+    let (mut host, _) = row_of(deepest, &caller_module(RELAY.0, RELAY.1, deepest as i32));
+    assert!(host.take_faults().is_empty());
+    let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(logs, ["reached"], "every object's pass ran within the first's update, as deep as the limit");
+
+    let (mut host, ids) = row_of(deepest + 1, &caller_module(RELAY.0, RELAY.1, deepest as i32 + 1));
+    let faults = host.take_faults();
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert_eq!(faults[0].object, ids[0], "the script whose call the host made stops");
+    let message = faults[0].error.to_string();
+    assert!(message.contains("deeper than") && message.contains("R1/Relay") && message.contains("R18/Relay.pass"), "the chain is named: {message}");
+    assert!(host.take_logs().is_empty());
+}
+
+#[test]
+fn a_call_into_a_script_already_running_up_the_chain_is_refused() {
+    // The first object's pass calls the second's, whose pass calls the first's again.
+    let bounce = caller_module("(call $next (i32.const 1) (local.get $n))", "(call $next (i32.const 2) (i32.const 1))", 1);
+    let (mut host, ids) = row_of(2, &bounce);
+    let faults = host.take_faults();
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert_eq!(faults[0].object, ids[0]);
+    let message = faults[0].error.to_string();
+    assert!(message.contains("already running") && message.contains("R1/Relay -> R2/Relay -> R1/Relay.pass"), "{message}");
+}
+
+#[test]
+fn a_loop_of_calls_stops_at_the_budget_of_one_call() {
+    // The first object calls the second's pass over and over; the second gives back its input.
+    let looping = "(block $out (loop $again (local.set $n (i32.add (local.get $n) (i32.const 1))) (drop (call $next (i32.const 2) (local.get $n))) (br_if $again (i32.lt_u (local.get $n) (i32.const 5000))))) (local.get $n)";
+    let (mut host, _) = row_of(2, &caller_module("(local.get $n)", looping, 0));
+    let faults = host.take_faults();
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert!(faults[0].error.to_string().contains(&format!("more than {} calls", crate::MAX_CALLS_PER_CALL)), "{faults:?}");
+}
+
+#[test]
+fn a_call_to_a_component_that_is_gone_or_lacks_the_function_answers_so() {
+    // The first object's update asks the third (there is none) and the second (which declares no
+    // pass: it answers no function) and logs "reached" when both gave back the input unchanged.
+    let mut scene = Scene::new();
+    let first = scene.create_object(None, "R1").unwrap();
+    let second = scene.create_object(None, "R2").unwrap();
+    let script = ScriptRef { module: "relay.wasm".into(), properties: BTreeMap::new() };
+    let mut host = super::test_host();
+    let asks = caller_module("(local.get $n)", "(i32.add (call $next (i32.const 3) (i32.const 1)) (call $next (i32.const 2) (i32.const 1)))", 2);
+    load(&mut host, &mut scene, first, &script, &asks).unwrap();
+    load(&mut host, &mut scene, second, &script, &describing(r#"{"properties": []}"#)).unwrap();
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    assert!(host.take_faults().is_empty());
+    assert_eq!(host.take_logs().into_iter().map(|l| l.text).collect::<Vec<_>>(), ["reached"]);
 }

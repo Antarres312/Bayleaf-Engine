@@ -7374,7 +7374,7 @@ fn a_rendered_collider_behind_a_wall_is_drawn_fainter_than_one_in_front_of_it() 
 }
 /// A script made by commands alone keeps a Character in a variable of any component, gets it
 /// back with As Character and reads its height, then calls a function of the Boss's Health
-/// through its component; in play mode both happen.
+/// through its component and logs what it gave back; in play mode all of it happens in one step.
 #[test]
 fn a_script_built_by_commands_casts_a_character_and_calls_another_script_s_function() {
     let registry = CommandRegistry::with_builtins();
@@ -7387,20 +7387,29 @@ fn a_script_built_by_commands_casts_a_character_and_calls_another_script_s_funct
     std::fs::create_dir_all(&dir).unwrap();
     run(&mut session, "scene.saveAs", json!({"path": dir.join("calls.bscene")}));
 
-    // Health: hurt(amount) logs what it took.
+    // Health: hurt(amount) logs what it took and gives back what is left of 10.
     run(&mut session, "graph.new", json!({"domain": "script"}));
     run(&mut session, "graph.function.add", json!({"name": "hurt"}));
-    run(&mut session, "graph.function.set", json!({"name": "hurt", "inputs": [{"name": "amount", "type": "number"}]}));
+    let declared = json!({"name": "hurt", "inputs": [{"name": "amount", "type": "number"}], "outputs": [{"name": "left", "type": "number"}]});
+    run(&mut session, "graph.function.set", declared);
     let begin = add(&mut session, "functionStart", json!({}));
     run(&mut session, "graph.node.set", json!({"node": begin, "name": "function", "value": "hurt"}));
     run(&mut session, "graph.node.set", json!({"node": begin, "name": "inputs", "value": ["amount:number"]}));
     let said = add(&mut session, "log", json!({"message": "hurt"}));
     run(&mut session, "graph.link.add", pins(begin, "then", said, "run"));
     run(&mut session, "graph.link.add", pins(begin, "amount", said, "value"));
+    let left = add(&mut session, "subtract", json!({"a": 10}));
+    run(&mut session, "graph.link.add", pins(begin, "amount", left, "b"));
+    let give = add(&mut session, "functionReturn", json!({}));
+    run(&mut session, "graph.node.set", json!({"node": give, "name": "function", "value": "hurt"}));
+    run(&mut session, "graph.node.set", json!({"node": give, "name": "outputs", "value": ["left:number"]}));
+    run(&mut session, "graph.link.add", pins(said, "then", give, "run"));
+    run(&mut session, "graph.link.add", pins(left, "result", give, "left"));
     run(&mut session, "graph.save", json!({"path": dir.join("health.bscript")}));
     let listed = run(&mut session, "graph.functions", json!({"script": "Health"}));
     let hurt = &listed["functions"][0];
     assert_eq!((hurt["name"].as_str(), hurt["invoke"].as_bool()), (Some("hurt"), Some(true)), "{listed}");
+    assert_eq!(hurt["outputs"], json!(["left:number"]), "{listed}");
 
     let character = json!({"height": 1.8, "radius": 0.4, "maxSlope": 45, "stepHeight": 0.3});
     let hero = create(&registry, &mut session, json!({"name": "Hero", "components": {"characterBody": character}}));
@@ -7449,14 +7458,26 @@ fn a_script_built_by_commands_casts_a_character_and_calls_another_script_s_funct
     run(&mut session, "graph.link.add", pins(get_health, "component", call, "component"));
     assert!(registry.execute(&mut session, "graph.link.add", &pins(get_character, "component", call, "component")).is_err(), "a Character is no Health");
     run(&mut session, "graph.link.add", pins(told, "then", call, "run"));
+    // What hurt gave back, logged right after the call, and whether it ran.
+    let mut last = call;
+    for (pin, message) in [("left", "boss left"), ("called", "boss called")] {
+        let log = add(&mut session, "log", json!({"message": message}));
+        run(&mut session, "graph.link.add", pins(call, pin, log, "value"));
+        run(&mut session, "graph.link.add", pins(last, "then", log, "run"));
+        last = log;
+    }
     run(&mut session, "graph.save", json!({"path": dir.join("caller.bscript")}));
     run(&mut session, "scene.script.add", json!({"id": hero, "module": "caller.bscript"}));
 
     run(&mut session, "play.start", Value::Null);
-    run(&mut session, "play.step", json!({"seconds": 0.1, "steps": 2}));
+    run(&mut session, "play.step", json!({"seconds": 0.1, "steps": 1}));
     let console: Vec<String> = session.console().iter().map(|l| l.text.clone()).collect();
-    assert!(console.iter().any(|l| l.contains("height 1.8")), "the Character came back through As: {console:?}");
-    assert!(console.iter().any(|l| l.contains("hurt 3")), "the Boss's Health ran hurt with the input: {console:?}");
+    let at = |text: &str| console.iter().position(|l| l.contains(text));
+    assert!(at("height 1.8").is_some(), "the Character came back through As: {console:?}");
+    assert!(at("hurt 3").is_some(), "the Boss's Health ran hurt with the input: {console:?}");
+    // In the same step, after hurt ran: what it gave back, and that it ran.
+    assert!(at("boss left 7").is_some_and(|left| at("hurt 3").is_some_and(|hurt| hurt < left)), "{console:?}");
+    assert!(at("boss called true").is_some(), "{console:?}");
     assert!(!session.console().iter().any(|l| l.level == crate::Level::Error), "{console:?}");
     run(&mut session, "play.stop", Value::Null);
     std::fs::remove_dir_all(&dir).ok();

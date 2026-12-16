@@ -4017,43 +4017,88 @@ fn a_component_type_gives_its_own_field_and_action_nodes_and_a_derived_script_an
 }
 
 #[test]
-fn call_function_on_a_component_runs_that_script_s_function_with_its_inputs_after_the_step() {
+fn call_function_on_a_component_gives_back_the_function_s_outputs_in_the_same_step() {
     use bayleaf_scene::components::Scripts;
-    // Health's hurt(amount) logs what it took and gives back what is left.
+    // Health's hurt(amount) logs what it took and gives back what is left of 10, and a text it
+    // makes while it runs.
     let mut health = Builder::new();
-    declare(&mut health, "hurt", &[("amount", VariableType::Number)], &[("left", VariableType::Number)]);
+    declare(&mut health, "hurt", &[("amount", VariableType::Number)], &[("left", VariableType::Number), ("said", VariableType::Text)]);
     let begin = function_node(&mut health, "functionStart", "hurt");
     let said = health.node("log", json!({ "message": "hurt" }));
     health.link(begin, "then", said, "run");
     health.link(begin, "amount", said, "value");
+    let left = health.node("subtract", json!({}));
+    health.set_value_for_tests(left, "a", json!(10.0));
+    health.link(begin, "amount", left, "b");
+    let words = health.node("joinText", json!({ "a": "ouch " }));
+    let amount = health.node("numberToText", json!({}));
+    health.link(begin, "amount", amount, "value");
+    health.link(amount, "result", words, "b");
     let give = function_node(&mut health, "functionReturn", "hurt");
     health.link(said, "then", give, "run");
-    declare(&mut health, "many", &[("names", VariableType::Text)], &[]);
-    // The caller hurts the Boss's Health by 3 through its component, and its own Health by 1.
+    health.link(left, "result", give, "left");
+    health.link(words, "result", give, "said");
+    // A function that takes a list is not one another script can call.
+    health.0.add_function("many").unwrap();
+    let names = bayleaf_graph::Param { name: "names".to_owned(), ty: VariableType::Text, shape: Shape::List, key: VariableType::Text };
+    health.0.set_function(&CATALOG, "many", None, Some(vec![names]), None, &FUNCTION_KINDS).unwrap();
+
+    // The caller hurts the Boss's Health by 3 and its own Health by 1 (no component linked: its
+    // object's Health), each at once, then logs what each gave back; a Ghost has no Health.
     let mut caller = Builder::new();
-    let start = caller.node("start", json!({}));
-    let boss = caller.node("findNamed", json!({ "name": "Boss" }));
-    let boss_health = caller.node("getComponent", json!({ "component": "Health", "fields": [] }));
-    caller.link(boss, "object", boss_health, "target");
-    let call = caller.node("callFunction", json!({ "script": "Health", "function": "hurt", "inputs": ["amount:number"], "outputs": [] }));
-    caller.link(start, "then", call, "run");
+    let update = caller.node("update", json!({}));
+    let health_of = |caller: &mut Builder, name: &str| {
+        let found = caller.node("findNamed", json!({ "name": name }));
+        let component = caller.node("getComponent", json!({ "component": "Health", "fields": [] }));
+        caller.link(found, "object", component, "target");
+        component
+    };
+    let hurt = json!({ "script": "Health", "function": "hurt", "inputs": ["amount:number"], "outputs": ["left:number", "said:text"] });
+    let boss_health = health_of(&mut caller, "Boss");
+    let call = caller.node("callFunction", hurt.clone());
+    caller.link(update, "then", call, "run");
     caller.link(boss_health, "component", call, "component");
     caller.set_value_for_tests(call, "amount", json!(3.0));
-    let mine = caller.node("callFunction", json!({ "script": "Health", "function": "hurt", "inputs": ["amount:number"], "outputs": [] }));
+    let mine = caller.node("callFunction", hurt.clone());
     caller.link(call, "then", mine, "run");
     caller.set_value_for_tests(mine, "amount", json!(1.0));
-    // Its pins follow the function's inputs, and its Component takes a Health.
+    let ghost_health = health_of(&mut caller, "Ghost");
+    let ghost = caller.node("callFunction", hurt);
+    caller.link(mine, "then", ghost, "run");
+    caller.link(ghost_health, "component", ghost, "component");
+    caller.set_value_for_tests(ghost, "amount", json!(5.0));
+    let mut last = ghost;
+    for (node, pin, message) in [
+        (call, "left", "boss left"),
+        (call, "said", "boss said"),
+        (mine, "left", "mine left"),
+        (mine, "said", "mine said"),
+        (call, "called", "boss called"),
+        (ghost, "called", "ghost called"),
+        (ghost, "left", "ghost left"),
+    ] {
+        let told = caller.node("log", json!({ "message": message }));
+        caller.link(last, "then", told, "run");
+        caller.link(node, pin, told, "value");
+        last = told;
+    }
+    // Its pins follow the function's inputs and outputs, Called first, and its Component takes a Health.
     let def = CATALOG.def_of(caller.0.node(call).unwrap()).unwrap();
     assert!(def.input("amount").is_some() && def.input("component").and_then(|p| p.ty.component_type()).is_some_and(|t| t.label() == "Health"));
+    let outputs: Vec<&str> = def.outputs.iter().map(|p| p.name).collect();
+    assert_eq!(outputs, ["then", "called", "left", "said"]);
 
     let description = crate::ScriptHost::new().describe_all("health.bscript", &health.bytes()).unwrap();
-    let hurt = description.functions.iter().find(|f| f.name == "hurt").expect("hurt is listed");
-    assert!(hurt.invoke && hurt.inputs == ["amount:number"] && hurt.outputs == ["left:number"], "{hurt:?}");
+    let listed = |name: &str| description.functions.iter().find(|f| f.name == name).cloned();
+    let hurt = listed("hurt").expect("hurt is listed");
+    assert!(hurt.invoke && hurt.inputs == ["amount:number"] && hurt.outputs == ["left:number", "said:text"], "{hurt:?}");
+    assert!(listed("many").is_none_or(|f| !f.invoke), "a function of lists is not called through a component");
 
     let mut scene = Scene::new();
     let input = Arc::new(Input::default());
     let boss_id = scene.create_object(None, "Boss").unwrap();
     let me = scene.create_object(None, "Me").unwrap();
+    scene.create_object(None, "Ghost").unwrap();
     let script = |module: &str| ScriptRef { module: module.to_owned(), properties: BTreeMap::new() };
     scene.set(boss_id, Scripts(vec![script("health.bscript")])).unwrap();
     scene.set(me, Scripts(vec![script("caller.bscript"), script("health.bscript")])).unwrap();
@@ -4062,15 +4107,16 @@ fn call_function_on_a_component_runs_that_script_s_function_with_its_inputs_afte
     host.load_bytes(me, 0, Path::new("caller.bscript"), None, &caller.bytes(), &script("caller.bscript"), &mut scene, 0.0, &input).unwrap();
     host.load_bytes(me, 1, Path::new("health.bscript"), None, &health.bytes(), &script("health.bscript"), &mut scene, 0.0, &input).unwrap();
     host.update(&mut scene, 0.1, 0.0, &input);
-    host.update(&mut scene, 0.1, 0.1, &input);
     assert!(host.take_faults().is_empty());
-    let mut logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
-    logs.sort();
-    assert_eq!(logs, ["hurt 1", "hurt 3"], "each Health ran hurt once, with the input sent to it");
-
-    // A call to another script's function gives nothing back.
-    let read = caller.node("log", json!({ "message": "left" }));
-    caller.link(mine, "then", read, "run");
-    let def = CATALOG.def_of(caller.0.node(mine).unwrap()).unwrap();
-    assert!(def.output("left").is_none(), "no outputs while it calls another script");
+    let logs: Vec<(String, String)> = host.take_logs().into_iter().map(|l| (l.script, l.text)).collect();
+    let at = |text: &str| logs.iter().position(|(_, t)| t == text).unwrap_or_else(|| panic!("{text:?} in {logs:?}"));
+    // Each Health ran hurt once, at once: its line comes before the caller's, in the same step.
+    assert!(at("hurt 3") < at("hurt 1") && at("hurt 1") < at("boss left 7"), "{logs:?}");
+    assert_eq!(logs[at("hurt 3")].0, "Health", "a called function's lines are its own script's");
+    assert!(at("mine left 9") > 0 && at("boss called true") > 0, "{logs:?}");
+    // Each text came back whole, though the second call made its own where the first's had been.
+    assert!(at("boss said ouch 3") > 0 && at("mine said ouch 1") > 0, "{logs:?}");
+    // A component that is none: the function did not run, and its outputs are zeros.
+    assert!(at("ghost called false") > 0 && at("ghost left 0") > 0, "{logs:?}");
+    assert_eq!(logs.iter().filter(|(_, t)| t.starts_with("hurt")).count(), 2, "{logs:?}");
 }

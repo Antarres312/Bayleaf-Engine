@@ -16,6 +16,7 @@ so module-level state belongs to that one script slot. Any language that compile
 | `bayleaf_start` | `() -> ()` | no | once, after every script loaded with it ran `bayleaf_init`: when play mode starts, or after a hot reload |
 | `bayleaf_update` | `(dt: f32) -> ()` | no | every simulation step; `dt` is in seconds |
 | `bayleaf_message` | `(value: f32) -> ()` | no | for each message sent to this object or to every object, after the step; `message_name` or `message_is` tell which |
+| `bayleaf_call` | `(function: i32) -> i32` | no | when another script calls one of this script's functions through its component (see *Calling another script's function*): `function` is its place in the description's `functions`; returns `1` when the script ran it, `0` when it does not answer it |
 | `bayleaf_draw` | `() -> ()` | no | each time the Scene view draws, when `bayleaf_describe` says `"draw": true`: in the editor outside play too (see *Drawing*) |
 | `bayleaf_draw_selected` | `() -> ()` | no | as `bayleaf_draw`, only while the object is selected, when `bayleaf_describe` says `"drawSelected": true` |
 | `bayleaf_describe` | `() -> i64` | no | when the editor or play mode loads the module; returns `(ptr << 32) \| len` of UTF-8 JSON `{"properties": [["speed", 90.0], ["label", "Hi", "text"], ...], "menu": "Light/Flicker"}`: the properties the editor shows, each a name (1 to 64 bytes, no `:`), a default and a type (`number` when left out; `whole`, `bool`, `vector`, `color`, `text` or `object`; the default is a number, a whole number, `true`/`false`, three numbers (a colour from 0 to 1), text, or `""` for an object). A type `list:<type>`, `map:<type>` (text keys) or `map:<key type>:<type>` makes the property a list or map of that type, its default an array or an object of such values (at most 1,024; a map's keys always written as text: `3`, `true`, `1,2,3`, an object's name); it fills the list or map of that name that the `list_*` and `map_*` functions keep, with what the object sets in the scene (saved as `{"list": [...]}` or `{"map": {...}}`) or else the default. `"variables"` lists, the same way, the lists and maps a visual script's variables start with. And optionally where Add Component lists the script (1 to 4 names of up to 64 characters separated by `/`; without it, under Scripts), and `"alone": true` for a script that runs by itself when updates run on several threads (see *Updates on several threads*); `"draw": true` and `"drawSelected": true` for a script with the drawing events (see *Drawing*); at most 64 KiB |
@@ -395,14 +396,67 @@ A script lets others call its functions by listing them in `bayleaf_describe`: `
 false}]` (at most 64; a name of 1 to 64 letters, digits or `_`, once; inputs and outputs `name:type`
 as a visual script's function keeps them, at most 16 each, none when left out; `invoke` true and `tree`
 false when left out). With `invoke`, a visual script's Call Function on the script's component
-calls it: the component gets the message `invoke:` and the name in `bayleaf_message` after the
-caller's step, its inputs as the message's values in order (read with `event_*`, as an event's), and
-what the function gives back is not returned to the caller. With `tree`, a behaviour tree's Run
-Function lists it and calls it with the message `call:` and the name. Visual scripts list their
-own functions and answer both messages themselves; a Rust script answers the messages it lists. In
-the Rust SDK, `Script::FUNCTIONS` lists them (`Function { name, inputs, outputs, invoke, tree }`,
-the values as `Event`'s), `Script::message` gets `INVOKE` (`"invoke:"`) and the name, and
-`Script::BASE` names the script it derives from.
+calls it, and a Rust script's `Component::call`: the host runs it at once through `bayleaf_call`
+and gives back its outputs (see *Calling another script's function*). Only a function whose inputs
+and outputs are each one value (not a list, a map or a component) is called so. With `tree`, a
+behaviour tree's Run Function lists it and calls it with the message `call:` and the name, after
+the step. Visual scripts list their own functions and answer both themselves; a Rust script
+answers what it lists. In the Rust SDK, `Script::FUNCTIONS` lists them (`Function { name, inputs,
+outputs, invoke, tree }`, the values as `Event`'s), `Script::call` runs one another script calls,
+`Script::message` gets a tree's `call:`, and `Script::BASE` names the script it derives from.
+
+### Calling another script's function
+
+A script calls a function another script lists with `invoke` and gets its outputs back in the same
+call: the host runs the called script's `bayleaf_call` (or `bayleaf_call_slot`) at once, nested in
+the caller's call, and copies the values between the two modules' memories. The called script may
+be the caller's own object's or another's, a visual script or a Rust one.
+
+| Import | Signature | What it does |
+|---|---|---|
+| `call_function` | `(handle, script, name_ptr, name_len, args, count, out, wanted: i32) -> i32` | runs the function `name` of the script at place `script` (plus one) on the object with `handle` (a component, as `event_send_to` names one), with the `count` inputs at `args` (16 bytes each, as `event_send` reads them), and writes its outputs to the `wanted` places at `out` (16 bytes each, at most 16). Before the call, the first word of each place says what the caller wants there: a kind (`0` number, `1` whole number, `2` true or false, `3` vector or colour, `4` text, `5` object), the output converted to it as an event's values are (`0`, false, none or empty when the function gave less), or `0xFFFFFFFF` for the output as given (then a kind `0xFFFFFFFF` where it gave none). A place is written as `event_send` reads one, but a text's place holds its byte length in its second word and its bytes come from `call_text`; an object is its handle in this step. The answer below |
+| `call_text` | `(index, out, cap: i32) -> i32` | copies the text output at `index` of the last `call_function` into the caller's memory at `out`, at most `cap` bytes; answers the text's byte length (`0` for an output that is not a text). The texts are kept until the next `call_function`, so the caller copies those it keeps |
+| `call_return` | `(ptr, count: i32) -> i32` | for a script answering `bayleaf_call`: gives back the function's `count` outputs at `ptr` (16 bytes each, as `event_send` reads them; a text is copied at once). `1`; `0` outside such a call |
+
+The answer of `call_function`:
+
+| Answer | Meaning |
+|---|---|
+| `1` | the function ran; the places hold its outputs |
+| `0` | no component: the handle names no object, the place no script, or the script does not run (it stopped, or has not started) |
+| `-1` | the script declares no such function with `invoke`, or did not answer it |
+| `-2` | the script declares it but exports no `bayleaf_call` (a Rust script built before such calls) |
+| `-3` | calls do not run here: in a drawing event (`bayleaf_draw`) |
+
+With any answer but `1` the places hold the zero of each kind asked for. The called script reads
+its inputs as an event's values (`event_number(0)` is the first, `event_text`, `event_object` and the
+others), as if a message had brought them.
+
+Rules:
+
+- The called function sees the objects as the caller's step began, as any script call does, and its
+  own object's transform there. What it changes (transforms, properties, spawns, messages, events
+  and other requests) goes with the caller's call and happens when that ends, in the order it was
+  asked. Its log lines come before the caller's later ones, under its own script.
+- It runs on the caller's instructions ("fuel"), and uses them up.
+- Calls nest up to 16 deep (`MAX_CALL_DEPTH`). A deeper call is a fault.
+- A script that is running further up the chain, the caller itself included, is not called again: a
+  call into it is a fault (a module running many objects runs each object that calls others in an
+  instance of its own, so another object's script of the same file may be called).
+- One call of the host (an update, a message, a start) makes at most 1,024 calls of other scripts'
+  functions, all depths together (an update of all: that many per object). More is a fault.
+- A fault in a called function, or in the call, stops the script whose call the host made, with the
+  chain in its reason: `call_function: Hero/Caller -> Boss/Health.hurt: …`.
+- A module that imports `call_function` runs alone when a step runs on several threads (see
+  *Updates on several threads*). A native script that calls others declares `ALONE`; one that does
+  not stops with a fault when it calls in a stage of several threads.
+- Calls run in play mode and in the exported game. Nothing they do records an undo step.
+
+In the Rust SDK, `Component::call(name, &[EventValue])` gives `Ok(Outputs)` (read with `number(i)`,
+`whole`, `flag`, `vector`, `text`, `object` or `get`) or a `CallError` (`NoComponent`, `NoFunction`,
+`NotCallable`, `NotHere`); `Script::call(name)` answers, reading the inputs with `event::` and giving
+back `Some(vec![CallValue::…])` in the order the function declares its outputs. Visual scripts:
+Call Function with a component linked (`docs/graphs.md`).
 
 A script may derive from another, by name: `"base": "Mover"` in `bayleaf_describe` (1 to 64
 characters, none of them `<`, `:`, `,` or `/`). Its components are then of the base's type too:
@@ -508,6 +562,7 @@ object a *slot* (0, 1, 2, … in the order the objects load) and calls these ins
 | `bayleaf_init_slot`, `bayleaf_start_slot` | `(slot: i32) -> ()` | as `bayleaf_init` and `bayleaf_start`, for that object |
 | `bayleaf_update_all` | `(dt: f32) -> ()` | every step, once for all the module's objects |
 | `bayleaf_message_slot` | `(slot: i32, value: f32) -> ()` | as `bayleaf_message`, for that object |
+| `bayleaf_call_slot` | `(slot: i32, function: i32) -> i32` | as `bayleaf_call`, for that object |
 | `bayleaf_draw_slot`, `bayleaf_draw_selected_slot` | `(slot: i32) -> ()` | as `bayleaf_draw` and `bayleaf_draw_selected`, for that object |
 
 | Import | Signature | What it does |

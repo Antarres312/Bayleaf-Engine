@@ -250,7 +250,33 @@ struct Instance {
     /// says it draws (see [`crate::drawing`]).
     draw: Option<Phase>,
     draw_selected: Option<Phase>,
+    /// `bayleaf_call` (or `bayleaf_call_slot`), when the module answers calls of its functions.
+    call: Option<CallEntry>,
+    /// The functions its description lets others call.
+    functions: Arc<[crate::DeclaredFunction]>,
 }
+
+/// How the host runs a function of a script another script calls (`call_function`): the module's
+/// own `bayleaf_call(function)`, or `bayleaf_call_slot(slot, function)` of a module that runs many.
+#[derive(Clone)]
+enum CallEntry {
+    Own(TypedFunc<i32, i32>),
+    Slot(TypedFunc<(i32, i32), i32>),
+}
+
+/// A script `call_function` can run a function of now: where it runs, and what it declares.
+struct Callee {
+    store: std::sync::Weak<std::sync::Mutex<Store<HostState>>>,
+    slot: usize,
+    call: Option<CallEntry>,
+    script_name: String,
+    functions: Arc<[crate::DeclaredFunction]>,
+}
+
+/// Every running script by its object and its place there, for `call_function`; made again when
+/// scripts come, go or stop (the host's `version`).
+#[derive(Default)]
+struct Callees(HashMap<(StableId, usize), Callee>);
 
 impl Instance {
     /// The store it runs in, its object selected for the host functions.
@@ -393,6 +419,8 @@ pub struct ScriptHost {
     debugging: bool,
     /// The module files watched, with what of each ([`ScriptHost::set_debug`]).
     debug: Vec<(PathBuf, crate::DebugWatch)>,
+    /// The running scripts `call_function` can call, as of `version` (see [`Callees`]).
+    callees: (u64, Arc<dyn std::any::Any + Send + Sync>),
 }
 
 impl ScriptHost {
@@ -452,7 +480,27 @@ impl ScriptHost {
             drawers: (u64::MAX, Vec::new()),
             debugging: false,
             debug: Vec::new(),
+            callees: (u64::MAX, Arc::new(Callees::default())),
         }
+    }
+
+    /// The running scripts `call_function` can call, listed again when scripts came, went or stopped.
+    fn callees(&mut self) -> Arc<dyn std::any::Any + Send + Sync> {
+        if self.callees.0 != self.version {
+            let mut list = Callees::default();
+            for entry in self.instances.iter().filter(|i| !i.stopped) {
+                let callee = Callee {
+                    store: Arc::downgrade(&entry.store),
+                    slot: entry.slot,
+                    call: entry.call.clone(),
+                    script_name: entry.script_name.clone(),
+                    functions: Arc::clone(&entry.functions),
+                };
+                list.0.insert((entry.object, entry.index), callee);
+            }
+            self.callees = (self.version, Arc::new(list));
+        }
+        Arc::clone(&self.callees.1)
     }
 
     /// Whether visual scripts loaded from now get trace points, which [`ScriptHost::set_debug`]
@@ -696,7 +744,10 @@ impl ScriptHost {
         self.reads_fields |= module.imports().any(|i| matches!(i.name(), "component_get" | "component_set"));
         // A module that runs many objects in one instance: every object of the same file shares it.
         let batched = native.is_none() && module.exports().any(|e| e.name() == "bayleaf_update_all");
-        Ok(Ready { module_name, native, module, key: bytes_key(bytes), batched, modified })
+        // A module that calls other scripts' functions runs alone when a step runs on several threads,
+        // so the scripts it calls are not running at the same time. A native script says so itself.
+        let calls_others = native.is_none() && module.imports().any(|i| i.module() == "bayleaf" && i.name() == "call_function");
+        Ok(Ready { module_name, native, module, key: bytes_key(bytes), batched, calls_others, modified })
     }
 
     /// Loads a module made ready as script `index` of `object`, without running its `bayleaf_start`.
@@ -712,7 +763,7 @@ impl ScriptHost {
         time: f64,
         input: &Arc<Input>,
     ) -> Result<(), ScriptError> {
-        let Ready { module_name, native, module, key, batched, modified } = ready.clone();
+        let Ready { module_name, native, module, key, batched, calls_others, modified } = ready.clone();
         // Replace an earlier instance in the same place (hot reload).
         if self.placed.contains(&(object, index)) {
             for gone in self.instances.iter().filter(|i| i.object == object && i.index == index) {
@@ -722,8 +773,9 @@ impl ScriptHost {
         }
         self.version += 1;
         // With steps in stages, the module's objects are split by their ids across stores of their
-        // own, unless the script runs alone.
-        let files = if batched { self.shared.get(&key) } else { None };
+        // own, unless the script runs alone. A module that calls other scripts' functions gives each
+        // object a store of its own, so its objects can call each other's functions.
+        let files = if batched && !calls_others { self.shared.get(&key) } else { None };
         let alone = files.and_then(|files| files.iter().find(|(file, _, _)| file == path)).map(|(_, _, module)| module.description.alone);
         let shard = if self.parallel && alone != Some(true) { shard_of(object) } else { 0 };
         let shared = files.and_then(|files| files.iter().find(|(file, s, _)| file == path && *s == shard)).map(|(_, _, module)| module);
@@ -739,9 +791,10 @@ impl ScriptHost {
                 (store, slot, handle_copy(&other.module), Arc::clone(&other.description))
             }
             None => {
-                let (store, instance, description) = self.new_store(object, index, &module, &module_name, native, scene, time, input)?;
+                let (store, instance, mut description) = self.new_store(object, index, &module, &module_name, native, scene, time, input)?;
+                description.alone |= calls_others;
                 let (store, description) = (Arc::new(std::sync::Mutex::new(store)), Arc::new(description));
-                if batched {
+                if batched && !calls_others {
                     let module = SharedModule { store: Arc::clone(&store), module: handle_copy(&instance), description: Arc::clone(&description) };
                     let shard = if description.alone { 0 } else { shard };
                     self.shared.entry(key).or_default().push((path.to_path_buf(), shard, module));
@@ -750,6 +803,7 @@ impl ScriptHost {
             }
         };
         let mut locked = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        locked.data_mut().store_key = Arc::as_ptr(&store) as usize;
         locked.data_mut().select(slot);
         // Declared defaults, overridden by the values saved in the scene that fit the declared type.
         // A saved value the script does not declare is still there to read, typed by its shape.
@@ -776,7 +830,7 @@ impl ScriptHost {
         locked.data_mut().properties = properties;
         locked.data_mut().seeds = seeds;
         let trapped = |module: &str, e: Error| ScriptError::Trapped { module: module.to_owned(), message: trap_message(&e) };
-        let (calls, init, start) = if batched {
+        let (calls, init, start, call) = if batched {
             let func = |locked: &mut Store<HostState>, name: &str| {
                 instance
                     .get_typed_func::<i32, ()>(&mut *locked, name)
@@ -793,13 +847,15 @@ impl ScriptHost {
             let fuel = locked.data().fuel;
             locked.set_fuel(fuel).map_err(|e| trapped(&module_name, e))?;
             attach.call(&mut *locked, slot as i32).map_err(|e| trapped(&module_name, e))?;
-            (Calls::Batch { update_all, on_message, detach }, init, start)
+            let call = instance.get_typed_func::<(i32, i32), i32>(&mut *locked, "bayleaf_call_slot").ok().map(CallEntry::Slot);
+            (Calls::Batch { update_all, on_message, detach }, init, start, call)
         } else {
             let update = instance.get_typed_func::<f32, ()>(&mut *locked, "bayleaf_update").ok();
             let on_message = instance.get_typed_func::<f32, ()>(&mut *locked, "bayleaf_message").ok();
             let init = instance.get_typed_func::<(), ()>(&mut *locked, "bayleaf_init").ok().map(Phase::Own);
             let start = instance.get_typed_func::<(), ()>(&mut *locked, "bayleaf_start").ok().map(Phase::Own);
-            (Calls::Own { update, on_message }, init, start)
+            let call = instance.get_typed_func::<i32, i32>(&mut *locked, "bayleaf_call").ok().map(CallEntry::Own);
+            (Calls::Own { update, on_message }, init, start, call)
         };
         // The drawing events, only when the script says it draws: no call at all for the others.
         let drawing_call = |locked: &mut Store<HostState>, on: bool, name: &str| -> Option<Phase> {
@@ -819,6 +875,8 @@ impl ScriptHost {
             Arc::make_mut(&mut self.bases).insert(crate::kind_key(&script_name), crate::kind_key(base));
         }
         self.instances.push(Instance {
+            call,
+            functions: description.functions.clone().into(),
             object,
             index,
             script_name,
@@ -913,6 +971,7 @@ impl ScriptHost {
         take: impl Fn(&mut Instance) -> Option<Phase>,
     ) -> Vec<(StableId, usize, ScriptError)> {
         let world = self.world_view(scene);
+        let callees = self.callees();
         let mut failed = Vec::new();
         let mut logs = Vec::new();
         for entry in self.instances.iter_mut().filter(|e| !e.stopped) {
@@ -920,6 +979,7 @@ impl ScriptHost {
             let mut store = entry.store();
             {
                 let state = store.data_mut();
+                state.callees = Some(Arc::clone(&callees));
                 state.world = Arc::clone(&world);
                 state.transform = read_transform(scene, entry.object);
                 state.position = read_position(scene, entry.object);
@@ -965,7 +1025,9 @@ impl ScriptHost {
         // Taken out while the scripts run; a script that stops changes `version`, and the next step
         // groups again.
         let groups = std::mem::take(&mut self.groups);
+        let callees = self.callees();
         let shared = Shares {
+            callees: &callees,
             world: &world,
             time,
             input,
@@ -1196,7 +1258,9 @@ impl ScriptHost {
             return;
         }
         let world = self.world_view(scene);
+        let callees = self.callees();
         let shared = Shares {
+            callees: &callees,
             world: &world,
             time,
             input,
@@ -1757,6 +1821,8 @@ impl ScriptHost {
 /// What every call of one step shares: the world view, the time and input, and what physics and
 /// the interface said.
 struct Shares<'a> {
+    /// The scripts `call_function` can call.
+    callees: &'a Arc<dyn std::any::Any + Send + Sync>,
     world: &'a Arc<WorldView>,
     time: f64,
     input: &'a Arc<Input>,
@@ -1804,6 +1870,9 @@ impl Shares<'_> {
         share(&mut state.interface, self.interface);
         share(&mut state.input_maps, self.input_maps);
         share(&mut state.state, self.state);
+        if !state.callees.as_ref().is_some_and(|c| Arc::ptr_eq(c, self.callees)) {
+            state.callees = Some(Arc::clone(self.callees));
+        }
     }
 }
 
@@ -1866,6 +1935,8 @@ fn with_others(error: ScriptError, others: usize) -> ScriptError {
 /// The selected object's log lines, as lines of `script`.
 fn drain_logs(store: &mut Store<HostState>, script: &str, out: &mut Vec<LogLine>) {
     let state = store.data_mut();
+    // Lines of the scripts its calls called, with its own written before them.
+    out.append(&mut state.nested_logs);
     if state.logs.is_empty() {
         return;
     }
@@ -1890,6 +1961,7 @@ fn call(store: &mut Store<HostState>, module_name: &str, calls: u64, run: impl F
     let per_call = store.data().fuel;
     store.set_fuel(per_call.saturating_mul(calls.max(1))).map_err(|e| trapped(e.to_string()))?;
     store.data_mut().fault = None;
+    store.data_mut().calls_left = crate::MAX_CALLS_PER_CALL.saturating_mul(u32::try_from(calls.max(1)).unwrap_or(u32::MAX));
     match run(store) {
         Ok(()) => Ok(()),
         Err(error) => {
@@ -1925,6 +1997,8 @@ struct Ready {
     key: u64,
     /// It runs every object of its file in one instance.
     batched: bool,
+    /// It imports `call_function`: it runs alone (see `ScriptHost::prepare`).
+    calls_others: bool,
     modified: Option<SystemTime>,
 }
 
@@ -2162,6 +2236,281 @@ fn link_components(linker: &mut Linker<HostState>) -> Result<(), LinkError> {
     })?;
     linker.func_wrap("bayleaf", "event_source_component", |caller: Caller<'_, HostState>| -> i32 {
         caller.data().message_from.map_or(0, |(_, script)| i32::try_from(script + 1).unwrap_or(0))
+    })?;
+    Ok(())
+}
+
+/// What a caller asks `call_function` for in an output's place to get the value as the function
+/// gives it; also the kind written where the function gave no value.
+const AS_GIVEN: u32 = u32::MAX;
+
+/// How the console names a script in a chain of calls: its object's name and its script's.
+fn call_label(state: &HostState, callees: &Callees, object: StableId, index: usize) -> String {
+    let world = &state.world;
+    let name = world.get(world.handle_of(object)).map_or_else(|| "?".to_owned(), |(_, name)| name.to_string());
+    let script = callees.0.get(&(object, index)).map_or("?", |c| c.script_name.as_str());
+    format!("{name}/{script}")
+}
+
+/// Readies a store to answer a call from `from`'s script: what `from`'s call sees of the step, and
+/// its object's transform as the step began.
+fn share_from(to: &mut HostState, from: &HostState, object: StableId) {
+    to.time = from.time;
+    share(&mut to.input, &from.input);
+    share(&mut to.world, &from.world);
+    share(&mut to.velocities, &from.velocities);
+    share(&mut to.grounded, &from.grounded);
+    share(&mut to.cutscenes, &from.cutscenes);
+    share(&mut to.carried, &from.carried);
+    share(&mut to.navigation, &from.navigation);
+    share(&mut to.splines, &from.splines);
+    share(&mut to.animation, &from.animation);
+    share(&mut to.behaviour, &from.behaviour);
+    share(&mut to.interface, &from.interface);
+    share(&mut to.input_maps, &from.input_maps);
+    share(&mut to.state, &from.state);
+    to.callees.clone_from(&from.callees);
+    if let Some(index) = to.world.layout().and_then(|l| l.index.get(&object)).copied() {
+        to.transform = to.world.transforms.get(index).copied().unwrap_or(to.transform);
+        to.position = to.world.positions.get(index).copied().unwrap_or(to.position);
+    }
+    to.transform_changed = false;
+}
+
+/// The value a caller asked for in an output's place (`wanted`, a kind of `event_send`'s list, or
+/// [`AS_GIVEN`]) from what the function gave there: converted as `event_number` and the like
+/// convert, else the kind's zero. `None` where the caller takes it as given and nothing was given.
+fn output_as(given: Option<&EventArg>, wanted: u32) -> Option<EventArg> {
+    let number = |v: Option<&EventArg>| match v {
+        Some(EventArg::Number(n)) => *n,
+        Some(EventArg::Whole(n)) => *n as f32,
+        Some(EventArg::Flag(b)) => f32::from(u8::from(*b)),
+        _ => 0.0,
+    };
+    Some(match wanted {
+        0 => EventArg::Number(number(given)),
+        1 => EventArg::Whole(match given {
+            Some(EventArg::Whole(n)) => *n,
+            other => number(other) as i32,
+        }),
+        2 => EventArg::Flag(match given {
+            Some(EventArg::Flag(b)) => *b,
+            other => number(other) != 0.0,
+        }),
+        3 => EventArg::Vector(match given {
+            Some(EventArg::Vector(v)) => *v,
+            _ => [0.0; 3],
+        }),
+        4 => EventArg::Text(match given {
+            Some(EventArg::Text(t)) => t.clone(),
+            _ => String::new(),
+        }),
+        5 => EventArg::Object(match given {
+            Some(EventArg::Object(o)) => *o,
+            _ => None,
+        }),
+        _ => match given? {
+            EventArg::List(_) | EventArg::Map(_) => return None,
+            other => other.clone(),
+        },
+    })
+}
+
+/// One output as `call_function` writes it: a kind and its words, a text's length (its bytes come
+/// from `call_text`), an object's handle in this step.
+fn output_slot(world: &WorldView, value: Option<&EventArg>) -> [u8; EVENT_SLOT] {
+    let words: [u32; 4] = match value {
+        Some(EventArg::Number(v)) => [0, v.to_bits(), 0, 0],
+        Some(EventArg::Whole(v)) => [1, *v as u32, 0, 0],
+        Some(EventArg::Flag(b)) => [2, u32::from(*b), 0, 0],
+        Some(EventArg::Vector([x, y, z])) => [3, x.to_bits(), y.to_bits(), z.to_bits()],
+        Some(EventArg::Text(t)) => [4, u32::try_from(t.len()).unwrap_or(0), 0, 0],
+        Some(EventArg::Object(o)) => [5, o.map_or(0, |id| world.handle_of(id)) as u32, 0, 0],
+        Some(EventArg::List(_) | EventArg::Map(_)) | None => [AS_GIVEN, 0, 0, 0],
+    };
+    let mut out = [0u8; EVENT_SLOT];
+    for (i, word) in words.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    out
+}
+
+/// Runs function `name` of the script of the component `handle`, `script` names, with `inputs`, at
+/// once, nested in the caller's call: its answer (`CALL_*`) and the outputs it gave. A fault of the
+/// call (too deep, re-entering a script that runs, past the budget, or the function's own) is a
+/// fault of the caller too, named with the chain of calls.
+fn run_call(caller: &mut Caller<'_, HostState>, handle: i32, script: i32, name: &str, inputs: Vec<EventArg>) -> Result<(i32, Vec<EventArg>), Error> {
+    let nothing = |code: i32| Ok((code, Vec::new()));
+    if caller.data().draw.event {
+        return nothing(crate::CALL_NOT_HERE);
+    }
+    let Some((object, index)) = component_at(caller, handle, script) else { return nothing(crate::CALL_NO_COMPONENT) };
+    let Some(callees) = caller.data().callees.clone().and_then(|c| c.downcast::<Callees>().ok()) else { return nothing(crate::CALL_NO_COMPONENT) };
+    let Some(callee) = callees.0.get(&(object, index)) else { return nothing(crate::CALL_NO_COMPONENT) };
+    let Some(function) = callee.functions.iter().position(|f| f.name == name && f.invoke) else { return nothing(crate::CALL_NO_FUNCTION) };
+    let Some(entry) = callee.call.clone() else { return nothing(crate::CALL_NOT_CALLABLE) };
+    let Some(target) = callee.store.upgrade() else { return nothing(crate::CALL_NO_COMPONENT) };
+    // The calls running, this one's caller last, and the chain as the console says it.
+    let (mut chain, own) = {
+        let state = caller.data();
+        let mut chain = state.chain.clone();
+        chain.push(crate::CallLink { store: state.store_key, label: call_label(state, &callees, state.object, state.index) });
+        let own = callees.0.get(&(state.object, state.index)).map_or_else(String::new, |c| c.script_name.clone());
+        (chain, own)
+    };
+    let called = format!("{}.{name}", call_label(caller.data(), &callees, object, index));
+    let named = |chain: &[crate::CallLink]| chain.iter().map(|l| l.label.as_str()).chain([called.as_str()]).collect::<Vec<_>>().join(" -> ");
+    if caller.data().defer {
+        let chain = named(&chain);
+        return Err(fault(
+            caller,
+            format!("call_function: {chain}: a script that calls other scripts' functions runs alone when a step runs on several threads; declare it alone"),
+        ));
+    }
+    if chain.len() > crate::MAX_CALL_DEPTH {
+        let chain = named(&chain);
+        return Err(fault(caller, format!("call_function: calls nest deeper than {}: {chain}", crate::MAX_CALL_DEPTH)));
+    }
+    let key = Arc::as_ptr(&target) as usize;
+    if chain.iter().any(|l| l.store == key) {
+        let chain = named(&chain);
+        return Err(fault(caller, format!("call_function: {called} is already running, and a script's functions are not called while it runs: {chain}")));
+    }
+    if caller.data().calls_left == 0 {
+        let chain = named(&chain);
+        return Err(fault(caller, format!("call_function: more than {} calls of other scripts' functions in one call: {chain}", crate::MAX_CALLS_PER_CALL)));
+    }
+    let mut guard = match target.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let chain = named(&chain);
+            return Err(fault(caller, format!("call_function: {called} is running on another thread: {chain}")));
+        }
+    };
+    let store = &mut *guard;
+    let slot = callee.slot;
+    let callee_name = callee.script_name.clone();
+    let named_chain = named(&chain);
+    {
+        let state = store.data_mut();
+        if !state.select(slot) || !state.running {
+            return nothing(crate::CALL_NO_COMPONENT);
+        }
+    }
+    // The caller's lines so far come before the called script's.
+    {
+        let state = caller.data_mut();
+        let object = state.object;
+        let lines: Vec<LogLine> = state.logs.drain(..).map(|text| LogLine { object, script: own.clone(), text }).collect();
+        state.nested_logs.extend(lines);
+    }
+    {
+        let from = caller.data();
+        let state = store.data_mut();
+        share_from(state, from, object);
+        state.message = None;
+        state.message_args = Arc::from(inputs);
+        state.message_from = None;
+        state.chain = std::mem::take(&mut chain);
+        state.calls_left = from.calls_left - 1;
+        state.call_outputs = None;
+        state.fault = None;
+        state.defer = false;
+    }
+    // The call runs on what is left of the caller's instructions, and uses them up.
+    let fuel = caller.get_fuel().unwrap_or(0);
+    let result = store.set_fuel(fuel).and_then(|()| match &entry {
+        CallEntry::Own(f) => f.call(&mut *store, function as i32),
+        CallEntry::Slot(f) => f.call(&mut *store, (slot as i32, function as i32)),
+    });
+    let left = store.get_fuel().unwrap_or(0);
+    // What it did goes with the caller's call, to happen when that ends.
+    let state = store.data_mut();
+    let mut logs = std::mem::take(&mut state.nested_logs);
+    logs.extend(state.logs.drain(..).map(|text| LogLine { object, script: callee_name.clone(), text }));
+    let mut writes = std::mem::take(&mut state.writes);
+    if std::mem::take(&mut state.transform_changed) {
+        writes.push((object, state.transform, state.position));
+    }
+    let requests = std::mem::take(&mut state.requests);
+    let outbox = std::mem::take(&mut state.outbox);
+    let property_writes = std::mem::take(&mut state.property_writes);
+    let calls_left = state.calls_left;
+    let outputs = state.call_outputs.take();
+    let reason = state.fault.take();
+    state.chain.clear();
+    state.message_args = Arc::from([]);
+    release_view(state);
+    drop(guard);
+    let _ = caller.set_fuel(left);
+    {
+        let state = caller.data_mut();
+        state.nested_logs.extend(logs);
+        state.writes.extend(writes);
+        state.requests.extend(requests);
+        state.outbox.extend(outbox);
+        state.property_writes.extend(property_writes);
+        state.calls_left = calls_left;
+    }
+    match result {
+        Ok(0) => nothing(crate::CALL_NO_FUNCTION),
+        Ok(_) => Ok((crate::CALL_DONE, outputs.unwrap_or_default())),
+        Err(error) => {
+            let reason = reason.unwrap_or_else(|| {
+                if out_of_fuel(&error) { "ran longer than the limit of instructions of the call it is part of".to_owned() } else { trap_message(&error) }
+            });
+            // A fault deeper down already names its chain.
+            let message = if reason.starts_with("call_function: ") { reason } else { format!("call_function: {named_chain}: {reason}") };
+            Err(fault(caller, message))
+        }
+    }
+}
+
+/// Calling a function of another script at once (`call_function`), reading a text it gave back
+/// (`call_text`), and giving back what a function this script answers gives (`call_return`).
+fn link_calls(linker: &mut Linker<HostState>) -> Result<(), LinkError> {
+    linker.func_wrap(
+        "bayleaf",
+        "call_function",
+        |mut caller: Caller<'_, HostState>, handle: i32, script: i32, ptr: i32, len: i32, args: i32, count: i32, out: i32, wanted: i32| -> Result<i32, Error> {
+            let name = read_text(&mut caller, ptr, len, MAX_MESSAGE_NAME).map_err(|m| fault(&mut caller, format!("call_function: {m}")))?;
+            let inputs = read_event_args(&mut caller, args, count).map_err(|m| fault(&mut caller, format!("call_function: {m}")))?;
+            let Some(places) = usize::try_from(wanted).ok().filter(|n| *n <= MAX_EVENT_ARGS) else {
+                return Err(fault(&mut caller, format!("call_function: 0 to {MAX_EVENT_ARGS} outputs, not {wanted}")));
+            };
+            let asked = read_guest(&mut caller, out, (places * EVENT_SLOT) as i32, MAX_EVENT_ARGS * EVENT_SLOT)
+                .map_err(|m| fault(&mut caller, format!("call_function: {m}")))?;
+            let kinds: Vec<u32> = asked.as_chunks::<EVENT_SLOT>().0.iter().map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]])).collect();
+            if let Some(kind) = kinds.iter().find(|k| **k > 5 && **k != AS_GIVEN) {
+                return Err(fault(&mut caller, format!("call_function: {kind} is not a kind of value")));
+            }
+            let (code, given) = run_call(&mut caller, handle, script, &name, inputs)?;
+            let values: Vec<Option<EventArg>> = kinds.iter().enumerate().map(|(i, kind)| output_as(given.get(i), *kind)).collect();
+            let bytes: Vec<u8> = values.iter().flat_map(|v| output_slot(&caller.data().world, v.as_ref())).collect();
+            write_guest(&mut caller, out, &bytes, "call_function")?;
+            caller.data_mut().call_results = values.into_iter().map(|v| v.unwrap_or(EventArg::Number(0.0))).collect();
+            Ok(code)
+        },
+    )?;
+    linker.func_wrap("bayleaf", "call_text", |mut caller: Caller<'_, HostState>, index: i32, out: i32, cap: i32| -> Result<i32, Error> {
+        let text = match usize::try_from(index).ok().and_then(|i| caller.data().call_results.get(i)) {
+            Some(EventArg::Text(text)) => text.clone(),
+            _ => return Ok(0),
+        };
+        let room = usize::try_from(cap).map_err(|_| fault(&mut caller, "call_text: negative length".to_owned()))?;
+        if room > 0 {
+            write_guest(&mut caller, out, &text.as_bytes()[..text.len().min(room)], "call_text")?;
+        }
+        Ok(text.len() as i32)
+    })?;
+    linker.func_wrap("bayleaf", "call_return", |mut caller: Caller<'_, HostState>, ptr: i32, count: i32| -> Result<i32, Error> {
+        if caller.data().chain.is_empty() {
+            return Ok(0);
+        }
+        let values = read_event_args(&mut caller, ptr, count).map_err(|m| fault(&mut caller, format!("call_return: {m}")))?;
+        caller.data_mut().call_outputs = Some(values);
+        Ok(1)
     })?;
     Ok(())
 }
@@ -2650,6 +2999,13 @@ fn link_native(linker: &mut Linker<HostState>) -> Result<(), LinkError> {
     })?;
     linker.func_wrap("native", "draw", |mut caller: Caller<'_, HostState>| -> Result<(), Error> { run_native(&mut caller, |o| o.draw()) })?;
     linker.func_wrap("native", "draw_selected", |mut caller: Caller<'_, HostState>| -> Result<(), Error> { run_native(&mut caller, |o| o.draw_selected()) })?;
+    // Another script calls function `function` (its place in the description's list): 1 when the
+    // script answered it.
+    linker.func_wrap("native", "call", |mut caller: Caller<'_, HostState>, function: i32| -> Result<i32, Error> {
+        let mut answered = false;
+        run_native(&mut caller, |o| answered = o.call(function))?;
+        Ok(i32::from(answered))
+    })?;
     // The description is written at the start of the exchange memory: `(0 << 32) | len`.
     linker.func_wrap("native", "describe", |mut caller: Caller<'_, HostState>| -> Result<i64, Error> {
         let text = caller.data().native.as_ref().map(|o| o.describe()).unwrap_or_default();
@@ -4251,6 +4607,7 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             Ok(name.len() as i32)
         })?;
         link_events(&mut linker)?;
+        link_calls(&mut linker)?;
         link_debug(&mut linker)?;
         link_collections(&mut linker)?;
         link_frames(&mut linker)?;
@@ -4814,8 +5171,10 @@ mod step {
             let state = store.data_mut();
             state.step.active = false;
             state.defer = false;
-            // Only the objects the call selected can have logs, or a transform set through the host; in
-            // the order of their slots, which is the order they loaded in.
+            // Lines of the scripts its calls called come first; then only the objects the call selected
+            // can have logs, or a transform set through the host, in the order of their slots, which is
+            // the order they loaded in.
+            out.logs.append(&mut state.nested_logs);
             let mut touched = std::mem::take(&mut state.step.touched);
             touched.sort_unstable();
             for &slot in &touched {

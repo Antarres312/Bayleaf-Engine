@@ -2258,7 +2258,7 @@
         },
         {
           "category": "Functions",
-          "description": "Runs a function of this script with its inputs, then goes on; its outputs are what the function gave back. With a component linked, a function of that component's script (Script): it runs there after this step, with these inputs, and what it gives back stays with it.",
+          "description": "Runs a function of this script with its inputs, then goes on; its outputs are what the function gave back. With a component linked, a function of that component's script (Script), at once with these inputs: its outputs are what it gave back, and Called says whether it ran (a component that is none or gone gives zeros).",
           "inputs": [
             {
               "label": "Run",
