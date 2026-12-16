@@ -4227,8 +4227,9 @@ fn a_variables_nodes_follow_a_new_type_and_shape_and_lose_links_that_no_longer_f
     run(&mut session, "graph.variable.add", json!({"name": "count", "type": "number", "start": 3.0})).unwrap();
     let get = run(&mut session, "graph.node.add", json!({"kind": "variable", "position": [0, 0]})).unwrap()["node"].clone();
     run(&mut session, "graph.node.set", json!({"node": get, "name": "name", "value": "count"})).unwrap();
-    let log = run(&mut session, "graph.node.add", json!({"kind": "log", "position": [200, 0]})).unwrap()["node"].clone();
-    run(&mut session, "graph.link.add", json!({"from": {"node": get, "pin": "value"}, "to": {"node": log, "pin": "value"}})).unwrap();
+    // Greater Than's A takes a number only (Log would take any value).
+    let log = run(&mut session, "graph.node.add", json!({"kind": "greater", "position": [200, 0]})).unwrap()["node"].clone();
+    run(&mut session, "graph.link.add", json!({"from": {"node": get, "pin": "value"}, "to": {"node": log, "pin": "a"}})).unwrap();
 
     // A number becomes text: its Get node stays a Variable and now holds text, and the number link goes.
     run(&mut session, "graph.variable.set", json!({"name": "count", "type": "text"})).unwrap();

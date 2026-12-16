@@ -378,6 +378,7 @@ pub const CATALOG: Catalog = Catalog {
     domain: "script",
     label: "Visual Script",
     extension: "bscript",
+    converts: true,
     starter: &[("start", [40.0, 40.0]), ("update", [40.0, 200.0])],
     variant: fields::variant,
     upgrade,
@@ -594,8 +595,8 @@ pub const CATALOG: Catalog = Catalog {
             kind: "log",
             label: "Log",
             category: "Actions",
-            description: "Writes the message, and the value if one is linked, to the console.",
-            inputs: &[RUN, text("text", "Text", ""), pin("value", "Value", Float)],
+            description: "Writes the message, and the value if one is linked (any one value: a number, vector, true/false, whole number, text or object's name), to the console.",
+            inputs: &[RUN, text("text", "Text", ""), pin("value", "Value", PinType::Value)],
             outputs: &[THEN],
             settings: &[SettingDef { name: "message", label: "Message", kind: SettingKind::Text("Hello") }],
             unique: false,
@@ -1956,8 +1957,8 @@ pub const CATALOG: Catalog = Catalog {
             kind: "toWhole",
             label: "To Whole Number",
             category: "Math",
-            description: "A number made whole: Nearest (halves away from zero), Down, Up or Toward Zero. Numbers past the 32-bit range stop at its ends.",
-            inputs: &[number("value", "Value", Float, 0.0)],
+            description: "A number made whole: Nearest (halves away from zero), Down, Up or Toward Zero. Numbers past the 32-bit range stop at its ends. A whole number stays as it is; true is 1 and false 0.",
+            inputs: &[number("value", "Value", PinType::Value, 0.0)],
             outputs: &[pin("result", "Result", PinType::Int)],
             settings: &[SettingDef { name: "rounding", label: "Rounding", kind: SettingKind::Choice(&["Nearest", "Down", "Up", "Toward Zero"]) }],
             unique: false,
@@ -2001,9 +2002,25 @@ pub const CATALOG: Catalog = Catalog {
             "numberToText",
             "To Text",
             "Text",
-            "A number (up to three decimals), a whole number (every digit) or a vector, as (x, y, z), written as text.",
-            &[number("value", "Value", Any, 0.0)],
+            "Any one value written as text: a number (up to three decimals), a whole number (every digit), a vector as (x, y, z), true or false, an object's name (none when there is no object) or text as it is.",
+            &[number("value", "Value", PinType::Value, 0.0)],
             TEXT_OUT,
+        ),
+        node(
+            "toNumber",
+            "To Number",
+            "Math",
+            "A whole number or true/false as a number: true is 1 and false 0. A number stays as it is; for text use Text to Number.",
+            &[number("value", "Value", PinType::Value, 0.0)],
+            &[pin("result", "Result", Float)],
+        ),
+        node(
+            "toTrueFalse",
+            "To True/False",
+            "Logic",
+            "Whether the value is something: a number or whole number other than 0, text that is not empty, or an object that is there.",
+            &[number("value", "Value", PinType::Value, 0.0)],
+            &[pin("result", "Result", Bool)],
         ),
         node(
             "textToNumber",
@@ -2940,9 +2957,24 @@ impl Compiler<'_> {
         format!("(i64.const {})", (i64::from(at) << 32) | i64::from(len))
     }
 
-    /// A number, whole number or vector as text; a vector as "(x, y, z)".
+    /// Any one value as text: a vector as "(x, y, z)", true/false as "true" or "false", an object
+    /// as its name ("none" when there is none), text as it is.
     fn value_text(&mut self, node: u32, value: Val) -> Result<String, Problem> {
-        let Val::V([x, y, z]) = value else { return number_text(node, value) };
+        let [x, y, z] = match value {
+            Val::V(parts) => parts,
+            Val::B(b) => {
+                let (yes, no) = (self.literal("true"), self.literal("false"));
+                return Ok(format!("(select {yes} {no} {b})"));
+            }
+            Val::O(h) => {
+                let none = self.literal("none");
+                return Ok(format!("(call $name_or {h} {none})"));
+            }
+            Val::T(t) => return Ok(t),
+            Val::C(_) => return Err(Problem::on(node, "a component cannot be written as text; use Name Of on its object")),
+            Val::L(_) | Val::M(_) => return Err(Problem::on(node, "a list or map cannot be written as text; use List Item or Map Value")),
+            other => return number_text(node, other),
+        };
         let (open, comma, close) = (self.literal("("), self.literal(", "), self.literal(")"));
         let mut text = open;
         for (i, part) in [x, y, z].into_iter().enumerate() {
@@ -3912,6 +3944,13 @@ impl Compiler<'_> {
         let pin_def = def.input(pin).ok_or_else(|| Problem::on(node, format!("{} has no input {pin}", def.label)))?;
         if let Some(link) = graph.link_into(node, pin) {
             let value = self.output(link.from.node, &link.from.pin)?;
+            // What a link turns into the input's type on its own, losing nothing (`PinType::links_to`).
+            let value = match (pin_def.ty, value) {
+                (PinType::Text, value @ (Val::I(_) | Val::B(_))) => Val::T(self.value_text(node, value)?),
+                (PinType::Int, Val::B(b)) => Val::I(b),
+                (Float, Val::B(b)) => Val::F(format!("(f32.convert_i32_u {b})")),
+                (_, value) => value,
+            };
             return Ok(if self.trace { self.traced(node, pin, value) } else { value });
         }
         if pin_def.ty == PinType::Int {
@@ -4114,8 +4153,12 @@ impl Compiler<'_> {
             if self.graph.link_into(node, input).is_none() {
                 continue;
             }
-            let part =
-                if is_text { self.input(node, input).and_then(|v| as_text(node, v))? } else { self.input(node, input).and_then(|v| number_text(node, v))? };
+            let part = if is_text {
+                self.input(node, input).and_then(|v| as_text(node, v))?
+            } else {
+                let value = self.input(node, input)?;
+                self.value_text(node, value)?
+            };
             if joined {
                 let space = self.literal(" ");
                 line = format!("(call $join {line} {space})");
@@ -4308,7 +4351,11 @@ impl Compiler<'_> {
             "wholeNumber" => Val::I(self.input(node, "value").and_then(|v| as_int(node, v))?),
             "enumValue" => Val::I(enum_value(n)?),
             "toWhole" => {
-                let v = self.input(node, "value").and_then(|v| as_float(node, v))?;
+                let v = match self.input(node, "value")? {
+                    Val::I(i) => return Ok(Val::I(i)),
+                    Val::B(b) => return Ok(Val::I(b)),
+                    other => as_float(node, other)?,
+                };
                 let rounded = match self.setting_text(node, "rounding", "Nearest").as_str() {
                     "Down" => format!("(f32.floor {v})"),
                     "Up" => format!("(f32.ceil {v})"),
@@ -4341,6 +4388,19 @@ impl Compiler<'_> {
                 let value = self.input(node, "value")?;
                 Val::T(self.value_text(node, value)?)
             }
+            "toNumber" => Val::F(match self.input(node, "value")? {
+                Val::B(b) => format!("(f32.convert_i32_u {b})"),
+                Val::T(_) => return Err(Problem::on(node, "To Number takes a number, whole number or true/false; for text use Text to Number")),
+                other => as_float(node, other)?,
+            }),
+            "toTrueFalse" => Val::B(match self.input(node, "value")? {
+                Val::F(f) => format!("(f32.ne {f} (f32.const 0))"),
+                Val::I(i) | Val::O(i) => format!("(i32.ne {i} (i32.const 0))"),
+                Val::B(b) => b,
+                Val::T(t) => format!("(i32.ne (i32.wrap_i64 {t}) (i32.const 0))"),
+                Val::V(_) => return Err(Problem::on(node, "To True/False takes one value, not a vector; use Length")),
+                _ => return Err(Problem::on(node, "To True/False takes a number, whole number, true/false, text or object")),
+            }),
             "textToNumber" => {
                 let t = self.input(node, "text").and_then(|v| as_text(node, v))?;
                 if pin == "valid" { Val::B(format!("(call $is_number {t})")) } else { Val::F(format!("(call $number_or_zero {t})")) }
@@ -5646,6 +5706,8 @@ const PRELUDE: &str = r#"(module
     (local.set $p (call $alloc (local.get $n)))
     (drop (call $binding_conflicts (local.get $np) (local.get $nl) (local.get $p) (local.get $n)))
     (call $mk (local.get $p) (local.get $n)))
+  (func $name_or (param $h i32) (param $none i64) (result i64)
+    (if (result i64) (i32.eqz (local.get $h)) (then (local.get $none)) (else (call $name (local.get $h)))))
   (func $name (param $h i32) (result i64) (local $n i32) (local $p i32)
     (local.set $n (call $name_of (local.get $h) (i32.const 0) (i32.const 0)))
     (local.set $p (call $alloc (local.get $n)))

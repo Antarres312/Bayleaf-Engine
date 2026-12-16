@@ -83,6 +83,7 @@ pub const CATALOG: Catalog = Catalog {
     domain: "behaviour",
     label: "Behaviour Tree",
     extension: "bbehaviour",
+    converts: false,
     starter: &[("root", [40.0, 40.0]), ("selector", [260.0, 40.0])],
     variant,
     upgrade: bayleaf_graph::no_upgrade,
