@@ -521,7 +521,11 @@ fn typed_pins(entries: &[String], with_defaults: bool) -> Vec<PinDef> {
                 "color" => (Color, PinDefault::Color([1.0; 3])),
                 "text" => (PinType::Text, PinDefault::Text("")),
                 "object" => (PinType::Object, PinDefault::None),
-                _ => return None,
+                // A component, of any type or of one.
+                other => match bayleaf_graph::VariableType::from_code(other) {
+                    Some(ty) if ty.is_component() => (ty.pin(bayleaf_graph::Shape::Single, ty), PinDefault::None),
+                    _ => return None,
+                },
             };
             let default = if with_defaults { default } else { PinDefault::None };
             Some(PinDef { name: leak(name.to_owned()), label: leak(super::title(name)), ty, default })

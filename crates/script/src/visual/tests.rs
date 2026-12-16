@@ -3876,3 +3876,64 @@ fn typed_component_links_follow_the_types_and_a_base_into_a_derived_type_is_refu
     let mover_ty = CATALOG.def_of(b.0.node(as_mover).unwrap()).unwrap().output("component").unwrap().ty;
     assert!(spin_ty.connects_to(mover_ty) && !mover_ty.connects_to(spin_ty));
 }
+
+#[test]
+fn a_component_variable_and_function_input_keep_their_type_and_lists_of_components_are_refused() {
+    use bayleaf_graph::{ComponentType, Variable};
+    use bayleaf_scene::components::{CharacterBody, Scripts};
+    let character = VariableType::from_code("component/Character").unwrap();
+    let mut b = Builder::new();
+    b.0.variables.push(Variable { name: "hero".to_owned(), ty: character, shape: Shape::Single, key: VariableType::Text, start: json!(null) });
+    // whose(c: Character) gives back the name of the object c is on.
+    declare(&mut b, "whose", &[("c", character)], &[("name", VariableType::Text)]);
+    let begin = function_node(&mut b, "functionStart", "whose");
+    let name = b.node("nameOf", json!({}));
+    b.link(begin, "c", name, "target");
+    let give = function_node(&mut b, "functionReturn", "whose");
+    b.link(begin, "then", give, "run");
+    b.link(name, "result", give, "name");
+    // On Start: whether hero is set, then hero = the Boss's Character, then whose(hero).
+    let start = b.node("start", json!({}));
+    let read = |b: &mut Builder| b.node("variable", json!({ "name": "hero", "item": ["component/Character"] }));
+    let before = read(&mut b);
+    let said_before = b.node("log", json!({ "message": "before" }));
+    b.link(start, "then", said_before, "run");
+    b.link(before, "found", said_before, "value");
+    let boss = b.node("findNamed", json!({ "name": "Boss" }));
+    let get = b.node("getComponent", json!({ "component": "Character" }));
+    b.link(boss, "object", get, "target");
+    let keep = b.node("setVariable", json!({ "name": "hero", "item": ["component/Character"] }));
+    b.link(said_before, "then", keep, "run");
+    b.link(get, "component", keep, "value");
+    let after = read(&mut b);
+    let call = function_node(&mut b, "callFunction", "whose");
+    b.link(keep, "then", call, "run");
+    b.link(after, "value", call, "c");
+    let said = b.node("log", json!({ "message": "hero is on" }));
+    b.link(call, "then", said, "run");
+    b.link(call, "name", said, "text");
+    // The variable gives a Character: it goes where a Character or any component goes, not a Spin.
+    let value_ty = CATALOG.def_of(b.0.node(after).unwrap()).unwrap().output("value").unwrap().ty;
+    let spin = bayleaf_graph::PinType::ComponentOf(ComponentType::script("Spin", &[]).unwrap());
+    assert!(value_ty.connects_to(bayleaf_graph::PinType::Component) && !value_ty.connects_to(spin));
+
+    let mut scene = Scene::new();
+    let input = Arc::new(Input::default());
+    let boss_id = scene.create_object(None, "Boss").unwrap();
+    scene.set(boss_id, CharacterBody::default()).unwrap();
+    let me = scene.create_object(None, "Me").unwrap();
+    let script = ScriptRef { module: "me.bscript".to_owned(), properties: BTreeMap::new() };
+    scene.set(me, Scripts(vec![script.clone()])).unwrap();
+    let mut host = ScriptHost::new();
+    host.load_bytes(me, 0, Path::new("me.bscript"), None, &b.bytes(), &script, &mut scene, 0.0, &input).unwrap();
+    host.update(&mut scene, 0.1, 0.0, &input);
+    assert!(host.take_faults().is_empty());
+    let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(logs, ["before false", "hero is on Boss"]);
+
+    // Lists of components are not kept yet: the script says so instead of compiling.
+    let mut listed = Builder::new();
+    listed.0.variables.push(Variable { name: "crew".to_owned(), ty: character, shape: Shape::List, key: VariableType::Text, start: json!([]) });
+    let problems = compile(&listed.0).unwrap_err();
+    assert!(problems.iter().any(|p| p.message.contains("crew")), "{problems:?}");
+}

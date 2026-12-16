@@ -499,6 +499,16 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   in step with the scripts, as it does `fields`), so a graph checks its links on its own. A type's
   code is its id, then its bases' ids, joined by `<` (`script.Spin<script.Mover`). The built-in
   components derive from Component only.
+- **Components as values.** A variable and a function's input or output may hold a component: of
+  any type (`component`) or of one (`component/Character`, `component/script.Spin<script.Mover`
+  as files keep it, the same in `graph.variable.add`, `graph.function.set` and the other commands'
+  `type`). The panel's type menus list them under **Component**: Any Component, the built-in
+  components, then the project's scripts. Its Variable and Set Variable nodes, and the function's
+  pins, are of that type. A component variable starts as none and keeps its object by reference,
+  so it is none again (Found false) once the object is gone. Properties, event values, and lists
+  and maps do not hold components yet: a script declaring one says so instead of compiling (keep
+  the object, and Get Component from it), and a function with a component input or output is not
+  one a behaviour tree's Run Function can call.
 - **Lists and maps.** A variable or property holds one value, a **list** of values of its type (in
   order, by index from 0) or a **map** of them (under keys of a type of their own, text unless its **Keys** field says another, in the keys' order: numbers by size, text by its characters): its *shape*
   (graph version 8, `shape`: `list` or `map`, left out for one value). Its **Type** and **Kind** fields in the panel

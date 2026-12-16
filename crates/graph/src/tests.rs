@@ -216,3 +216,21 @@ fn component_type_codes_round_trip_and_refuse_what_cannot_be_a_type() {
     let json = serde_json::to_value(pin).unwrap();
     assert_eq!(serde_json::from_value::<PinType>(json).unwrap(), pin, "a typed pin survives a round trip");
 }
+
+#[test]
+fn a_value_type_of_a_component_is_kept_as_its_code_and_plain_types_keep_their_words() {
+    for ty in VariableType::ALL {
+        let json = serde_json::to_value(ty).unwrap();
+        assert_eq!(serde_json::from_value::<VariableType>(json).unwrap(), ty, "{ty:?} survives a round trip");
+    }
+    assert_eq!(serde_json::to_value(VariableType::TrueFalse).unwrap(), json!("trueFalse"), "files written before stay the same");
+    let spin: VariableType = serde_json::from_value(json!("component/script.Spin<script.Mover")).unwrap();
+    assert_eq!(serde_json::from_value::<VariableType>(serde_json::to_value(spin).unwrap()).unwrap(), spin);
+    assert!(
+        spin.pin(Shape::Single, VariableType::Text)
+            .connects_to(VariableType::from_code("component/script.Mover").unwrap().pin(Shape::Single, VariableType::Text))
+    );
+    for bad in ["component/", "component/a b", "components", "component/script.A<script.A"] {
+        assert!(serde_json::from_value::<VariableType>(json!(bad)).is_err(), "{bad} is not a type");
+    }
+}

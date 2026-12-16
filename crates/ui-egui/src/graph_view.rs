@@ -342,6 +342,45 @@ fn refresh_data_fields(editor: &mut Editor, graph: &Graph, files: &mut FileCache
     }
 }
 
+/// Each script's line of bases, followed through the others (a loop or a missing one ends it), from
+/// each script's name and the base it declares.
+fn lines_of_bases(declared: &[(String, Option<String>)]) -> Vec<(String, Vec<String>)> {
+    declared
+        .iter()
+        .map(|(name, _)| {
+            let mut line: Vec<String> = Vec::new();
+            let mut at = name.clone();
+            while line.len() + 1 < bayleaf_engine::graph::MAX_TYPE_DEPTH {
+                let Some(base) = declared.iter().find(|(n, _)| n.eq_ignore_ascii_case(&at)).and_then(|(_, b)| b.clone()) else { break };
+                if base.eq_ignore_ascii_case(name) || line.iter().any(|b| b.eq_ignore_ascii_case(&base)) {
+                    break;
+                }
+                line.push(base.clone());
+                at = base;
+            }
+            (name.clone(), line)
+        })
+        .collect()
+}
+
+/// The component types values may be of: each built-in component, then each script of the
+/// project (with the scripts it derives from), by name.
+pub(crate) fn component_types(editor: &mut Editor) -> Vec<bayleaf_engine::graph::VariableType> {
+    use bayleaf_engine::graph::{ComponentType, VariableType};
+    let dir = editor.session.script_dir();
+    let mut declared: Vec<(String, Option<String>)> = Vec::new();
+    for module in editor.project.script_files() {
+        let name = script_name(&module);
+        if !declared.iter().any(|(n, _)| *n == name) {
+            let base = editor.script_info.base(&dir.join(&module));
+            declared.push((name, base));
+        }
+    }
+    let mut scripts: Vec<ComponentType> = lines_of_bases(&declared).iter().filter_map(|(name, line)| ComponentType::script(name, line)).collect();
+    scripts.sort_by_key(|ty| ty.label().to_lowercase());
+    bayleaf_engine::script::visual::COMPONENTS.iter().map(|c| c.ty).chain(scripts).map(|ty| VariableType::Component(Some(ty))).collect()
+}
+
 /// The name a search uses for a script file: the name the Inspector shows for it.
 fn script_name(module: &str) -> String {
     bayleaf_engine::scene::components::ScriptRef { module: module.to_owned(), properties: Default::default() }.display_name()
@@ -369,23 +408,7 @@ impl SearchChoices {
             }
             declared_bases.push((name, editor.script_info.base(&dir.join(&module))));
         }
-        // Each script's line of bases, followed through the others (a loop or a missing one ends it).
-        let bases = declared_bases
-            .iter()
-            .map(|(name, _)| {
-                let mut line: Vec<String> = Vec::new();
-                let mut at = name.clone();
-                while line.len() + 1 < bayleaf_engine::graph::MAX_TYPE_DEPTH {
-                    let Some(base) = declared_bases.iter().find(|(n, _)| n.eq_ignore_ascii_case(&at)).and_then(|(_, b)| b.clone()) else { break };
-                    if base.eq_ignore_ascii_case(name) || line.iter().any(|b| b.eq_ignore_ascii_case(&base)) {
-                        break;
-                    }
-                    line.push(base.clone());
-                    at = base;
-                }
-                (name.clone(), line)
-            })
-            .collect();
+        let bases = lines_of_bases(&declared_bases);
         let scene = editor.session.scene();
         let components = scene.registry().kinds().iter().filter(|k| k.listed).map(|k| k.label).collect();
         let mut tags: Vec<String> = scene

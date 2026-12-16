@@ -9825,3 +9825,26 @@ fn a_reflection_volume_s_card_captures_it_now_and_warns_when_it_draws_every_fram
     assert!(harness.query_by_label(warning).is_some(), "drawing it every frame is said to be costly");
     harness.check_accessibility();
 }
+
+#[test]
+fn a_variable_holds_a_component_of_a_type_from_the_panel_s_component_menu() {
+    let mut harness = graph_harness("script");
+    harness.get_by_label("Add Variable").click();
+    harness.run();
+    // Components are a menu of their own: any component, then each built-in type and script.
+    harness.get_all_by_label("Component").last().expect("the Component menu").click();
+    harness.run();
+    assert!(harness.query_by_label("Any Component").is_some(), "any component is offered first");
+    harness.get_all_by_label("Character").last().expect("the Character type").click();
+    harness.run();
+    let character = bayleaf_engine::graph::VariableType::from_code("component/Character");
+    assert_eq!(graph(&harness).variable("component").map(|v| v.ty), character);
+    assert!(harness.query_by_label("Type of component: Character").is_some(), "the button says which type it holds");
+    harness.get_by_label("Get component").click();
+    harness.run();
+    let g = graph(&harness);
+    let node = g.nodes.iter().find(|n| n.kind == "variable").expect("Get places a Variable node");
+    let value = bayleaf_engine::script::visual::CATALOG.def_of(node).and_then(|d| d.output("value")).map(|p| p.ty);
+    assert_eq!(value.and_then(|ty| ty.component_type()).map(|ty| ty.label()), Some("Character"), "its Value pin gives a Character");
+    assert!(harness.query_by_label_contains("this visual script compiles").is_some(), "{}", harness.state().status);
+}

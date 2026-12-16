@@ -36,7 +36,7 @@ fn typed_pin(name: &'static str, label: &'static str, ty: VariableType, input: b
         VariableType::Vector => (PinType::Vec3, PinDefault::Vec3([0.0; 3])),
         VariableType::Color => (PinType::Color, PinDefault::Color([1.0; 3])),
         VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => (PinType::Text, PinDefault::Text("")),
-        VariableType::Object => (PinType::Object, PinDefault::None),
+        VariableType::Object | VariableType::Component(_) => (ty.pin(bayleaf_graph::Shape::Single, ty), PinDefault::None),
     };
     PinDef { name, label, ty: pin, default: if input { default } else { PinDefault::None } }
 }
@@ -146,6 +146,7 @@ fn slot(node: u32, ty: VariableType, value: Val) -> Result<String, Problem> {
         VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
             format!("(call $slot_t {})", as_text(node, value)?)
         }
+        VariableType::Component(_) => return Err(Problem::on(node, super::NO_COMPONENT_LISTS)),
     })
 }
 
@@ -161,6 +162,8 @@ fn from_slot(ty: VariableType, at: &str) -> Val {
         VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
             Val::T(format!("(call $mk (i32.load offset=4 {at}) (i32.load offset=8 {at}))"))
         }
+        // Never reached: a list or map of components does not compile (`NO_COMPONENT_LISTS`).
+        VariableType::Component(_) => Val::C("(i64.const 0)".to_owned()),
     }
 }
 

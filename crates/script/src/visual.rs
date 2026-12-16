@@ -177,7 +177,42 @@ fn tree_key(c: &mut Compiler<'_>, name: &str) -> String {
 /// are each what a tree holds: one value (a number, whole number, true/false, vector, colour,
 /// object, text or file), a list of them, or a map of them by text.
 fn answers_call(function: &bayleaf_graph::Function) -> bool {
-    function.inputs.iter().chain(&function.outputs).all(|p| p.shape != Shape::Map || p.key == VariableType::Text)
+    function.inputs.iter().chain(&function.outputs).all(|p| (p.shape != Shape::Map || p.key == VariableType::Text) && !p.ty.is_component())
+}
+
+/// Why a list or map of components, a component property or an event's component value does not
+/// compile: they are not kept yet.
+pub(crate) const NO_COMPONENT_LISTS: &str = "lists and maps do not hold components yet; keep their objects instead";
+const NO_COMPONENT_PROPERTIES: &str = "a property cannot hold a component yet; use an object property and Get Component";
+const NO_COMPONENT_EVENTS: &str = "an event cannot bring a component yet; bring its object instead";
+
+/// What a graph declares that holds components where they are not kept yet: a component property,
+/// a list or map of components (a variable, a function's input or output), an event's component
+/// value. One problem each.
+fn component_problems(graph: &Graph) -> Vec<Problem> {
+    let mut problems: Vec<Problem> = graph
+        .nodes
+        .iter()
+        .filter(|n| typed_property_type(&n.kind).is_some_and(VariableType::is_component))
+        .map(|n| Problem::on(n.id, NO_COMPONENT_PROPERTIES))
+        .collect();
+    for p in graph.properties.iter().filter(|p| p.ty.is_component() || p.key.is_component()) {
+        problems.push(Problem::graph(format!("property {}: {NO_COMPONENT_PROPERTIES}", p.name)));
+    }
+    for v in graph.variables.iter().filter(|v| !v.shape.is_single() && (v.ty.is_component() || v.key.is_component())) {
+        problems.push(Problem::graph(format!("variable {}: {NO_COMPONENT_LISTS}", v.name)));
+    }
+    for f in &graph.functions {
+        for p in f.inputs.iter().chain(&f.outputs).filter(|p| !p.shape.is_single() && (p.ty.is_component() || p.key.is_component())) {
+            problems.push(Problem::graph(format!("function {}, {}: {NO_COMPONENT_LISTS}", f.name, p.name)));
+        }
+    }
+    for e in &graph.events {
+        for p in e.params.iter().filter(|p| p.ty.is_component() || p.key.is_component()) {
+            problems.push(Problem::graph(format!("event {}, {}: {NO_COMPONENT_EVENTS}", e.name, p.name)));
+        }
+    }
+    problems
 }
 
 fn takes_messages(kind: &str) -> bool {
@@ -2323,6 +2358,26 @@ const TYPED_NODES: &[NodeDef] = &[
         unique: false,
     },
     NodeDef {
+        kind: "setComponentVariable",
+        label: "Set Component Variable",
+        category: "Variables",
+        description: "Keeps a component under a name, for this script on this object, from step to step. It starts as none.",
+        inputs: &[RUN, pin("value", "Value", PinType::Component)],
+        outputs: &[THEN],
+        settings: &[OBJECT_VARIABLE],
+        unique: false,
+    },
+    NodeDef {
+        kind: "componentVariable",
+        label: "Component Variable",
+        category: "Variables",
+        description: "The component Set Component Variable last kept under this name; none (Found false) before that, or once its object is gone.",
+        inputs: &[],
+        outputs: &[pin("value", "Value", PinType::Component), pin("found", "Found", Bool)],
+        settings: &[OBJECT_VARIABLE],
+        unique: false,
+    },
+    NodeDef {
         kind: "setColorVariable",
         label: "Set Color Variable",
         category: "Variables",
@@ -2354,6 +2409,26 @@ const TYPED_NODES: &[NodeDef] = &[
         description: "An object property: the object of the scene chosen per object in the Inspector (by its name); none (Found false) when none is chosen or it is not there.",
         inputs: &[],
         outputs: &[pin("value", "Value", PinType::Object), pin("found", "Found", Bool)],
+        settings: &[PROPERTY_NAME],
+        unique: false,
+    },
+    NodeDef {
+        kind: "componentProperty",
+        label: "Component Property",
+        category: "Properties",
+        description: "A component property; properties cannot hold components yet, so this does not compile.",
+        inputs: &[],
+        outputs: &[pin("value", "Value", PinType::Component), pin("found", "Found", Bool)],
+        settings: &[PROPERTY_NAME],
+        unique: false,
+    },
+    NodeDef {
+        kind: "setComponentProperty",
+        label: "Set Component Property",
+        category: "Properties",
+        description: "Sets a component property; properties cannot hold components yet, so this does not compile.",
+        inputs: &[RUN, pin("value", "Value", PinType::Component)],
+        outputs: &[THEN],
         settings: &[PROPERTY_NAME],
         unique: false,
     },
@@ -2457,8 +2532,14 @@ fn typed_variable_kinds(ty: VariableType) -> [&'static str; 2] {
         VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => ["textVariable", "setTextVariable"],
         VariableType::Object => ["objectVariable", "setObjectVariable"],
         VariableType::Color => ["colorVariable", "setColorVariable"],
+        VariableType::Component(_) => COMPONENT_VARIABLE_KINDS,
     }
 }
+
+/// The node kinds the compiler reads a component variable's Variable and Set Variable as.
+pub(crate) const COMPONENT_VARIABLE_KINDS: [&str; 2] = ["componentVariable", "setComponentVariable"];
+/// The node kinds a component property's Property and Set Property would be (they do not compile).
+const COMPONENT_PROPERTY_KINDS: [&str; 2] = ["componentProperty", "setComponentProperty"];
 
 /// The Property and Set Property node kinds for each property type.
 fn typed_property_kinds(ty: VariableType) -> [&'static str; 2] {
@@ -2470,6 +2551,7 @@ fn typed_property_kinds(ty: VariableType) -> [&'static str; 2] {
         VariableType::Color => ["colorProperty", "setColorProperty"],
         VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => ["textProperty", "setTextProperty"],
         VariableType::Object => ["objectProperty", "setObjectProperty"],
+        VariableType::Component(_) => COMPONENT_PROPERTY_KINDS,
     }
 }
 
@@ -2506,6 +2588,8 @@ pub fn scene_property_type(ty: VariableType) -> PropertyType {
         VariableType::Sound => PropertyType::Sound,
         VariableType::Material => PropertyType::Material,
         VariableType::Data => PropertyType::Data,
+        // Not a property type yet (`NO_COMPONENT_PROPERTIES`): its object, as close as there is.
+        VariableType::Component(_) => PropertyType::Object,
     }
 }
 
@@ -2658,6 +2742,19 @@ fn pressed(c: &mut Compiler<'_>, event: &bayleaf_graph::Node, code: &str, update
     let _ = writeln!(update, "    (if (i32.and {held} (i32.eqz (global.get {was})))\n      (then\n{code}      ))\n    (global.set {was} {held})");
 }
 
+/// The globals of component variables: each keeps its object by reference (as an object variable
+/// does) and its place.
+fn component_globals(c: &Compiler<'_>, graph: &Graph) -> String {
+    let names: std::collections::BTreeSet<String> = graph
+        .nodes
+        .iter()
+        .filter(|n| COMPONENT_VARIABLE_KINDS.contains(&n.kind.as_str()))
+        .map(|n| c.setting_text(n.id, "name", "thing"))
+        .chain(graph.variables.iter().filter(|v| v.ty.is_component() && v.shape.is_single()).map(|v| v.name.clone()))
+        .collect();
+    names.iter().map(|name| format!("  (global $cmp_{name} (mut i64) (i64.const 0))\n")).collect()
+}
+
 fn to_wat_with(graph: &Graph, trace: bool) -> Result<String, Vec<Problem>> {
     graph.check(&CATALOG).map_err(|e| vec![Problem::graph(e.to_string())])?;
     let mismatched = typed::mismatched(graph);
@@ -2752,11 +2849,12 @@ fn to_wat_with(graph: &Graph, trace: bool) -> Result<String, Vec<Problem>> {
         }
     }
     // Nodes naming a property that is not declared still declare it, at the type's zero.
-    for node in graph.nodes.iter().filter(|n| typed_property_type(&n.kind).is_some()) {
+    for node in graph.nodes.iter().filter(|n| typed_property_type(&n.kind).is_some_and(|ty| !ty.is_component())) {
         if let Err(p) = c.property_of(node.id) {
             problems.push(p);
         }
     }
+    problems.extend(component_problems(graph));
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -2809,6 +2907,7 @@ fn to_wat_with(graph: &Graph, trace: bool) -> Result<String, Vec<Problem>> {
     for (name, _) in named(VariableType::Object, "thing") {
         let _ = writeln!(out, "  (global $obj_{name} (mut i32) (i32.const 0))");
     }
+    out.push_str(&component_globals(&c, graph));
     for (name, (_, len)) in &c.text_vars {
         let _ = writeln!(out, "  (global $txt_{name} (mut i32) (i32.const {len}))");
     }
@@ -3143,6 +3242,7 @@ impl Compiler<'_> {
             VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
                 Val::T(format!("(call $event_string {at})"))
             }
+            VariableType::Component(_) => return Err(Problem::on(node, NO_COMPONENT_EVENTS)),
             VariableType::Object => Val::O(format!("(call $event_object {at})")),
             VariableType::Vector | VariableType::Color => Val::V([0, 1, 2].map(|j| format!("(call $event_vector {at} (i32.const {j}))"))),
         })
@@ -3219,6 +3319,7 @@ impl Compiler<'_> {
                 VariableType::Vector | VariableType::Color => 3,
                 VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => 4,
                 VariableType::Object => 5,
+                VariableType::Component(_) => return Err(Problem::on(node, NO_COMPONENT_EVENTS)),
             };
             let _ = writeln!(code, "{indent}(i32.store {} (i32.const {kind}))", place(0));
             match ty {
@@ -3234,6 +3335,7 @@ impl Compiler<'_> {
                 VariableType::Object => {
                     let _ = writeln!(code, "{indent}(i32.store {} {})", place(4), as_object(node, value)?);
                 }
+                VariableType::Component(_) => return Err(Problem::on(node, NO_COMPONENT_EVENTS)),
                 VariableType::Vector | VariableType::Color => {
                     for (j, part) in as_vec(node, value)?.iter().enumerate() {
                         let _ = writeln!(code, "{indent}(f32.store {} {part})", place(4 + j * 4));
@@ -3879,6 +3981,12 @@ impl Compiler<'_> {
                 let value = self.input(next, "value").and_then(|v| as_object(next, v))?;
                 let _ = writeln!(code, "{indent}(global.set $obj_{name} (call $object_ref {value}))");
             }
+            "setComponentVariable" => {
+                let name = self.setting_text(next, "name", "thing");
+                let value = self.input(next, "value").and_then(|v| as_component(next, v))?;
+                let _ = writeln!(code, "{indent}(global.set $cmp_{name} (call $component_keep {value}))");
+            }
+            "setComponentProperty" => return Err(Problem::on(next, NO_COMPONENT_PROPERTIES)),
             "setColorVariable" => {
                 let name = self.setting_text(next, "name", "tint");
                 let [r, g, b] = vec3(self, "value")?;
@@ -3914,6 +4022,7 @@ impl Compiler<'_> {
                         format!("(call $property_set_string {key} {})", as_text(next, value)?)
                     }
                     VariableType::Object => format!("(call $property_set_string {key} (call $name {}))", as_object(next, value)?),
+                    VariableType::Component(_) => return Err(Problem::on(next, NO_COMPONENT_PROPERTIES)),
                     VariableType::Number => format!("(call $property_set {key} {} {zero} {zero})", as_float(next, value)?),
                     VariableType::WholeNumber => format!("(call $property_set {key} (f32.convert_i32_s {}) {zero} {zero})", as_int(next, value)?),
                     VariableType::TrueFalse => format!("(call $property_set {key} (f32.convert_i32_u {}) {zero} {zero})", as_bool(next, value)?),
@@ -4296,6 +4405,12 @@ impl Compiler<'_> {
                 let handle = format!("(call $object_of (global.get $obj_{name}))");
                 if pin == "found" { Val::B(format!("(i32.ne {handle} (i32.const 0))")) } else { Val::O(handle) }
             }
+            "componentVariable" => {
+                let name = self.setting_text(node, "name", "thing");
+                let component = format!("(call $component_kept (global.get $cmp_{name}))");
+                if pin == "found" { Val::B(format!("(i64.ne {component} (i64.const 0))")) } else { Val::C(component) }
+            }
+            "componentProperty" => return Err(Problem::on(node, NO_COMPONENT_PROPERTIES)),
             "colorVariable" => {
                 let name = self.setting_text(node, "name", "tint");
                 Val::V(["r", "g", "b"].map(|part| format!("(global.get $col_{name}_{part})")))
@@ -4798,7 +4913,7 @@ fn wasm_types(param: &bayleaf_graph::Param) -> &'static [&'static str] {
     match param.ty {
         VariableType::Number => &["f32"],
         VariableType::WholeNumber | VariableType::TrueFalse | VariableType::Object => &["i32"],
-        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => &["i64"],
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Component(_) => &["i64"],
         VariableType::Vector | VariableType::Color => &["f32", "f32", "f32"],
     }
 }
@@ -4817,6 +4932,7 @@ fn val_of(param: &bayleaf_graph::Param, mut parts: Vec<String>) -> Val {
         VariableType::TrueFalse => Val::B(next()),
         VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => Val::T(next()),
         VariableType::Object => Val::O(next()),
+        VariableType::Component(_) => Val::C(next()),
         VariableType::Vector | VariableType::Color => Val::V([next(), next(), next()]),
     }
 }
@@ -4834,6 +4950,7 @@ fn parts_of(node: u32, param: &bayleaf_graph::Param, value: Val) -> Result<Vec<S
         VariableType::TrueFalse => vec![as_bool(node, value)?],
         VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => vec![as_text(node, value)?],
         VariableType::Object => vec![as_object(node, value)?],
+        VariableType::Component(_) => vec![as_component(node, value)?],
         VariableType::Vector | VariableType::Color => as_vec(node, value)?.to_vec(),
     })
 }
@@ -5671,6 +5788,17 @@ const PRELUDE: &str = r#"(module
   (func $component_of (param $h i32) (param $p i32) (param $l i32) (result i64)
     (i64.or (i64.shl (i64.extend_i32_u (local.get $h)) (i64.const 32))
       (i64.extend_i32_u (call $script_component (local.get $h) (local.get $p) (local.get $l)))))
+  ;; Component $c as a variable keeps it: its object by reference, and its place.
+  (func $component_keep (param $c i64) (result i64)
+    (if (i32.eqz (i32.wrap_i64 (local.get $c))) (then (return (i64.const 0))))
+    (i64.or (i64.shl (i64.extend_i32_u (call $object_ref (call $component_object (local.get $c)))) (i64.const 32))
+      (i64.extend_i32_u (i32.wrap_i64 (local.get $c)))))
+  ;; The component a variable keeps as $k; 0 (none) before it is set and once its object is gone.
+  (func $component_kept (param $k i64) (result i64) (local $h i32)
+    (if (i32.eqz (i32.wrap_i64 (local.get $k))) (then (return (i64.const 0))))
+    (local.set $h (call $object_of (i32.wrap_i64 (i64.shr_u (local.get $k) (i64.const 32)))))
+    (if (i32.eqz (local.get $h)) (then (return (i64.const 0))))
+    (i64.or (i64.shl (i64.extend_i32_u (local.get $h)) (i64.const 32)) (i64.extend_i32_u (i32.wrap_i64 (local.get $k)))))
   ;; The object component $c is on; 0 (none) for none.
   (func $component_object (param $c i64) (result i32)
     (select (i32.wrap_i64 (i64.shr_u (local.get $c) (i64.const 32))) (i32.const 0) (i32.wrap_i64 (local.get $c))))

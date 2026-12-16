@@ -760,9 +760,9 @@ impl PropertyOptions {
 /// Most properties a graph declares.
 pub const MAX_PROPERTIES: usize = 256;
 
-/// What a variable holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// What a variable holds. Files keep it as a word (`number`, `trueFalse`), a component of any type as
+/// `component` and one of a type as `component/` and the type's code (`component/Character`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VariableType {
     Number,
     Vector,
@@ -781,10 +781,84 @@ pub enum VariableType {
     Material,
     /// A data file (`.bdata`) by its path in the project; empty for none. Nodes read it as text.
     Data,
+    /// A component on an object of the scene: of any type, or of one type (and the types derived
+    /// from it). It starts as none and is set while the game plays.
+    Component(Option<ComponentType>),
+}
+
+/// The words files keep the types other than components as.
+const TYPE_WORDS: [(VariableType, &str); 11] = [
+    (VariableType::Number, "number"),
+    (VariableType::Vector, "vector"),
+    (VariableType::TrueFalse, "trueFalse"),
+    (VariableType::WholeNumber, "wholeNumber"),
+    (VariableType::Text, "text"),
+    (VariableType::Object, "object"),
+    (VariableType::Color, "color"),
+    (VariableType::Prefab, "prefab"),
+    (VariableType::Sound, "sound"),
+    (VariableType::Material, "material"),
+    (VariableType::Data, "data"),
+];
+
+/// What a component type's codes start with, in files and on nodes.
+const COMPONENT_WORD: &str = "component";
+
+/// Text made once per value and kept for the program's life (a component type's codes and
+/// labels), at most [`MAX_TYPES`] of each kind.
+fn interned(kind: &'static str, key: String, make: impl FnOnce() -> String) -> &'static str {
+    static MADE: std::sync::Mutex<BTreeMap<(&'static str, String), &'static str>> = std::sync::Mutex::new(BTreeMap::new());
+    let mut made = MADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(text) = made.get(&(kind, key.clone())) {
+        return text;
+    }
+    if made.len() >= MAX_TYPES * 4 {
+        return "component";
+    }
+    let text: &'static str = Box::leak(make().into_boxed_str());
+    made.insert((kind, key), text);
+    text
+}
+
+impl Serialize for VariableType {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            VariableType::Component(_) => serializer.serialize_str(self.code()),
+            other => serializer.serialize_str(TYPE_WORDS.iter().find(|(t, _)| t == other).map_or("number", |(_, w)| w)),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for VariableType {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let word = String::deserialize(deserializer)?;
+        TYPE_WORDS
+            .iter()
+            .find(|(_, w)| *w == word)
+            .map(|(t, _)| *t)
+            .or_else(|| VariableType::component_from_code(&word))
+            .ok_or_else(|| serde::de::Error::custom(format!("{word:?} is not a type")))
+    }
 }
 
 impl VariableType {
-    pub const ALL: [VariableType; 11] = [
+    /// A component of any type (`component`) or of one (`component/Character`), from its code.
+    fn component_from_code(code: &str) -> Option<VariableType> {
+        if code == COMPONENT_WORD {
+            return Some(VariableType::Component(None));
+        }
+        let typed = code.strip_prefix(COMPONENT_WORD)?.strip_prefix('/')?;
+        ComponentType::parse(typed).map(|t| VariableType::Component(Some(t)))
+    }
+
+    /// Whether it is a component, of any type or of one.
+    pub fn is_component(self) -> bool {
+        matches!(self, VariableType::Component(_))
+    }
+
+    /// The types variables may be of, bar the components of one type (which come from the
+    /// project): the plain types, then a component of any type.
+    pub const ALL: [VariableType; 12] = [
         VariableType::Number,
         VariableType::WholeNumber,
         VariableType::Vector,
@@ -796,9 +870,10 @@ impl VariableType {
         VariableType::Sound,
         VariableType::Material,
         VariableType::Data,
+        VariableType::Component(None),
     ];
 
-    /// The types a map's keys may be: all but the files.
+    /// The types a map's keys may be: all but the files and components.
     pub const KEYS: [VariableType; 7] = [
         VariableType::Number,
         VariableType::WholeNumber,
@@ -834,11 +909,13 @@ impl VariableType {
             VariableType::Sound => "sound",
             VariableType::Material => "material",
             VariableType::Data => "data",
+            VariableType::Component(None) => COMPONENT_WORD,
+            VariableType::Component(Some(t)) => interned("code", t.code(), || format!("{COMPONENT_WORD}/{}", t.code())),
         }
     }
 
     pub fn from_code(code: &str) -> Option<VariableType> {
-        VariableType::ALL.into_iter().find(|t| t.code() == code)
+        VariableType::ALL.into_iter().find(|t| t.code() == code).or_else(|| VariableType::component_from_code(code))
     }
 
     /// English name shown to people.
@@ -855,6 +932,8 @@ impl VariableType {
             VariableType::Sound => "Sound",
             VariableType::Material => "Material",
             VariableType::Data => "Data File",
+            VariableType::Component(None) => "Component",
+            VariableType::Component(Some(t)) => t.label(),
         }
     }
 
@@ -877,7 +956,7 @@ impl VariableType {
             VariableType::TrueFalse => Value::Bool(false),
             VariableType::WholeNumber => Value::from(0),
             VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => Value::from(""),
-            VariableType::Object => Value::Null,
+            VariableType::Object | VariableType::Component(_) => Value::Null,
             VariableType::Color => serde_json::json!([1.0, 1.0, 1.0]),
         }
     }
@@ -892,7 +971,7 @@ impl VariableType {
             VariableType::TrueFalse => value.is_boolean(),
             VariableType::WholeNumber => value.as_i64().is_some_and(|n| i32::try_from(n).is_ok()),
             VariableType::Text => value.as_str().is_some_and(|t| t.chars().count() <= MAX_TEXT),
-            VariableType::Object => value.is_null(),
+            VariableType::Object | VariableType::Component(_) => value.is_null(),
             // A file's path, or empty for none.
             _ => value.as_str().is_some_and(|t| t.is_empty() || t.len() <= MAX_PATH && self.extensions().iter().any(|e| has_extension(t, e))),
         }
@@ -912,6 +991,7 @@ impl VariableType {
             VariableType::Sound => "List of Sound",
             VariableType::Material => "List of Material",
             VariableType::Data => "List of Data File",
+            VariableType::Component(_) => interned("list", self.code().to_owned(), || format!("List of {}", self.label())),
         }
     }
 
@@ -925,6 +1005,9 @@ impl VariableType {
                 .map(|(k, v)| (k, v, &*Box::leak(format!("Map from {} to {}", k.label(), v.label()).into_boxed_str())))
                 .collect()
         });
+        if self.is_component() || key.is_component() {
+            return interned("map", format!("{}|{}", key.code(), self.code()), || format!("Map from {} to {}", key.label(), self.label()));
+        }
         labels.iter().find(|(k, v, _)| *k == key && *v == self).map_or("Map", |(_, _, label)| label)
     }
 
@@ -941,6 +1024,8 @@ impl VariableType {
                 VariableType::WholeNumber => PinType::Int,
                 VariableType::Object => PinType::Object,
                 VariableType::Color => PinType::Color,
+                VariableType::Component(None) => PinType::Component,
+                VariableType::Component(Some(t)) => PinType::ComponentOf(t),
                 _ => PinType::Text,
             },
         }
@@ -976,8 +1061,8 @@ impl VariableType {
         let number = |t: &str| t.trim().parse::<f32>().is_ok_and(f32::is_finite);
         match self {
             VariableType::Text | VariableType::Object => key.chars().count() <= MAX_TEXT,
-            // A map's keys are never files ([`Self::KEYS`]).
-            VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => false,
+            // A map's keys are never files or components ([`Self::KEYS`]).
+            VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Component(_) => false,
             VariableType::Number => number(key),
             VariableType::WholeNumber => key.trim().parse::<i32>().is_ok(),
             VariableType::TrueFalse => matches!(key, "true" | "false"),
@@ -992,9 +1077,13 @@ impl VariableType {
     /// text and objects, `0`, `1`… for numbers, `false` then `true`, `0,0,0`, `1,0,0`… for vectors.
     pub fn fresh_key(self, taken: impl Fn(&str) -> bool) -> Option<String> {
         let candidates: Vec<String> = match self {
-            VariableType::Text | VariableType::Object | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
-                (1..=MAX_ITEMS + 1).map(|n| if n == 1 { "key".to_owned() } else { format!("key{n}") }).collect()
-            }
+            VariableType::Text
+            | VariableType::Object
+            | VariableType::Prefab
+            | VariableType::Sound
+            | VariableType::Material
+            | VariableType::Data
+            | VariableType::Component(_) => (1..=MAX_ITEMS + 1).map(|n| if n == 1 { "key".to_owned() } else { format!("key{n}") }).collect(),
             VariableType::Number | VariableType::WholeNumber => (0..=MAX_ITEMS).map(|n| n.to_string()).collect(),
             VariableType::TrueFalse => vec!["false".to_owned(), "true".to_owned()],
             VariableType::Vector | VariableType::Color => (0..=MAX_ITEMS).map(|n| format!("{n},0,0")).collect(),
