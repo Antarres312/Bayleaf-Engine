@@ -165,6 +165,11 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"folder": 5}),
         json!({"id": real, "selected": ["not-hex", 5]}),
         json!({"selected": ["0".repeat(32)]}),
+        json!({"ours": "bayleaf-no-such-file.bscene", "theirs": "../../outside.bscene", "base": "C:/Windows/bayleaf-no-such.bscene", "output": "../../bayleaf-out.bscene"}),
+        json!({"ours": 5, "theirs": [], "base": {}}),
+        json!({"path": "bayleaf-no-such-file.bscene", "pick": "theirs", "conflicts": [usize::MAX]}),
+        json!({"path": "../../outside.bscene", "pick": "both"}),
+        json!({"cli": "../../etc", "attributes": 1}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {
@@ -1082,7 +1087,8 @@ fn prefab_copies_keep_their_own_changes_nest_and_update_when_the_scene_opens() {
     // The lamp file changes outside this scene; opening the scene brings it in, overrides kept.
     run(&mut session, "scene.save", json!({}));
     let file = dir.join("lamp.bprefab");
-    let mut prefab: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    // Read as the engine reads it: objects parents first (the file lists them by id).
+    let mut prefab = bayleaf_scene::doc::read_text(&std::fs::read_to_string(&file).unwrap()).unwrap().value;
     prefab["objects"][1]["components"]["mesh"]["color"][0] = json!(0.5);
     std::fs::write(&file, prefab.to_string()).unwrap();
     run(&mut session, "scene.open", json!({"path": dir.join("room.bscene")}));
