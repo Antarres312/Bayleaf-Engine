@@ -73,15 +73,17 @@ impl Default for GameView {
 pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgpu::RenderState>) {
     let mut view = std::mem::take(&mut editor.game_view);
     let mut command = None;
-    ui.horizontal(|ui| {
+    // The toolbar wraps in a narrow panel, so it never widens the view past the panel.
+    ui.horizontal_wrapped(|ui| {
         command = crate::scene_view::play_controls(ui, &editor.session);
         ui.separator();
         ui.checkbox(&mut view.show_state, tl("State")).on_hover_text(tl("Show the game's values, each player's and the saved ones"));
-        ui.checkbox(&mut view.show_drawings, tl("Script Drawings"))
-            .on_hover_text(tl("Draw the lines, shapes and labels scripts draw over the game while it plays; the game itself never shows them"));
         crate::frame_readout::toolbar(ui, editor, &mut view.readout);
         ui.separator();
         crate::game_size::toolbar(ui, &mut view.sizes, view.placement.as_ref());
+        ui.separator();
+        ui.checkbox(&mut view.show_drawings, tl("Script Drawings"))
+            .on_hover_text(tl("Draw the lines, shapes and labels scripts draw over the game while it plays; the game itself never shows them"));
         if let Some(won) = editor.session.game_state().and_then(|s| s.outcome) {
             ui.separator();
             let text = if won { "Game won" } else { "Game lost" };
