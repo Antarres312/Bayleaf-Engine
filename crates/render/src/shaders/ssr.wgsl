@@ -8,13 +8,17 @@
 // ("Hi-Z Screen-Space Cone-Traced Reflections", GPU Pro 5) describe. In a cell whose nearest depth
 // lies behind the ray, the ray can cross the whole cell, so it climbs to a coarser level; where it
 // might meet something, it goes down a level; at the finest level it meets what the picture shows
-// there when it lies just behind it (within a thickness that grows with the distance from the eye).
+// there where it passes through the pixel's small flat piece of surface (its point and normal), or
+// failing that when it lies just behind it (within a thickness that grows with the distance from
+// the eye). The pyramid's first level holds the nearest depth anywhere on each pixel, so a ray is
+// never carried past a pixel of a steeply slanting surface it passes through.
 // Rougher surfaces send several rays, spread as their roughness spreads light (GGX), and read the
 // colour they meet from blurred copies of the picture, the blurrier the wider the cone.
 //
 // `fs_resolve` puts what the rays met in place of the reflection the shape was drawn with (a
 // Reflection Volume's or the sky's), as much as the rays were sure of it; rough surfaces average it
-// with their neighbours' of the same surface. Rays that leave the picture, pass behind everything
+// with their neighbours' of the same surface, and at a shape's outline each shape's part of the
+// pixel changes by its share. Rays that leave the picture, pass behind everything
 // or come back toward the eye keep the shape's own reflection, fading into it smoothly.
 
 struct Reflect {
@@ -31,13 +35,17 @@ struct Reflect {
 @group(1) @binding(1) var surface_normal: texture_2d<f32>;
 @group(1) @binding(2) var surface_reflected: texture_2d<f32>;
 @group(1) @binding(3) var surface_weight: texture_2d<f32>;
-// The nearest depth of each cell, a level for each size of cell (level 0 the picture's depth).
+// The nearest depth of each cell, a level for each size of cell (level 0 a pixel, see
+// pyramid.wgsl's fs_depth).
 @group(1) @binding(4) var hiz: texture_2d<f32>;
 @group(1) @binding(5) var color_sampler: sampler;
 @group(1) @binding(6) var<uniform> reflect_info: Reflect;
 // What `fs_trace` found: rgb the colour the rays met times how sure each was, a how sure they were.
 // (The trace pass binds another picture here, which it does not read.)
 @group(1) @binding(7) var traced: texture_2d<f32>;
+// The picture's depth itself, a pixel at a time (the pyramid's first level holds the nearest depth
+// anywhere on each pixel instead).
+@group(1) @binding(8) var scene_depth: texture_2d<f32>;
 
 // Rougher shapes than this reflect nothing on the screen; they fade out on the way to it.
 const ROUGHEST: f32 = 0.6;
@@ -106,8 +114,15 @@ fn nearest_depth(cell: vec2<f32>, level: i32) -> f32 {
     return textureLoad(hiz, clamp(vec2<i32>(cell), vec2<i32>(0), dims - vec2<i32>(1)), level).x;
 }
 
-// Where a ray from `start` (world) along `r` meets what the picture shows: xy its place (0 to 1),
-// z how far along the ray (world units), w 1 when it met something, else 0.
+// Where a ray from `start` (world) along `r` meets what the picture shows: xy the middle of the
+// pixel it met (0 to 1), z how far along the ray (world units), w how sure it is (0 when it met
+// nothing). A ray met near where it would have left the picture, or near the end of its steps, is
+// less sure, so the reflection fades into the shape's own where neighbouring rays leave the
+// picture or give up, rather than stopping at a hard line.
+fn sure_of(travelled: f32, spent: f32) -> f32 {
+    return (1.0 - smoothstep(0.7, 1.0, travelled)) * (1.0 - smoothstep(0.75, 1.0, spent));
+}
+
 fn trace(start: vec3<f32>, r: vec3<f32>, reach: f32) -> vec4<f32> {
     let miss = vec4<f32>(0.0);
     let c0 = globals.view_proj * vec4<f32>(start, 1.0);
@@ -179,15 +194,42 @@ fn trace(start: vec3<f32>, r: vec3<f32>, reach: f32) -> vec4<f32> {
             level = level - 1;
             continue;
         }
-        // The finest level: the ray has gone behind what this pixel shows. It meets it when it
-        // lies just behind it; deeper, it passed behind it, and goes on.
-        t = t_meet;
+        // The finest level. What the pixel shows is taken as a small flat piece of surface, through
+        // its point and across its normal: the ray meets it where it goes from the piece's front
+        // to its back while crossing the pixel. This holds however steeply the surface leans away
+        // from the eye, where one depth for the whole pixel would let the ray slip through.
+        let shown = textureLoad(scene_depth, vec2<i32>(cell), 0).x;
+        if (shown >= 1.0) {
+            // The sky: nothing here to meet.
+            t = t_exit + nudge;
+            continue;
+        }
+        let t_out = min(t_exit, t_end);
+        let enter = s0 + d * t;
+        let leave = s0 + d * t_out;
+        let facing = textureLoad(surface_normal, vec2<i32>(cell), 0).xyz;
+        if (dot(facing, facing) > 1e-6) {
+            let piece = world_at((cell + vec2<f32>(0.5)) / size, shown);
+            let normal = normalize(facing);
+            let before = dot(normal, world_at(enter.xy / size, enter.z) - piece);
+            let after = dot(normal, world_at(leave.xy / size, leave.z) - piece);
+            if (before >= 0.0 && after < 0.0) {
+                let crossed = s0 + d * mix(t, t_out, before / (before - after));
+                let along = distance(world_at(crossed.xy / size, crossed.z), start);
+                return vec4<f32>(crossed.xy / size, along, sure_of(t / t_end, f32(i) / f32(steps)));
+            }
+        }
+        // Else it meets it when it lies just behind it; deeper, it passed behind it, and goes on.
+        if (enter.z < shown) {
+            if (d.z <= 0.0 || (shown - s0.z) / d.z >= t_out) {
+                t = t_exit + nudge;
+                continue;
+            }
+            t = (shown - s0.z) / d.z;
+        }
         let at = s0 + d * t;
         let uv = at.xy / size;
-        if (nearest >= 1.0) {
-            return miss;
-        }
-        let seen = distance(world_at(uv, nearest), eye);
+        let seen = distance(world_at(uv, shown), eye);
         let ray = distance(world_at(uv, at.z), eye);
         let next = s0 + d * (t + 1.0 / across);
         let per_pixel = abs(distance(world_at(next.xy / size, next.z), eye) - ray);
@@ -198,7 +240,7 @@ fn trace(start: vec3<f32>, r: vec3<f32>, reach: f32) -> vec4<f32> {
             if (dot(met, r) > 0.2) {
                 return miss;
             }
-            return vec4<f32>(uv, distance(world_at(uv, at.z), start), 1.0);
+            return vec4<f32>(uv, distance(world_at(uv, at.z), start), sure_of(t / t_end, f32(i) / f32(steps)));
         }
         t = t_exit + nudge;
     }
@@ -215,7 +257,7 @@ fn fs_trace(in: FullOut) -> @location(0) vec4<f32> {
     if (reflected.a < 0.5 || roughness >= ROUGHEST || max(weight.r, max(weight.g, weight.b)) <= 0.0) {
         return vec4<f32>(0.0);
     }
-    let depth = textureLoad(hiz, at, 0).x;
+    let depth = textureLoad(scene_depth, at, 0).x;
     if (depth >= 1.0) {
         return vec4<f32>(0.0);
     }
@@ -250,10 +292,28 @@ fn fs_trace(in: FullOut) -> @location(0) vec4<f32> {
         let cone = roughness * roughness * hit.z / max(distance(pos, eye), 1e-3) * picture_size().y * 0.25 / sqrt(f32(rays));
         let color = textureSampleLevel(scene_color, color_sampler, hit.xy, clamp(log2(max(cone, 1.0)), 0.0, levels - 1.0)).rgb;
         let border = min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y));
-        let sure = smoothstep(0.0, 0.06, border) * (1.0 - smoothstep(0.75, 1.0, hit.z / reach)) * (1.0 - smoothstep(0.6, 0.95, dot(r, v)));
+        let sure = hit.w * smoothstep(0.0, 0.06, border) * (1.0 - smoothstep(0.75, 1.0, hit.z / reach)) * (1.0 - smoothstep(0.6, 0.95, dot(r, v)));
         sum = sum + vec4<f32>(color * sure, sure);
     }
     return sum / f32(rays);
+}
+
+// Whether the pixel at `p` has a surface screen reflections show in: its own drawn reflection
+// marked replaceable, smooth enough, and reflecting at all.
+fn reflects(p: vec2<i32>) -> bool {
+    let reflected = textureLoad(surface_reflected, p, 0);
+    let weight = textureLoad(surface_weight, p, 0).rgb;
+    return reflected.a >= 0.5 && textureLoad(surface_normal, p, 0).w < ROUGHEST && max(weight.r, max(weight.g, weight.b)) > 0.0;
+}
+
+// What screen reflections change at the pixel at `p` (whose surface `reflects`), for what the rays
+// found there: the surface's own reflection out, theirs in, as much as they were sure of it.
+fn change_at(p: vec2<i32>, found: vec4<f32>) -> vec3<f32> {
+    let roughness = textureLoad(surface_normal, p, 0).w;
+    let reflected = textureLoad(surface_reflected, p, 0).rgb;
+    let weight = textureLoad(surface_weight, p, 0).rgb;
+    let amount = reflect_info.a.x * (1.0 - smoothstep(ROUGHEST * 0.5, ROUGHEST, roughness));
+    return (found.rgb * weight - reflected * found.a) * amount;
 }
 
 @fragment
@@ -261,39 +321,110 @@ fn fs_resolve(in: FullOut) -> @location(0) vec4<f32> {
     let at = vec2<i32>(in.clip.xy);
     let here = textureLoad(scene_color, at, 0);
     let surface = textureLoad(surface_normal, at, 0);
-    let reflected = textureLoad(surface_reflected, at, 0);
-    let weight = textureLoad(surface_weight, at, 0).rgb;
-    let roughness = surface.w;
-    if (reflected.a < 0.5 || roughness >= ROUGHEST || max(weight.r, max(weight.g, weight.b)) <= 0.0) {
-        return here;
-    }
-    var found = textureLoad(traced, at, 0);
-    if (roughness >= SMOOTH) {
-        // Rough surfaces: what the rays found here and around, on the same surface (facing the same
-        // way, at about the same distance), so their few rays a pixel add up to a smooth blur.
-        let n = normalize(surface.xyz);
-        let eye = globals.camera_pos.xyz;
-        let size = vec2<i32>(textureDimensions(traced));
-        let depth = distance(world_at(in.uv, textureLoad(hiz, at, 0).x), eye);
-        let stride = i32(ceil(roughness / ROUGHEST * 2.0));
-        var sum = vec4<f32>(0.0);
-        var total = 0.0;
-        for (var y = -1; y <= 1; y = y + 1) {
-            for (var x = -1; x <= 1; x = x + 1) {
-                let p = clamp(at + vec2<i32>(x, y) * stride, vec2<i32>(0), size - vec2<i32>(1));
-                let other = textureLoad(surface_normal, p, 0);
-                let uv = (vec2<f32>(p) + vec2<f32>(0.5)) / vec2<f32>(size);
-                let apart = abs(distance(world_at(uv, textureLoad(hiz, p, 0).x), eye) - depth) / max(depth, 1e-3);
-                let w = pow(max(dot(normalize(other.xyz + vec3<f32>(1e-6)), n), 0.0), 8.0) * (1.0 - smoothstep(0.01, 0.05, apart)) * select(0.0, 1.0, other.w < ROUGHEST);
-                sum = sum + textureLoad(traced, p, 0) * w;
-                total = total + w;
+    let edge = outline(at, here.rgb, surface.xyz, in.uv);
+    var out = here.rgb;
+    if (reflects(at)) {
+        var found = textureLoad(traced, at, 0);
+        let roughness = surface.w;
+        if (roughness >= SMOOTH) {
+            // Rough surfaces: what the rays found here and around, on the same surface (facing the
+            // same way, at about the same distance), so their few rays a pixel add up to a smooth
+            // blur.
+            let n = normalize(surface.xyz);
+            let eye = globals.camera_pos.xyz;
+            let size = vec2<i32>(textureDimensions(traced));
+            let depth = distance(world_at(in.uv, textureLoad(scene_depth, at, 0).x), eye);
+            let stride = i32(ceil(roughness / ROUGHEST * 2.0));
+            var sum = vec4<f32>(0.0);
+            var total = 0.0;
+            for (var y = -1; y <= 1; y = y + 1) {
+                for (var x = -1; x <= 1; x = x + 1) {
+                    let p = clamp(at + vec2<i32>(x, y) * stride, vec2<i32>(0), size - vec2<i32>(1));
+                    let other = textureLoad(surface_normal, p, 0);
+                    let uv = (vec2<f32>(p) + vec2<f32>(0.5)) / vec2<f32>(size);
+                    let apart = abs(distance(world_at(uv, textureLoad(scene_depth, p, 0).x), eye) - depth) / max(depth, 1e-3);
+                    let w = pow(max(dot(normalize(other.xyz + vec3<f32>(1e-6)), n), 0.0), 8.0) * (1.0 - smoothstep(0.01, 0.05, apart)) * select(0.0, 1.0, other.w < ROUGHEST);
+                    sum = sum + textureLoad(traced, p, 0) * w;
+                    total = total + w;
+                }
+            }
+            if (total > 0.0) {
+                found = sum / total;
             }
         }
-        if (total > 0.0) {
-            found = sum / total;
+        out = out + change_at(at, found) * edge.share;
+    }
+    // At an outline, the rest of the pixel is the neighbouring shape's, whose reflection changes too.
+    if (edge.share < 1.0 && reflects(edge.other)) {
+        out = out + change_at(edge.other, textureLoad(traced, edge.other, 0)) * (1.0 - edge.share);
+    }
+    return vec4<f32>(max(out, vec3<f32>(0.0)), here.a);
+}
+
+// A pixel at a shape's outline: how much of it the shape the surface buffers hold there covers
+// (`share`), and a neighbour on the shape beside it (`other`, the pixel itself where there is none).
+struct Outline {
+    share: f32,
+    other: vec2<i32>,
+};
+
+// The picture is drawn with several samples a pixel and the surface buffers with one, so at a
+// shape's outline the pixel's colour (`here`) is part shape, part what lies beside it, and each
+// part's reflection changes only by its share. The share is taken from the colours of a neighbour
+// on the same surface and one on another (of each, the one least like the pixel, so a neighbour
+// that is itself part one and part the other is passed over): how far the pixel's colour lies from
+// the other's toward the same one's.
+fn outline(at: vec2<i32>, here: vec3<f32>, facing_here: vec3<f32>, uv: vec2<f32>) -> Outline {
+    var result = Outline(1.0, at);
+    let own = textureLoad(scene_depth, at, 0).x;
+    if (own >= 1.0 || dot(facing_here, facing_here) < 1e-6) {
+        return result;
+    }
+    let n = normalize(facing_here);
+    let size = vec2<i32>(textureDimensions(scene_depth));
+    let eye = globals.camera_pos.xyz;
+    let depth = distance(world_at(uv, own), eye);
+    var same = vec3<f32>(0.0);
+    var other = vec3<f32>(0.0);
+    var same_far = -1.0;
+    var other_far = -1.0;
+    let around = array<vec2<i32>, 8>(
+        vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1),
+        vec2<i32>(1, 1), vec2<i32>(-1, -1), vec2<i32>(1, -1), vec2<i32>(-1, 1),
+    );
+    for (var k = 0; k < 8; k = k + 1) {
+        let p = at + around[k];
+        if (any(p < vec2<i32>(0)) || any(p >= size)) {
+            continue;
+        }
+        let shown = textureLoad(scene_depth, p, 0).x;
+        let facing = textureLoad(surface_normal, p, 0).xyz;
+        let puv = (vec2<f32>(p) + vec2<f32>(0.5)) / vec2<f32>(size);
+        let apart = abs(distance(world_at(puv, shown), eye) - depth) / max(depth, 1e-3);
+        let alike = shown < 1.0 && dot(normalize(facing + vec3<f32>(1e-6)), n) > 0.9 && apart < 0.03;
+        let color = textureLoad(scene_color, p, 0).rgb;
+        let far = dot(color - here, color - here);
+        if (alike && far > same_far) {
+            same = color;
+            same_far = far;
+        } else if (!alike && far > other_far) {
+            other = color;
+            other_far = far;
+            result.other = p;
         }
     }
-    let fade = 1.0 - smoothstep(ROUGHEST * 0.5, ROUGHEST, roughness);
-    let amount = reflect_info.a.x * fade;
-    return vec4<f32>(max(here.rgb + (found.rgb * weight - reflected.rgb * found.a) * amount, vec3<f32>(0.0)), here.a);
+    if (other_far < 0.0) {
+        return result;
+    }
+    if (same_far < 0.0) {
+        result.share = 0.5;
+        return result;
+    }
+    let span = same - other;
+    let length2 = dot(span, span);
+    if (length2 < 1e-4) {
+        return result;
+    }
+    result.share = clamp(dot(here - other, span) / length2, 0.0, 1.0);
+    return result;
 }

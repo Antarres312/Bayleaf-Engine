@@ -2811,3 +2811,105 @@ fn a_flat_mirror_floor_shows_what_is_off_the_picture_and_nothing_below_it() {
     assert!(red(middle), "the flat mirror shows the red block: {middle:?}");
     assert!(red(right), "and not the post below the floor between them: {right:?}");
 }
+
+/// A mirror cube between a green and a red cube on a checker floor (or one of dark tiles only),
+/// seen close from in front and a little above, the picture wide and Screen Reflections at the
+/// user's few steps: the cubes' reflections fill the mirror's faces, their tops just below where
+/// the faces reflect the sky, and the floor's reflection fills the faces' lower part, up to where
+/// its rays leave the picture.
+fn close_mirror_frame(checker: bool) -> bayleaf_render::Frame {
+    let mut scene = Scene::new();
+    let env = json!({"skyColor": [0.25, 0.45, 0.85], "horizonColor": [0.7, 0.78, 0.88], "groundColor": [0.25, 0.22, 0.2], "ambient": 1, "showSky": true});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let put = |scene: &mut Scene, color: [f32; 4], metallic: f32, roughness: f32, position: [f32; 3], turn: f32, scale: [f32; 3]| {
+        let shape = json!({"model": "shapes/Cube.glb", "color": color, "metallic": metallic, "roughness": roughness});
+        let id = object(scene, "mesh", shape, [0.0; 3], [0.0; 3]);
+        scene.set_component(id, "transform", json!({"position": position, "rotation": [0, turn, 0], "scale": scale})).unwrap();
+    };
+    for x in -6..6 {
+        for z in -9..0 {
+            let color = if checker && (x + z) % 2 == 0 { [0.85, 0.85, 0.85, 1.0] } else { [0.12, 0.12, 0.14, 1.0] };
+            put(&mut scene, color, 0.0, 0.7, [x as f32 + 0.5, -0.05, z as f32 + 0.5], 0.0, [1.0, 0.1, 1.0]);
+        }
+    }
+    put(&mut scene, [1.0; 4], 1.0, 0.0, [0.0, 1.0, -3.0], 45.0, [2.0; 3]);
+    put(&mut scene, [0.9, 0.08, 0.08, 1.0], 0.0, 0.6, [3.2, 0.75, -3.0], 0.0, [1.5; 3]);
+    put(&mut scene, [0.1, 0.8, 0.15, 1.0], 0.0, 0.6, [-3.2, 0.75, -3.0], 0.0, [1.5; 3]);
+    object(&mut scene, "directionalLight", json!({"color": [1, 0.96, 0.9], "intensity": 3}), [0.0; 3], [-40.0, -35.0, 0.0]);
+    let eye = Vec3::new(0.0, 2.2, 4.0);
+    let pitch = (-12.0f32).to_radians();
+    let camera = CameraView::look_at(eye, eye + Vec3::new(0.0, pitch.sin(), -pitch.cos()), 35.0, 16.0 / 9.0);
+    let mut frame = extract(&scene, camera, OPTIONS);
+    screen_reflections(&mut frame);
+    frame
+}
+
+const CLOSE_SIZE: (u32, u32) = (1280, 720);
+
+/// Where `point` shows in the close mirror picture, in pixels.
+fn close_pixel(frame: &bayleaf_render::Frame, point: Vec3) -> (u32, u32) {
+    let ndc = frame.camera.view_proj().project_point3(point);
+    (((ndc.x * 0.5 + 0.5) * CLOSE_SIZE.0 as f32) as u32, ((0.5 - ndc.y * 0.5) * CLOSE_SIZE.1 as f32) as u32)
+}
+
+fn red(p: [u8; 4]) -> bool {
+    u32::from(p[0]) > u32::from(p[1]) + 50 && u32::from(p[0]) > u32::from(p[2]) + 50
+}
+
+#[test]
+fn a_cube_s_reflection_in_a_mirror_keeps_a_straight_top_edge() {
+    let Some(gpu) = gpu() else { return };
+    let frame = close_mirror_frame(true);
+    let image = gpu.render(&frame, CLOSE_SIZE.0, CLOSE_SIZE.1).unwrap();
+    // Across the red cube's reflection in the mirror's right face, where its red ends going up.
+    let (middle, middle_y) = close_pixel(&frame, Vec3::new(1.0, 1.0, -2.6));
+    let tops: Vec<u32> = (middle - 50..middle + 50)
+        .map(|x| {
+            assert!(red(image.pixel(x, middle_y).unwrap()), "column {x} shows the red cube in the mirror at row {middle_y}");
+            (0..middle_y).rev().find(|&y| !red(image.pixel(x, y).unwrap())).unwrap_or(0)
+        })
+        .collect();
+    let worst = tops.windows(2).map(|w| w[0].abs_diff(w[1])).max().unwrap_or(0);
+    assert!(worst <= 2, "the top edge of the reflected cube steps by {worst} rows between neighbouring columns: {tops:?}");
+}
+
+#[test]
+fn a_mirror_s_reflection_of_the_floor_has_no_stray_pixels() {
+    let Some(gpu) = gpu() else { return };
+    let frame = close_mirror_frame(true);
+    let image = gpu.render(&frame, CLOSE_SIZE.0, CLOSE_SIZE.1).unwrap();
+    let bright = |x: u32, y: u32| brightness(image.pixel(x, y).unwrap()) as i64;
+    // The lower middle of the mirror cube, where its faces reflect the floor, down past where it
+    // stands on the floor.
+    let (left, right) = (close_pixel(&frame, Vec3::new(-1.2, 0.0, -2.0)).0, close_pixel(&frame, Vec3::new(1.2, 0.0, -2.0)).0);
+    let mut stray = Vec::new();
+    for y in 400..600 {
+        for x in left..right {
+            let here = bright(x, y);
+            let others = [bright(x - 1, y), bright(x + 1, y), bright(x, y - 1), bright(x, y + 1)];
+            if others.iter().all(|&o| here > o + 40) || others.iter().all(|&o| here + 40 < o) {
+                stray.push((x, y));
+            }
+        }
+    }
+    assert!(stray.len() <= 4, "pixels much darker or brighter than all four neighbours: {} of them, {:?}", stray.len(), &stray[..stray.len().min(12)]);
+}
+
+#[test]
+fn a_mirror_s_reflection_fades_where_its_rays_leave_the_picture() {
+    let Some(gpu) = gpu() else { return };
+    // The floor all dark, so the floor's reflection has no edges of its own.
+    let frame = close_mirror_frame(false);
+    let image = gpu.render(&frame, CLOSE_SIZE.0, CLOSE_SIZE.1).unwrap();
+    // A column through the mirror's left face near its front edge: going down, its rays first
+    // leave the picture past its left side (the sky's reflection shows), then meet the dark floor.
+    // The change from one to the other is spread over many rows, not a hard line.
+    let x = close_pixel(&frame, Vec3::new(-0.15, 1.0, -2.0)).0;
+    let column: Vec<i64> = (300..440).map(|y| brightness(image.pixel(x, y).unwrap()) as i64).collect();
+    let (from, to) = (column[0], column[column.len() - 1]);
+    assert!(from - to > 60, "the sky's reflection above is brighter than the floor tile's below: {from} and {to}");
+    let between = column.iter().filter(|&&b| b < from - (from - to) / 10 && b > to + (from - to) / 10).count();
+    let steepest = column.windows(2).map(|w| (w[0] - w[1]).abs()).max().unwrap_or(0);
+    assert!(between >= 16, "the change takes {between} rows: {column:?}");
+    assert!(steepest <= (from - to) / 10, "no row changes by more than a tenth of it at once: {steepest}, {column:?}");
+}

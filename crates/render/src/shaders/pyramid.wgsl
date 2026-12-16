@@ -16,10 +16,22 @@ fn load(p: vec2<i32>) -> vec4<f32> {
     return textureLoad(source, clamp(p, vec2<i32>(0), size - vec2<i32>(1)), 0);
 }
 
-// The depth, as the pyramid's first level.
+// The pyramid's first level: the nearest depth anywhere on each pixel, not only at its middle.
+// Between the middles of two pixels of a surface its depth goes from one's to the other's, so
+// halfway to each neighbour is as near as the pixel's own surface comes; a surface leaning steeply
+// away from the eye comes much nearer at one side of the pixel than in its middle. (At a shape's
+// outline this takes the background pixel nearer than it is, which only makes rays look closer.)
 @fragment
 fn fs_depth(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    return vec4<f32>(load(vec2<i32>(at.xy)).x, 0.0, 0.0, 0.0);
+    let p = vec2<i32>(at.xy);
+    let here = load(p).x;
+    var nearest = here;
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            nearest = min(nearest, 0.5 * (here + load(p + vec2<i32>(x, y)).x));
+        }
+    }
+    return vec4<f32>(nearest, 0.0, 0.0, 0.0);
 }
 
 // The nearest depth of the texels of the level before that this one covers.

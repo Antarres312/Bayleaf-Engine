@@ -242,6 +242,7 @@ impl Reflect {
                     count: None,
                 },
                 plain(7),
+                plain(8),
             ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -294,11 +295,14 @@ impl Reflect {
 }
 
 /// The most steps a screen reflection's ray takes through the depth pyramid for a Quality of
-/// `steps` (`bayleaf_scene::post::ScreenReflections::steps`): each step crosses a cell of any size,
-/// so even the lowest Quality follows a ray across the whole picture, and more lets a ray go on
-/// behind more shapes it passes.
-pub(crate) fn reflection_steps(steps: u32) -> u32 {
-    (64 + 2 * steps.min(128)).min(320)
+/// `steps` (`bayleaf_scene::post::ScreenReflections::steps`) in a picture `height` pixels tall:
+/// each step crosses a cell of any size, but a ray that skims a surface crosses it a pixel at a
+/// time, so the steps grow with the picture; even the lowest Quality follows such a ray across most
+/// of the picture, and more lets a ray go on behind more shapes it passes.
+pub(crate) fn reflection_steps(steps: u32, height: u32) -> u32 {
+    let base = 128 + 3 * steps.min(128);
+    let scale = (height as f32 / 720.0).max(1.0);
+    ((base as f32 * scale) as u32).min(1024)
 }
 
 /// Steps of the bloom chain, each half the size of the one before.
@@ -522,7 +526,7 @@ impl Post {
         let params = [
             finite(settings.reflections, 0.0).clamp(0.0, 1.0),
             finite(settings.reflection_distance, 20.0).clamp(0.1, 1000.0),
-            reflection_steps(settings.reflection_steps) as f32,
+            reflection_steps(settings.reflection_steps, height) as f32,
             surfaces.nearest_levels.len() as f32,
             width as f32,
             height as f32,
@@ -543,6 +547,7 @@ impl Post {
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&reflect.sampler) },
                     wgpu::BindGroupEntry { binding: 6, resource: reflect.params.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(traced) },
+                    wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&surfaces.depth) },
                 ],
             })
         };

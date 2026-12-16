@@ -347,22 +347,30 @@ keep it for volumes where things move, with a low resolution. A scene without vo
 Screen reflections (a post-processing asset's `reflections`) follow each smooth pixel's reflected
 ray across the drawn picture's depth; where it meets a shape the picture shows, that shape's colour
 takes the place of the reflection (a volume's or the sky's). Each frame keeps the picture's depth
-with smaller copies, each pixel of one the nearest of the four below it, and the ray is followed in
-the picture's pixels through them: over a copy's pixel at once where the ray stays in front of
+with smaller copies, each pixel of one the nearest of the four below it (the first holding the
+nearest depth anywhere on each pixel, not only at its middle), and the ray is followed in the
+picture's pixels through them: over a copy's pixel at once where the ray stays in front of
 everything in it, a pixel at a time near a surface (after McGuire and Mara 2014, "Efficient GPU
-Screen-Space Ray Tracing", and Uludag 2014, "Hi-Z Screen-Space Cone-Traced Reflections"). A hit is
-a shape whose front lies within a thickness that grows with its distance, so contact reflections are
-sharp and a mirror shows no stripes. Rougher surfaces follow two to four rays spread by their
+Screen-Space Ray Tracing", and Uludag 2014, "Hi-Z Screen-Space Cone-Traced Reflections"). Each
+pixel it comes to is taken as a small flat piece of surface across its normal, and the ray meets
+it where it passes from the piece's front to its back; failing that, a shape whose front lies just
+in front of the ray, within a thickness that grows with its distance, counts too. So contact
+reflections are sharp, a mirror shows no stripes, and surfaces seen at a slant (a cube's top) are
+met along a straight edge. At a shape's outline, where the picture's pixel is part one shape and
+part another, each part's reflection changes by its share of the pixel, so outlines show no dots. Rougher surfaces follow two to four rays spread by their
 roughness, read a blurred copy of the picture as wide as their spread, and are smoothed with their
 neighbours of the same surface, so one picture (`scene.render`) is already settled; nothing is
-carried over from frame to frame. They fade out toward the picture's edges, toward the ray's end
-(`maxDistance`), for rougher surfaces (none above roughness 0.6) and for rays coming back toward the
-camera; what is off the picture or hidden behind another shape is not reflected, and the volume's or
-the sky's reflection stays there, blended into it. `steps` (the Quality in the editor) sets how far
-a ray may go before it gives up: 64 plus twice `steps` moves through the copies, at most 320, so the
-old meaning (fixed steps along the ray) maps onto the new one and old files keep loading unchanged;
-the default 32 and low values such as 5 both look clean, and higher ones reach further across large
-pictures. With them on, each frame draws the solid shapes once more, into buffers of normals,
+carried over from frame to frame. They fade out toward the picture's edges, for what a ray meets near
+where it would have left the picture or near the end of its steps (so where some rays leave the
+picture and their neighbours do not, the reflection fades over many pixels instead of ending in a
+hard line), toward the ray's end (`maxDistance`), for rougher surfaces (none above roughness 0.6)
+and for rays coming back toward the camera; what is off the picture or hidden behind another shape
+is not reflected, and the volume's or the sky's reflection stays there, blended into it. `steps`
+(the Quality in the editor) sets how far a ray may go before it gives up: 128 plus three times
+`steps` moves through the copies, more in proportion for pictures taller than 720 pixels, at most
+1024, so the old meaning (fixed steps along the ray) maps onto the new one and old files keep
+loading unchanged; the default 32 and low values such as 5 both look clean, and higher ones let a
+ray go on behind more shapes. With them on, each frame draws the solid shapes once more, into buffers of normals,
 roughness and depth. `settings.graphics.effects.reflections` turns them off for every scene. They
 work in the web player too (WebGL 2 draws into several targets at once).
 
