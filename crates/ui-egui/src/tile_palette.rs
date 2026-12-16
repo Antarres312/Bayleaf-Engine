@@ -677,11 +677,11 @@ pub(crate) fn line(a: [i32; 2], b: [i32; 2]) -> Vec<[i32; 2]> {
 /// Outlines the cell `cell` of `map` at `world`: a rectangle, diamond or hexagon as its grid has.
 pub(crate) fn paint_cell(painter: &egui::Painter, projector: &Projector, world: DMat4, map: &TileMap, cell: [i32; 2], stroke: egui::Stroke) {
     let relative = projector.relative(world);
-    let corners: Option<Vec<egui::Pos2>> =
-        map.cell_outline(cell[0], cell[1]).iter().map(|[cx, cy]| projector.project(relative.transform_point3(Vec3::new(*cx, *cy, 0.0)))).collect();
-    if let Some(corners) = corners {
-        painter.add(egui::Shape::closed_line(corners, stroke));
+    let mut corners: Vec<Vec3> = map.cell_outline(cell[0], cell[1]).iter().map(|[cx, cy]| relative.transform_point3(Vec3::new(*cx, *cy, 0.0))).collect();
+    if let Some(&first) = corners.first() {
+        corners.push(first);
     }
+    crate::overlay::path(painter, projector, &corners, stroke);
 }
 
 #[cfg(test)]

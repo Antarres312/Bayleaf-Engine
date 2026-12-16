@@ -73,15 +73,23 @@ const PLANE_TO: f32 = 0.45;
 
 /// World to screen for one frame of the scene view.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Projector {
+pub(crate) struct Projector<'a> {
     /// Points are measured from `origin` (the frame's), as the renderer measures them.
     pub view_proj: Mat4,
     pub rect: Rect,
     pub eye: Vec3,
     pub origin: DVec3,
+    /// What covers the view, a frame or so late: the parts of overlays behind a surface are drawn
+    /// fainter ([`crate::overlay`]). `None` draws everything as seen.
+    pub depth: Option<&'a bayleaf_render::DepthPicture>,
 }
 
-impl Projector {
+impl Projector<'_> {
+    /// Whether a surface covers `point` (measured from the origin), as far as the view knows.
+    pub fn covered(&self, point: Vec3) -> bool {
+        self.depth.is_some_and(|depth| depth.covers(point, self.origin))
+    }
+
     /// A world matrix measured from the projector's origin.
     pub fn relative(&self, world: DMat4) -> Mat4 {
         let mut m = world;
@@ -154,18 +162,23 @@ pub(crate) fn axis_dir(handle: Handle, world: Mat4) -> Vec3 {
 
 /// The screen polyline of a handle: a line for move and resize, a ring for turn.
 pub(crate) fn handle_points(projector: &Projector, world: Mat4, handle: Handle) -> Vec<Pos2> {
+    handle_world_points(projector, world, handle).into_iter().filter_map(|p| projector.project(p)).collect()
+}
+
+/// The points of a handle's line in the world (measured from the projector's origin).
+pub(crate) fn handle_world_points(projector: &Projector, world: Mat4, handle: Handle) -> Vec<Vec3> {
     let origin = world.w_axis.truncate();
     let len = handle_length(projector, origin);
     let dir = axis_dir(handle, world);
     match handle.tool {
-        Tool::Move | Tool::Scale => [origin + dir * len * 0.18, origin + dir * len].iter().filter_map(|p| projector.project(*p)).collect(),
+        Tool::Move | Tool::Scale => vec![origin + dir * len * 0.18, origin + dir * len],
         Tool::Rotate => {
             let u = dir.any_orthonormal_vector();
             let v = dir.cross(u);
             (0..=64)
-                .filter_map(|i| {
+                .map(|i| {
                     let a = i as f32 / 64.0 * std::f32::consts::TAU;
-                    projector.project(origin + (u * a.cos() + v * a.sin()) * len * 0.85)
+                    origin + (u * a.cos() + v * a.sin()) * len * 0.85
                 })
                 .collect()
         }
@@ -185,6 +198,16 @@ pub(crate) fn plane_points(projector: &Projector, world: Mat4, axis: usize) -> O
     let (u, v) = (toward(Vec3::AXES[(axis + 1) % 3]), toward(Vec3::AXES[(axis + 2) % 3]));
     let (a, b) = (PLANE_FROM * len, PLANE_TO * len);
     [u * a + v * a, u * b + v * a, u * b + v * b, u * a + v * b].iter().map(|c| projector.project(origin + *c)).collect()
+}
+
+/// The middle of the square [`plane_points`] gives, in the world (measured from the origin).
+pub(crate) fn plane_middle(projector: &Projector, world: Mat4, axis: usize) -> Vec3 {
+    let origin = world.w_axis.truncate();
+    let len = handle_length(projector, origin);
+    let to_eye = (projector.eye - origin).normalize_or_zero();
+    let toward = |a: Vec3| if a.dot(to_eye) < 0.0 { -a } else { a };
+    let (u, v) = (toward(Vec3::AXES[(axis + 1) % 3]), toward(Vec3::AXES[(axis + 2) % 3]));
+    origin + (u + v) * (PLANE_FROM + PLANE_TO) * 0.5 * len
 }
 
 /// Whether `p` is inside the convex polygon `corners`.
@@ -371,11 +394,17 @@ mod tests {
     use egui::{Rect, pos2, vec2};
 
     /// Looking down −Z from +Z at the origin, so +X is right and +Y is up on screen.
-    fn front_view() -> Projector {
+    fn front_view() -> Projector<'static> {
         let eye = Vec3::new(0.0, 0.0, 10.0);
         let view = Mat4::look_at_rh(eye, Vec3::ZERO, Vec3::Y);
         let proj = Mat4::perspective_rh(50f32.to_radians(), 1.0, 0.1, 100.0);
-        Projector { view_proj: proj * view, rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0)), eye, origin: bayleaf_core::math::DVec3::ZERO }
+        Projector {
+            view_proj: proj * view,
+            rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0)),
+            eye,
+            origin: bayleaf_core::math::DVec3::ZERO,
+            depth: None,
+        }
     }
 
     fn start(n: u128, local: Transform, parent: Mat4) -> Start {
@@ -414,6 +443,7 @@ mod tests {
             rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0)),
             eye: camera.position,
             origin: camera.origin,
+            depth: None,
         };
         let world = p.relative(bayleaf_core::math::DMat4::IDENTITY);
         let end = handle_points(&p, world, Handle::new(Tool::Move, 0)).last().copied().expect("the X arrow shows");
@@ -461,8 +491,13 @@ mod tests {
         let eye = Vec3::new(6.0, 8.0, 6.0);
         let view = Mat4::look_at_rh(eye, Vec3::ZERO, Vec3::Y);
         let proj = Mat4::perspective_rh(50f32.to_radians(), 1.0, 0.1, 100.0);
-        let p =
-            Projector { view_proj: proj * view, rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0)), eye, origin: bayleaf_core::math::DVec3::ZERO };
+        let p = Projector {
+            view_proj: proj * view,
+            rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0)),
+            eye,
+            origin: bayleaf_core::math::DVec3::ZERO,
+            depth: None,
+        };
         let corners = plane_points(&p, Mat4::IDENTITY, 1).expect("the XZ square shows from above");
         let center = (corners.iter().fold(egui::Vec2::ZERO, |s, c| s + c.to_vec2()) / 4.0).to_pos2();
         assert_eq!(hit(&p, Mat4::IDENTITY, Tool::Move, center, 6.0), Some(Handle::plane(1)));

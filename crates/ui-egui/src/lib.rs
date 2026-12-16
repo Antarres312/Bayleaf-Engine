@@ -46,6 +46,7 @@ mod markdown_view;
 mod modules_window;
 mod new_project_window;
 mod number;
+mod overlay;
 mod packs_view;
 pub mod personalization;
 mod placing;

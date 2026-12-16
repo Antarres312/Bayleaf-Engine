@@ -9825,3 +9825,55 @@ fn a_reflection_volume_s_card_captures_it_now_and_warns_when_it_draws_every_fram
     assert!(harness.query_by_label(warning).is_some(), "drawing it every frame is said to be costly");
     harness.check_accessibility();
 }
+
+/// The Scene view draws the part of an overlay a surface covers fainter and dashed: a collider
+/// behind a wall shows weaker than one in front of it, once the picture of what covers what has
+/// come back from the GPU, a frame or so after the scene was drawn.
+#[test]
+fn with_a_gpu_a_collider_behind_a_wall_shows_fainter_in_the_scene_view_than_one_in_front() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let editor = harness.state_mut();
+    let transform = |position: [f32; 3], scale: [f32; 3]| json!({ "position": position, "rotation": [0, 0, 0], "scale": scale });
+    let wall = json!({ "model": "shapes/Cube.glb", "color": [0.5, 0.5, 0.5, 1], "metallic": 0, "roughness": 0.8 });
+    editor
+        .dispatch("scene.object.create", &json!({ "name": "Wall", "components": { "mesh": wall, "transform": transform([0.0; 3], [12.0, 12.0, 0.2]) } }), None)
+        .unwrap();
+    let collider = json!({ "shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false });
+    // One in front of the wall, in the top half of the view; one behind it, in the bottom half.
+    for (name, at) in [("Front", [0.0, 1.0, 1.5]), ("Behind", [0.0, -1.2, -2.0])] {
+        editor
+            .dispatch("scene.object.create", &json!({ "name": name, "components": { "collider": collider, "transform": transform(at, [1.0; 3]) } }), None)
+            .unwrap();
+    }
+    // Every collider drawn without a selection, whose handles would draw over them, and no grid.
+    editor.select_only(None);
+    editor.scene_view.overlays.colliders = true;
+    editor.scene_view.overlays.grid = false;
+    editor.scene_view.orbit = crate::scene_view::Orbit { target: bayleaf_core::math::DVec3::ZERO, yaw: 0.0, pitch: 0.0, distance: 6.0, flat: false };
+    for _ in 0..12 {
+        harness.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    let shot = picture(&mut harness);
+    keep_for_review(&shot, "hidden-colliders");
+    let view = harness.get_by_label("Scene view").rect();
+    // How much greener than grey each half's lines are on average, in a band down the middle
+    // clear of the palettes: the colliders' colour, which lines crossing at corners strengthen.
+    let green = |top: f32, bottom: f32| {
+        let mut greens = Vec::new();
+        for y in top as u32..bottom as u32 {
+            for x in (view.center().x - view.width() * 0.2) as u32..(view.center().x + view.width() * 0.2) as u32 {
+                let at = ((y * shot.width + x) * 4) as usize;
+                let [r, g, b] = [shot.rgba[at], shot.rgba[at + 1], shot.rgba[at + 2]].map(i32::from);
+                if g - (r + b) / 2 > 8 {
+                    greens.push(g - (r + b) / 2);
+                }
+            }
+        }
+        (greens.iter().sum::<i32>() / greens.len().max(1) as i32, greens.len())
+    };
+    let ((front, seen), (behind, covered)) = (green(view.top(), view.center().y), green(view.center().y, view.bottom()));
+    assert!(seen > 20 && covered > 20, "both colliders show: {seen} and {covered} pixels");
+    assert!(front > behind * 3 / 2, "the collider behind the wall is fainter: {front} against {behind}");
+    harness.check_accessibility();
+}
