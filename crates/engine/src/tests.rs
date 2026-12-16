@@ -4227,8 +4227,9 @@ fn a_variables_nodes_follow_a_new_type_and_shape_and_lose_links_that_no_longer_f
     run(&mut session, "graph.variable.add", json!({"name": "count", "type": "number", "start": 3.0})).unwrap();
     let get = run(&mut session, "graph.node.add", json!({"kind": "variable", "position": [0, 0]})).unwrap()["node"].clone();
     run(&mut session, "graph.node.set", json!({"node": get, "name": "name", "value": "count"})).unwrap();
-    let log = run(&mut session, "graph.node.add", json!({"kind": "log", "position": [200, 0]})).unwrap()["node"].clone();
-    run(&mut session, "graph.link.add", json!({"from": {"node": get, "pin": "value"}, "to": {"node": log, "pin": "value"}})).unwrap();
+    // Greater Than's A takes a number only (Log would take any value).
+    let log = run(&mut session, "graph.node.add", json!({"kind": "greater", "position": [200, 0]})).unwrap()["node"].clone();
+    run(&mut session, "graph.link.add", json!({"from": {"node": get, "pin": "value"}, "to": {"node": log, "pin": "a"}})).unwrap();
 
     // A number becomes text: its Get node stays a Variable and now holds text, and the number link goes.
     run(&mut session, "graph.variable.set", json!({"name": "count", "type": "text"})).unwrap();
@@ -7291,5 +7292,47 @@ fn screen_reflections_and_flat_mirrors_are_set_and_seen_by_command_alone() {
     assert!(registry.execute(&mut session, "scene.component.set", &json!({"id": pool, "component": "flatMirror", "value": bad})).is_err(), "out of range");
     let after = middle(&render(&mut session, "mirror.png", &down).unwrap());
     assert!(red(after), "the Flat Mirror pool shows the red block above the camera: {after:?}");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// `scene.render` with overlays draws a physics shape's lines over the picture: one in front of a
+/// wall as it is, one behind the wall fainter, and says how many parts showed in each look.
+#[test]
+fn a_rendered_collider_behind_a_wall_is_drawn_fainter_than_one_in_front_of_it() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-hidden-overlays-{}", std::process::id()));
+    std::fs::create_dir_all(&base).unwrap();
+    let transform = |position: [f32; 3], scale: [f32; 3]| json!({"position": position, "rotation": [0, 0, 0], "scale": scale});
+    let wall = json!({"model": "shapes/Cube.glb", "color": [0.5, 0.5, 0.5, 1], "metallic": 0, "roughness": 0.8});
+    create(&registry, &mut session, json!({"name": "Wall", "components": {"mesh": wall, "transform": transform([0.0; 3], [8.0, 8.0, 0.2])}}));
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    // In front of the wall, in the top half of the picture; behind it, in the bottom half.
+    create(&registry, &mut session, json!({"name": "Front", "components": {"collider": collider, "transform": transform([0.0, 1.0, 1.5], [1.0; 3])}}));
+    create(&registry, &mut session, json!({"name": "Behind", "components": {"collider": collider, "transform": transform([0.0, -1.2, -2.0], [1.0; 3])}}));
+    let lens = json!({"projection": "perspective", "fov": 50, "size": 5, "near": 0.1, "far": 100});
+    let camera = create(&registry, &mut session, json!({"name": "Camera", "components": {"camera": lens, "transform": transform([0.0, 0.0, 6.0], [1.0; 3])}}));
+    let png = base.join("overlays.png");
+    let params = json!({"path": png, "width": 160, "height": 160, "camera": camera, "overlays": true});
+    let result = match registry.execute(&mut session, "scene.render", &params) {
+        Ok(result) => result,
+        Err(e) if std::env::var_os("BAYLEAF_GPU_REQUIRED").is_none() => return eprintln!("no GPU, skipped: {e}"),
+        Err(e) => panic!("{e}"),
+    };
+    assert!(result["overlays"]["seen"].as_u64().unwrap() > 0 && result["overlays"]["hidden"].as_u64().unwrap() > 0, "{result}");
+    let image = bayleaf_render::assets::load_image(&png).unwrap();
+    // How much greener than grey each half's lines are on average, and how many pixels they take:
+    // the physics shapes' colour, which lines crossing each other strengthen at their corners.
+    let green = |rows: std::ops::Range<u32>| {
+        let greens: Vec<i32> = rows
+            .flat_map(|y| (0..image.width).map(move |x| (y * image.width + x) as usize * 4))
+            .map(|at| i32::from(image.rgba[at + 1]) - (i32::from(image.rgba[at]) + i32::from(image.rgba[at + 2])) / 2)
+            .filter(|g| *g > 8)
+            .collect();
+        (greens.iter().sum::<i32>() / greens.len().max(1) as i32, greens.len())
+    };
+    let ((front, _), (behind, pixels)) = (green(0..image.height / 2), green(image.height / 2..image.height));
+    assert!(pixels > 20, "the shape behind the wall still shows: {pixels} pixels");
+    assert!(front > behind * 3 / 2, "the shape in front is drawn brighter than the one behind: {front} against {behind}");
     std::fs::remove_dir_all(&base).ok();
 }

@@ -130,7 +130,12 @@ struct GpuView {
     texture: egui::TextureId,
     /// The selected camera's view, shown in a corner of the scene view.
     preview: Option<(RenderTarget, egui::TextureId)>,
+    /// What covers what in the picture, read back for the overlays.
+    depth: bayleaf_render::DepthReader,
 }
+
+/// Most texels on the longer side of the depth picture the overlays are tested against.
+const DEPTH_PICTURE_SIDE: u32 = 640;
 
 #[derive(Default)]
 pub(crate) struct SceneView {
@@ -150,6 +155,8 @@ pub(crate) struct SceneView {
     /// When the preview last moved on.
     preview_at: Option<std::time::Instant>,
     gpu: Option<GpuView>,
+    /// The frame (its [`bayleaf_render::frame_key`]) the last depth picture was asked for.
+    depth_asked: Option<u64>,
     framed_once: bool,
     /// Back was pressed with the open prefab changed: the bar asks what to do with the changes.
     pub(crate) asking_back: bool,
@@ -607,7 +614,14 @@ fn gpu_view<'a>(
     let gpu_view = slot.get_or_insert_with(|| {
         let target = RenderTarget::with_samples(&gpu.device, width, height, samples);
         let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), bayleaf_render::wgpu::FilterMode::Nearest);
-        GpuView { renderer: Renderer::with_samples(&gpu.device, samples, &paths.makers()), paths: paths.clone(), target, texture, preview: None }
+        GpuView {
+            renderer: Renderer::with_samples(&gpu.device, samples, &paths.makers()),
+            paths: paths.clone(),
+            target,
+            texture,
+            preview: None,
+            depth: bayleaf_render::DepthReader::new(&gpu.device, samples),
+        }
     });
     if gpu_view.paths != paths {
         gpu_view.renderer = Renderer::with_samples(&gpu.device, samples, &paths.makers());
@@ -623,6 +637,28 @@ fn gpu_view<'a>(
         );
     }
     gpu_view
+}
+
+/// The newest picture of what covers what in the view, for the overlays: one is asked for each
+/// frame that differs from the last one asked for, and is used once it arrives, a frame or so
+/// later. Until the picture of this very frame is in, the view draws again shortly, so the
+/// overlays settle once nothing moves.
+fn covering(
+    asked: &mut Option<u64>,
+    gpu_view: &mut GpuView,
+    gpu: &egui_wgpu::RenderState,
+    frame: &bayleaf_render::Frame,
+    ctx: &egui::Context,
+) -> Option<std::sync::Arc<bayleaf_render::DepthPicture>> {
+    let key = bayleaf_render::frame_key(frame);
+    let latest = gpu_view.depth.latest();
+    if latest.as_ref().is_none_or(|picture| picture.key() != key) {
+        if *asked != Some(key) && gpu_view.depth.request(&gpu.device, &gpu.queue, &gpu_view.target, &frame.camera, key, DEPTH_PICTURE_SIDE) {
+            *asked = Some(key);
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
+    latest
 }
 
 /// Another tool (or no selection) ends a ground brush's stroke, so it cannot go on when the brush
@@ -660,6 +696,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
 
     let samples = editor.view_samples();
     let gpu_view = gpu_view(&mut view.gpu, gpu, bayleaf_engine::draw_paths(&editor.session), (width, height), samples);
+    gpu_view.depth.poll(&gpu.device);
 
     // Every open material graph shows as it is, before it is saved.
     view.materials.set_lives(editor.session.live_materials());
@@ -695,6 +732,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         crate::world_interface::View { gpu, renderer: &mut gpu_view.renderer, camera: &frame.camera, pointer: &no_pointer, interactive: false, rect: picture };
     editor.world_scene.prepare(parts, &mut editor.session, &mut editor.game_interfaces, &mut frame.items);
     gpu_view.renderer.render(&gpu.device, &gpu.queue, &gpu_view.target, &frame);
+    let depth = covering(&mut view.depth_asked, gpu_view, gpu, &frame, ui.ctx());
 
     // What the selected camera sees, rendered small.
     let preview_camera = editor.selected.and_then(|id| bayleaf_render::object_camera(editor.session.scene(), id, bayleaf_render::Viewport::shape(aspect)));
@@ -769,7 +807,13 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     }
 
     // Handles on the selected object. Not during play: play-mode changes are thrown away on stop.
-    let projector = gizmo::Projector { view_proj: frame.camera.view_proj(), rect: response.rect, eye: frame.camera.position, origin: frame.camera.origin };
+    let projector = gizmo::Projector {
+        view_proj: frame.camera.view_proj(),
+        rect: response.rect,
+        eye: frame.camera.position,
+        origin: frame.camera.origin,
+        depth: depth.as_deref(),
+    };
     let target = editor.selected.filter(|_| !editor.session.is_playing()).and_then(|id| {
         let scene = editor.session.scene();
         let world = scene.world_matrix(id)?;
@@ -817,6 +861,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     let gripping = tool_grips(view, editor, ui, &response, &projector, &frame);
     crate::spline_tool::paint(ui, view, editor, &projector, response.rect);
     paint_effects_areas(ui, editor, &projector, response.rect);
+    paint_light_reaches(ui, editor, &projector, response.rect);
     paint_lights_2d(ui, editor, &projector, response.rect);
     paint_skeletons(ui, &projector, &skeletons, response.rect);
     if view.overlays.navigation {
@@ -833,7 +878,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     }
     // Hidden icons cannot be clicked either.
     let icons = if view.overlays.icons { scene_icons(editor, &projector) } else { Vec::new() };
-    paint_icons(ui, &icons, editor.selected, response.rect);
+    paint_icons(ui, &icons, editor.selected, &projector, response.rect);
     if let Some((_, world, _, _)) = target.as_ref().filter(|_| !painting && handles_on) {
         let active = view.gizmo_drag.as_ref().map(|d| d.handle).or(hovered);
         paint_handles(ui, &projector, projector.relative(*world), view.tool, active, response.rect);
@@ -1234,8 +1279,10 @@ struct Icon {
     id: bayleaf_core::StableId,
     kind: IconKind,
     center: egui::Pos2,
-    /// Where the object looks or shines, on screen, when that point is in front of the camera.
-    facing: Option<egui::Pos2>,
+    /// Where it is in the world, measured from the view's origin.
+    at: Vec3,
+    /// Where the object looks or shines, in the world, when that point is in front of the camera.
+    toward: Option<Vec3>,
 }
 
 fn scene_icons(editor: &Editor, projector: &gizmo::Projector) -> Vec<Icon> {
@@ -1265,13 +1312,14 @@ fn scene_icons(editor: &Editor, projector: &gizmo::Projector) -> Vec<Icon> {
                 Some(_) => None,
                 None => Some(world.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z)),
             };
-            let facing = forward.and_then(|f| projector.project(origin + f * gizmo::handle_length(projector, origin) * 1.2));
-            Some(Icon { id, kind, center, facing })
+            let toward = forward.map(|f| origin + f * gizmo::handle_length(projector, origin) * 1.2).filter(|p| projector.project(*p).is_some());
+            Some(Icon { id, kind, center, at: origin, toward })
         })
         .collect()
 }
 
-/// What each camera sees, as thin lines: faint, and the selected camera's in the accent colour.
+/// What each camera sees, as thin lines: faint, and the selected camera's in the accent colour;
+/// the parts behind a surface in the covered look ([`crate::overlay`]).
 /// `game` is the Game view's picture, whose proportions (and pixels, for pixel art) shape them.
 fn paint_camera_views(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector, game: bayleaf_render::Viewport, clip: egui::Rect) {
     use bayleaf_engine::scene::components::Camera;
@@ -1284,10 +1332,8 @@ fn paint_camera_views(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Project
         let reach = CAMERA_VIEW_REACH;
         let selected = editor.selected == Some(id) || editor.also_selected.contains(&id);
         let stroke = if selected { egui::Stroke::new(1.5, t.accent) } else { egui::Stroke::new(1.0, t.text_muted) };
-        for (a, b) in camera_view_lines(world, camera, game, reach, projector.origin) {
-            if let (Some(a), Some(b)) = (projector.project(a), projector.project(b)) {
-                painter.line_segment([a, b], stroke);
-            }
+        for line in camera_view_lines(world, camera, game, reach, projector.origin) {
+            crate::overlay::line(&painter, projector, line, stroke);
         }
     }
 }
@@ -1332,11 +1378,6 @@ fn camera_view_lines(
     lines.into_iter().map(|(a, b)| (a + shift, b + shift)).collect()
 }
 
-/// Cameras as a body with a lens, lights as a sun; the selected one in the accent colour with a
-/// line toward where it looks or shines.
-/// Physics shapes drawn as lines: boxes as their edges, spheres and capsules as rings, 2D shapes
-/// as their outlines on the object's XY plane; triggers in the warning colour (the Inspector's
-/// Trigger switch says which they are without colour).
 /// The selected objects' Effects Areas, Sound Areas, Baked Light Areas, Decals and Reflection
 /// Volumes as their boxes' edges, in the accent colour, with the edge where an Effects or Sound
 /// Area's fade ends as a dashed box around it, and where a Reflection Volume's starts inside it.
@@ -1373,14 +1414,32 @@ fn paint_effects_areas(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projec
             let h = (half + Vec3::splat(grow)).max(Vec3::ZERO);
             let corner = |i: usize| Vec3::new(if i & 1 == 0 { -h.x } else { h.x }, if i & 2 == 0 { -h.y } else { h.y }, if i & 4 == 0 { -h.z } else { h.z });
             for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
-                let (Some(a), Some(b)) = (projector.project(m.transform_point3(corner(a))), projector.project(m.transform_point3(corner(b)))) else { continue };
+                let line = (m.transform_point3(corner(a)), m.transform_point3(corner(b)));
                 let stroke = egui::Stroke::new(1.5, t.accent);
                 if dashed {
-                    painter.extend(egui::Shape::dashed_line(&[a, b], stroke, 6.0, 4.0));
+                    crate::overlay::dashed(&painter, projector, line, stroke, (6.0, 4.0));
                 } else {
-                    painter.line_segment([a, b], stroke);
+                    crate::overlay::line(&painter, projector, line, stroke);
                 }
             }
+        }
+    }
+}
+
+/// The selected objects' point and spot lights as how far they reach, in the accent colour: a
+/// point light's three rings, a spot's cone ([`bayleaf_render::overlay::light_reach`]).
+fn paint_light_reaches(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector, clip: egui::Rect) {
+    let t = crate::theme::tokens(ui);
+    let scene = editor.session.scene();
+    let painter = ui.painter().with_clip_rect(clip);
+    for (id, world) in scene.world_matrices() {
+        if editor.selected != Some(id) && !editor.also_selected.contains(&id) {
+            continue;
+        }
+        let Some(wire) = bayleaf_render::overlay::light_reach(scene, id, world) else { continue };
+        let m = projector.relative(wire.place);
+        for (a, b) in &wire.lines {
+            crate::overlay::line(&painter, projector, (m.transform_point3(*a), m.transform_point3(*b)), egui::Stroke::new(1.5, t.accent));
         }
     }
 }
@@ -1406,26 +1465,22 @@ fn paint_lights_2d(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector,
         } else {
             (0.0, std::f32::consts::TAU)
         };
-        let edge: Vec<egui::Pos2> = (0..=64)
-            .filter_map(|i| {
-                let a = from + (to - from) * i as f32 / 64.0;
-                projector.project(origin + Vec3::new(a.cos(), a.sin(), 0.0) * light.radius)
-            })
-            .collect();
-        let stroke = egui::Stroke::new(1.5, t.accent);
-        let outline = match (light.kind, projector.project(origin)) {
-            (LightKind2d::Spot, Some(center)) => std::iter::once(center).chain(edge).chain(std::iter::once(center)).collect(),
-            _ => edge,
-        };
-        painter.add(egui::Shape::line(outline, stroke));
+        let edge = (0..=64).map(|i| {
+            let a = from + (to - from) * i as f32 / 64.0;
+            origin + Vec3::new(a.cos(), a.sin(), 0.0) * light.radius
+        });
+        let outline: Vec<Vec3> =
+            if light.kind == LightKind2d::Spot { std::iter::once(origin).chain(edge).chain(std::iter::once(origin)).collect() } else { edge.collect() };
+        crate::overlay::path(&painter, projector, &outline, egui::Stroke::new(1.5, t.accent));
     }
 }
 
+/// Physics shapes drawn as lines ([`bayleaf_render::overlay::collider_wire`]): every object's with
+/// `all`, else the selected objects'; triggers in the warning colour (the Inspector's Trigger
+/// switch says which they are without colour).
 fn paint_colliders(ui: &egui::Ui, editor: &Editor, models: &mut bayleaf_render::assets::AssetCache, projector: &gizmo::Projector, all: bool, clip: egui::Rect) {
-    use bayleaf_engine::scene::components::{CharacterBody, CharacterBody2d, Collider, Collider2d, ColliderShape, ColliderShape2d, Mesh, convex_outline};
+    use bayleaf_engine::scene::components::{Collider, Mesh};
     let base = editor.session.script_dir();
-    // A Mesh or Convex collider shows the box around its model; without a model physics makes it a
-    // box of its size, and that shows.
     let mut model_box = |c: &Collider, mesh: Option<&Mesh>| -> Option<(Vec3, Vec3)> {
         let model = models.model_node(&base.join(c.model_path(mesh)?), c.model_node(mesh)).ok()?;
         let (lo, hi) = (Vec3::from(model.min), Vec3::from(model.max));
@@ -1434,164 +1489,67 @@ fn paint_colliders(ui: &egui::Ui, editor: &Editor, models: &mut bayleaf_render::
     let t = crate::theme::tokens(ui);
     let scene = editor.session.scene();
     let painter = ui.painter().with_clip_rect(clip);
-    let ring = |center: Vec3, a: Vec3, b: Vec3, from: f32, to: f32, lines: &mut Vec<(Vec3, Vec3)>| {
-        const SEGMENTS: usize = 24;
-        for i in 0..SEGMENTS {
-            let (s, e) = (from + (to - from) * i as f32 / SEGMENTS as f32, from + (to - from) * (i + 1) as f32 / SEGMENTS as f32);
-            lines.push((center + a * s.cos() + b * s.sin(), center + a * e.cos() + b * e.sin()));
-        }
-    };
-    let (tau, pi) = (std::f32::consts::TAU, std::f32::consts::PI);
     for (id, world) in scene.world_matrices() {
         if !all && editor.selected != Some(id) && !editor.also_selected.contains(&id) {
             continue;
         }
-        // Physics sizes shapes by the object's scale and does not skew them: the lines are drawn
-        // unscaled, at the scaled size.
-        let (scale, rotation, translation) = world.to_scale_rotation_translation();
-        let (scale, m) = (scale.abs().as_vec3(), projector.relative(bayleaf_core::math::DMat4::from_rotation_translation(rotation, translation)));
-        let mut lines: Vec<(Vec3, Vec3)> = Vec::new();
-        let mut trigger = false;
-        if let Some(c) = scene.get::<Collider2d>(id) {
-            trigger = c.trigger;
-            let scale = scale.with_z(1.0);
-            let center = Vec3::new(c.offset[0], c.offset[1], 0.0) * scale;
-            let size = Vec3::new(c.size[0], c.size[1], 0.0) * scale;
-            let corners: Vec<Vec3> = match c.shape {
-                ColliderShape2d::Box => {
-                    let h = size * 0.5;
-                    [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].iter().map(|(x, y)| center + Vec3::new(h.x * x, h.y * y, 0.0)).collect()
-                }
-                ColliderShape2d::Polygon => {
-                    convex_outline(&c.points).unwrap_or_default().iter().map(|p| center + Vec3::new(p[0] as f32, p[1] as f32, 0.0) * scale).collect()
-                }
-                ColliderShape2d::Circle => {
-                    ring(center, Vec3::X * size.x * 0.5, Vec3::Y * size.x * 0.5, 0.0, tau, &mut lines);
-                    Vec::new()
-                }
-                ColliderShape2d::Capsule => {
-                    let r = size.x * 0.5;
-                    let half = (size.y * 0.5 - r).max(0.0);
-                    let (top, bottom) = (center + Vec3::Y * half, center - Vec3::Y * half);
-                    ring(top, Vec3::X * r, Vec3::Y * r, 0.0, pi, &mut lines);
-                    ring(bottom, -Vec3::X * r, -Vec3::Y * r, 0.0, pi, &mut lines);
-                    for s in [-1.0, 1.0] {
-                        lines.push((top + Vec3::X * r * s, bottom + Vec3::X * r * s));
-                    }
-                    Vec::new()
-                }
-            };
-            for (i, a) in corners.iter().enumerate() {
-                lines.push((*a, corners[(i + 1) % corners.len()]));
-            }
-        }
-        // A Character 2D's upright capsule, at its own size as physics makes it.
-        if let Some(c) = scene.get::<CharacterBody2d>(id) {
-            let half = (c.height * 0.5 - c.radius).max(0.0);
-            let (top, bottom) = (Vec3::Y * half, -Vec3::Y * half);
-            ring(top, Vec3::X * c.radius, Vec3::Y * c.radius, 0.0, pi, &mut lines);
-            ring(bottom, -Vec3::X * c.radius, -Vec3::Y * c.radius, 0.0, pi, &mut lines);
-            for s in [-1.0, 1.0] {
-                lines.push((top + Vec3::X * c.radius * s, bottom + Vec3::X * c.radius * s));
-            }
-        }
-        let shape = match (scene.get::<Collider>(id), scene.get::<CharacterBody>(id)) {
-            (_, Some(c)) => Some((ColliderShape::Capsule, Vec3::new(c.radius * 2.0, c.height, c.radius * 2.0), Vec3::ZERO)),
-            (Some(c), None) => {
-                trigger |= c.trigger;
-                let offset = Vec3::from(c.offset) * scale;
-                match c.shape.from_model().then(|| model_box(c, scene.get::<Mesh>(id))).flatten() {
-                    Some((size, middle)) => Some((ColliderShape::Box, size * scale, offset + middle * scale)),
-                    None if c.shape.from_model() => Some((ColliderShape::Box, Vec3::from(c.size) * scale, offset)),
-                    None => Some((c.shape, Vec3::from(c.extent()) * scale, offset)),
-                }
-            }
-            (None, None) => None,
-        };
-        if let Some((shape, size, center)) = shape {
-            let start = lines.len();
-            match shape {
-                // A plane is a box with no thickness: its outline, each edge drawn twice.
-                ColliderShape::Box | ColliderShape::Mesh | ColliderShape::Convex | ColliderShape::Plane => {
-                    let h = size * 0.5;
-                    let corner =
-                        |i: usize| Vec3::new(if i & 1 == 0 { -h.x } else { h.x }, if i & 2 == 0 { -h.y } else { h.y }, if i & 4 == 0 { -h.z } else { h.z });
-                    for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
-                        lines.push((corner(a), corner(b)));
-                    }
-                }
-                ColliderShape::Sphere => {
-                    let r = size.max_element() * 0.5;
-                    ring(Vec3::ZERO, Vec3::X * r, Vec3::Y * r, 0.0, tau, &mut lines);
-                    ring(Vec3::ZERO, Vec3::X * r, Vec3::Z * r, 0.0, tau, &mut lines);
-                    ring(Vec3::ZERO, Vec3::Y * r, Vec3::Z * r, 0.0, tau, &mut lines);
-                }
-                ColliderShape::Capsule => {
-                    let r = size.x.max(size.z) * 0.5;
-                    let half = (size.y * 0.5 - r).max(0.0);
-                    let (top, bottom) = (Vec3::Y * half, -Vec3::Y * half);
-                    ring(top, Vec3::X * r, Vec3::Z * r, 0.0, tau, &mut lines);
-                    ring(bottom, Vec3::X * r, Vec3::Z * r, 0.0, tau, &mut lines);
-                    for side in [Vec3::X, Vec3::Z] {
-                        ring(top, side * r, Vec3::Y * r, 0.0, pi, &mut lines);
-                        ring(bottom, side * r, -Vec3::Y * r, 0.0, pi, &mut lines);
-                        for s in [-1.0, 1.0] {
-                            lines.push((top + side * r * s, bottom + side * r * s));
-                        }
-                    }
-                }
-            }
-            for line in &mut lines[start..] {
-                *line = (line.0 + center, line.1 + center);
-            }
-        }
-        let color = if trigger { t.warning } else { t.axis_y };
-        for (a, b) in lines {
-            if let (Some(a), Some(b)) = (projector.project(m.transform_point3(a)), projector.project(m.transform_point3(b))) {
-                painter.line_segment([a, b], egui::Stroke::new(1.5, color));
-            }
+        let Some(wire) = bayleaf_render::overlay::collider_wire(scene, id, world, &mut model_box) else { continue };
+        let m = projector.relative(wire.place);
+        let color = if wire.trigger { t.warning } else { t.axis_y };
+        for (a, b) in &wire.lines {
+            crate::overlay::line(&painter, projector, (m.transform_point3(*a), m.transform_point3(*b)), egui::Stroke::new(1.5, color));
         }
     }
 }
 
-fn paint_icons(ui: &egui::Ui, icons: &[Icon], selected: Option<bayleaf_core::StableId>, clip: egui::Rect) {
+/// Cameras as a body with a lens, lights as a sun or a bulb; the selected one in the accent colour
+/// with a line toward where it looks or shines. An icon behind a surface is hollow and fainter.
+fn paint_icons(ui: &egui::Ui, icons: &[Icon], selected: Option<bayleaf_core::StableId>, projector: &gizmo::Projector, clip: egui::Rect) {
     let t = crate::theme::tokens(ui);
     let painter = ui.painter_at(clip);
-    let edge = egui::Stroke::new(1.5, t.backdrop);
     for icon in icons {
         let is_selected = selected == Some(icon.id);
         let color = if is_selected { t.accent } else { t.text };
         let c = icon.center;
-        if is_selected && let Some(facing) = icon.facing {
-            painter.line_segment([c, facing], egui::Stroke::new(3.0, t.backdrop));
-            painter.line_segment([c, facing], egui::Stroke::new(1.5, color));
+        if is_selected && let Some(toward) = icon.toward {
+            crate::overlay::line(&painter, projector, (icon.at, toward), egui::Stroke::new(3.0, t.backdrop));
+            crate::overlay::line(&painter, projector, (icon.at, toward), egui::Stroke::new(1.5, color));
         }
+        let hidden = crate::overlay::hidden_mark(projector, icon.at, false);
+        let (fill, edge) = crate::overlay::mark(color, egui::Stroke::new(1.5, t.backdrop), hidden);
         match icon.kind {
             IconKind::Camera => {
                 let body = egui::Rect::from_center_size(c - egui::vec2(3.0, 0.0), egui::vec2(16.0, 11.0));
-                painter.rect(body, 2.0, color, edge, egui::StrokeKind::Outside);
+                painter.rect(body, 2.0, fill, edge, egui::StrokeKind::Outside);
                 let lens = vec![body.right_center(), body.right_center() + egui::vec2(7.0, -6.0), body.right_center() + egui::vec2(7.0, 6.0)];
-                painter.add(egui::Shape::convex_polygon(lens, color, edge));
+                painter.add(egui::Shape::convex_polygon(lens, fill, edge));
             }
             IconKind::Bulb => {
                 // A bulb: a round glass on a small base.
-                painter.circle(c - egui::vec2(0.0, 2.0), 6.5, color, edge);
-                painter.rect(egui::Rect::from_center_size(c + egui::vec2(0.0, 6.5), egui::vec2(6.0, 4.0)), 1.0, color, edge, egui::StrokeKind::Outside);
+                painter.circle(c - egui::vec2(0.0, 2.0), 6.5, fill, edge);
+                painter.rect(egui::Rect::from_center_size(c + egui::vec2(0.0, 6.5), egui::vec2(6.0, 4.0)), 1.0, fill, edge, egui::StrokeKind::Outside);
             }
             IconKind::Light => {
                 for i in 0..8 {
                     let a = i as f32 / 8.0 * std::f32::consts::TAU;
                     let d = egui::vec2(a.cos(), a.sin());
-                    painter.line_segment([c + d * 8.0, c + d * 12.0], egui::Stroke::new(3.5, t.backdrop));
-                    painter.line_segment([c + d * 8.0, c + d * 12.0], egui::Stroke::new(2.0, color));
+                    let ray = [c + d * 8.0, c + d * 12.0];
+                    if hidden {
+                        painter.line_segment(ray, egui::Stroke::new(1.5, crate::overlay::faint(color)));
+                    } else {
+                        painter.line_segment(ray, egui::Stroke::new(3.5, t.backdrop));
+                        painter.line_segment(ray, egui::Stroke::new(2.0, color));
+                    }
                 }
-                painter.circle(c, 5.5, color, edge);
+                painter.circle(c, 5.5, fill, edge);
             }
         }
     }
 }
 
-/// Draws the handles of `tool` for an object at `world`; `active` is drawn thicker.
+/// Draws the handles of `tool` for an object at `world`; `active` is drawn thicker. The parts a
+/// surface covers show in the covered look, except the handle held or under the pointer and the
+/// middle dot, which lies inside the object itself.
 fn paint_handles(
     ui: &egui::Ui,
     projector: &gizmo::Projector,
@@ -1607,10 +1565,17 @@ fn paint_handles(
         for (axis, color) in [t.axis_x, t.axis_y, t.axis_z].into_iter().enumerate() {
             let Some(corners) = gizmo::plane_points(projector, world, axis) else { continue };
             let hot = active == Some(gizmo::Handle::plane(axis));
-            painter.add(egui::Shape::convex_polygon(corners.clone(), color.gamma_multiply(if hot { 0.8 } else { 0.35 }), egui::Stroke::NONE));
+            let hidden = crate::overlay::hidden_mark(projector, gizmo::plane_middle(projector, world, axis), hot);
+            let fill = color.gamma_multiply(if hot { 0.8 } else { 0.35 });
+            painter.add(egui::Shape::convex_polygon(corners.clone(), if hidden { crate::overlay::faint(fill) } else { fill }, egui::Stroke::NONE));
             let mut outline = corners;
             if let Some(&first) = outline.first() {
                 outline.push(first);
+            }
+            if hidden {
+                let stroke = egui::Stroke::new(1.0, crate::overlay::faint(color));
+                painter.extend(egui::Shape::dashed_line(&outline, stroke, crate::theme::HIDDEN_DASH, crate::theme::HIDDEN_GAP));
+                continue;
             }
             painter.add(egui::Shape::line(outline.clone(), egui::Stroke::new(if hot { 3.5 } else { 2.5 }, t.backdrop.gamma_multiply(0.7))));
             painter.add(egui::Shape::line(outline, egui::Stroke::new(if hot { 2.0 } else { 1.0 }, color)));
@@ -1618,32 +1583,35 @@ fn paint_handles(
     }
     for (axis, color) in [t.axis_x, t.axis_y, t.axis_z].into_iter().enumerate() {
         let handle = gizmo::Handle::new(tool, axis);
-        let points = gizmo::handle_points(projector, world, handle);
+        let along = gizmo::handle_world_points(projector, world, handle);
+        let points: Vec<egui::Pos2> = along.iter().filter_map(|p| projector.project(*p)).collect();
         if points.len() < 2 {
             continue;
         }
         let hot = active == Some(handle);
         let stroke = egui::Stroke::new(if hot { 4.5 } else { 2.5 }, color);
         // A dark edge under each handle keeps it visible on light and dark surfaces alike.
-        painter.add(egui::Shape::line(points.clone(), egui::Stroke::new(stroke.width + 2.0, t.backdrop.gamma_multiply(0.7))));
-        painter.add(egui::Shape::line(points.clone(), stroke));
+        let under = egui::Stroke::new(stroke.width + 2.0, t.backdrop.gamma_multiply(0.7));
+        if hot {
+            painter.add(egui::Shape::line(points.clone(), under));
+            painter.add(egui::Shape::line(points.clone(), stroke));
+        } else {
+            crate::overlay::path(&painter, projector, &along, under);
+            crate::overlay::path(&painter, projector, &along, stroke);
+        }
         let (Some(&end), Some(&before)) = (points.last(), points.get(points.len().saturating_sub(2))) else { continue };
         let dir = (end - before).normalized();
         let side = egui::vec2(-dir.y, dir.x);
         let size = if hot { 9.0 } else { 7.0 };
+        let tip_hidden = along.last().is_some_and(|p| crate::overlay::hidden_mark(projector, *p, hot));
+        let (fill, edge) = crate::overlay::mark(color, egui::Stroke::new(1.0, t.backdrop), tip_hidden);
         match tool {
             gizmo::Tool::Move => {
                 let tip = end + dir * size * 1.6;
-                painter.add(egui::Shape::convex_polygon(vec![tip, end + side * size, end - side * size], color, egui::Stroke::new(1.0, t.backdrop)));
+                painter.add(egui::Shape::convex_polygon(vec![tip, end + side * size, end - side * size], fill, edge));
             }
             gizmo::Tool::Scale => {
-                painter.rect(
-                    egui::Rect::from_center_size(end, egui::vec2(size, size) * 1.4),
-                    1.0,
-                    color,
-                    egui::Stroke::new(1.0, t.backdrop),
-                    egui::StrokeKind::Outside,
-                );
+                painter.rect(egui::Rect::from_center_size(end, egui::vec2(size, size) * 1.4), 1.0, fill, edge, egui::StrokeKind::Outside);
             }
             gizmo::Tool::Rotate => {}
         }
@@ -1671,12 +1639,14 @@ fn paint_skeletons(ui: &egui::Ui, projector: &gizmo::Projector, skeletons: &[(ba
     for (world, lines) in skeletons {
         let m = projector.relative(*world);
         for (a, b) in lines {
-            if let (Some(a), Some(b)) = (projector.project(m.transform_point3(*a)), projector.project(m.transform_point3(*b))) {
-                // A dark edge under the line keeps it visible over light and dark surfaces alike.
-                painter.line_segment([a, b], egui::Stroke::new(3.0, t.backdrop));
-                painter.line_segment([a, b], egui::Stroke::new(1.5, t.accent));
-                painter.circle_filled(b, 2.5, t.accent);
+            let (a, b) = (m.transform_point3(*a), m.transform_point3(*b));
+            if projector.project(a).is_none() || projector.project(b).is_none() {
+                continue;
             }
+            // A dark edge under the line keeps it visible over light and dark surfaces alike.
+            crate::overlay::line(&painter, projector, (a, b), egui::Stroke::new(3.0, t.backdrop));
+            crate::overlay::line(&painter, projector, (a, b), egui::Stroke::new(1.5, t.accent));
+            crate::overlay::dot(&painter, projector, b, 2.5, (t.accent, egui::Stroke::NONE));
         }
     }
 }
@@ -1685,25 +1655,30 @@ fn paint_skeletons(ui: &egui::Ui, projector: &gizmo::Projector, skeletons: &[(ba
 fn paint_navigation(ui: &egui::Ui, overlay: &bayleaf_engine::navigation::Overlay, projector: &gizmo::Projector, clip: egui::Rect) {
     let t = crate::theme::tokens(ui);
     let painter = ui.painter().with_clip_rect(clip);
+    // A cell's fill, fainter where a surface covers its middle.
+    let cell_fill = |corners: &[Vec3], fill: egui::Color32| {
+        let middle = corners.iter().copied().sum::<Vec3>() / corners.len().max(1) as f32;
+        if projector.covered(middle) { crate::overlay::faint(fill) } else { fill }
+    };
     let fill = t.accent.gamma_multiply(0.3);
     for area in overlay.areas.iter() {
         let m = projector.relative(bayleaf_core::math::DMat4::from_translation(area.origin));
         let mut mesh = egui::Mesh::default();
         for cell in &area.cells {
-            let corners: Option<Vec<egui::Pos2>> = cell.iter().map(|c| projector.project(m.transform_point3(*c))).collect();
+            let world: Vec<Vec3> = cell.iter().map(|c| m.transform_point3(*c)).collect();
+            let corners: Option<Vec<egui::Pos2>> = world.iter().map(|c| projector.project(*c)).collect();
             let Some(corners) = corners else { continue };
+            let color = cell_fill(&world, fill);
             let first = mesh.vertices.len() as u32;
             for p in corners {
-                mesh.colored_vertex(p, fill);
+                mesh.colored_vertex(p, color);
             }
             mesh.add_triangle(first, first + 1, first + 2);
             mesh.add_triangle(first, first + 2, first + 3);
         }
         painter.add(mesh);
         for [a, b] in &area.edges {
-            if let (Some(a), Some(b)) = (projector.project(m.transform_point3(*a)), projector.project(m.transform_point3(*b))) {
-                painter.line_segment([a, b], egui::Stroke::new(1.5, t.accent));
-            }
+            crate::overlay::line(&painter, projector, (m.transform_point3(*a), m.transform_point3(*b)), egui::Stroke::new(1.5, t.accent));
         }
     }
     // The cells Navigation Obstacles cut out of paths: filled in the warning colour and crossed, so
@@ -1714,33 +1689,30 @@ fn paint_navigation(ui: &egui::Ui, overlay: &bayleaf_engine::navigation::Overlay
         let mut mesh = egui::Mesh::default();
         let mut crosses = Vec::with_capacity(area.cells.len());
         for cell in &area.cells {
-            let corners: Option<Vec<egui::Pos2>> = cell.iter().map(|c| projector.project(m.transform_point3(*c))).collect();
+            let world: Vec<Vec3> = cell.iter().map(|c| m.transform_point3(*c)).collect();
+            let corners: Option<Vec<egui::Pos2>> = world.iter().map(|c| projector.project(*c)).collect();
             let Some(corners) = corners else { continue };
+            let color = cell_fill(&world, cut_fill);
             let first = mesh.vertices.len() as u32;
             for p in &corners {
-                mesh.colored_vertex(*p, cut_fill);
+                mesh.colored_vertex(*p, color);
             }
             mesh.add_triangle(first, first + 1, first + 2);
             mesh.add_triangle(first, first + 2, first + 3);
-            crosses.push([corners[0], corners[2]]);
+            crosses.push((world[0], world[2]));
         }
         painter.add(mesh);
         for line in crosses {
-            painter.line_segment(line, egui::Stroke::new(1.0, t.warning));
+            crate::overlay::line(&painter, projector, line, egui::Stroke::new(1.0, t.warning));
         }
     }
     for path in &overlay.paths {
-        let points: Vec<egui::Pos2> = path
-            .iter()
-            .filter_map(|p| projector.project(projector.relative(bayleaf_core::math::DMat4::from_translation(*p)).transform_point3(Vec3::ZERO)))
-            .collect();
-        for pair in points.windows(2) {
-            // A dark edge under the line keeps it visible over the floor and over light surfaces.
-            painter.line_segment([pair[0], pair[1]], egui::Stroke::new(3.5, t.backdrop));
-            painter.line_segment([pair[0], pair[1]], egui::Stroke::new(2.0, t.warning));
-        }
+        let points: Vec<Vec3> = path.iter().map(|p| projector.relative(bayleaf_core::math::DMat4::from_translation(*p)).transform_point3(Vec3::ZERO)).collect();
+        // A dark edge under the line keeps it visible over the floor and over light surfaces.
+        crate::overlay::path(&painter, projector, &points, egui::Stroke::new(3.5, t.backdrop));
+        crate::overlay::path(&painter, projector, &points, egui::Stroke::new(2.0, t.warning));
         for p in &points {
-            painter.circle_filled(*p, 3.0, t.warning);
+            crate::overlay::dot(&painter, projector, *p, 3.0, (t.warning, egui::Stroke::NONE));
         }
     }
 }

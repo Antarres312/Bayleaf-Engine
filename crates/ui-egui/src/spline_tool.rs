@@ -304,24 +304,27 @@ pub(crate) fn paint(ui: &egui::Ui, view: &SceneView, editor: &Editor, projector:
     let Some((id, spline, world)) = selected(editor) else { return };
     let t = theme::tokens(ui);
     let painter = ui.painter().with_clip_rect(clip);
-    let points: Vec<Pos2> = line(&spline, world).into_iter().filter_map(|p| on_screen(projector, p)).collect();
+    let points: Vec<Vec3> = line(&spline, world).into_iter().map(|p| (p - projector.origin).as_vec3()).collect();
     // A dark edge under the line keeps it seen on light ground as on dark.
-    painter.add(egui::Shape::line(points.clone(), Stroke::new(4.0, t.backdrop)));
-    painter.add(egui::Shape::line(points, Stroke::new(2.0, t.accent)));
+    crate::overlay::path(&painter, projector, &points, Stroke::new(4.0, t.backdrop));
+    crate::overlay::path(&painter, projector, &points, Stroke::new(2.0, t.accent));
     let editing = crate::scene_tools::current(view, editor) == crate::scene_tools::Tool::Spline;
     let chosen = editor.spline.chosen(id, spline.points.len()).filter(|_| editing);
     let lit = view.spline_lit.filter(|_| editing);
     if let Some(index) = chosen
-        && let Some(at) = place(&spline, world, index, Part::Point).and_then(|p| on_screen(projector, p))
+        && let Some(at) = place(&spline, world, index, Part::Point)
     {
+        let relative = |p: DVec3| (p - projector.origin).as_vec3();
         for part in [Part::In, Part::Out] {
-            if let Some(end) = place(&spline, world, index, part).and_then(|p| on_screen(projector, p)) {
-                painter.line_segment([at, end], Stroke::new(1.0, t.text_muted));
+            if let Some(end) = place(&spline, world, index, part) {
+                crate::overlay::line(&painter, projector, (relative(at), relative(end)), Stroke::new(1.0, t.text_muted));
             }
         }
     }
     for (index, part, at) in grips(projector, &spline, world, chosen) {
         let big = lit == Some((index, part));
+        // A grip behind a surface is hollow and fainter, unless it is held or under the pointer.
+        let hidden = place(&spline, world, index, part).is_some_and(|p| crate::overlay::hidden_mark(projector, (p - projector.origin).as_vec3(), big));
         let fill = if part != Part::Point {
             t.text
         } else if Some(index) == chosen {
@@ -336,9 +339,12 @@ pub(crate) fn paint(ui: &egui::Ui, view: &SceneView, editor: &Editor, projector:
         } else {
             7.0
         };
-        let edge = Stroke::new(1.0, t.backdrop);
+        let (fill, edge) = crate::overlay::mark(fill, Stroke::new(1.0, t.backdrop), hidden);
         match (part, spline.points.get(index).map(|p| p.mode)) {
             // A handle: a ring, so it is not taken for a point.
+            (Part::In | Part::Out, _) if hidden => {
+                painter.circle_stroke(at, size / 2.0, edge);
+            }
             (Part::In | Part::Out, _) => {
                 painter.circle_stroke(at, size / 2.0, Stroke::new(3.0, t.backdrop));
                 painter.circle_stroke(at, size / 2.0, Stroke::new(1.5, fill));

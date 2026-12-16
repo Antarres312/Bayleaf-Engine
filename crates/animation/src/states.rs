@@ -33,6 +33,7 @@ pub const CATALOG: Catalog = Catalog {
     domain: "animation",
     label: "Animation States",
     extension: "banim",
+    converts: false,
     starter: &[("entry", [40.0, 40.0]), ("state", [40.0, 140.0]), ("clip", [-220.0, 140.0])],
     variant: bayleaf_graph::no_variant,
     upgrade: bayleaf_graph::no_upgrade,
