@@ -93,6 +93,20 @@ screen lay out at that size (an interface point a pixel), so a picture at `{"wid
 844}` shows what the menu's upright phone shows. The menu itself has no command; it is how the
 editor shows the game, kept with its layout.
 
+`overlays: true` draws, over the picture, every physics shape's lines and every point and spot
+light's reach (a point light's three rings, a spot's cone), as the Scene view draws a selected
+object's: where a surface covers a line, that part is drawn in the same colour at 35% of its
+opacity and dashed, as in the Scene view, so a picture shows what is behind what. The result says
+how many parts of the lines showed each way, `{overlays: {seen, hidden}}`. The picture's own
+colours stand in for the editor's theme: green for physics shapes, orange for triggers, yellow for
+lights. In the Scene view every overlay has the two looks: collider wires, camera lines, lights'
+reach, area boxes, navigation, splines, skeletons, the tools' outlines and grips, script drawings
+(their text excepted, so it stays readable), icons (hollow and fainter behind a surface) and the
+move, turn and resize handles (the one held or under the pointer always whole, and the middle dot,
+inside the object, always as seen). The view tests a line against a small picture of the depth the
+GPU drew, read back a frame or so late and kept with the camera it was drawn from; a line lying on a
+surface counts as seen.
+
 What scripts draw (`docs/script-abi.md`, Drawing) is not in `scene.render`'s picture, as it is not
 in the game's; `scene.drawings` (`{id?, selected?}`) gives it as numbers, as the Scene view draws it
 now: `{drawings: [{object, name, script, kind, ..., color}]}`, each shape with its object's id and

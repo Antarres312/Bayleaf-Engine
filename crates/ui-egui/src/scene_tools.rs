@@ -751,16 +751,16 @@ pub(crate) fn edit_collider(
     let t = theme::tokens(ui);
     let painter = ui.painter().with_clip_rect(response.rect);
     let held = view.collider_drag.as_ref().map(|d| d.grip);
-    for (grip, at) in shown_grips(projector, Shape::of(editor, id).as_ref().unwrap_or(&shape), world) {
+    let now = Shape::of(editor, id);
+    let shown = now.as_ref().unwrap_or(&shape);
+    let m = projector.relative(world);
+    for (grip, at) in shown_grips(projector, shown, world) {
         let lit = held.is_some_and(|h| h.axis == grip.axis && h.sign == grip.sign && h.corner == grip.corner) || (held.is_none() && near == Some(grip));
         let size = if lit { 10.0 } else { 8.0 };
-        painter.rect(
-            Rect::from_center_size(at, vec2(size, size)),
-            1.0,
-            if lit { t.accent } else { t.axis_y },
-            Stroke::new(1.0, t.backdrop),
-            egui::StrokeKind::Outside,
-        );
+        // A grip behind a surface is hollow and fainter, unless it is held or under the pointer.
+        let hidden = crate::overlay::hidden_mark(projector, m.transform_point3(grip.at), lit);
+        let (fill, edge) = crate::overlay::mark(if lit { t.accent } else { t.axis_y }, Stroke::new(1.0, t.backdrop), hidden);
+        painter.rect(Rect::from_center_size(at, vec2(size, size)), 1.0, fill, edge, egui::StrokeKind::Outside);
     }
     view.collider_drag.is_some() || near.is_some()
 }

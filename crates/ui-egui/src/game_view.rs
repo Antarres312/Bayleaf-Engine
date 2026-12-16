@@ -220,8 +220,14 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     let image = egui::Image::new(egui::load::SizedTexture::new(target.texture, size)).sense(egui::Sense::click_and_drag());
     let response = ui.put(rect, image);
     if view.show_drawings && playing {
-        let projector =
-            crate::gizmo::Projector { view_proj: frame.camera.view_proj(), rect: response.rect, eye: frame.camera.position, origin: frame.camera.origin };
+        // The game's picture: what scripts draw shows over it whole, as the game draws it.
+        let projector = crate::gizmo::Projector {
+            view_proj: frame.camera.view_proj(),
+            rect: response.rect,
+            eye: frame.camera.position,
+            origin: frame.camera.origin,
+            depth: None,
+        };
         let drawn = crate::script_drawings::this_frame(editor, ui.ctx());
         crate::script_drawings::paint(ui, &drawn, &projector, response.rect);
     }

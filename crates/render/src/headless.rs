@@ -134,6 +134,27 @@ impl HeadlessGpu {
         Ok((self.read_back(&target)?, renderer.stats()))
     }
 
+    /// [`Self::render_with_samples`], with the depth it drew at the picture's full size: what
+    /// covers what, for lines drawn over it ([`crate::overlay::draw_lines`]).
+    pub fn render_with_depth(&self, frame: &Frame, width: u32, height: u32, samples: u32) -> Result<(Image, crate::DepthPicture), RenderError> {
+        let samples = crate::usable_samples(samples, &self.samples);
+        let mut renderer = Renderer::with_samples(&self.device, samples, &self.paths);
+        let target = RenderTarget::with_samples(&self.device, width, height, samples);
+        renderer.render(&self.device, &self.queue, &target, frame);
+        if let Some(error) = renderer.material_error() {
+            return Err(RenderError::Gpu(format!("a material shader was refused: {error}")));
+        }
+        let image = self.read_back(&target)?;
+        let mut reader = crate::DepthReader::new(&self.device, samples);
+        let key = crate::depth_picture::frame_key(frame);
+        if !reader.request(&self.device, &self.queue, &target, &frame.camera, key, width.max(height)) {
+            return Err(RenderError::Gpu("the depth could not be read".to_owned()));
+        }
+        reader.wait(&self.device)?;
+        let depth = reader.latest().ok_or_else(|| RenderError::Gpu("the depth could not be read".to_owned()))?;
+        Ok((image, std::sync::Arc::unwrap_or_clone(depth)))
+    }
+
     /// Reads what was last drawn into `target` back as pixels.
     pub fn read_back(&self, target: &RenderTarget) -> Result<Image, RenderError> {
         let (width, height) = target.size();

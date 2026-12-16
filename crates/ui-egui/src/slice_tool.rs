@@ -191,11 +191,17 @@ fn paint(ui: &egui::Ui, clip: egui::Rect, projector: &Projector, editor: &Editor
     let t = theme::tokens(ui);
     let painter = ui.painter().with_clip_rect(clip);
     for side in Side::ALL {
-        let [a, b] = ends(sprite, side).map(|p| projector.project(m.transform_point3(p)));
-        let (Some(a), Some(b)) = (a, b) else { continue };
+        let [a, b] = ends(sprite, side).map(|p| m.transform_point3(p));
         let on = lit == Some(side);
         let stroke = Stroke::new(if on { 2.5 } else { 1.5 }, if on { t.accent } else { t.axis_x });
-        painter.extend(egui::Shape::dashed_line(&[a, b], stroke, 6.0, 4.0));
+        if on {
+            // The line held or under the pointer shows whole.
+            if let (Some(a), Some(b)) = (projector.project(a), projector.project(b)) {
+                painter.extend(egui::Shape::dashed_line(&[a, b], stroke, 6.0, 4.0));
+            }
+        } else {
+            crate::overlay::dashed(&painter, projector, (a, b), stroke, (6.0, 4.0));
+        }
     }
 }
 

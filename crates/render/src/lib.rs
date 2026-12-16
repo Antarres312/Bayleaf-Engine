@@ -10,6 +10,7 @@
 pub mod bake;
 pub mod clusters;
 pub mod decal;
+pub mod depth_picture;
 mod draw_mode;
 mod extract;
 mod gpu;
@@ -19,6 +20,7 @@ pub mod light_map;
 pub mod material;
 pub mod merge;
 pub mod occlusion;
+pub mod overlay;
 pub mod particle_system;
 pub mod path;
 mod post;
@@ -33,6 +35,7 @@ pub use post::PostSettings;
 mod mesh;
 
 pub use bayleaf_assets as assets;
+pub use depth_picture::{DepthPicture, DepthReader, frame_key};
 pub use draw_mode::DrawMode;
 pub use extract::{
     AssetSource, BakedLightItem, CameraView, DrawItem, Effects, EffectsAllowed, FileAssets, Frame, FrameOptions, Light2dItem, LightItem, LightKind, Look,
