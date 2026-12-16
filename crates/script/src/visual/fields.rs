@@ -13,17 +13,23 @@ use super::{RUN, TARGET, THEN};
 use PinType::{Bool, Color, Float, Vec3};
 
 /// The Component setting of Get Component, Try Get Component and Set Component Values.
-pub(super) const COMPONENT: bayleaf_graph::SettingDef =
-    bayleaf_graph::SettingDef { name: "component", label: "Component", kind: bayleaf_graph::SettingKind::Text("Point Light") };
+pub(super) const COMPONENT: bayleaf_graph::SettingDef = bayleaf_graph::SettingDef {
+    name: "component",
+    label: "Component",
+    kind: bayleaf_graph::SettingKind::Text("Point Light"),
+    ..bayleaf_graph::SettingDef::BASE
+};
 /// The properties of the script a node names, kept by the node.
-pub(super) const FIELDS: bayleaf_graph::SettingDef = bayleaf_graph::SettingDef { name: "fields", label: "Fields", kind: bayleaf_graph::SettingKind::Names };
+pub(super) const FIELDS: bayleaf_graph::SettingDef =
+    bayleaf_graph::SettingDef { name: "fields", label: "Fields", kind: bayleaf_graph::SettingKind::Names, ..bayleaf_graph::SettingDef::BASE };
 /// The scripts the script a node names derives from, nearest first, kept by the node (as the
 /// editor read them from the scripts), so its Component pin carries the whole type.
-pub(super) const BASES: bayleaf_graph::SettingDef = bayleaf_graph::SettingDef { name: "bases", label: "Bases", kind: bayleaf_graph::SettingKind::Names };
+pub(super) const BASES: bayleaf_graph::SettingDef =
+    bayleaf_graph::SettingDef { name: "bases", label: "Bases", kind: bayleaf_graph::SettingKind::Names, ..bayleaf_graph::SettingDef::BASE };
 
 /// The data shape whose fields a Data File node shows (`.bshape`), chosen in the editor.
 pub(super) const DATA_SHAPE: bayleaf_graph::SettingDef =
-    bayleaf_graph::SettingDef { name: "shape", label: "Shape", kind: bayleaf_graph::SettingKind::Text("") };
+    bayleaf_graph::SettingDef::new("shape", "Shape", bayleaf_graph::SettingKind::Text("")).file(&["bshape"]);
 /// The data file a Data File node reads, by its path in the project (or linked text).
 pub(super) const DATA_FILE: PinDef = PinDef::new("file", "File", PinType::Text);
 pub(super) const DATA: &str = "The fields of a data file (.bdata) as it was saved when play started, each the shape's default where the file sets none. The fields are the chosen shape's; lists and maps have no pin.";
@@ -85,6 +91,7 @@ macro_rules! component {
                 outputs: &[PinDef::new("component", "Component", PinType::ComponentOf(ComponentType::of(&[$ty]))), $(PinDef::new($field, $field_label, $fty)),*],
                 settings: &[COMPONENT, FIELDS, BASES],
                 unique: false,
+                ..NodeDef::BASE
             },
             try_get: NodeDef {
                 kind: "tryGetComponent",
@@ -99,6 +106,7 @@ macro_rules! component {
                 ],
                 settings: &[COMPONENT, FIELDS, BASES],
                 unique: false,
+                ..NodeDef::BASE
             },
             set: NodeDef {
                 kind: "setComponent",
@@ -109,6 +117,7 @@ macro_rules! component {
                 outputs: &[THEN],
                 settings: &[COMPONENT, FIELDS, BASES],
                 unique: false,
+                ..NodeDef::BASE
             },
         }
     };
@@ -334,6 +343,7 @@ fn script_variant(node: &Node, fields: Vec<String>) -> Option<&'static NodeDef> 
             outputs: Box::leak([vec![component_out], pins(PinDefault::None)].concat().into_boxed_slice()),
             settings: &[COMPONENT, FIELDS, BASES],
             unique: false,
+            ..NodeDef::BASE
         },
         "tryGetComponent" => {
             let mut outputs = vec![PinDef::new("found", "Found", Bool), component_out];
@@ -347,6 +357,7 @@ fn script_variant(node: &Node, fields: Vec<String>) -> Option<&'static NodeDef> 
                 outputs: Box::leak(outputs.into_boxed_slice()),
                 settings: &[COMPONENT, FIELDS, BASES],
                 unique: false,
+                ..NodeDef::BASE
             }
         }
         "setComponent" => {
@@ -361,6 +372,7 @@ fn script_variant(node: &Node, fields: Vec<String>) -> Option<&'static NodeDef> 
                 outputs: &[THEN],
                 settings: &[COMPONENT, FIELDS, BASES],
                 unique: false,
+                ..NodeDef::BASE
             }
         }
         _ => return None,
@@ -416,6 +428,7 @@ fn data_variant(node: &Node) -> Option<&'static NodeDef> {
         outputs: Box::leak(outputs.into_boxed_slice()),
         settings: &[DATA_SHAPE, FIELDS],
         unique: false,
+        ..NodeDef::BASE
     }));
     made.push((fields, def));
     Some(def)
@@ -468,7 +481,7 @@ pub fn variant(node: &Node) -> Option<&'static NodeDef> {
 pub const AS_KIND: &str = "asComponent";
 /// The type an As node asks for: a built-in component, or a script by its name.
 pub(super) const AS_TYPE: bayleaf_graph::SettingDef =
-    bayleaf_graph::SettingDef { name: "type", label: "Type", kind: bayleaf_graph::SettingKind::Text("Character") };
+    bayleaf_graph::SettingDef { name: "type", label: "Type", kind: bayleaf_graph::SettingKind::Text("Character"), ..bayleaf_graph::SettingDef::BASE };
 pub(super) const AS: &str = "The linked component as one of the type named in Type, and whether it is one: a component of that type or of a type derived from it. A component of any type goes in; one of another type, or none, gives none and Found false.";
 /// What an As node takes: a component of any type.
 pub(super) const ANY_COMPONENT_IN: PinDef = PinDef::new("component", "Component", PinType::Component);
@@ -496,6 +509,7 @@ fn as_variant(node: &Node) -> Option<&'static NodeDef> {
         outputs: Box::leak(Box::new(outputs)),
         settings: &[AS_TYPE, BASES],
         unique: false,
+        ..NodeDef::BASE
     }));
     made.push((ty, def));
     Some(def)

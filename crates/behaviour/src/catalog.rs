@@ -16,7 +16,7 @@ const fn number(name: &'static str, label: &'static str, value: f32) -> PinDef {
 }
 
 const fn setting(name: &'static str, label: &'static str, kind: SettingKind) -> SettingDef {
-    SettingDef { name, label, kind }
+    SettingDef::new(name, label, kind)
 }
 
 const PARENT: PinDef = pin("parent", "Parent", PinType::Behaviour);
@@ -67,12 +67,12 @@ pub const VALUE_SHAPES: [Shape; 3] = [Shape::Single, Shape::List, Shape::Map];
 
 /// A list node: it names a list tree value and holds what it holds.
 const fn list_node(kind: &'static str, label: &'static str, description: &'static str, inputs: &'static [PinDef], outputs: &'static [PinDef]) -> NodeDef {
-    NodeDef { kind, label, category: "Lists", description, inputs, outputs, settings: NAME_ITEM, unique: false }
+    NodeDef { kind, label, category: "Lists", description, inputs, outputs, settings: NAME_ITEM, unique: false, ..NodeDef::BASE }
 }
 
 /// A map node: it names a map tree value and holds what it holds.
 const fn map_node(kind: &'static str, label: &'static str, description: &'static str, inputs: &'static [PinDef], outputs: &'static [PinDef]) -> NodeDef {
-    NodeDef { kind, label, category: "Maps", description, inputs, outputs, settings: NAME_ITEM, unique: false }
+    NodeDef { kind, label, category: "Maps", description, inputs, outputs, settings: NAME_ITEM, unique: false, ..NodeDef::BASE }
 }
 
 const INDEX: PinDef = PinDef::with("index", "Index", PinType::Int, PinDefault::Int(0));
@@ -88,7 +88,8 @@ pub const CATALOG: Catalog = Catalog {
     variant,
     upgrade: bayleaf_graph::no_upgrade,
     fractional: &[],
-    nodes: &[
+    added: std::borrow::Cow::Borrowed(&[]),
+    nodes: std::borrow::Cow::Borrowed(&[
         NodeDef {
             kind: "root",
             label: "Root",
@@ -98,6 +99,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: CHILD,
             settings: &[],
             unique: true,
+            ..NodeDef::BASE
         },
         // Flow.
         NodeDef {
@@ -109,6 +111,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: CHILDREN,
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "selector",
@@ -119,6 +122,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: CHILDREN,
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "parallel",
@@ -129,6 +133,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: CHILDREN,
             settings: &[setting("succeed", "Succeeds When", SettingKind::Choice(&["All", "One"]))],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "random",
@@ -139,6 +144,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: CHILDREN,
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "weighted",
@@ -149,6 +155,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: CHILDREN,
             settings: &[setting("weights", "Weights", SettingKind::Text(""))],
             unique: false,
+            ..NodeDef::BASE
         },
         // Decorators.
         NodeDef {
@@ -160,6 +167,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: CHILD,
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "repeat",
@@ -168,8 +176,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Runs its child again each time it succeeds, Times times in all, then succeeds; 0 repeats for ever. Fails when the child fails. The child runs at most once a tick.",
             inputs: PARENT_IN,
             outputs: CHILD,
-            settings: &[setting("times", "Times", SettingKind::Float(0.0))],
+            settings: &[setting("times", "Times", SettingKind::Float(0.0)).ranged(0.0, crate::tree::MAX_TIMES, "")],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "retry",
@@ -178,8 +187,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Runs its child again each time it fails, up to Tries times in all, then fails. Succeeds when the child succeeds.",
             inputs: PARENT_IN,
             outputs: CHILD,
-            settings: &[setting("tries", "Tries", SettingKind::Float(3.0))],
+            settings: &[setting("tries", "Tries", SettingKind::Float(3.0)).ranged(0.0, crate::tree::MAX_TIMES, "")],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "cooldown",
@@ -190,6 +200,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: CHILD,
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "timeLimit",
@@ -200,6 +211,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: CHILD,
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "runOnce",
@@ -210,6 +222,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: CHILD,
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "condition",
@@ -220,6 +233,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: CHILD,
             settings: &[setting("stops", "Stops", SettingKind::Choice(STOPS))],
             unique: false,
+            ..NodeDef::BASE
         },
         // Tasks.
         NodeDef {
@@ -231,6 +245,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "moveTo",
@@ -247,6 +262,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "lookAt",
@@ -262,6 +278,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "playAnimation",
@@ -273,10 +290,11 @@ pub const CATALOG: Catalog = Catalog {
             settings: &[
                 setting("plays", "Plays", SettingKind::Choice(&["Clip", "State"])),
                 setting("name", "Name", SettingKind::Text("")),
-                setting("fade", "Fade", SettingKind::Float(0.25)),
+                setting("fade", "Fade", SettingKind::Float(0.25)).ranged(0.0, 60.0, "s"),
                 setting("repeat", "Clip Plays", SettingKind::Choice(&["Loop", "Once"])),
             ],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "playSound",
@@ -285,8 +303,12 @@ pub const CATALOG: Catalog = Catalog {
             description: "Plays Sound File from the object at Volume, or with no file the object's Audio Source. A sound value linked into Sound Value plays in place of Sound File. Hearing nodes within Heard Within hear it (0: none do). Succeeds once it has started.",
             inputs: &[PARENT, number("volume", "Volume", 1.0), PinDef::with("soundValue", "Sound Value", PinType::Text, PinDefault::Implicit("Sound File"))],
             outputs: &[],
-            settings: &[setting("sound", "Sound File", SettingKind::Text("")), setting("heard", "Heard Within", SettingKind::Float(20.0))],
+            settings: &[
+                setting("sound", "Sound File", SettingKind::Text("")).file(bayleaf_graph::SOUND_EXTENSIONS),
+                setting("heard", "Heard Within", SettingKind::Float(20.0)).ranged(0.0, crate::tree::MAX_RANGE, "units"),
+            ],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setValue",
@@ -297,6 +319,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[],
             settings: NAME_ITEM,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "sendEvent",
@@ -305,8 +328,12 @@ pub const CATALOG: Catalog = Catalog {
             description: "Sends the event (a script message) named in Event, with Value, to the scripts of To (when linked, else this object), and succeeds. Hearing nodes within Heard Within hear it (0: none do).",
             inputs: &[PARENT, pin("to", "To", PinType::Object), number("value", "Value", 0.0)],
             outputs: &[],
-            settings: &[setting("event", "Event", SettingKind::Text("")), setting("heard", "Heard Within", SettingKind::Float(0.0))],
+            settings: &[
+                setting("event", "Event", SettingKind::Text("")),
+                setting("heard", "Heard Within", SettingKind::Float(0.0)).ranged(0.0, crate::tree::MAX_RANGE, "units"),
+            ],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "spawn",
@@ -319,8 +346,9 @@ pub const CATALOG: Catalog = Catalog {
                 PinDef::with("prefabValue", "Prefab Value", PinType::Text, PinDefault::Implicit("Prefab")),
             ],
             outputs: &[],
-            settings: &[setting("prefab", "Prefab", SettingKind::Text("")), setting("keep", "Keep In", SettingKind::Text(""))],
+            settings: &[setting("prefab", "Prefab", SettingKind::Text("")).file(&["bprefab"]), setting("keep", "Keep In", SettingKind::Text(""))],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "runFunction",
@@ -334,6 +362,7 @@ pub const CATALOG: Catalog = Catalog {
                 setting("finish", "Finishes", SettingKind::Choice(&["At Once", "When the Script Says"])),
             ],
             unique: false,
+            ..NodeDef::BASE
         },
         // Senses.
         NodeDef {
@@ -346,13 +375,14 @@ pub const CATALOG: Catalog = Catalog {
             settings: &[
                 setting("find", "Looks For", SettingKind::Choice(FIND)),
                 setting("what", "Named", SettingKind::Text("Player")),
-                setting("range", "Range", SettingKind::Float(15.0)),
-                setting("angle", "Cone Angle", SettingKind::Float(120.0)),
-                setting("eye", "Eye Height", SettingKind::Float(1.6)),
+                setting("range", "Range", SettingKind::Float(15.0)).ranged(0.0, crate::tree::MAX_RANGE, "units"),
+                setting("angle", "Cone Angle", SettingKind::Float(120.0)).ranged(0.0, 360.0, "°"),
+                setting("eye", "Eye Height", SettingKind::Float(1.6)).ranged(-1000.0, 1000.0, "units"),
                 setting("keepObject", "Keep Seen In", SettingKind::Text("")),
                 setting("keepPlace", "Keep Place In", SettingKind::Text("")),
             ],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "hearing",
@@ -362,12 +392,13 @@ pub const CATALOG: Catalog = Catalog {
             inputs: &[],
             outputs: SENSE_OUT,
             settings: &[
-                setting("range", "Range", SettingKind::Float(20.0)),
+                setting("range", "Range", SettingKind::Float(20.0)).ranged(0.0, crate::tree::MAX_RANGE, "units"),
                 setting("listen", "Listens For", SettingKind::Text("")),
                 setting("keepObject", "Keep Heard In", SettingKind::Text("")),
                 setting("keepPlace", "Keep Place In", SettingKind::Text("")),
             ],
             unique: false,
+            ..NodeDef::BASE
         },
         // Values.
         NodeDef {
@@ -379,6 +410,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("value", "Value", PinType::Float)],
             settings: NAME_ITEM,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "thisObject",
@@ -389,6 +421,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("object", "Object", PinType::Object), pin("position", "Position", PinType::Vec3)],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "findObject",
@@ -399,6 +432,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("object", "Object", PinType::Object), pin("found", "Found", PinType::Bool)],
             settings: &[setting("find", "Looks For", SettingKind::Choice(FIND)), setting("what", "Named", SettingKind::Text("Player"))],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "positionOf",
@@ -409,6 +443,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("position", "Position", PinType::Vec3), pin("found", "Found", PinType::Bool)],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "distance",
@@ -419,6 +454,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("distance", "Distance", PinType::Float)],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "compare",
@@ -429,6 +465,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: RESULT,
             settings: &[setting("test", "Test", SettingKind::Choice(TESTS))],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "compareText",
@@ -439,6 +476,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: RESULT,
             settings: &[setting("test", "Test", SettingKind::Choice(TEXT_TESTS)), setting("case", "Case", SettingKind::Choice(CASES))],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "and",
@@ -449,6 +487,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: RESULT,
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "or",
@@ -459,6 +498,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: RESULT,
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "not",
@@ -469,6 +509,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: RESULT,
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         // Lists.
         list_node(
@@ -539,7 +580,7 @@ pub const CATALOG: Catalog = Catalog {
             &[],
             &[pin("keys", "Keys", PinType::List(VariableType::Text))],
         ),
-    ],
+    ]),
 };
 
 /// The type a Tree Value, Set Value or list node holds (its `item`; of each item, for a list); a

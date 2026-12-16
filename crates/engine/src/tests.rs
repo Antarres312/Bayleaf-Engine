@@ -165,6 +165,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"folder": 5}),
         json!({"id": real, "selected": ["not-hex", 5]}),
         json!({"selected": ["0".repeat(32)]}),
+        json!({"nodes": [u32::MAX, 0, u32::MAX], "name": "\u{0}", "value": {"deep": [1e308]}}),
+        json!({"nodes": [], "name": "x".repeat(10_000), "value": null}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {

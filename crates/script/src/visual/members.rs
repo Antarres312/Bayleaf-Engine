@@ -22,9 +22,9 @@ use super::fields::{BASES, FIELDS, builtin_named, named_component_type};
 pub const FIELD_KINDS: [&str; 2] = ["componentField", "setComponentField"];
 
 /// The type a field node works on: a built-in component (`PointLight`) or a script by its name.
-pub(super) const TYPE: SettingDef = SettingDef { name: "type", label: "Type", kind: SettingKind::Text("Transform") };
+pub(super) const TYPE: SettingDef = SettingDef { name: "type", label: "Type", kind: SettingKind::Text("Transform"), ..SettingDef::BASE };
 /// The field a field node reads or sets, by its name (`intensity`).
-pub(super) const FIELD: SettingDef = SettingDef { name: "field", label: "Field", kind: SettingKind::Text("position") };
+pub(super) const FIELD: SettingDef = SettingDef { name: "field", label: "Field", kind: SettingKind::Text("position"), ..SettingDef::BASE };
 
 pub(super) const GET_FIELD: &str = "Reads one field of a component of the type named in Type: the linked component, else this object's. A built-in component's field, or a script's number, whole number, true/false, vector or colour property. 0 (false) when there is none.";
 pub(super) const SET_FIELD: &str = "Sets one field of a component of the type named in Type (the linked component, else this object's), for the rest of play. Rigid Body, Collider and Character fields are read only in play: physics reads them when play starts.";
@@ -114,6 +114,7 @@ pub(super) fn variant(node: &Node) -> Option<&'static NodeDef> {
             outputs: Box::leak(Box::new([PinDef::new("value", field.label, field.ty)])),
             settings: &[TYPE, FIELD, FIELDS, BASES],
             unique: false,
+            ..NodeDef::BASE
         }
     } else {
         let value = PinDef::with("value", field.label, field.ty, default_of(field.ty));
@@ -126,6 +127,7 @@ pub(super) fn variant(node: &Node) -> Option<&'static NodeDef> {
             outputs: &[super::THEN],
             settings: &[TYPE, FIELD, FIELDS, BASES],
             unique: false,
+            ..NodeDef::BASE
         }
     };
     let def: &'static NodeDef = Box::leak(Box::new(def));

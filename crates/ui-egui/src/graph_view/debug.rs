@@ -50,7 +50,7 @@ pub(super) fn refresh(editor: &mut Editor, path: Option<&Path>, graph: &Graph, v
         live.said = match read.stopped {
             Some((node, place, of)) => {
                 let object = read.object.and_then(|id| editor.session.scene().name(id)).unwrap_or("Object").to_owned();
-                let name = graph.node(node).and_then(|n| bayleaf_engine::script::visual::CATALOG.def_of(n)).map_or("Node", |d| d.label);
+                let name = graph.node(node).and_then(|n| bayleaf_engine::script::visual::catalog().def_of(n)).map_or("Node", |d| d.label);
                 if let Some(focus) = graph.node(node).map(|n| n.id) {
                     view.focus_node = Some(focus);
                     view.selected = vec![focus];

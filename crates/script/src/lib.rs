@@ -48,7 +48,7 @@ pub fn module_bytes_with(path: &Path, traced: bool) -> Result<Vec<u8>, ScriptErr
             return Ok(bytes);
         }
         let text = String::from_utf8(bytes).map_err(|e| ScriptError::Invalid(name.clone(), e.to_string()))?;
-        let graph = bayleaf_graph::Graph::from_json(&text, &visual::CATALOG).map_err(|e| ScriptError::Invalid(name.clone(), e.to_string()))?;
+        let graph = bayleaf_graph::Graph::from_json(&text, visual::catalog()).map_err(|e| ScriptError::Invalid(name.clone(), e.to_string()))?;
         let compiled = if traced { visual::compile_traced(&graph) } else { visual::compile(&graph) };
         return compiled.map_err(|p| ScriptError::Invalid(name, bayleaf_graph::summary(&p)));
     }

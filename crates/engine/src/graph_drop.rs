@@ -249,7 +249,7 @@ fn collection_choices(graph: &Graph, name: &str) -> Result<Vec<DropChoice>, Stri
     let Some((ty, shape, key)) = declared.filter(|(_, shape, _)| !shape.is_single()) else {
         return Err(format!("{name} is not a list or map of this script"));
     };
-    let visual = &bayleaf_script::visual::CATALOG;
+    let visual = bayleaf_script::visual::catalog();
     let (kinds, getter, pin): (&[&str], &'static str, &'static str) =
         if shape == Shape::Map { (&bayleaf_script::visual::MAP_KINDS, "getMap", "map") } else { (&bayleaf_script::visual::LIST_KINDS, "getList", "list") };
     let item = json!([ty.code(), key.code()]);
@@ -347,7 +347,7 @@ fn script_choices(session: &Session, module: &str, full: &Path) -> Vec<DropChoic
 /// their parameters, then Animation State.
 fn animation_choices(full: &Path) -> Result<Vec<DropChoice>, String> {
     let text = bayleaf_core::files::read_to_string(full).map_err(|e| format!("{}: {e}", full.display()))?;
-    let states = Graph::from_json(&text, &bayleaf_animation::states::CATALOG).map_err(|e| format!("{}: {e}", full.display()))?;
+    let states = Graph::from_json(&text, bayleaf_graph::registered(&bayleaf_animation::states::CATALOG)).map_err(|e| format!("{}: {e}", full.display()))?;
     let mut out: Vec<DropChoice> = Vec::new();
     for node in &states.nodes {
         let (label, kind) = match node.kind.as_str() {

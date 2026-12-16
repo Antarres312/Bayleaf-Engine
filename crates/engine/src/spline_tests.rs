@@ -231,19 +231,38 @@ fn copies_spread_along_a_spline_follow_its_edits() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Point on Spline and Spline Length, the Splines module's node kinds (registered through the node
+/// framework): where the object is along it, which way it runs there, and how long it is.
 #[test]
 fn a_script_reads_the_place_on_a_spline() {
     use bayleaf_graph::{Graph, Link, PinRef};
-    use bayleaf_script::visual::CATALOG;
+    let catalog = crate::catalog_for_domain("script").unwrap();
     let dir = temp_dir("script");
-    let mut graph = Graph::empty(&CATALOG);
-    let update = graph.add_node(&CATALOG, "update", [0.0, 0.0]).unwrap();
-    let on = graph.add_node(&CATALOG, "splineAt", [0.0, 0.0]).unwrap();
-    graph.set_value(&CATALOG, on, "object", json!("Path")).unwrap();
-    graph.set_value(&CATALOG, on, "distance", json!(7.0)).unwrap();
-    let place = graph.add_node(&CATALOG, "setPosition", [0.0, 0.0]).unwrap();
-    graph.connect(&CATALOG, Link { from: PinRef::new(update, "then"), to: PinRef::new(place, "run") }).unwrap();
-    graph.connect(&CATALOG, Link { from: PinRef::new(on, "point"), to: PinRef::new(place, "position") }).unwrap();
+    let mut graph = Graph::empty(catalog);
+    let mut node = |kind: &str| graph.add_node(catalog, kind, [0.0, 0.0]).unwrap();
+    let (update, on, length, gate, place, said_length, said_way) =
+        (node("update"), node("splineAt"), node("splineLength"), node("branch"), node("setPosition"), node("log"), node("log"));
+    for (n, name, value) in [
+        (on, "object", json!("Path")),
+        (on, "distance", json!(7.0)),
+        (length, "object", json!("Path")),
+        (said_length, "message", json!("length")),
+        (said_way, "message", json!("way")),
+    ] {
+        graph.set_value(catalog, n, name, value).unwrap();
+    }
+    for (from, out, to, input) in [
+        (update, "then", gate, "run"),
+        (on, "found", gate, "condition"),
+        (gate, "true", place, "run"),
+        (on, "point", place, "position"),
+        (place, "then", said_length, "run"),
+        (length, "length", said_length, "value"),
+        (said_length, "then", said_way, "run"),
+        (on, "direction", said_way, "value"),
+    ] {
+        graph.connect(catalog, Link { from: PinRef::new(from, out), to: PinRef::new(to, input) }).unwrap();
+    }
     std::fs::write(dir.join("ride.bscript"), graph.to_json()).unwrap();
 
     let (registry, mut session, _) = path_session();
@@ -253,6 +272,9 @@ fn a_script_reads_the_place_on_a_spline() {
     registry.execute(&mut session, "play.step", &json!({"seconds": 0.1})).unwrap();
     let at = world(&session, &rider).transform_point3(DVec3::ZERO);
     assert!(at.distance(DVec3::new(7.0, 0.0, 5.0)) < 1e-3, "7 along the spline, in the world: {at}");
+    let console = registry.execute(&mut session, "console.read", &Value::Null).unwrap().to_string();
+    assert!(console.contains("length 20"), "the whole length, scaled 2: {console}");
+    assert!(console.contains("way (1, 0, 0)"), "it runs along X there: {console}");
     registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }

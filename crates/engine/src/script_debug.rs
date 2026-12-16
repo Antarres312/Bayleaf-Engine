@@ -646,7 +646,7 @@ fn has_node(session: &Session, file: &str, node: u32) -> Result<bool, CommandErr
     }
     let path = session.allowed(&path, Access::Read)?;
     let text = bayleaf_core::files::read_to_string(&path).map_err(|e| CommandError::Failed(format!("cannot read {file}: {e}")))?;
-    let graph = bayleaf_graph::Graph::from_json(&text, &bayleaf_script::visual::CATALOG).map_err(|e| CommandError::Failed(format!("{file}: {e}")))?;
+    let graph = bayleaf_graph::Graph::from_json(&text, bayleaf_script::visual::catalog()).map_err(|e| CommandError::Failed(format!("{file}: {e}")))?;
     Ok(graph.node(node).is_some())
 }
 

@@ -213,7 +213,7 @@ mod states {
     #[test]
     fn animation_states_with_every_node_kind_compile_and_run() {
         let graph = every_node();
-        for def in CATALOG.nodes {
+        for def in CATALOG.nodes.iter() {
             assert!(graph.nodes.iter().any(|n| n.kind == def.kind), "the test graph lacks {}", def.kind);
         }
         let machine = std::sync::Arc::new(compile(&graph).unwrap());

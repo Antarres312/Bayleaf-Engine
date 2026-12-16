@@ -691,7 +691,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
     if doc.graph.nodes.iter().any(|n| n.kind == "dataFile") {
         refresh_data_fields(editor, &doc.graph, &mut view.data_files);
     }
-    let problems = bayleaf_engine::problems(&doc.graph);
+    let problems = bayleaf_engine::graph_problems(&editor.session, &doc.graph);
     if catalog.domain == bayleaf_engine::script::visual::CATALOG.domain {
         debug::refresh(editor, doc.path.as_deref(), &doc.graph, &mut view);
     } else {
@@ -2465,7 +2465,7 @@ fn called_scripts(lists: &Lists<'_>, node: &Node) -> Option<Vec<String>> {
     }
     let link = lists.graph.link_into(node.id, "component")?;
     let from = lists.graph.node(link.from.node)?;
-    let ty = bayleaf_engine::script::visual::CATALOG.def_of(from).and_then(|d| d.output(&link.from.pin)).map(|p| p.ty);
+    let ty = bayleaf_engine::script::visual::catalog().def_of(from).and_then(|d| d.output(&link.from.pin)).map(|p| p.ty);
     match ty {
         Some(bayleaf_engine::graph::PinType::ComponentOf(ty)) => Some(ty.script_name().map(str::to_owned).into_iter().collect()),
         _ => Some(lists.search.functions.iter().map(|(name, _)| name.clone()).collect()),
@@ -2919,7 +2919,7 @@ fn node_button(ui: &mut egui::Ui, def: &NodeDef) -> bool {
 }
 
 /// The searchable add-node popup.
-fn add_menu(editor: &mut Editor, ctx: &egui::Context, graph: &Graph, catalog: &Catalog, view: &mut GraphView) {
+fn add_menu(editor: &mut Editor, ctx: &egui::Context, graph: &Graph, catalog: &'static Catalog, view: &mut GraphView) {
     let Some(mut menu) = view.add_menu.take() else { return };
     let mut close = false;
     let mut chosen: Option<&'static NodeDef> = None;
@@ -2931,9 +2931,8 @@ fn add_menu(editor: &mut Editor, ctx: &egui::Context, graph: &Graph, catalog: &C
         );
     }
     // Nodes of modules the project turned off are not offered.
-    let script = catalog.domain == bayleaf_engine::script::visual::CATALOG.domain;
     let session = &editor.session;
-    let module_off_kind = |kind: &str| script && bayleaf_engine::modules::node_off(session, kind).is_some();
+    let module_off_kind = |kind: &str| bayleaf_engine::modules::node_off_in(session, catalog, kind).is_some();
     let module_off = |def: &NodeDef| module_off_kind(def.kind);
     let area = egui::Area::new(egui::Id::unique("graph add node")).order(egui::Order::Foreground).fixed_pos(menu.screen).show(ctx, |ui| {
         let t = theme::tokens(ui);
@@ -2960,6 +2959,7 @@ fn add_menu(editor: &mut Editor, ctx: &egui::Context, graph: &Graph, catalog: &C
                     needle.is_empty()
                         || tl(d.label).to_lowercase().contains(&needle)
                         || tl(d.category).to_lowercase().contains(&needle)
+                        || d.search.iter().any(|word| word.contains(needle.as_str()))
                         || FORMER_LABELS.iter().any(|(kind, old)| *kind == d.kind && old.to_lowercase().contains(&needle))
                 })
                 .collect();

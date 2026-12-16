@@ -8,6 +8,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -28,13 +29,15 @@ pub const FORMAT: &str = "bayleaf.graph";
 /// Plane, `mixPlane`, and its `points`); version 14 let a ranged property take typed values past
 /// its range (`inspector.overridable`); version 15 made a visual script's list and map nodes, but
 /// Get List and Get Map, work only on what is linked into their List or Map pin (no `name`); version 16 let a visual script name the script it derives from (`base`) and
-/// let values be components of a type (`component`, `component/Character`). Older
+/// let values be components of a type (`component`, `component/Character`); version 17 let a node
+/// keep the version of its kind it was made at (`nodes[].version`, left out at 1), so a kind can
+/// change and upgrade its older nodes. Older
 /// files still read: a Menu Path node becomes `menu`, and a catalog's `upgrade`
 /// moves what its own nodes kept (a visual script's Property nodes' defaults become `properties`,
 /// its typed nodes become Variable, Set Variable, Property and Set Property, Interface Value and
 /// Set Interface Value, and a list or map node naming a list or map gets a Get List or Get Map
 /// linked in).
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 /// The node kind versions before 3 kept a visual script's menu path in, as its `path` value.
 const OLD_MENU_NODE: &str = "menuPath";
 /// Longest `menu`, in characters.
@@ -396,14 +399,85 @@ pub enum SettingKind {
     Points(&'static [[f32; 2]]),
 }
 
+/// A setting described as data: what it holds, and what an editor needs to edit it well.
 #[derive(Clone, Copy, Debug)]
 pub struct SettingDef {
     pub name: &'static str,
     pub label: &'static str,
     pub kind: SettingKind,
+    /// For a number: the range editors keep to, low then high (a bar in the Inspector shows where
+    /// the value lies); none for any number. A value typed past it by an agent is kept, and the
+    /// domain's compile step clamps it as before.
+    pub range: Option<[f32; 2]>,
+    /// The unit a number is in, shown after it (`s`, `°`, `units`): English, a translation key.
+    pub unit: &'static str,
+    /// For text that names a file of the project: the extensions (without the dot, lower case) of
+    /// the files it takes, which editors offer and a dropped file must have. Empty for other text.
+    pub files: &'static [&'static str],
 }
 
 impl SettingDef {
+    /// A setting with no range, unit or file kinds; `..SettingDef::BASE` fills them in.
+    pub const BASE: SettingDef = SettingDef { name: "", label: "", kind: SettingKind::Float(0.0), range: None, unit: "", files: &[] };
+
+    /// A setting of `kind` with nothing more said about it.
+    pub const fn new(name: &'static str, label: &'static str, kind: SettingKind) -> Self {
+        Self { name, label, kind, ..Self::BASE }
+    }
+
+    /// The same setting kept to `low..=high`, in `unit` (empty for none).
+    pub const fn ranged(self, low: f32, high: f32, unit: &'static str) -> Self {
+        Self { range: Some([low, high]), unit, ..self }
+    }
+
+    /// The same setting naming a project file with one of `extensions`.
+    pub const fn file(self, extensions: &'static [&'static str]) -> Self {
+        Self { files: extensions, ..self }
+    }
+
+    /// Whether a file at `path` is of a kind this setting names.
+    pub fn takes_file(&self, path: &str) -> bool {
+        let lower = path.to_ascii_lowercase();
+        lower.rsplit_once('.').is_some_and(|(_, extension)| self.files.contains(&extension))
+    }
+
+    /// The value the setting has when a node does not keep one.
+    pub fn default_value(&self) -> Value {
+        match self.kind {
+            SettingKind::Float(v) => serde_json::json!(v),
+            SettingKind::Color(v) | SettingKind::Vec3(v) => serde_json::json!(v),
+            SettingKind::Text(v) | SettingKind::Name(v) => serde_json::json!(v),
+            SettingKind::Choice(choices) => serde_json::json!(choices.first().copied().unwrap_or_default()),
+            SettingKind::Names => serde_json::json!([]),
+            SettingKind::Points(points) => serde_json::json!(points),
+        }
+    }
+
+    /// Every detail of the setting as JSON, for `graph.catalog` and the golden tests.
+    pub fn spec(&self) -> Value {
+        let kind = match self.kind {
+            SettingKind::Float(v) => serde_json::json!({ "float": v }),
+            SettingKind::Color(v) => serde_json::json!({ "color": v }),
+            SettingKind::Vec3(v) => serde_json::json!({ "vec3": v }),
+            SettingKind::Text(v) => serde_json::json!({ "text": v }),
+            SettingKind::Name(v) => serde_json::json!({ "name": v }),
+            SettingKind::Choice(v) => serde_json::json!({ "choice": v }),
+            SettingKind::Names => serde_json::json!("names"),
+            SettingKind::Points(v) => serde_json::json!({ "points": v }),
+        };
+        let mut out = serde_json::json!({ "name": self.name, "label": self.label, "kind": kind });
+        if let Some(range) = self.range {
+            out["range"] = serde_json::json!(range);
+        }
+        if !self.unit.is_empty() {
+            out["unit"] = serde_json::json!(self.unit);
+        }
+        if !self.files.is_empty() {
+            out["files"] = serde_json::json!(self.files);
+        }
+        out
+    }
+
     /// Whether the node shows it as a row (a list of names is kept, not shown).
     pub fn shown(&self) -> bool {
         !matches!(self.kind, SettingKind::Names | SettingKind::Points(_))
@@ -425,9 +499,37 @@ pub struct NodeDef {
     pub settings: &'static [SettingDef],
     /// At most one node of this kind per graph (for example the material output).
     pub unique: bool,
+    /// More words the node menu's search finds the kind by, besides its label and category.
+    pub search: &'static [&'static str],
+    /// The kind's version, from 1. A node keeps the version it was made at; one read from a file
+    /// made at an older version is brought up to this one by [`NodeDef::upgrade`].
+    pub version: u32,
+    /// Brings a node made at an older version of the kind (the version given) up to date, so a
+    /// kind can change without breaking saved graphs.
+    pub upgrade: Option<fn(&mut Node, u32)>,
+    /// The node's own definition when its pins follow its settings (how [`Catalog::variant`] does
+    /// it for a whole domain, for one kind); `None` for the kind's own pins.
+    pub variant: Option<fn(&Node) -> Option<&'static NodeDef>>,
 }
 
 impl NodeDef {
+    /// A kind with no search words, at version 1, without an upgrade or a variant:
+    /// `..NodeDef::BASE` fills those in.
+    pub const BASE: NodeDef = NodeDef {
+        kind: "",
+        label: "",
+        category: "",
+        description: "",
+        inputs: &[],
+        outputs: &[],
+        settings: &[],
+        unique: false,
+        search: &[],
+        version: 1,
+        upgrade: None,
+        variant: None,
+    };
+
     pub fn input(&self, name: &str) -> Option<&PinDef> {
         self.inputs.iter().find(|p| p.name == name)
     }
@@ -456,34 +558,36 @@ impl NodeDef {
             };
             serde_json::json!({ "name": p.name, "label": p.label, "type": p.ty, "default": default })
         };
-        let setting = |s: &SettingDef| {
-            let kind = match s.kind {
-                SettingKind::Float(v) => serde_json::json!({ "float": v }),
-                SettingKind::Color(v) => serde_json::json!({ "color": v }),
-                SettingKind::Vec3(v) => serde_json::json!({ "vec3": v }),
-                SettingKind::Text(v) => serde_json::json!({ "text": v }),
-                SettingKind::Name(v) => serde_json::json!({ "name": v }),
-                SettingKind::Choice(v) => serde_json::json!({ "choice": v }),
-                SettingKind::Names => serde_json::json!("names"),
-                SettingKind::Points(v) => serde_json::json!({ "points": v }),
-            };
-            serde_json::json!({ "name": s.name, "label": s.label, "kind": kind })
-        };
-        serde_json::json!({
+        let mut out = serde_json::json!({
             "kind": self.kind,
             "label": self.label,
             "category": self.category,
             "description": self.description,
             "inputs": self.inputs.iter().map(pin).collect::<Vec<_>>(),
             "outputs": self.outputs.iter().map(pin).collect::<Vec<_>>(),
-            "settings": self.settings.iter().map(setting).collect::<Vec<_>>(),
+            "settings": self.settings.iter().map(SettingDef::spec).collect::<Vec<_>>(),
             "unique": self.unique,
-        })
+        });
+        if !self.search.is_empty() {
+            out["search"] = serde_json::json!(self.search);
+        }
+        if self.version != 1 {
+            out["version"] = serde_json::json!(self.version);
+        }
+        out
+    }
+
+    /// Whether the kind is found by `query` (lower case words, all of which must match): its
+    /// label, category, kind id or search words.
+    pub fn matches(&self, query: &str) -> bool {
+        let haystack = format!("{} {} {} {}", self.label, self.category, self.kind, self.search.join(" ")).to_lowercase();
+        query.split_whitespace().all(|word| haystack.contains(&word.to_lowercase()))
     }
 }
 
-/// The node kinds of one domain.
-#[derive(Clone, Copy, Debug)]
+/// The node kinds of one domain: its own, and those the engine's modules (and later plugins)
+/// register into it while running ([`kinds::register`]).
+#[derive(Clone, Debug)]
 pub struct Catalog {
     /// `material` or `script`.
     pub domain: &'static str,
@@ -491,7 +595,11 @@ pub struct Catalog {
     pub label: &'static str,
     /// File extension of this domain's graphs, without the dot.
     pub extension: &'static str,
-    pub nodes: &'static [NodeDef],
+    /// Every kind: the domain's own, then the registered ones.
+    pub nodes: Cow<'static, [NodeDef]>,
+    /// The sets of kinds registered into this catalog, in the order they came: who added each kind,
+    /// and its compile step. Empty for a domain's own catalog.
+    pub added: Cow<'static, [KindSet]>,
     /// Whether links turn a value into another type on their own where nothing is lost
     /// ([`PinType::links_to`]).
     pub converts: bool,
@@ -523,25 +631,50 @@ impl Catalog {
 
     /// The definition a node is drawn and compiled with: its variant, else its kind's.
     pub fn def_of(&self, node: &Node) -> Option<&NodeDef> {
-        (self.variant)(node).or_else(|| self.get(&node.kind))
+        if let Some(def) = (self.variant)(node) {
+            return Some(def);
+        }
+        let def = self.get(&node.kind)?;
+        def.variant.and_then(|variant| variant(node)).or(Some(def))
     }
 
-    /// The catalog's description as JSON (for `graph.catalog` and agents).
+    /// The set that registered `kind`, when it is not one of the domain's own.
+    pub fn added_by(&self, kind: &str) -> Option<&KindSet> {
+        self.added.iter().find(|set| set.kinds.iter().any(|k| k.kind == kind))
+    }
+
+    /// Who added `kind`: the id of the module (or plugin) that registered it; `None` for the
+    /// domain's own kinds and for kinds it does not have.
+    pub fn owner(&self, kind: &str) -> Option<&'static str> {
+        self.added_by(kind).map(|set| set.owner)
+    }
+
+    /// The catalog's description as JSON (for `graph.catalog` and agents): each kind with its pins,
+    /// its settings described as data ([`SettingDef::spec`]), its search words and version, and
+    /// the module that added it (`module`, for registered kinds).
     pub fn to_json(&self) -> Value {
         let pin = |p: &PinDef| serde_json::json!({ "name": p.name, "label": p.label, "type": p.ty });
         let nodes: Vec<Value> = self
             .nodes
             .iter()
             .map(|n| {
-                serde_json::json!({
+                let mut out = serde_json::json!({
                     "kind": n.kind,
                     "label": n.label,
                     "category": n.category,
                     "description": n.description,
                     "inputs": n.inputs.iter().map(pin).collect::<Vec<_>>(),
                     "outputs": n.outputs.iter().map(pin).collect::<Vec<_>>(),
-                    "settings": n.settings.iter().map(|s| serde_json::json!({ "name": s.name, "label": s.label })).collect::<Vec<_>>(),
-                })
+                    "settings": n.settings.iter().map(SettingDef::spec).collect::<Vec<_>>(),
+                    "version": n.version,
+                });
+                if !n.search.is_empty() {
+                    out["search"] = serde_json::json!(n.search);
+                }
+                if let Some(owner) = self.owner(n.kind) {
+                    out["module"] = serde_json::json!(owner);
+                }
+                out
             })
             .collect();
         serde_json::json!({ "domain": self.domain, "label": self.label, "extension": self.extension, "nodes": nodes })
@@ -549,14 +682,19 @@ impl Catalog {
 
     /// Every detail of the catalog as JSON ([`NodeDef::spec`] for each kind), for the golden tests.
     pub fn spec(&self) -> Value {
-        serde_json::json!({
+        let mut out = serde_json::json!({
             "domain": self.domain,
             "label": self.label,
             "extension": self.extension,
             "nodes": self.nodes.iter().map(NodeDef::spec).collect::<Vec<_>>(),
             "starter": self.starter.iter().map(|(kind, at)| serde_json::json!([kind, at])).collect::<Vec<_>>(),
             "fractional": self.fractional,
-        })
+        });
+        if !self.added.is_empty() {
+            out["added"] =
+                self.added.iter().map(|set| serde_json::json!({ "owner": set.owner, "kinds": set.kinds.iter().map(|k| k.kind).collect::<Vec<_>>() })).collect();
+        }
+        out
     }
 }
 
@@ -592,6 +730,17 @@ pub struct Node {
     /// Settings and the values of inputs without a link, by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub values: BTreeMap<String, Value>,
+    /// The version of its kind the node was made at ([`NodeDef::version`]); left out at 1.
+    #[serde(default = "first_version", skip_serializing_if = "is_first_version")]
+    pub version: u32,
+}
+
+fn first_version() -> u32 {
+    1
+}
+
+fn is_first_version(version: &u32) -> bool {
+    *version == 1
 }
 
 /// Why an edit or a file was refused. Messages are shown to the user.
@@ -1471,9 +1620,11 @@ impl Graph {
     /// Makes node `id` a node of another kind in place: it keeps its id, place and the values the
     /// new kind still has, and loses the links the new kind's pins no longer take.
     pub fn change_kind(&mut self, catalog: &Catalog, id: u32, kind: &str) -> Result<(), GraphError> {
-        catalog.get(kind).ok_or_else(|| GraphError::UnknownKind(kind.to_owned(), catalog.domain))?;
+        let version = catalog.get(kind).ok_or_else(|| GraphError::UnknownKind(kind.to_owned(), catalog.domain))?.version;
         let mut trial = self.clone();
-        trial.node_mut(id)?.kind = kind.to_owned();
+        let node = trial.node_mut(id)?;
+        node.kind = kind.to_owned();
+        node.version = version;
         let def = trial.node(id).and_then(|n| catalog.def_of(n)).ok_or_else(|| GraphError::UnknownKind(kind.to_owned(), catalog.domain))?;
         trial.node_mut(id)?.values.retain(|name, _| def.input(name).is_some() || def.setting(name).is_some());
         trial.drop_unfit_links(catalog, id);
@@ -1697,6 +1848,15 @@ impl Graph {
         }
         let mut dropped = Vec::new();
         for node in &mut graph.nodes {
+            // A node made at an older version of its kind is brought up to date by the kind.
+            if let Some(kind) = catalog.get(&node.kind)
+                && node.version < kind.version
+            {
+                if let Some(upgrade) = kind.upgrade {
+                    upgrade(node, node.version);
+                }
+                node.version = kind.version;
+            }
             let Some(def) = catalog.def_of(node) else { continue };
             node.values.retain(|name, value| {
                 let Some(pin) = def.input(name).filter(|_| def.setting(name).is_none()) else { return true };
@@ -1807,6 +1967,15 @@ impl Graph {
                 return Err(GraphError::Format(format!("node id {} is used twice", node.id)));
             }
             let def = catalog.def_of(node).ok_or_else(|| GraphError::UnknownKind(node.kind.clone(), catalog.domain))?;
+            if node.version == 0 || node.version > catalog.get(&node.kind).map_or(1, |k| k.version) {
+                return Err(GraphError::Format(format!(
+                    "node {} is of version {} of {}, which this engine does not have (it has versions 1 to {})",
+                    node.id,
+                    node.version,
+                    def.label,
+                    catalog.get(&node.kind).map_or(1, |k| k.version)
+                )));
+            }
             if def.unique && self.nodes.iter().filter(|n| n.kind == node.kind).count() > 1 {
                 return Err(GraphError::Refused(format!("a graph may have only one {} node", def.label)));
             }
@@ -1867,7 +2036,7 @@ impl Graph {
             return Err(GraphError::Refused(format!("a graph may have only one {} node", def.label)));
         }
         let id = self.nodes.iter().map(|n| n.id).max().map_or(1, |m| m.saturating_add(1));
-        self.nodes.push(Node { id, kind: kind.to_owned(), position: clamp_position(position)?, values: BTreeMap::new() });
+        self.nodes.push(Node { id, kind: kind.to_owned(), position: clamp_position(position)?, values: BTreeMap::new(), version: def.version });
         Ok(id)
     }
 
@@ -2302,6 +2471,9 @@ pub fn as_triple(value: &Value) -> Option<[f32; 3]> {
         _ => None,
     }
 }
+
+pub mod kinds;
+pub use kinds::{KindSet, check_def, check_kinds, register, registered};
 
 #[cfg(test)]
 mod tests;
