@@ -817,7 +817,11 @@ What a larger 3D scene needs to stay fast and look finished.
   `Object::tree_map` and the others). A visual script function's text, file, list and map inputs
   and outputs answer Run Function: a list or map is copied into the script's own and back
   (`tree_load`, `tree_store`). Spawn and Play Sound take their prefab or sound from a file value
-  linked into Prefab Value or Sound Value. Decision: a tree's maps have text keys only.)
+  linked into Prefab Value or Sound Value. Decision: a tree's maps have text keys only. Visual
+  scripts reach tree values directly too: Tree Value and Set Tree Value read and set one of a type
+  chosen on the node (number, whole number, true/false, vector, object or text), and Finish Tree
+  Task ends a Run Function task waiting on When the Script Says; lists and maps stay with Run
+  Function's inputs and outputs.)
 - **Cinematics.** A timeline for a whole scene: camera cuts and moves, objects' animations, sounds and
   script events on tracks, played by a script or at start; cameras that follow a path or frame a
   target. (Done, as cutscenes (`docs/keyframe-animation.md`): a `.btimeline` (timeline format 3) made
@@ -987,6 +991,20 @@ What a larger 3D scene needs to stay fast and look finished.
   Game view already shows them while playing.)
 - **Debugging visual scripts.** Breakpoints on nodes, stepping, the values on pins while playing, and
   the path a step took drawn on the graph; a guide for debugging Rust scripts.
+  (Done for visual scripts: while the game plays, a script's graph follows the object chosen in its
+  Watch Object bar: the nodes it just ran light up, the flow links it took pulse, and a linked pin
+  tells the value it read last. F9 or a node's menu sets a breakpoint, which stops play after the
+  step in which the node ran, on any object; the node is marked and takes the keyboard, and the
+  graph shows the step's path to it with the values as they were there. Step to Next Node (F11)
+  walks the rest of the step, then plays on to the next node; Continue (F5). All through
+  `script.debug.watch`, `.breakpoint.set`, `.continue`, `.step` and `.state`. Decisions: trace
+  points are behind a host flag, not a debug build: play mode compiles visual scripts with them
+  (`visual::compile_traced`), and they call the host only while its file is watched or has
+  breakpoints (the module's `bayleaf_debug` global), else one test of that global each; exported
+  games and the player compile without them. A step always finishes, since a script cannot halt
+  halfway through a call, so the stop shows the step as recorded, node by node. Breakpoints are each
+  user's own, in the project's `.user/breakpoints.json`, never in the `.bscript`. Lists, maps and
+  components show no value yet; the guide for debugging Rust scripts is still to do.)
 - **Where a file is used.** The Project panel shows what names a file (scenes, prefabs, materials,
   data files), and renaming or moving a file mends every reference.
   (Done: `asset.usages` lists every file naming a file or folder and where (the object, node or

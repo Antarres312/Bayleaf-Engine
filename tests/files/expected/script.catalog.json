@@ -1822,7 +1822,7 @@
       },
       {
         "category": "Lists",
-        "description": "The list itself, to pass on: into a list node, a function or an event.",
+        "description": "A list this script declares, named in List, to pass on: into a list node, a function or an event.",
         "inputs": [],
         "kind": "getList",
         "label": "Get List",
@@ -1854,7 +1854,7 @@
       },
       {
         "category": "Lists",
-        "description": "Puts the value at the end of the list: the one linked in, else the one named.",
+        "description": "Puts the value at the end of the list linked in.",
         "inputs": [
           {
             "default": null,
@@ -1890,13 +1890,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -1952,13 +1945,6 @@
         ],
         "settings": [
           {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
-          {
             "kind": "names",
             "label": "Holds",
             "name": "item"
@@ -2013,13 +1999,6 @@
         ],
         "settings": [
           {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
-          {
             "kind": "names",
             "label": "Holds",
             "name": "item"
@@ -2066,13 +2045,6 @@
         ],
         "settings": [
           {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
-          {
             "kind": "names",
             "label": "Holds",
             "name": "item"
@@ -2110,13 +2082,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -2164,13 +2129,6 @@
         ],
         "settings": [
           {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
-          {
             "kind": "names",
             "label": "Holds",
             "name": "item"
@@ -2202,13 +2160,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -2249,13 +2200,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -2313,13 +2257,6 @@
         ],
         "settings": [
           {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
-          {
             "kind": "names",
             "label": "Holds",
             "name": "item"
@@ -2329,7 +2266,7 @@
       },
       {
         "category": "Maps",
-        "description": "The map itself, to pass on: into a map node, a function or an event.",
+        "description": "A map this script declares, named in Map, to pass on: into a map node, a function or an event.",
         "inputs": [],
         "kind": "getMap",
         "label": "Get Map",
@@ -2364,7 +2301,7 @@
       },
       {
         "category": "Maps",
-        "description": "Keeps the value under the key, in place of what was there, in the map linked in, else the one named.",
+        "description": "Keeps the value under the key, in place of what was there, in the map linked in.",
         "inputs": [
           {
             "default": null,
@@ -2411,13 +2348,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "Map",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -2468,13 +2398,6 @@
         ],
         "settings": [
           {
-            "kind": {
-              "name": ""
-            },
-            "label": "Map",
-            "name": "name"
-          },
-          {
             "kind": "names",
             "label": "Holds",
             "name": "item"
@@ -2515,13 +2438,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "Map",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -2572,13 +2488,6 @@
         ],
         "settings": [
           {
-            "kind": {
-              "name": ""
-            },
-            "label": "Map",
-            "name": "name"
-          },
-          {
             "kind": "names",
             "label": "Holds",
             "name": "item"
@@ -2613,13 +2522,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "Map",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -2679,13 +2581,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "Map",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -3304,7 +3199,7 @@
       },
       {
         "category": "Actions",
-        "description": "Sets the linked fields of a component on the linked object (else this object), after this step. Fields without a link keep their values.",
+        "description": "Sets the values of the linked fields of a component on the linked object (else this object), after this step; the component stays, and fields without a link keep their values.",
         "inputs": [
           {
             "default": null,
@@ -3320,7 +3215,7 @@
           }
         ],
         "kind": "setComponent",
-        "label": "Set Component",
+        "label": "Set Component Values",
         "outputs": [
           {
             "default": null,
@@ -8369,6 +8264,144 @@
         ],
         "settings": [],
         "unique": false
+      },
+      {
+        "category": "Behaviour Trees",
+        "description": "The value named in Name of the behaviour tree of the linked object, else this object, as the last step left it (while its tree calls this script with Run Function, as the tree holds it now), of the type chosen in Type: a number, whole number, true/false, vector, object or text (a file value gives its path). Zero, none or empty when the tree has no such value.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Object",
+            "name": "target",
+            "type": "object"
+          }
+        ],
+        "kind": "treeValue",
+        "label": "Tree Value",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Value",
+            "name": "value",
+            "type": "float"
+          }
+        ],
+        "settings": [
+          {
+            "kind": {
+              "name": ""
+            },
+            "label": "Name",
+            "name": "name"
+          },
+          {
+            "kind": {
+              "choice": [
+                "Number",
+                "Whole Number",
+                "True/False",
+                "Vector",
+                "Object",
+                "Text"
+              ]
+            },
+            "label": "Type",
+            "name": "type"
+          }
+        ],
+        "unique": false
+      },
+      {
+        "category": "Behaviour Trees",
+        "description": "Sets the value named in Name of the behaviour tree of the linked object, else this object, to Value, of the type chosen in Type, after this step (while its tree calls this script with Run Function, at once). A value the tree does not have, or of another type, is an error in the console.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Run",
+            "name": "run",
+            "type": "flow"
+          },
+          {
+            "default": null,
+            "label": "Object",
+            "name": "target",
+            "type": "object"
+          },
+          {
+            "default": {
+              "float": 0.0
+            },
+            "label": "Value",
+            "name": "value",
+            "type": "float"
+          }
+        ],
+        "kind": "setTreeValue",
+        "label": "Set Tree Value",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [
+          {
+            "kind": {
+              "name": ""
+            },
+            "label": "Name",
+            "name": "name"
+          },
+          {
+            "kind": {
+              "choice": [
+                "Number",
+                "Whole Number",
+                "True/False",
+                "Vector",
+                "Object",
+                "Text"
+              ]
+            },
+            "label": "Type",
+            "name": "type"
+          }
+        ],
+        "unique": false
+      },
+      {
+        "category": "Behaviour Trees",
+        "description": "Finishes the Run Function task this object's behaviour tree waits on (one whose Finishes is When the Script Says): as succeeded when Succeeded is true, else as failed. While the tree calls this script, the tree goes on in the same tick. Nothing happens when no task waits.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Run",
+            "name": "run",
+            "type": "flow"
+          },
+          {
+            "default": {
+              "bool": true
+            },
+            "label": "Succeeded",
+            "name": "succeeded",
+            "type": "bool"
+          }
+        ],
+        "kind": "finishTreeTask",
+        "label": "Finish Tree Task",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [],
+        "unique": false
       }
     ],
     "starter": [
@@ -8778,7 +8811,7 @@
     {
       "def": {
         "category": "Actions",
-        "description": "Sets the linked fields of a component on the linked object (else this object), after this step. Fields without a link keep their values.",
+        "description": "Sets the values of the linked fields of a component on the linked object (else this object), after this step; the component stays, and fields without a link keep their values.",
         "inputs": [
           {
             "default": null,
@@ -8818,7 +8851,7 @@
           }
         ],
         "kind": "setComponent",
-        "label": "Set Component",
+        "label": "Set Component Values",
         "outputs": [
           {
             "default": null,
@@ -8851,7 +8884,7 @@
     {
       "def": {
         "category": "Actions",
-        "description": "Sets the linked fields of a component on the linked object (else this object), after this step. Fields without a link keep their values.",
+        "description": "Sets the values of the linked fields of a component on the linked object (else this object), after this step; the component stays, and fields without a link keep their values.",
         "inputs": [
           {
             "default": null,
@@ -8891,7 +8924,7 @@
           }
         ],
         "kind": "setComponent",
-        "label": "Set Component",
+        "label": "Set Component Values",
         "outputs": [
           {
             "default": null,
@@ -9091,7 +9124,7 @@
     {
       "def": {
         "category": "Actions",
-        "description": "Sets the linked fields of a component on the linked object (else this object), after this step. Fields without a link keep their values.",
+        "description": "Sets the values of the linked fields of a component on the linked object (else this object), after this step; the component stays, and fields without a link keep their values.",
         "inputs": [
           {
             "default": null,
@@ -9131,7 +9164,7 @@
           }
         ],
         "kind": "setComponent",
-        "label": "Set Component",
+        "label": "Set Component Values",
         "outputs": [
           {
             "default": null,
@@ -10526,7 +10559,7 @@
     {
       "def": {
         "category": "Lists",
-        "description": "Puts the value at the end of the list: the one linked in, else the one named.",
+        "description": "Puts the value at the end of the list linked in.",
         "inputs": [
           {
             "default": null,
@@ -10562,13 +10595,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -10619,13 +10645,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -10691,13 +10710,6 @@
         ],
         "settings": [
           {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
-          {
             "kind": "names",
             "label": "Holds",
             "name": "item"
@@ -10716,7 +10728,7 @@
     {
       "def": {
         "category": "Lists",
-        "description": "The list itself, to pass on: into a list node, a function or an event.",
+        "description": "A list this script declares, named in List, to pass on: into a list node, a function or an event.",
         "inputs": [],
         "kind": "getList",
         "label": "Get List",
@@ -10796,13 +10808,6 @@
         ],
         "settings": [
           {
-            "kind": {
-              "name": ""
-            },
-            "label": "Map",
-            "name": "name"
-          },
-          {
             "kind": "names",
             "label": "Holds",
             "name": "item"
@@ -10821,7 +10826,7 @@
     {
       "def": {
         "category": "Maps",
-        "description": "Keeps the value under the key, in place of what was there, in the map linked in, else the one named.",
+        "description": "Keeps the value under the key, in place of what was there, in the map linked in.",
         "inputs": [
           {
             "default": null,
@@ -10868,13 +10873,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "Map",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -10944,13 +10942,6 @@
         ],
         "settings": [
           {
-            "kind": {
-              "name": ""
-            },
-            "label": "Map",
-            "name": "name"
-          },
-          {
             "kind": "names",
             "label": "Holds",
             "name": "item"
@@ -10968,7 +10959,7 @@
     {
       "def": {
         "category": "Maps",
-        "description": "The map itself, to pass on: into a map node, a function or an event.",
+        "description": "A map this script declares, named in Map, to pass on: into a map node, a function or an event.",
         "inputs": [],
         "kind": "getMap",
         "label": "Get Map",
@@ -11051,13 +11042,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "Map",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",

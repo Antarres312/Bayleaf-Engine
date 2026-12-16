@@ -285,19 +285,24 @@ pub(crate) const COMPONENT_EVENT_SETTINGS: [SettingDef; 3] =
 pub const COMPONENT_EVENT_KINDS: [&str; 2] = ["triggerComponentEvent", "componentEventStart"];
 /// Every node kind that names another script's event (subscribing too).
 pub const SCRIPT_EVENT_KINDS: [&str; 4] = ["triggerComponentEvent", "componentEventStart", "subscribeEvent", "unsubscribeEvent"];
-/// The list a list node works on, one the script declares, and the type code of what it holds
-/// (`["number"]`), kept in step with the declaration by `graph.variable.set` and `graph.property.set`.
-pub(crate) const LIST_SETTINGS: [SettingDef; 2] =
-    [SettingDef { name: "name", label: "List", kind: SettingKind::Name("") }, SettingDef { name: "item", label: "Holds", kind: SettingKind::Names }];
-/// The map a map node works on, and what it holds, as for a list.
-pub(crate) const MAP_SETTINGS: [SettingDef; 2] =
-    [SettingDef { name: "name", label: "Map", kind: SettingKind::Name("") }, SettingDef { name: "item", label: "Holds", kind: SettingKind::Names }];
+/// What a list or map node holds: the type code of its values, then of a map's keys
+/// (`["number", "text"]`). The list or map pin linked in sets it (`graph.link.add`), and on Get List
+/// and Get Map the declaration keeps it in step (`graph.variable.set`, `graph.property.set`).
+const HOLDS: SettingDef = SettingDef { name: "item", label: "Holds", kind: SettingKind::Names };
+/// The list Get List gives, one the script declares, and what it holds. The other list nodes work
+/// only on the list linked into their List pin (graph version 15).
+pub(crate) const LIST_SETTINGS: [SettingDef; 2] = [SettingDef { name: "name", label: "List", kind: SettingKind::Name("") }, HOLDS];
+/// The map Get Map gives, and what it holds, as for a list.
+pub(crate) const MAP_SETTINGS: [SettingDef; 2] = [SettingDef { name: "name", label: "Map", kind: SettingKind::Name("") }, HOLDS];
+/// Get List and Get Map: the list and map nodes that name a declared list or map.
+pub const COLLECTION_GETTERS: [&str; 2] = ["getList", "getMap"];
 /// The node kinds that work on a declared list.
 pub const LIST_KINDS: [&str; 10] =
     ["getList", "listAdd", "listInsert", "listSet", "listRemove", "listClear", "listItem", "listLength", "listFind", "listForEach"];
 /// The node kinds that work on a declared map.
 pub const MAP_KINDS: [&str; 7] = ["getMap", "mapSet", "mapRemove", "mapClear", "mapGet", "mapCount", "mapForEach"];
-/// Every node kind that names a declared list or map in its `name` setting.
+/// Every list and map node. Get List and Get Map name a declared one in their `name` setting; the
+/// others work on the one linked in.
 pub const COLLECTION_KINDS: [&str; 17] = [
     "getList",
     "getMap",
@@ -328,13 +333,13 @@ const MAP: PinDef = PinDef::new("map", "Map", PinType::Map(VariableType::Text, V
 /// The value a list or map node puts in, and gives.
 const VALUE_IN: PinDef = number("value", "Value", Float, 0.0);
 const VALUE_OUT: PinDef = pin("value", "Value", Float);
-/// A list node.
+/// A list node: it works on the list linked into its List pin.
 const fn list_node(kind: &'static str, label: &'static str, description: &'static str, inputs: &'static [PinDef], outputs: &'static [PinDef]) -> NodeDef {
-    NodeDef { kind, label, category: "Lists", description, inputs, outputs, settings: &LIST_SETTINGS, unique: false }
+    NodeDef { kind, label, category: "Lists", description, inputs, outputs, settings: &[HOLDS], unique: false }
 }
-/// A map node.
+/// A map node: it works on the map linked into its Map pin.
 const fn map_node(kind: &'static str, label: &'static str, description: &'static str, inputs: &'static [PinDef], outputs: &'static [PinDef]) -> NodeDef {
-    NodeDef { kind, label, category: "Maps", description, inputs, outputs, settings: &MAP_SETTINGS, unique: false }
+    NodeDef { kind, label, category: "Maps", description, inputs, outputs, settings: &[HOLDS], unique: false }
 }
 const OBJECT_NAME: SettingDef = SettingDef { name: "object", label: "Object Name", kind: SettingKind::Text("") };
 /// The parameter an animation node sets.
@@ -754,8 +759,17 @@ pub const CATALOG: Catalog = Catalog {
             settings: &COMPONENT_EVENT_SETTINGS,
             unique: false,
         },
-        list_node("getList", "Get List", "The list itself, to pass on: into a list node, a function or an event.", &[], &[LIST]),
-        list_node("listAdd", "Add to List", "Puts the value at the end of the list: the one linked in, else the one named.", &[RUN, LIST, VALUE_IN], &[THEN]),
+        NodeDef {
+            kind: "getList",
+            label: "Get List",
+            category: "Lists",
+            description: "A list this script declares, named in List, to pass on: into a list node, a function or an event.",
+            inputs: &[],
+            outputs: &[LIST],
+            settings: &LIST_SETTINGS,
+            unique: false,
+        },
+        list_node("listAdd", "Add to List", "Puts the value at the end of the list linked in.", &[RUN, LIST, VALUE_IN], &[THEN]),
         list_node(
             "listInsert",
             "Insert into List",
@@ -800,11 +814,20 @@ pub const CATALOG: Catalog = Catalog {
             &[RUN, LIST],
             &[pin("each", "Each", Flow), VALUE_OUT, pin("index", "Index", PinType::Int), THEN],
         ),
-        map_node("getMap", "Get Map", "The map itself, to pass on: into a map node, a function or an event.", &[], &[MAP]),
+        NodeDef {
+            kind: "getMap",
+            label: "Get Map",
+            category: "Maps",
+            description: "A map this script declares, named in Map, to pass on: into a map node, a function or an event.",
+            inputs: &[],
+            outputs: &[MAP],
+            settings: &MAP_SETTINGS,
+            unique: false,
+        },
         map_node(
             "mapSet",
             "Set Map Value",
-            "Keeps the value under the key, in place of what was there, in the map linked in, else the one named.",
+            "Keeps the value under the key, in place of what was there, in the map linked in.",
             &[RUN, MAP, KEY, VALUE_IN],
             &[THEN],
         ),
@@ -978,7 +1001,7 @@ pub const CATALOG: Catalog = Catalog {
         },
         NodeDef {
             kind: "setComponent",
-            label: "Set Component",
+            label: "Set Component Values",
             category: "Actions",
             description: fields::SET,
             inputs: &[RUN, TARGET],
@@ -2050,8 +2073,102 @@ pub const CATALOG: Catalog = Catalog {
         node("lowerCase", "Lower Case", "Text", "The text with A to Z made a to z.", &[text("text", "Text", "")], TEXT_OUT),
         node("trimText", "Trim Text", "Text", "The text without spaces, tabs and line breaks at its start and end.", &[text("text", "Text", "")], TEXT_OUT),
         node("nameOf", "Name Of", "Text", "The name of the linked object, else this object.", &[TARGET], TEXT_OUT),
+        NodeDef {
+            kind: "treeValue",
+            label: "Tree Value",
+            category: "Behaviour Trees",
+            description: "The value named in Name of the behaviour tree of the linked object, else this object, as the last step left it (while its tree calls this script with Run Function, as the tree holds it now), of the type chosen in Type: a number, whole number, true/false, vector, object or text (a file value gives its path). Zero, none or empty when the tree has no such value.",
+            inputs: &[TARGET],
+            outputs: TREE_VALUE_OUTPUTS[0],
+            settings: &[TREE_VALUE_NAME, TREE_VALUE_TYPE],
+            unique: false,
+        },
+        NodeDef {
+            kind: "setTreeValue",
+            label: "Set Tree Value",
+            category: "Behaviour Trees",
+            description: "Sets the value named in Name of the behaviour tree of the linked object, else this object, to Value, of the type chosen in Type, after this step (while its tree calls this script with Run Function, at once). A value the tree does not have, or of another type, is an error in the console.",
+            inputs: SET_TREE_VALUE_INPUTS[0],
+            outputs: &[THEN],
+            settings: &[TREE_VALUE_NAME, TREE_VALUE_TYPE],
+            unique: false,
+        },
+        NodeDef {
+            kind: "finishTreeTask",
+            label: "Finish Tree Task",
+            category: "Behaviour Trees",
+            description: "Finishes the Run Function task this object's behaviour tree waits on (one whose Finishes is When the Script Says): as succeeded when Succeeded is true, else as failed. While the tree calls this script, the tree goes on in the same tick. Nothing happens when no task waits.",
+            inputs: &[RUN, PinDef::with("succeeded", "Succeeded", Bool, PinDefault::Bool(true))],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+        },
     ],
 };
+
+/// What a node's Object input works on while nothing is linked there and its Object Name (where
+/// it has one) is empty: this object for most nodes, every object for Send Message and Trigger
+/// Event; `None` where the node needs one (Position Of, Set Position Of). An object linked in that
+/// holds none stays none.
+pub fn unlinked_object(kind: &str) -> Option<&'static str> {
+    match kind {
+        "sendMessage" | "triggerEvent" => Some("Every Object"),
+        "positionOf" | "setPositionOf" => None,
+        _ => Some("This Object"),
+    }
+}
+
+/// The value of a behaviour tree that a Tree Value or Set Tree Value node names.
+const TREE_VALUE_NAME: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("") };
+/// The types a Tree Value or Set Tree Value node reads or sets, as its Type says; its Value pin
+/// takes that type. A tree's lists and maps reach a script as a Run Function's inputs and outputs.
+pub const TREE_VALUE_TYPES: [&str; 6] = ["Number", "Whole Number", "True/False", "Vector", "Object", "Text"];
+const TREE_VALUE_TYPE: SettingDef = SettingDef { name: "type", label: "Type", kind: SettingKind::Choice(&TREE_VALUE_TYPES) };
+/// Tree Value (reads) and Set Tree Value.
+pub const TREE_VALUE_KINDS: [&str; 2] = ["treeValue", "setTreeValue"];
+/// Tree Value's outputs, by type (as [`TREE_VALUE_TYPES`]).
+const TREE_VALUE_OUTPUTS: [&[PinDef]; 6] = [
+    &[pin("value", "Value", Float)],
+    &[pin("value", "Value", PinType::Int)],
+    &[pin("value", "Value", Bool)],
+    &[pin("value", "Value", Vec3)],
+    &[pin("value", "Value", PinType::Object)],
+    &[pin("value", "Value", PinType::Text)],
+];
+/// Set Tree Value's inputs, by type.
+const SET_TREE_VALUE_INPUTS: [&[PinDef]; 6] = [
+    &[RUN, TARGET, number("value", "Value", Float, 0.0)],
+    &[RUN, TARGET, PinDef::with("value", "Value", PinType::Int, PinDefault::Int(0))],
+    &[RUN, TARGET, PinDef::with("value", "Value", Bool, PinDefault::Bool(false))],
+    &[RUN, TARGET, vector("value", "Value", [0.0; 3])],
+    &[RUN, TARGET, pin("value", "Value", PinType::Object)],
+    &[RUN, TARGET, text("value", "Value", "")],
+];
+
+/// Which of [`TREE_VALUE_TYPES`] a Tree Value or Set Tree Value node holds: a number when unset.
+fn tree_value_type(node: &bayleaf_graph::Node) -> usize {
+    node.values.get("type").and_then(serde_json::Value::as_str).and_then(|t| TREE_VALUE_TYPES.iter().position(|x| *x == t)).unwrap_or(0)
+}
+
+/// The pins Tree Value and Set Tree Value take from their Type (the catalog's are a number's).
+pub(crate) fn tree_variant(node: &bayleaf_graph::Node) -> Option<&'static NodeDef> {
+    /// The definitions made so far: at most one per kind and type, so the leak is bounded.
+    static MADE: std::sync::Mutex<Vec<(bool, usize, &'static NodeDef)>> = std::sync::Mutex::new(Vec::new());
+    let at = tree_value_type(node);
+    if at == 0 {
+        return None;
+    }
+    let set = node.kind == "setTreeValue";
+    let base = CATALOG.nodes.iter().find(|d| d.kind == node.kind)?;
+    let mut made = MADE.lock().ok()?;
+    if let Some((_, _, def)) = made.iter().find(|(s, a, _)| *s == set && *a == at) {
+        return Some(def);
+    }
+    let pins = if set { NodeDef { inputs: SET_TREE_VALUE_INPUTS.get(at)?, ..*base } } else { NodeDef { outputs: TREE_VALUE_OUTPUTS.get(at)?, ..*base } };
+    let def: &'static NodeDef = Box::leak(Box::new(pins));
+    made.push((set, at, def));
+    Some(def)
+}
 
 /// The nodes of one type each that Variable, Set Variable, Property and Set Property replaced
 /// (version 9), and Interface Value and Set Interface Value (version 12): not in the catalog, so no graph adds one, but a file before version 9 is upgraded
@@ -2296,6 +2413,10 @@ struct Compiler<'g> {
     /// Where each property's name is placed, once per name, so a module that runs many objects can
     /// keep each property's value as last read.
     property_keys: std::collections::BTreeMap<String, (u32, u32)>,
+    /// The module gets trace points ([`compile_traced`]).
+    trace: bool,
+    /// Where each input's name a trace point names is placed, once per name.
+    trace_keys: std::collections::BTreeMap<String, (u32, u32)>,
 }
 
 /// Compiles a visual script into a WebAssembly module.
@@ -2431,6 +2552,10 @@ fn upgrade(graph: &mut Graph, read: u32) {
     if read < 12 {
         typed::upgrade_interface(graph);
     }
+    // Version 15: list and map nodes work only on what is linked in.
+    if read < 15 {
+        collections::upgrade_named(graph);
+    }
 }
 
 /// Before version 5: what each Property node kept goes to the declared properties (see [`upgrade`]).
@@ -2468,8 +2593,45 @@ pub fn compile(graph: &Graph) -> Result<Vec<u8>, Vec<Problem>> {
     wat::parse_str(&text).map_err(|e| vec![Problem::graph(format!("internal compiler error: {e}"))])
 }
 
+/// Compiles a visual script with trace points: before each action runs, and as each input reads a
+/// value through its link, the module tells the host (`debug_node`, `debug_number`, `debug_whole`,
+/// `debug_text`), but only while the host has set the module's exported global `bayleaf_debug`
+/// to 1. The editor's play mode loads scripts this way; exported games and the player never do, so
+/// there they cost nothing, and in the editor a script nobody watches pays one test of that global
+/// per trace point.
+pub fn compile_traced(graph: &Graph) -> Result<Vec<u8>, Vec<Problem>> {
+    let text = to_wat_traced(graph)?;
+    wat::parse_str(&text).map_err(|e| vec![Problem::graph(format!("internal compiler error: {e}"))])
+}
+
 /// The WebAssembly text of a visual script.
 pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
+    to_wat_with(graph, false)
+}
+
+/// The WebAssembly text of a visual script with trace points ([`compile_traced`]).
+pub fn to_wat_traced(graph: &Graph) -> Result<String, Vec<Problem>> {
+    to_wat_with(graph, true)
+}
+
+/// On Key Pressed and On Action Pressed: `code` runs when the key or action is down now and was not
+/// in the last step, which a global of `state` remembers.
+fn pressed(c: &mut Compiler<'_>, event: &bayleaf_graph::Node, code: &str, update: &mut String, state: &mut Vec<String>) {
+    let held = if event.kind == "keyPressed" {
+        let key = c.setting_text(event.id, "key", "Space");
+        let (at, len) = c.text(key.as_bytes());
+        format!("(call $key_down (i32.const {at}) (i32.const {len}))")
+    } else {
+        let action = c.setting_text(event.id, "action", "Jump");
+        let (at, len) = c.text(action.as_bytes());
+        format!("(f32.gt (call $action (i32.const {at}) (i32.const {len})) (f32.const 0.5))")
+    };
+    let was = format!("$was_{}", event.id);
+    state.push(format!("(global {was} (mut i32) (i32.const 0))"));
+    let _ = writeln!(update, "    (if (i32.and {held} (i32.eqz (global.get {was})))\n      (then\n{code}      ))\n    (global.set {was} {held})");
+}
+
+fn to_wat_with(graph: &Graph, trace: bool) -> Result<String, Vec<Problem>> {
     graph.check(&CATALOG).map_err(|e| vec![Problem::graph(e.to_string())])?;
     let mismatched = typed::mismatched(graph);
     if !mismatched.is_empty() {
@@ -2488,6 +2650,8 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
         globals: Vec::new(),
         text_vars: std::collections::BTreeMap::new(),
         property_keys: std::collections::BTreeMap::new(),
+        trace,
+        trace_keys: std::collections::BTreeMap::new(),
     };
     declare_storage(&mut c);
     let mut problems = Vec::new();
@@ -2505,19 +2669,7 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
             Ok(code) if event.kind == "start" => start.push_str(&code),
             Ok(code) if event.kind == "update" => update.push_str(&code),
             Ok(code) if event.kind == "keyPressed" || event.kind == "actionPressed" => {
-                // Runs when the key or action is down now and was not in the last step.
-                let held = if event.kind == "keyPressed" {
-                    let key = c.setting_text(event.id, "key", "Space");
-                    let (at, len) = c.text(key.as_bytes());
-                    format!("(call $key_down (i32.const {at}) (i32.const {len}))")
-                } else {
-                    let action = c.setting_text(event.id, "action", "Jump");
-                    let (at, len) = c.text(action.as_bytes());
-                    format!("(f32.gt (call $action (i32.const {at}) (i32.const {len})) (f32.const 0.5))")
-                };
-                let was = format!("$was_{}", event.id);
-                state.push(format!("(global {was} (mut i32) (i32.const 0))"));
-                let _ = writeln!(update, "    (if (i32.and {held} (i32.eqz (global.get {was})))\n      (then\n{code}      ))\n    (global.set {was} {held})");
+                pressed(&mut c, event, &code, &mut update, &mut state);
             }
             Ok(code) if event.kind == "actionReleased" => {
                 let action = c.setting_text(event.id, "action", "Jump");
@@ -2653,6 +2805,9 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
     out.push_str(&drawn.exports(&fresh));
     out.push_str(&functions);
     let mut out = without_unused_fields(out);
+    if c.trace {
+        out = with_trace_points(&out);
+    }
     // Running many objects, this object's transform, the time and the properties come from the
     // frame and the caches during an update of all.
     if layout.is_some() {
@@ -2797,6 +2952,36 @@ impl Compiler<'_> {
             text = format!("(call $join {text} (call $num_text {part}))");
         }
         Ok(format!("(call $join {text} {close})"))
+    }
+
+    /// A value an input reads through its link, telling the host as it passes (a trace point).
+    /// Lists, maps and components pass untold.
+    fn traced(&mut self, node: u32, pin: &str, value: Val) -> Val {
+        let (at, len) = match self.trace_keys.get(pin) {
+            Some(key) => *key,
+            None => {
+                let key = self.text(pin.as_bytes());
+                self.trace_keys.insert(pin.to_owned(), key);
+                key
+            }
+        };
+        let tell = |call: &str, extra: &str, expr: &str| format!("(call {call} (i32.const {node}) (i32.const {at}) (i32.const {len}){extra} {expr})");
+        match value {
+            Val::F(e) => Val::F(tell("$dbg_f", " (i32.const -1)", &e)),
+            Val::V(parts) => {
+                let mut k = 0;
+                Val::V(parts.map(|e| {
+                    let told = tell("$dbg_f", &format!(" (i32.const {k})"), &e);
+                    k += 1;
+                    told
+                }))
+            }
+            Val::I(e) => Val::I(tell("$dbg_i", " (i32.const 0)", &e)),
+            Val::B(e) => Val::B(tell("$dbg_i", " (i32.const 1)", &e)),
+            Val::O(e) => Val::O(tell("$dbg_i", " (i32.const 2)", &e)),
+            Val::T(e) => Val::T(tell("$dbg_t", "", &e)),
+            other @ (Val::C(_) | Val::L(_) | Val::M(_)) => other,
+        }
     }
 
     /// Places bytes followed by `room` free bytes.
@@ -3263,29 +3448,13 @@ impl Compiler<'_> {
         let (n, def) = graph.node_def(&CATALOG, next).map_err(|e| Problem::on(next, e.to_string()))?;
         let indent = "    ".repeat(depth + 1);
         let mut code = String::new();
+        if self.trace {
+            let _ = writeln!(code, "{indent}(call $dbg_node (i32.const {next}) (i32.const {node}))");
+        }
         let vec3 = |c: &mut Self, name: &str| c.input(next, name).and_then(|v| as_vec(next, v));
         match n.kind.as_str() {
             "log" => {
-                // The message, then the linked text, then the linked number, with spaces between.
-                let message = self.setting_text(next, "message", "Hello");
-                let mut line = self.literal(&message);
-                let mut joined = !message.is_empty();
-                for (input, is_text) in [("text", true), ("value", false)] {
-                    if graph.link_into(next, input).is_none() {
-                        continue;
-                    }
-                    let part = if is_text {
-                        self.input(next, input).and_then(|v| as_text(next, v))?
-                    } else {
-                        self.input(next, input).and_then(|v| number_text(next, v))?
-                    };
-                    if joined {
-                        let space = self.literal(" ");
-                        line = format!("(call $join {line} {space})");
-                    }
-                    line = format!("(call $join {line} {part})");
-                    joined = true;
-                }
+                let line = self.log_line(next)?;
                 let _ = writeln!(code, "{indent}(call $log_text {line})");
             }
             "setPosition" | "setRotation" | "setScale" | "moveBy" | "rotateBy" => {
@@ -3337,6 +3506,14 @@ impl Compiler<'_> {
                         "{indent}(drop (call $set_field {handle} (i32.const {c_at}) (i32.const {c_len}) (i32.const {f_at}) (i32.const {f_len}) {x} {y} {z}))"
                     );
                 }
+            }
+            "setTreeValue" => {
+                let set = self.set_tree_value(n)?;
+                let _ = writeln!(code, "{indent}(drop {set})");
+            }
+            "finishTreeTask" => {
+                let succeeded = self.input(next, "succeeded").and_then(|v| as_bool(next, v))?;
+                let _ = writeln!(code, "{indent}(drop (call $tree_finish (call $self_handle) {succeeded}))");
             }
             "destroyObject" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
@@ -3734,7 +3911,8 @@ impl Compiler<'_> {
         let (_, def) = graph.node_def(&CATALOG, node).map_err(|e| Problem::on(node, e.to_string()))?;
         let pin_def = def.input(pin).ok_or_else(|| Problem::on(node, format!("{} has no input {pin}", def.label)))?;
         if let Some(link) = graph.link_into(node, pin) {
-            return self.output(link.from.node, &link.from.pin);
+            let value = self.output(link.from.node, &link.from.pin)?;
+            return Ok(if self.trace { self.traced(node, pin, value) } else { value });
         }
         if pin_def.ty == PinType::Int {
             let stored = graph.value(node, pin).and_then(serde_json::Value::as_i64).and_then(|n| i32::try_from(n).ok());
@@ -3923,6 +4101,66 @@ impl Compiler<'_> {
                     }
                 }
             }
+        })
+    }
+
+    /// What a Log node writes: its message, then the linked text, then the linked number, with
+    /// spaces between.
+    fn log_line(&mut self, node: u32) -> Result<String, Problem> {
+        let message = self.setting_text(node, "message", "Hello");
+        let mut line = self.literal(&message);
+        let mut joined = !message.is_empty();
+        for (input, is_text) in [("text", true), ("value", false)] {
+            if self.graph.link_into(node, input).is_none() {
+                continue;
+            }
+            let part =
+                if is_text { self.input(node, input).and_then(|v| as_text(node, v))? } else { self.input(node, input).and_then(|v| number_text(node, v))? };
+            if joined {
+                let space = self.literal(" ");
+                line = format!("(call $join {line} {space})");
+            }
+            line = format!("(call $join {line} {part})");
+            joined = true;
+        }
+        Ok(line)
+    }
+
+    /// The handle and name a Tree Value or Set Tree Value node passes to the host.
+    fn tree_key(&mut self, node: u32, missing: &str) -> Result<String, Problem> {
+        let handle = self.target(node, Ok("(call $self_handle)"))?;
+        let (at, len) = self.named(node, "name", missing)?;
+        Ok(format!("{handle} (i32.const {at}) (i32.const {len})"))
+    }
+
+    /// What a Tree Value node reads, as its Type says.
+    fn tree_value(&mut self, n: &bayleaf_graph::Node) -> Result<Val, Problem> {
+        let key = self.tree_key(n.id, "name the tree value to read")?;
+        Ok(match TREE_VALUE_TYPES.get(tree_value_type(n)).copied().unwrap_or_default() {
+            "Whole Number" => Val::I(format!("(i32.trunc_sat_f64_s (call $tree_number {key}))")),
+            "True/False" => Val::B(format!("(f64.ne (call $tree_number {key}) (f64.const 0))")),
+            "Vector" => Val::V([0, 1, 2].map(|i| format!("(call $tree_vector_part {key} (i32.const {i}))"))),
+            "Object" => Val::O(format!("(call $tree_object {key})")),
+            "Text" => Val::T(format!("(call $tree_text_of {key})")),
+            _ => Val::F(format!("(f32.demote_f64 (call $tree_number {key}))")),
+        })
+    }
+
+    /// The call a Set Tree Value node makes, as its Type says; it gives back whether the value was set.
+    fn set_tree_value(&mut self, n: &bayleaf_graph::Node) -> Result<String, Problem> {
+        let next = n.id;
+        let key = self.tree_key(next, "name the tree value to set")?;
+        let value = self.input(next, "value")?;
+        Ok(match TREE_VALUE_TYPES.get(tree_value_type(n)).copied().unwrap_or_default() {
+            "Whole Number" => format!("(call $tree_set_number {key} (f64.convert_i32_s {}))", as_int(next, value)?),
+            "True/False" => format!("(call $tree_set_number {key} (f64.convert_i32_u {}))", as_bool(next, value)?),
+            "Vector" => {
+                let [x, y, z] = as_vec(next, value)?;
+                format!("(call $tree_set_vector {key} {x} {y} {z})")
+            }
+            "Object" => format!("(call $tree_set_object {key} {})", as_object(next, value)?),
+            "Text" => format!("(call $tree_put_text {key} {})", as_text(next, value)?),
+            _ => format!("(call $tree_set_number {key} (f64.promote_f32 {}))", as_float(next, value)?),
         })
     }
 
@@ -4125,6 +4363,7 @@ impl Compiler<'_> {
                 Val::T(format!("(call $replace {t} {find} {with})"))
             }
             "nameOf" => Val::T(format!("(call $name {})", self.target(node, Ok("(call $self_handle)"))?)),
+            "treeValue" => self.tree_value(n)?,
             "animationState" | "jointPosition" => self.animation_output(node, n.kind.as_str(), pin)?,
             "cutscenePlaying" => Val::B(format!("(call $cutscene_playing {})", self.target(node, Ok("(call $self_handle)"))?)),
             "interfaceValue" | "interfaceText" => {
@@ -4428,7 +4667,7 @@ fn compile_functions(c: &mut Compiler<'_>, problems: &mut Vec<Problem>) -> Strin
         }
         c.scope = Some(function.name.clone());
         let body = match starts.first() {
-            Some(start) => c.chain(*start, "then", 1),
+            Some(start) => c.chain(*start, "then", 1).map(|body| trace_start(c, *start, body)),
             None => Ok(String::new()),
         };
         c.scope = None;
@@ -4542,7 +4781,7 @@ fn event_chain(c: &mut Compiler<'_>, graph: &Graph, event: &bayleaf_graph::Node)
             return Err(Problem::on(event.id, "choose the event: a script's, from the list"));
         }
         "eventStart" | "componentEventStart" => {}
-        _ => return c.chain(event.id, "then", 1),
+        _ => return c.chain(event.id, "then", 1).map(|chain| trace_start(c, event.id, chain)),
     }
     c.scope = Some(event_scope(event.id));
     let chained = c.chain(event.id, "then", 1);
@@ -4553,7 +4792,48 @@ fn event_chain(c: &mut Compiler<'_>, graph: &Graph, event: &bayleaf_graph::Node)
         let map = i32::from(param.shape == Shape::Map);
         let _ = writeln!(kept, "        (drop (call $event_keep (i32.const {k}) (i32.const {map}) (i32.const {at}) (i32.const {len})))");
     }
-    chained.map(|chain| if chain.is_empty() { chain } else { kept + &chain })
+    chained.map(|chain| if chain.is_empty() { chain } else { trace_start(c, event.id, kept + &chain) })
+}
+
+/// The code of an event or function that begins at `node`, with a trace point for that node first
+/// when the module has them (and there is code at all).
+fn trace_start(c: &Compiler<'_>, node: u32, code: String) -> String {
+    if !c.trace || code.is_empty() {
+        return code;
+    }
+    format!("        (call $dbg_node (i32.const {node}) (i32.const -1))\n{code}")
+}
+
+/// The host functions trace points call, imported first.
+const TRACE_IMPORTS: &str = r#"  (import "bayleaf" "debug_node" (func $debug_node (param i32 i32)))
+  (import "bayleaf" "debug_number" (func $debug_number (param i32 i32 i32 i32 f32)))
+  (import "bayleaf" "debug_whole" (func $debug_whole (param i32 i32 i32 i32 i32)))
+  (import "bayleaf" "debug_text" (func $debug_text (param i32 i32 i32 i64)))
+"#;
+
+/// The trace points: each tells the host only while it has set `bayleaf_debug`, and an input's
+/// passes its value on. A value's kind for `debug_whole`: 0 a whole number, 1 true or false, 2 an
+/// object's handle; a number's part for `debug_number`: -1 one number, 0 to 2 a vector's.
+const TRACE_POINTS: &str = r#"  (global $dbg_on (export "bayleaf_debug") (mut i32) (i32.const 0))
+  (func $dbg_node (param $n i32) (param $from i32)
+    (if (global.get $dbg_on) (then (call $debug_node (local.get $n) (local.get $from)))))
+  (func $dbg_f (param $n i32) (param $a i32) (param $l i32) (param $p i32) (param $v f32) (result f32)
+    (if (global.get $dbg_on) (then (call $debug_number (local.get $n) (local.get $a) (local.get $l) (local.get $p) (local.get $v))))
+    (local.get $v))
+  (func $dbg_i (param $n i32) (param $a i32) (param $l i32) (param $k i32) (param $v i32) (result i32)
+    (if (global.get $dbg_on) (then (call $debug_whole (local.get $n) (local.get $a) (local.get $l) (local.get $k) (local.get $v))))
+    (local.get $v))
+  (func $dbg_t (param $n i32) (param $a i32) (param $l i32) (param $v i64) (result i64)
+    (if (global.get $dbg_on) (then (call $debug_text (local.get $n) (local.get $a) (local.get $l) (local.get $v))))
+    (local.get $v))
+"#;
+
+/// A module with the trace points' imports and functions (before a module that runs many objects
+/// wraps its imports, so the host has the object selected when one tells it).
+fn with_trace_points(module: &str) -> String {
+    let head = "(module\n";
+    let body = module.strip_prefix(head).unwrap_or(module);
+    format!("{head}{TRACE_IMPORTS}{body}{TRACE_POINTS}")
 }
 
 /// The values an On Event or Trigger Event node keeps (`params`, each `name:type`, a list's
@@ -4782,6 +5062,7 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "tree_set_text" (func $tree_set_text (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "tree_load" (func $tree_load (param i32 i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "tree_store" (func $tree_store (param i32 i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "tree_finish" (func $tree_finish (param i32 i32) (result i32)))
   (import "bayleaf" "event_send" (func $event_send (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "event_number" (func $event_number (param i32) (result f32)))
   (import "bayleaf" "event_whole" (func $event_whole (param i32) (result i32)))
@@ -5392,6 +5673,15 @@ const PRELUDE: &str = r#"(module
     (local.set $at (call $alloc (local.get $n)))
     (drop (call $tree_text (local.get $h) (local.get $p) (local.get $l) (local.get $at) (local.get $n)))
     (call $mk (local.get $at) (local.get $n)))
+  ;; Part i (0 x, 1 y, 2 z) of the vector value named by p, l of the behaviour tree of the object
+  ;; with handle h (zeros when it has none).
+  (func $tree_vector_part (param $h i32) (param $p i32) (param $l i32) (param $i i32) (result f32)
+    (drop (call $tree_vector (local.get $h) (local.get $p) (local.get $l) (i32.const 0)))
+    (f32.load (i32.shl (local.get $i) (i32.const 2))))
+  ;; Sets the text (or file) value named by p, l of the behaviour tree of the object with handle h
+  ;; to the text t.
+  (func $tree_put_text (param $h i32) (param $p i32) (param $l i32) (param $t i64) (result i32)
+    (call $tree_set_text (local.get $h) (local.get $p) (local.get $l) (call $tp (local.get $t)) (call $tl (local.get $t))))
   ;; Part i (0 x, 1 y, 2 z) of where the joint named by p, n of the object with handle h is.
   (func $joint_part (param $h i32) (param $p i32) (param $n i32) (param $i i32) (result f32)
     (drop (call $joint_transform (local.get $h) (local.get $p) (local.get $n) (i32.const 0)))

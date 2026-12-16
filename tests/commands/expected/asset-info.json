@@ -120,12 +120,12 @@
       "text": "# p\n\nA Bayleaf Engine project. Open `p.bproject` in the editor.\n\n- `scenes/`: scenes; `main.bscene` opens first\n- `materials/`: material graphs\n- `scripts/`: visual scripts and WebAssembly scripts\n- `assets/`: images, sounds and other files\n- `saves/`: values the game keeps between plays, such as a best score (safe to delete)\n"
     },
     {
-      "bytes": 70,
+      "bytes": 129,
       "kind": "Text",
       "path": "$out/p/.gitignore",
       "problems": [],
       "rows": [],
-      "text": "# Files the editor or build tools make again.\n/build/\n/.build/\n*.wasm\n"
+      "text": "# Files the editor or build tools make again.\n/build/\n/.build/\n*.wasm\n# Each person's own settings, such as breakpoints.\n/.user/\n"
     },
     {
       "bytes": 0,

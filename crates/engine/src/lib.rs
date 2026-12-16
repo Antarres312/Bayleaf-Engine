@@ -52,6 +52,7 @@ pub mod project_cmds;
 mod save_games;
 pub mod saved;
 mod scene_cmds;
+pub mod script_debug;
 pub mod sequence_cmds;
 pub mod sheets;
 mod sound;
@@ -342,6 +343,10 @@ pub struct Session {
     usages: usages::UsageIndex,
     /// Whether scripts draw, and the editor's scripts that draw outside play.
     drawings: drawings::Drawings,
+    /// Visual scripts watched and stopped at in play mode, and this user's breakpoints.
+    script_debug: script_debug::ScriptDebug,
+    /// Play mode loads visual scripts without trace points: a program that only runs games.
+    plain_scripts: bool,
 }
 
 /// Paints the game's interfaces for `scene.render`. They are drawn by the editor's layer, which
@@ -578,6 +583,13 @@ impl Session {
     /// Keys the scripts currently see as held.
     pub fn held_keys(&self) -> &std::collections::HashSet<String> {
         &self.input.keys
+    }
+
+    /// Whether play mode loads visual scripts with trace points, so the Graph panel and
+    /// `script.debug.*` can watch them (on unless turned off). A program that only runs games
+    /// (the player) turns it off, and its scripts then carry none.
+    pub fn set_script_tracing(&mut self, on: bool) {
+        self.plain_scripts = !on;
     }
 
     /// Advances play mode by `dt` seconds unless it is paused. Does nothing outside play mode.
@@ -975,6 +987,7 @@ impl CommandRegistry {
         commands.extend(profiler::commands());
         commands.extend(graph_cmds::commands());
         commands.extend(graph_drop::commands());
+        commands.extend(script_debug::commands());
         commands.extend(project_cmds::commands());
         commands.extend(prefab_cmds::commands());
         commands.extend(code_scripts::commands());

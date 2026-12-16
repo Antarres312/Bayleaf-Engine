@@ -118,7 +118,7 @@ fn variables(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
                                 place(editor, set, at, &variable.name);
                             }
                         } else {
-                            place_node_menu(editor, ui, at, &variable.name, Holds::of(variable.ty, variable.shape, variable.key));
+                            place_node_menu(editor, ui, at, &variable.name);
                         }
                         let remove = ui.small_button(tl("Remove")).on_hover_text(tl("Its nodes keep working, starting from zero"));
                         ui.ctx().accesskit_node_builder(remove.id, |node| {
@@ -305,7 +305,7 @@ fn properties(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph,
                                 place(editor, set, at, &property.name);
                             }
                         } else {
-                            place_node_menu(editor, ui, at, &property.name, Holds::of(property.ty, property.shape, property.key));
+                            place_node_menu(editor, ui, at, &property.name);
                         }
                         let remove = ui.small_button(tl("Remove")).on_hover_text(tl("Its nodes stay and read zero where no object sets it"));
                         ui.ctx()
@@ -638,40 +638,49 @@ impl Holds {
         Self { ty, shape, key }
     }
 
-    /// The type codes list and map nodes keep in `item`: the values', then the keys'.
-    fn item(self) -> Value {
-        json!([self.ty.code(), self.key.code()])
-    }
-
     /// As `graph.*.set` takes it.
     fn params(self) -> Value {
         json!({ "type": self.ty, "shape": self.shape, "key": self.key })
     }
 }
 
-/// Places a list or map node of `kind` naming `name`, which holds what `holds` says.
-fn place_collection_node(editor: &mut Editor, kind: &str, at: [f32; 2], name: &str, holds: Holds) {
-    if let Some(added) = editor.dispatch("graph.node.add", &json!({ "kind": kind, "position": at }), None) {
-        let node = added["node"].clone();
-        editor.dispatch("graph.node.set", &json!({ "node": node, "name": "item", "value": holds.item() }), None);
-        editor.dispatch("graph.node.set", &json!({ "node": node, "name": "name", "value": name }), None);
-    }
-}
+/// A list or map of the script dragged from this panel onto the canvas, by its name.
+#[derive(Clone, Debug)]
+pub(crate) struct DraggedCollection(pub(crate) String);
 
-/// A menu of the nodes that work on the list or map `name`: Place Node.
-fn place_node_menu(editor: &mut Editor, ui: &mut egui::Ui, at: [f32; 2], name: &str, holds: Holds) {
-    use bayleaf_engine::script::visual::{CATALOG, LIST_KINDS, MAP_KINDS};
-    let kinds: &[&str] = if holds.shape == Shape::Map { &MAP_KINDS } else { &LIST_KINDS };
+/// A menu of the nodes that work on the list or map `name`: Place Node. Each but Get List (or Get
+/// Map) comes with a Get List (or Get Map) of it linked in, to its left, as one undo step
+/// (`graph.node.fromFile` with `variable`).
+fn place_node_menu(editor: &mut Editor, ui: &mut egui::Ui, at: [f32; 2], name: &str) {
+    use bayleaf_engine::graph_drop::{Dropped, choices};
+    let offered = editor.session.graph().map(|doc| choices(&editor.session, &doc.graph, &Dropped::Collection(name.to_owned())));
+    let offered: Vec<(&'static str, Vec<&'static str>)> = offered.and_then(Result::ok).unwrap_or_default().iter().map(|c| (c.label, c.kinds())).collect();
     let nodes = ui.menu_button(tl("Place Node"), |ui| {
-        for def in CATALOG.nodes.iter().filter(|d| kinds.contains(&d.kind)) {
-            if ui.button(tl(def.label)).on_hover_text(tl(def.description)).clicked() {
-                place_collection_node(editor, def.kind, at, name, holds);
+        for (index, (label, kinds)) in offered.iter().enumerate() {
+            let def = bayleaf_engine::script::visual::CATALOG.nodes.iter().find(|d| kinds.first() == Some(&d.kind));
+            let button = ui.button(tl(label));
+            let button = match def {
+                Some(def) => button.on_hover_text(tl(def.description)),
+                None => button,
+            };
+            if button.clicked() {
+                editor.dispatch("graph.node.fromFile", &json!({ "variable": name, "position": at, "choice": index }), None);
                 ui.close();
             }
         }
     });
     let id = nodes.response.on_hover_text(tl("Place a node that works on it")).id;
     ui.ctx().accesskit_node_builder(id, |node| node.set_label(crate::i18n::tf("Place a node for {name}", &[("name", name)])));
+    // Or dragged onto the canvas, where a menu offers the same at the pointer.
+    let handle = ui.dnd_drag_source(ui.scope_id().with(("drag collection", name)), DraggedCollection(name.to_owned()), |ui| {
+        ui.add(egui::Label::new(tl("Drag")).selectable(false).sense(egui::Sense::hover()))
+    });
+    let said = crate::i18n::tf("Drag {name} onto the graph", &[("name", name)]);
+    ui.ctx().accesskit_node_builder(handle.response.id, |node| {
+        node.set_role(egui::accesskit::Role::Button);
+        node.set_label(said.clone());
+    });
+    handle.response.on_hover_text(tl("Drag it onto the canvas to place a node that works on it, with a Get node of it linked in"));
 }
 
 /// What a variable, property, input or event value holds, as a button beside its name: the pin it

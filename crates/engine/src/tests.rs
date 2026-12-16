@@ -4250,16 +4250,21 @@ fn a_variables_nodes_follow_a_new_type_and_shape_and_lose_links_that_no_longer_f
     // One value becomes a list, which starts with items and gets list nodes.
     run(&mut session, "graph.variable.set", json!({"name": "count", "shape": "list", "start": ["a", "b"]})).unwrap();
     assert!(run(&mut session, "graph.variable.set", json!({"name": "count", "start": [1, 2]})).is_err(), "a list of text holds text");
-    let add = run(&mut session, "graph.node.add", json!({"kind": "listAdd", "position": [0, 200]})).unwrap()["node"].clone();
-    run(&mut session, "graph.node.set", json!({"node": add, "name": "item", "value": ["text"]})).unwrap();
-    run(&mut session, "graph.node.set", json!({"node": add, "name": "name", "value": "count"})).unwrap();
+    // Add to List, with a Get List of `count` linked in (choice 0 is Get List alone).
+    let add = run(&mut session, "graph.node.fromFile", json!({"variable": "count", "position": [0, 200], "choice": 1})).unwrap()["node"].clone();
+    assert!(
+        run(&mut session, "graph.node.set", json!({"node": add, "name": "name", "value": "count"})).is_err(),
+        "it names no list: it works on the one linked in"
+    );
     let name = run(&mut session, "graph.node.add", json!({"kind": "nameOf", "position": [0, 400]})).unwrap()["node"].clone();
     run(&mut session, "graph.link.add", json!({"from": {"node": name, "pin": "result"}, "to": {"node": add, "pin": "value"}})).unwrap();
     run(&mut session, "graph.variable.set", json!({"name": "count", "type": "number", "rename": "scores"})).unwrap();
     let graph = &session.graph().unwrap().graph;
     let id = u32::try_from(add.as_u64().unwrap()).unwrap();
-    assert_eq!(graph.value(id, "name"), Some(&json!("scores")), "list nodes follow the new name");
-    assert_eq!(graph.value(id, "item"), Some(&json!(["number", "text"])), "and what the list now holds");
+    let get = graph.link_into(id, "list").map(|l| l.from.node).expect("the Get List stays linked in");
+    assert_eq!(graph.value(get, "name"), Some(&json!("scores")), "its Get List follows the new name");
+    assert_eq!(graph.value(get, "item"), Some(&json!(["number", "text"])), "and what the list now holds");
+    assert_eq!(graph.value(id, "item"), Some(&json!(["number", "text"])), "and so does the node it feeds");
     assert!(graph.links.iter().all(|l| l.to.node != id || l.to.pin != "value"), "text no longer goes into a list of numbers");
     assert_eq!(graph.variable("scores").unwrap().start, json!([]), "text items do not fit numbers");
 
@@ -4302,9 +4307,8 @@ fn a_maps_key_type_changes_and_its_nodes_and_start_follow() {
         run(&mut session, "graph.variable.add", json!({"name": "bad", "type": "text", "shape": "map", "key": "wholeNumber", "start": {"easy": "?"}})).is_err(),
         "easy is no whole number"
     );
-    let set = run(&mut session, "graph.node.add", json!({"kind": "mapSet", "position": [0, 0]})).unwrap()["node"].clone();
-    run(&mut session, "graph.node.set", json!({"node": set, "name": "item", "value": ["text", "text"]})).unwrap();
-    run(&mut session, "graph.node.set", json!({"node": set, "name": "name", "value": "waves"})).unwrap();
+    // Set Map Value, with a Get Map of `waves` linked in.
+    let set = run(&mut session, "graph.node.fromFile", json!({"variable": "waves", "position": [0, 0], "choice": 1})).unwrap()["node"].clone();
     run(&mut session, "graph.variable.set", json!({"name": "waves", "key": "wholeNumber"})).unwrap();
     let graph = &session.graph().unwrap().graph;
     let id = u32::try_from(set.as_u64().unwrap()).unwrap();
@@ -4312,6 +4316,7 @@ fn a_maps_key_type_changes_and_its_nodes_and_start_follow() {
     assert_eq!(graph.variable("waves").unwrap().start, json!({}), "easy is no whole number, so the map starts empty");
     let (_, def) = graph.node_def(&bayleaf_script::visual::CATALOG, id).unwrap();
     assert_eq!(def.input("key").map(|p| p.ty), Some(bayleaf_graph::PinType::Int), "and its Key pin takes one");
+    assert!(graph.link_into(id, "map").is_some(), "the Get Map stays linked in");
 }
 
 /// Moves its object to x = the `hp` field of `Goblin.bdata`, each step.
@@ -6796,6 +6801,209 @@ fn fingers_and_on_screen_controls_drive_actions_and_gestures_are_told() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Hostile params for the visual script debugger, in play mode with a script running: nothing
+/// panics, a refusal changes neither the scene nor the breakpoints, and no file is written but the
+/// breakpoints' own.
+#[test]
+fn hostile_script_debug_params_change_nothing() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-script-debug-hostile-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    script_file(&dir.join("walker.bscript"), &[("log", json!({ "message": "hello" }))]);
+    let real = create(&registry, &mut session, json!({"name": "Walker", "components": {"scripts": [{"module": "walker.bscript"}]}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("walk.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    let hostile = [
+        json!({"file": "../../outside.bscript", "node": 1, "on": true}),
+        json!({"file": "C:/Windows/win.ini", "node": 1, "on": true}),
+        json!({"file": format!("{}.bscript", "x".repeat(10_000)), "node": u32::MAX, "on": true}),
+        json!({"file": "walker.bscript", "node": -1, "on": "yes"}),
+        json!({"file": "walker.bscript", "node": 99_999, "on": true}),
+        json!({"file": "", "node": 1, "on": true}),
+        json!({"file": "walker.bscript", "object": "0".repeat(32)}),
+        json!({"file": "walker.bscript", "object": "not-hex"}),
+        json!({"file": null, "object": real}),
+        json!({"file": 5}),
+        json!({"file": "\u{0}.bscript", "node": 1, "on": false, "extra": 1}),
+        json!({"unexpected": true}),
+    ];
+    let ids: Vec<_> = registry.list(&session).into_iter().map(|c| c.id).filter(|id| id.starts_with("script.debug.")).collect();
+    assert_eq!(ids.len(), 5, "{ids:?}");
+    for id in &ids {
+        for bad in &hostile {
+            let (scene, breakpoints) =
+                (session.scene().to_doc(), registry.execute(&mut session, "script.debug.state", &json!({})).unwrap()["breakpoints"].clone());
+            if registry.execute(&mut session, id, bad).is_err() {
+                assert_eq!(session.scene().to_doc(), scene, "{id} changed the scene on failure with {bad}");
+                let after = registry.execute(&mut session, "script.debug.state", &json!({})).unwrap()["breakpoints"].clone();
+                assert_eq!(after, breakpoints, "{id} changed the breakpoints on failure with {bad}");
+            }
+        }
+    }
+    let written: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(written.iter().all(|name| ["walker.bscript", "walk.bscene", ".user"].contains(&name.as_str())), "{written:?}");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A visual script's function that a tree calls with Run Function reads a tree value (Tree Value),
+/// sets another (Set Tree Value) and ends the task (Finish Tree Task); the tree goes on.
+#[test]
+fn a_visual_script_reads_and_sets_tree_values_and_finishes_the_task_that_called_it() {
+    use bayleaf_graph::{Graph, Link, PinRef, VariableType};
+    // The tree: x starts at 5; it calls `aim` and waits for the script, then sets `done`.
+    let mut b = TreeBuild::new();
+    b.graph.add_variable("x", VariableType::Number, Some(json!(5.0))).unwrap();
+    b.value("y", VariableType::Number);
+    b.value("done", VariableType::TrueFalse);
+    let root = b.node("root", json!({}));
+    let sequence = b.node("sequence", json!({}));
+    b.under(root, "child", &[sequence]);
+    let call = b.node("runFunction", json!({"function": "aim", "finish": "When the Script Says"}));
+    let set = b.flag("setValue", "done", json!({"value": true}));
+    b.under(sequence, "children", &[call, set]);
+    let dir = behaviour_dir("visual-tree-nodes", &b);
+    // The script's `aim` keeps y = 2 × x in the tree, then says the task succeeded.
+    let catalog = &bayleaf_script::visual::CATALOG;
+    let mut script = Graph::empty(catalog);
+    script.add_function("aim").unwrap();
+    let mut node = |kind: &str, values: Value| {
+        let id = script.add_node(catalog, kind, [0.0, 0.0]).unwrap();
+        for (k, v) in values.as_object().unwrap() {
+            script.set_value(catalog, id, k, v.clone()).unwrap();
+        }
+        id
+    };
+    let begin = node("functionStart", json!({"function": "aim"}));
+    let x = node("treeValue", json!({"name": "x"}));
+    let twice = node("multiply", json!({"b": 2.0}));
+    let set_y = node("setTreeValue", json!({"name": "y"}));
+    let finish = node("finishTreeTask", json!({}));
+    for (from, out, to, input) in [(x, "value", twice, "a"), (twice, "result", set_y, "value"), (begin, "then", set_y, "run"), (set_y, "then", finish, "run")] {
+        script.connect(catalog, Link { from: PinRef::new(from, out), to: PinRef::new(to, input) }).unwrap();
+    }
+    assert!(bayleaf_script::visual::compile(&script).is_ok(), "{:?}", bayleaf_script::visual::compile(&script).err());
+    std::fs::write(dir.join("aim.bscript"), script.to_json()).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let tree = json!({"tree": "tree.bbehaviour", "rate": 10});
+    let archer = create(&registry, &mut session, json!({"name": "Archer", "components": {"behaviourTree": tree, "scripts": [{"module": "aim.bscript"}]}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("range.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 5})).unwrap();
+    let report = registry.execute(&mut session, "behaviour.get", &json!({"id": archer})).unwrap();
+    assert_eq!(report["values"]["y"], json!(10.0), "the script read x and set y: {report}");
+    assert_eq!(report["values"]["done"], json!(true), "the script finished the task, so the tree went on: {report}");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn capturing_reflections_asks_the_scene_s_volumes_and_an_edit_asks_them_too() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let plain = create(&registry, &mut session, json!({"name": "Plain"}));
+    assert!(registry.execute(&mut session, "render.reflections.capture", &json!({})).is_err(), "no volume to capture");
+    let volume = create(&registry, &mut session, json!({"name": "Room", "components": {"reflectionVolume": null}}));
+    let id = bayleaf_core::StableId::parse_hex(&volume).unwrap();
+    let asked = |session: &Session| session.scene.reflection_captures(id);
+    let before = asked(&session);
+    let result = registry.execute(&mut session, "render.reflections.capture", &json!({"id": volume})).unwrap();
+    assert_eq!(result["volumes"], json!([volume]));
+    assert_ne!(asked(&session), before, "the volume is asked to draw again");
+    assert!(registry.execute(&mut session, "render.reflections.capture", &json!({"id": plain})).is_err(), "an object without a volume");
+    let before = asked(&session);
+    registry.execute(&mut session, "scene.object.moveUp", &json!({"id": volume})).unwrap();
+    assert_ne!(asked(&session), before, "an edit asks the volumes to draw the changed scene");
+}
+
+/// Everything about reflections by command alone, as an agent does it: a Reflection Volume made,
+/// changed and captured; Screen Reflections set in a post-processing asset and turned off and on
+/// for the project; and the result seen through `scene.render`.
+#[test]
+fn reflections_are_made_set_captured_and_seen_by_command_alone() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-reflections-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let project = base.join("Shiny");
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap();
+    run(&mut session, "project.new", json!({"path": project}));
+    run(&mut session, "scene.new", json!({}));
+
+    // Screen Reflections in a post-processing asset the scene uses; out-of-range settings are refused.
+    let made = run(&mut session, "asset.create", json!({"kind": "postProcessing", "folder": project, "name": "shiny"}));
+    let path = made["path"].as_str().unwrap().to_owned();
+    let mut post = run(&mut session, "post.get", json!({"path": path}))["post"].clone();
+    assert_eq!(post["reflections"]["enabled"], false, "off in a new asset");
+    post["reflections"] = json!({"enabled": true, "intensity": 1, "maxDistance": 20, "steps": 64});
+    run(&mut session, "post.set", json!({"path": path, "post": post}));
+    for (field, value) in [("steps", json!(2)), ("steps", json!(4000)), ("intensity", json!(1.5)), ("maxDistance", json!(-1))] {
+        let mut bad = post.clone();
+        bad["reflections"][field] = value.clone();
+        assert!(registry.execute(&mut session, "post.set", &json!({"path": path, "post": bad})).is_err(), "{field} {value} is refused");
+    }
+    assert_eq!(run(&mut session, "post.get", json!({"path": path}))["post"]["reflections"]["steps"], 64, "the refused ones changed nothing");
+    run(&mut session, "scene.settings.set", json!({"postProcessing": "shiny.bpost"}));
+    let effects = |session: &mut Session, on: bool| {
+        run(session, "project.settings.set", json!({"settings": {"graphics": {"effects": {"reflections": on}}}}));
+        assert_eq!(run(session, "project.settings", json!({}))["settings"]["graphics"]["effects"]["reflections"], on);
+    };
+
+    // A mirror floor, a red cube above it lit from behind the camera, and the camera.
+    let transform = |position: [f32; 3], rotation: [f32; 3], scale: [f32; 3]| json!({"position": position, "rotation": rotation, "scale": scale});
+    let floor = json!({"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0.05});
+    create(&registry, &mut session, json!({"name": "Floor", "components": {"mesh": floor, "transform": transform([0.0; 3], [0.0; 3], [20.0, 1.0, 20.0])}}));
+    let cube = json!({"model": "shapes/Cube.glb", "color": [1, 0, 0, 1], "metallic": 0, "roughness": 0.9});
+    create(&registry, &mut session, json!({"name": "Cube", "components": {"mesh": cube, "transform": transform([0.0, 1.5, 0.0], [0.0; 3], [2.0; 3])}}));
+    let sun = json!({"color": [1, 1, 1], "intensity": 3});
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Sun", "components": {"directionalLight": sun, "transform": transform([0.0; 3], [-20.0, 0.0, 0.0], [1.0; 3])}}),
+    );
+    let lens = json!({"projection": "perspective", "fov": 50, "size": 5, "near": 0.1, "far": 100});
+    let camera = create(
+        &registry,
+        &mut session,
+        json!({"name": "Camera", "components": {"camera": lens, "transform": transform([0.0, 2.0, 7.0], [-12.0, 0.0, 0.0], [1.0; 3])}}),
+    );
+
+    let render = |session: &mut Session, name: &str| -> Option<Vec<[u8; 3]>> {
+        let png = base.join(name);
+        registry.execute(session, "scene.render", &json!({"path": png, "width": 64, "height": 64, "camera": camera})).ok()?;
+        let image = bayleaf_render::assets::load_image(&png).ok()?;
+        Some(image.rgba.chunks(4).map(|p| [p[0], p[1], p[2]]).collect())
+    };
+    let red = |pixels: &[[u8; 3]]| pixels.iter().filter(|[r, g, b]| u32::from(*r) > u32::from(*g) + 60 && u32::from(*r) > u32::from(*b) + 60).count();
+    effects(&mut session, false);
+    let Some(plain) = render(&mut session, "plain.png") else {
+        assert!(std::env::var_os("BAYLEAF_GPU_REQUIRED").is_none(), "scene.render drew nothing");
+        return; // no GPU here
+    };
+    effects(&mut session, true);
+    let screen = render(&mut session, "screen.png").unwrap();
+    assert!(red(&screen) > red(&plain) + 20, "with Screen Reflections the floor shows the red cube: {} red pixels, {} before", red(&screen), red(&plain));
+
+    // A Reflection Volume: made, changed (an impossible resolution refused), captured, seen.
+    effects(&mut session, false);
+    let volume = create(&registry, &mut session, json!({"name": "Room", "components": {"reflectionVolume": null}}));
+    let room = json!({"size": [16, 8, 16], "blendDistance": 1, "intensity": 1, "resolution": 64, "update": "once"});
+    run(&mut session, "scene.component.set", json!({"id": volume, "component": "reflectionVolume", "value": room}));
+    run(&mut session, "scene.component.set", json!({"id": volume, "component": "transform", "value": transform([0.0, 3.0, 4.0], [0.0; 3], [1.0; 3])}));
+    let mut bad = room.clone();
+    bad["resolution"] = json!(5);
+    assert!(registry.execute(&mut session, "scene.component.set", &json!({"id": volume, "component": "reflectionVolume", "value": bad})).is_err());
+    let captured = run(&mut session, "render.reflections.capture", json!({"id": volume}));
+    assert_eq!(captured["volumes"], json!([volume]));
+    let volumed = render(&mut session, "volume.png").unwrap();
+    let changed = plain.iter().zip(&volumed).filter(|(a, b)| a != b).count();
+    assert!(changed > 100, "the volume's pictures change what the floor reflects: {changed} pixels");
+    std::fs::remove_dir_all(&base).ok();
+}
+
 /// A module that draws: a line and a label on every drawing, a point while its object is
 /// selected, a wire box in each update, and `extra` more lines on each drawing. Its drawing also
 /// tries to move its object.
@@ -6919,108 +7127,4 @@ fn a_game_keeps_no_drawings_and_says_so_when_asked() {
     assert!(session.draw_scripts(&[]).is_empty());
     assert!(registry.execute(&mut session, "scene.drawings", &json!({})).is_err(), "off is said, not an empty list");
     std::fs::remove_dir_all(&dir).ok();
-}
-
-#[test]
-fn capturing_reflections_asks_the_scene_s_volumes_and_an_edit_asks_them_too() {
-    let registry = CommandRegistry::with_builtins();
-    let mut session = Session::default();
-    let plain = create(&registry, &mut session, json!({"name": "Plain"}));
-    assert!(registry.execute(&mut session, "render.reflections.capture", &json!({})).is_err(), "no volume to capture");
-    let volume = create(&registry, &mut session, json!({"name": "Room", "components": {"reflectionVolume": null}}));
-    let id = bayleaf_core::StableId::parse_hex(&volume).unwrap();
-    let asked = |session: &Session| session.scene.reflection_captures(id);
-    let before = asked(&session);
-    let result = registry.execute(&mut session, "render.reflections.capture", &json!({"id": volume})).unwrap();
-    assert_eq!(result["volumes"], json!([volume]));
-    assert_ne!(asked(&session), before, "the volume is asked to draw again");
-    assert!(registry.execute(&mut session, "render.reflections.capture", &json!({"id": plain})).is_err(), "an object without a volume");
-    let before = asked(&session);
-    registry.execute(&mut session, "scene.object.moveUp", &json!({"id": volume})).unwrap();
-    assert_ne!(asked(&session), before, "an edit asks the volumes to draw the changed scene");
-}
-
-/// Everything about reflections by command alone, as an agent does it: a Reflection Volume made,
-/// changed and captured; Screen Reflections set in a post-processing asset and turned off and on
-/// for the project; and the result seen through `scene.render`.
-#[test]
-fn reflections_are_made_set_captured_and_seen_by_command_alone() {
-    let registry = CommandRegistry::with_builtins();
-    let mut session = Session::default();
-    let base = std::env::temp_dir().join(format!("bayleaf-reflections-{}", std::process::id()));
-    std::fs::remove_dir_all(&base).ok();
-    let project = base.join("Shiny");
-    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap();
-    run(&mut session, "project.new", json!({"path": project}));
-    run(&mut session, "scene.new", json!({}));
-
-    // Screen Reflections in a post-processing asset the scene uses; out-of-range settings are refused.
-    let made = run(&mut session, "asset.create", json!({"kind": "postProcessing", "folder": project, "name": "shiny"}));
-    let path = made["path"].as_str().unwrap().to_owned();
-    let mut post = run(&mut session, "post.get", json!({"path": path}))["post"].clone();
-    assert_eq!(post["reflections"]["enabled"], false, "off in a new asset");
-    post["reflections"] = json!({"enabled": true, "intensity": 1, "maxDistance": 20, "steps": 64});
-    run(&mut session, "post.set", json!({"path": path, "post": post}));
-    for (field, value) in [("steps", json!(2)), ("steps", json!(4000)), ("intensity", json!(1.5)), ("maxDistance", json!(-1))] {
-        let mut bad = post.clone();
-        bad["reflections"][field] = value.clone();
-        assert!(registry.execute(&mut session, "post.set", &json!({"path": path, "post": bad})).is_err(), "{field} {value} is refused");
-    }
-    assert_eq!(run(&mut session, "post.get", json!({"path": path}))["post"]["reflections"]["steps"], 64, "the refused ones changed nothing");
-    run(&mut session, "scene.settings.set", json!({"postProcessing": "shiny.bpost"}));
-    let effects = |session: &mut Session, on: bool| {
-        run(session, "project.settings.set", json!({"settings": {"graphics": {"effects": {"reflections": on}}}}));
-        assert_eq!(run(session, "project.settings", json!({}))["settings"]["graphics"]["effects"]["reflections"], on);
-    };
-
-    // A mirror floor, a red cube above it lit from behind the camera, and the camera.
-    let transform = |position: [f32; 3], rotation: [f32; 3], scale: [f32; 3]| json!({"position": position, "rotation": rotation, "scale": scale});
-    let floor = json!({"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0.05});
-    create(&registry, &mut session, json!({"name": "Floor", "components": {"mesh": floor, "transform": transform([0.0; 3], [0.0; 3], [20.0, 1.0, 20.0])}}));
-    let cube = json!({"model": "shapes/Cube.glb", "color": [1, 0, 0, 1], "metallic": 0, "roughness": 0.9});
-    create(&registry, &mut session, json!({"name": "Cube", "components": {"mesh": cube, "transform": transform([0.0, 1.5, 0.0], [0.0; 3], [2.0; 3])}}));
-    let sun = json!({"color": [1, 1, 1], "intensity": 3});
-    create(
-        &registry,
-        &mut session,
-        json!({"name": "Sun", "components": {"directionalLight": sun, "transform": transform([0.0; 3], [-20.0, 0.0, 0.0], [1.0; 3])}}),
-    );
-    let lens = json!({"projection": "perspective", "fov": 50, "size": 5, "near": 0.1, "far": 100});
-    let camera = create(
-        &registry,
-        &mut session,
-        json!({"name": "Camera", "components": {"camera": lens, "transform": transform([0.0, 2.0, 7.0], [-12.0, 0.0, 0.0], [1.0; 3])}}),
-    );
-
-    let render = |session: &mut Session, name: &str| -> Option<Vec<[u8; 3]>> {
-        let png = base.join(name);
-        registry.execute(session, "scene.render", &json!({"path": png, "width": 64, "height": 64, "camera": camera})).ok()?;
-        let image = bayleaf_render::assets::load_image(&png).ok()?;
-        Some(image.rgba.chunks(4).map(|p| [p[0], p[1], p[2]]).collect())
-    };
-    let red = |pixels: &[[u8; 3]]| pixels.iter().filter(|[r, g, b]| u32::from(*r) > u32::from(*g) + 60 && u32::from(*r) > u32::from(*b) + 60).count();
-    effects(&mut session, false);
-    let Some(plain) = render(&mut session, "plain.png") else {
-        assert!(std::env::var_os("BAYLEAF_GPU_REQUIRED").is_none(), "scene.render drew nothing");
-        return; // no GPU here
-    };
-    effects(&mut session, true);
-    let screen = render(&mut session, "screen.png").unwrap();
-    assert!(red(&screen) > red(&plain) + 20, "with Screen Reflections the floor shows the red cube: {} red pixels, {} before", red(&screen), red(&plain));
-
-    // A Reflection Volume: made, changed (an impossible resolution refused), captured, seen.
-    effects(&mut session, false);
-    let volume = create(&registry, &mut session, json!({"name": "Room", "components": {"reflectionVolume": null}}));
-    let room = json!({"size": [16, 8, 16], "blendDistance": 1, "intensity": 1, "resolution": 64, "update": "once"});
-    run(&mut session, "scene.component.set", json!({"id": volume, "component": "reflectionVolume", "value": room}));
-    run(&mut session, "scene.component.set", json!({"id": volume, "component": "transform", "value": transform([0.0, 3.0, 4.0], [0.0; 3], [1.0; 3])}));
-    let mut bad = room.clone();
-    bad["resolution"] = json!(5);
-    assert!(registry.execute(&mut session, "scene.component.set", &json!({"id": volume, "component": "reflectionVolume", "value": bad})).is_err());
-    let captured = run(&mut session, "render.reflections.capture", json!({"id": volume}));
-    assert_eq!(captured["volumes"], json!([volume]));
-    let volumed = render(&mut session, "volume.png").unwrap();
-    let changed = plain.iter().zip(&volumed).filter(|(a, b)| a != b).count();
-    assert!(changed > 100, "the volume's pictures change what the floor reflects: {changed} pixels");
-    std::fs::remove_dir_all(&base).ok();
 }

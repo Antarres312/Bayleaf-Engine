@@ -777,7 +777,10 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     write(STARTER_INPUT_MAP, &crate::input_cmds::InputAsset::starter().to_text())?;
     write_shapes(session, &dir)?;
     write("assets/README.md", "Images, sounds and other files the game uses go here.\n")?;
-    write(".gitignore", "# Files the editor or build tools make again.\n/build/\n/.build/\n*.wasm\n")?;
+    write(
+        ".gitignore",
+        "# Files the editor or build tools make again.\n/build/\n/.build/\n*.wasm\n# Each person's own settings, such as breakpoints.\n/.user/\n",
+    )?;
     write(
         "README.md",
         &format!(

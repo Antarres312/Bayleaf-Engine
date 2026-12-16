@@ -9513,6 +9513,74 @@ fn files_dropped_on_a_graph_make_the_nodes_that_use_them_and_add_to_graph_reache
 }
 
 #[test]
+fn a_visual_script_shows_what_it_runs_and_a_breakpoint_stops_play_there_all_by_keyboard() {
+    use bayleaf_engine::graph::{Graph, Link, PinRef};
+    let (mut harness, dir) = project_harness("script-debug");
+    // On Update → Move By (X: the step's seconds, through a Vector) → Log.
+    let catalog = &bayleaf_engine::script::visual::CATALOG;
+    let mut walker = Graph::empty(catalog);
+    let mut node = |kind: &str, x: f32| walker.add_node(catalog, kind, [x, 0.0]).unwrap();
+    let (update, vector, mover, log) = (node("update", 0.0), node("vector", 260.0), node("moveBy", 520.0), node("log", 780.0));
+    for (from, from_pin, to, to_pin) in
+        [(update, "dt", vector, "x"), (vector, "vector", mover, "offset"), (update, "then", mover, "run"), (mover, "then", log, "run")]
+    {
+        walker.connect(catalog, Link { from: PinRef::new(from, from_pin), to: PinRef::new(to, to_pin) }).unwrap();
+    }
+    std::fs::write(dir.join("walker.bscript"), walker.to_json()).unwrap();
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Walker", "components": { "scripts": [{ "module": "walker.bscript" }] } }), None);
+    harness.state_mut().dispatch("graph.open", &json!({ "path": dir.join("walker.bscript") }), None);
+    {
+        let open = harness.state().session.graph().map_or(0, |g| g.id);
+        harness.state_mut().show_panel(crate::Panel::Graph(open));
+    }
+    harness.run_steps(2);
+
+    // F9 on a node that runs sets a breakpoint, kept for this user beside the project, not in the script.
+    let script = std::fs::read(dir.join("walker.bscript")).unwrap();
+    harness.get_by_label_contains("Move By node").focus();
+    harness.run();
+    harness.key_press(egui::Key::F9);
+    harness.run();
+    assert!(harness.query_by_label_contains(&format!("Move By node {mover}, breakpoint")).is_some(), "the node's name says so");
+    assert!(dir.join(".user").join("breakpoints.json").exists());
+    assert_eq!(std::fs::read(dir.join("walker.bscript")).unwrap(), script);
+
+    // Play runs to the breakpoint: play pauses, the node is marked and takes the keyboard, and the
+    // bar says where it stopped.
+    harness.state_mut().dispatch("play.start", &json!({}), None);
+    harness.run_steps(3);
+    // The Game view comes forward on play; stopping brings the script's graph back.
+    assert!(harness.query_by_label_contains("Watch Object: Walker").is_some(), "the only object running it is followed");
+    assert!(harness.state().session.is_paused());
+    let stopped_name = format!("Move By node {mover}, breakpoint, stopped here");
+    assert!(harness.get_by_label_contains(&stopped_name).is_focused(), "the node stopped at has the keyboard");
+    assert!(harness.query_by_label_contains("Stopped at Move By").is_some());
+    // A pin tells the value it read.
+    let offset = format!("Input Offset (Vector) of Move By {mover}");
+    assert!(
+        harness
+            .query_all_by_label_contains(&offset)
+            .any(|pin| egui_kittest::kittest::NodeT::accesskit_node(&pin).label().is_some_and(|l| l.contains("last value ("))),
+        "the Offset pin of Move By tells the vector it read"
+    );
+
+    // F11 steps to the next node of the step; F5 plays on, to the breakpoint again.
+    let time = harness.state().session.play_time();
+    harness.key_press(egui::Key::F11);
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains(&format!("Log node {log}, stopped here")).is_some());
+    assert!((harness.state().session.play_time() - time).abs() < 1e-9, "within the step play does not go on");
+    harness.key_press(egui::Key::F5);
+    harness.run_steps(3);
+    assert!(harness.state().session.play_time() > time, "Continue plays on");
+    assert!(harness.query_by_label_contains(&format!("Move By node {mover}, breakpoint, stopped here")).is_some());
+    harness.check_accessibility();
+    harness.state_mut().dispatch("play.stop", &json!({}), None);
+    harness.run();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_game_view_size_menu_letterboxes_a_resolution_says_it_and_keeps_ones_own_sizes() {
     let mut harness = harness();
     // Play brings the Game tab to the front; without a GPU the view is placed all the same.
@@ -9643,6 +9711,32 @@ fn with_a_gpu_the_game_view_draws_an_aspect_ratio_inside_its_panel() {
     assert!(colours_in(&playing, view) > 12, "the game is drawn in the box");
     harness.check_accessibility();
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A map dragged from the script's panel onto the canvas: the menu at the pointer offers its nodes,
+/// and Set Map Value comes with a Get Map of it linked in, to its left, in one undo step. The node
+/// shows no Map field: it works on the map linked in.
+#[test]
+fn a_map_dragged_from_the_script_panel_makes_set_map_value_with_a_get_map_linked_in() {
+    let mut harness = graph_harness("script");
+    harness.state_mut().dispatch("graph.variable.add", &json!({ "name": "ammo", "type": "wholeNumber", "shape": "map" }), None);
+    harness.run_steps(2);
+    let canvas = harness.get_by_label("Graph canvas").rect();
+    let empty = egui::pos2(canvas.left() + canvas.width() * 0.6, canvas.bottom() - 60.0);
+    let steps = harness.state().session.history().len();
+    drag_entry_to(&mut harness, "Drag ammo onto the graph", empty);
+    assert!(harness.query_by_label("Get Map: ammo").is_some(), "the menu offers Get Map alone: {}", harness.state().status);
+    harness.get_by_label("Set Map Value: ammo").click();
+    harness.run_steps(2);
+    let g = graph(&harness);
+    let set = g.nodes.iter().find(|n| n.kind == "mapSet").cloned().unwrap_or_else(|| panic!("Set Map Value is made: {}", harness.state().status));
+    let get = g.link_into(set.id, "map").and_then(|l| g.node(l.from.node)).cloned().expect("a Get Map is linked into its Map pin");
+    assert_eq!((get.kind.as_str(), get.values.get("name")), ("getMap", Some(&json!("ammo"))));
+    assert!(get.position[0] < set.position[0], "the Get Map is to its left");
+    assert_eq!(harness.state().session.history().len(), steps + 1, "one undo step");
+    assert!(harness.query_by_label_contains(&format!("Map of node {}", set.id)).is_none(), "Set Map Value has no Map field");
+    assert!(harness.query_by_label_contains(&format!("Map of node {}", get.id)).is_some(), "its Get Map names the map");
+    harness.check_accessibility();
 }
 
 #[test]

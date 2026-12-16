@@ -352,6 +352,8 @@ pub fn run_game(natives: Vec<(PathBuf, bayleaf_engine::NativeScript)>, embedded:
     session.set_sound(true);
     // What scripts draw is for the editor's views; a game keeps none.
     session.set_script_drawings(false);
+    // A game, not a script being made: visual scripts load without trace points.
+    session.set_script_tracing(false);
     if args.profile.is_some() {
         let _ = registry.execute(&mut session, "profile.start", &json!({}));
     }

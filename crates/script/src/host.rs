@@ -22,7 +22,7 @@ use crate::{
     MAX_DESCRIPTION_BYTES, MAX_EVENT_ARGS, MAX_EVENT_TEXT, MAX_FUEL_PER_CALL, MAX_LOG_BYTES, MAX_LOG_LINES, MAX_MESSAGE_NAME, MAX_MESSAGES_PER_CALL,
     MAX_OBJECT_REFS, MAX_REQUESTS_PER_CALL, MAX_STORED_COLLECTIONS, MAX_SUBSCRIPTIONS, MIN_FUEL_PER_CALL, MapKey, Message, Ordered, Properties, PropertyWrite,
     Request, Scope, ScriptError, ScriptFault, ScriptValues, SharedData, SharedState, Stored, Subscription, Velocities, WorldView, actions, field_numbers,
-    kind_key, lock, menu_path, merged_position, module_bytes, read_position, read_transform, readable_component, script_keys, transform_from, visual,
+    kind_key, lock, menu_path, merged_position, module_bytes_with, read_position, read_transform, readable_component, script_keys, transform_from, visual,
 };
 use crate::{FRAME_CHANGED, FRAME_CURRENT, FRAME_ENTRY, FRAME_HANDLE_SHIFT, FRAME_PROPERTIES, FRAME_RUNNING, StepFrame};
 use bayleaf_script_sdk::native::NativeObject;
@@ -332,6 +332,10 @@ pub struct ScriptHost {
     draw_notices: Vec<(StableId, String)>,
     /// The instances with drawing events, as of `version`.
     drawers: (u64, Vec<usize>),
+    /// Visual scripts loaded from now get trace points ([`ScriptHost::set_debugging`]).
+    debugging: bool,
+    /// The module files watched, with what of each ([`ScriptHost::set_debug`]).
+    debug: Vec<(PathBuf, crate::DebugWatch)>,
 }
 
 impl ScriptHost {
@@ -388,7 +392,78 @@ impl ScriptHost {
             draw_told: HashSet::new(),
             draw_notices: Vec::new(),
             drawers: (u64::MAX, Vec::new()),
+            debugging: false,
+            debug: Vec::new(),
         }
+    }
+
+    /// Whether visual scripts loaded from now get trace points, which [`ScriptHost::set_debug`]
+    /// turns on for the files it watches (see `visual::compile_traced`). Off unless set: the
+    /// editor's play mode sets it, exported games and the player do not.
+    pub fn set_debugging(&mut self, on: bool) {
+        self.debugging = on;
+    }
+
+    /// Watches these module files (as their scripts were loaded) and no others: each module of one
+    /// with trace points tells its store what it does, kept for [`ScriptHost::take_debug`].
+    pub fn set_debug(&mut self, watches: Vec<(PathBuf, crate::DebugWatch)>) {
+        self.debug = watches;
+        for place in 0..self.instances.len() {
+            self.apply_debug(place);
+        }
+    }
+
+    /// Turns the trace points of instance `place` on or off as [`ScriptHost::set_debug`] last said.
+    fn apply_debug(&self, place: usize) {
+        let Some(entry) = self.instances.get(place) else { return };
+        let watch = self.debug.iter().find(|(path, _)| *path == entry.path).map(|(_, watch)| watch.clone());
+        let mut store = entry.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(global) = entry.module.get_global(&mut *store, "bayleaf_debug") {
+            let _ = global.set(&mut *store, rt::Val::I32(i32::from(watch.is_some())));
+        }
+        let state = store.data_mut();
+        match (watch, state.debug.as_deref_mut()) {
+            (Some(watch), Some(record)) => record.watch = watch,
+            (Some(watch), None) => state.debug = Some(Box::new(crate::DebugRecord::new(entry.path.clone(), watch))),
+            (None, _) => state.debug = None,
+        }
+    }
+
+    /// What the watched files' scripts did since this was last asked, each store's in the order
+    /// it happened.
+    pub fn take_debug(&mut self) -> Vec<crate::DebugEvent> {
+        let mut out = Vec::new();
+        if self.debug.is_empty() {
+            return out;
+        }
+        for entry in self.instances.iter().filter(|i| self.debug.iter().any(|(path, _)| *path == i.path)) {
+            let mut store = entry.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(record) = store.data_mut().debug.as_deref_mut() {
+                out.append(&mut record.events);
+                record.hit.clear();
+            }
+        }
+        out
+    }
+
+    /// The objects whose scripts load the module file `path` and still run, in load order.
+    pub fn objects_running(&self, path: &Path) -> Vec<StableId> {
+        let mut objects: Vec<StableId> = Vec::new();
+        for entry in self.instances.iter().filter(|i| !i.stopped && i.path == path) {
+            if !objects.contains(&entry.object) {
+                objects.push(entry.object);
+            }
+        }
+        objects
+    }
+
+    /// Whether the module file `path` was loaded with trace points (a visual script loaded while
+    /// [`ScriptHost::set_debugging`] was on).
+    pub fn traced(&self, path: &Path) -> bool {
+        self.instances.iter().filter(|i| i.path == path).any(|entry| {
+            let mut store = entry.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            entry.module.get_global(&mut *store, "bayleaf_debug").is_some()
+        })
     }
 
     /// Runs the modules at these paths (relative to the game, `scripts/mover.wasm`) as the native
@@ -450,7 +525,7 @@ impl ScriptHost {
         time: f64,
         input: &Arc<Input>,
     ) -> Result<(), ScriptError> {
-        let bytes = module_bytes(path)?;
+        let bytes = module_bytes_with(path, self.debugging)?;
         let modified = bayleaf_core::files::modified(path);
         self.load_bytes(object, index, path, modified, &bytes, script, scene, time, input)
     }
@@ -470,7 +545,7 @@ impl ScriptHost {
         ready: &mut HashMap<PathBuf, Ready>,
     ) -> Result<(), ScriptError> {
         if !ready.contains_key(path) {
-            let bytes = module_bytes(path)?;
+            let bytes = module_bytes_with(path, self.debugging)?;
             let made = self.prepare(path, bayleaf_core::files::modified(path), &bytes)?;
             ready.insert(path.to_path_buf(), made);
         }
@@ -704,6 +779,9 @@ impl ScriptHost {
         });
         self.placed.insert((object, index));
         self.version += 1;
+        if !self.debug.is_empty() {
+            self.apply_debug(self.instances.len() - 1);
+        }
         Ok(())
     }
 
@@ -2107,6 +2185,73 @@ fn link_events(linker: &mut Linker<HostState>) -> Result<(), LinkError> {
 }
 
 /// Reads `len` bytes at `ptr` from the guest's memory.
+/// The trace points of a visual script compiled with them (`visual::compile_traced`). They call
+/// only while the host watches the file; what they say goes to the store's record, for the
+/// object followed (or one that ran a breakpoint). A trace point never stops a script: what
+/// cannot be read is left out.
+fn link_debug(linker: &mut Linker<HostState>) -> Result<(), LinkError> {
+    linker.func_wrap("bayleaf", "debug_node", |mut caller: Caller<'_, HostState>, node: i32, from: i32| {
+        let state = caller.data_mut();
+        let object = state.object;
+        if let Some(debug) = state.debug.as_deref_mut() {
+            debug.ran(object, node, from);
+        }
+    })?;
+    linker.func_wrap("bayleaf", "debug_number", |mut caller: Caller<'_, HostState>, node: i32, at: i32, len: i32, part: i32, value: f32| {
+        let value = match usize::try_from(part) {
+            Ok(part) if part < 3 => crate::DebugValue::Part(part, value),
+            _ => crate::DebugValue::Number(value),
+        };
+        debug_value(&mut caller, node, (at, len), value);
+    })?;
+    linker.func_wrap("bayleaf", "debug_whole", |mut caller: Caller<'_, HostState>, node: i32, at: i32, len: i32, kind: i32, value: i32| {
+        let value = match kind {
+            1 => crate::DebugValue::Bool(value != 0),
+            2 => crate::DebugValue::Object(caller.data().world.object(value).map(|(id, _)| id)),
+            _ => crate::DebugValue::Whole(value),
+        };
+        debug_value(&mut caller, node, (at, len), value);
+    })?;
+    linker.func_wrap("bayleaf", "debug_text", |mut caller: Caller<'_, HostState>, node: i32, at: i32, len: i32, text: i64| {
+        if !debug_follows(&caller) {
+            return;
+        }
+        let (ptr, bytes) = ((text >> 32) as i32, (text & 0xffff_ffff) as i32);
+        let shown = bytes.clamp(0, crate::MAX_DEBUG_TEXT as i32);
+        let Ok(mut read) = read_guest(&mut caller, ptr, shown, crate::MAX_DEBUG_TEXT) else { return };
+        // Cut at a whole character.
+        while std::str::from_utf8(&read).is_err() && !read.is_empty() {
+            read.pop();
+        }
+        let mut value = String::from_utf8(read).unwrap_or_default();
+        if bytes > shown {
+            value.push('…');
+        }
+        debug_value(&mut caller, node, (at, len), crate::DebugValue::Text(value));
+    })?;
+    Ok(())
+}
+
+/// Whether the store records what the selected object's script does.
+fn debug_follows(caller: &Caller<'_, HostState>) -> bool {
+    let state = caller.data();
+    state.debug.as_ref().is_some_and(|d| d.follows(state.object))
+}
+
+/// Records that an input of `node` (its name at `pin` in the module's memory) read `value`.
+fn debug_value(caller: &mut Caller<'_, HostState>, node: i32, (at, len): (i32, i32), value: crate::DebugValue) {
+    let Ok(node) = u32::try_from(node) else { return };
+    if !debug_follows(caller) {
+        return;
+    }
+    let Ok(pin) = read_text(caller, at, len, 64) else { return };
+    let state = caller.data_mut();
+    let object = state.object;
+    if let Some(debug) = state.debug.as_deref_mut() {
+        debug.push(object, crate::DebugKind::Value { node, pin, value });
+    }
+}
+
 fn read_guest(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32, limit: usize) -> Result<Vec<u8>, String> {
     let memory = caller.get_export("memory").and_then(rt::Extern::into_memory).ok_or("the script exports no memory")?;
     let (Ok(ptr), Ok(len)) = (usize::try_from(ptr), usize::try_from(len)) else {
@@ -4035,6 +4180,7 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             Ok(name.len() as i32)
         })?;
         link_events(&mut linker)?;
+        link_debug(&mut linker)?;
         link_collections(&mut linker)?;
         link_frames(&mut linker)?;
         link_native(&mut linker)?;

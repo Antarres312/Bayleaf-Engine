@@ -215,16 +215,34 @@ does not list the game's scenes (the game then takes them all; listed ones are n
 project file). Both read from an index kept in the session, which reads again only the
 files whose size or time changed, and both need the project folder inside the read roots.
 
+Visual scripts are debugged through commands too (`docs/graphs.md`, Debugging visual scripts).
+`script.debug.watch` (`{file, object?}`; `{file: null}` stops) follows a `.bscript` of the project
+on an object (in play mode, the first running it unless named). `script.debug.state` gives what that
+object's script did: `{watching, objects, traced, paused, breakpoints, stopped, path, ran, links,
+values}`, with each node that ran and each flow link that carried flow (`ago`: seconds of play
+since), the step's nodes in order, and each linked input's last value with its type.
+`script.debug.breakpoint.set` (`{file, node, on}`) keeps a breakpoint for this user in the project's
+`.user/breakpoints.json` (refused when that file is outside the write roots, and the file must be
+inside the read roots to be read); play then stops after the step in which the node ran, on any
+object: `play.step` returns early, and `stopped` says the node, the object and its place in the
+step. `script.debug.step` moves to the next node the script ran, then plays on in steps of 1/60 s to
+the next one (up to 10 s), and `script.debug.continue` plays on. None of them records an undo step.
+
 Dropping a file on a graph in the editor has its commands too (`docs/graphs.md`).
-`graph.node.fileChoices` (`{path}` for a file of the project, relative to its folder, or `{object}`
-for an object of the scene) lists what the graph in use can make that uses it, the likeliest first:
+`graph.node.fileChoices` (`{path}` for a file of the project, relative to its folder, `{object}`
+for an object of the scene, or `{variable}` for a list or map variable or property of the visual
+script in use) lists what the graph in use can make that uses it, the likeliest first:
 `{choices: [{index, label, kinds, note}]}`, where `note` says when a node does not name the file
 itself (Play Keyframe Animation plays the object's own). `graph.node.fromFile` (the same, with
 `position` and `choice`, the first when left out) makes that choice's nodes, already naming the file
 or object and linked to each other, as one undo step, and returns `{node, nodes, label}`. Both read
 the file (a script's properties and events, a data file's shape, an Input Map's actions, a model's
 clips) inside the read roots, and refuse a path outside the project folder and a file no node of
-the graph uses yet, saying why.
+the graph uses yet, saying why. A visual script's list and map nodes, but Get List and Get Map, work
+only on the list or map linked into them (graph version 15), so an agent makes one from a declared
+list or map with `graph.node.fromFile` and `{variable}`: Get List (or Get Map) alone is choice 0,
+and each other choice is that node with a Get List (or Get Map) naming it linked in, in one undo step.
+`graph.node.set` refuses `name` on them, and with nothing linked in the script does not compile.
 
 `scene.script.setProperty` takes a value of the property's type: a number, `true`/`false`, three numbers or text
 (an object property's object name); `null` goes back to the script's default.

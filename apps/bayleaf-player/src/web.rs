@@ -94,6 +94,7 @@ async fn begin() -> Result<(), String> {
     session.set_sound(true);
     // What scripts draw is for the editor's views; a game keeps none.
     session.set_script_drawings(false);
+    session.set_script_tracing(false);
     let game = PathBuf::from(GAME_ROOT);
     let name = bayleaf_engine::project_cmds::project_file_in(&game)
         .and_then(|f| bayleaf_core::files::read_to_string(f).ok())
