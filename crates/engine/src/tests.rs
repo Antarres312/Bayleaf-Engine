@@ -179,6 +179,9 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"plugin": "../../etc", "panel": 5, "tool": "", "phase": "explode", "ray": {"origin": [f64::MAX, 0, 0], "direction": [0, 0, 0]}}),
         json!({"plugin": "example.spinner", "tool": "give", "phase": "press", "ray": {"origin": "here", "direction": [1, 2]}, "hit": {"point": [f64::NAN, 0, 0], "object": "not-hex"}, "options": [], "selected": [5]}),
         json!({"plugin": "example.spinner", "panel": "spinners", "fields": {"speed": "fast", "../../etc": 1}, "id": real, "component": "example.spinner.spin"}),
+        json!({"plugin": "example.ground", "tool": "raise", "phase": "press", "ray": {"origin": [0, 10, 0], "direction": [0, -1, 0]}, "surface": {"point": [f64::MAX, f64::NAN, 0], "normal": [0, 0, 0], "object": "0".repeat(32)}}),
+        json!({"plugin": "example.ground", "tool": "raise", "ray": {"origin": [0, 10, 0], "direction": [0, -1, 0]}, "surface": {"point": [0, 0], "normal": "up"}}),
+        json!({"id": "0".repeat(32), "plugin": 5}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {

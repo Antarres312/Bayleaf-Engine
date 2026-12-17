@@ -3,6 +3,7 @@
 //! what other tests see.
 
 mod editor_build;
+mod ground;
 
 use std::path::{Path, PathBuf};
 
@@ -11,6 +12,13 @@ use bayleaf_engine::{CommandRegistry, Session};
 use serde_json::{Value, json};
 
 const SPIN: &str = "example.spinner.spin";
+
+/// The plugins' node kinds the open project runs are kept for the whole process (their compile
+/// steps), so the tests that load a project's plugins take turns.
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// The example plugin's folder in the repository.
 fn spinner_folder() -> PathBuf {
@@ -21,10 +29,14 @@ fn spinner_folder() -> PathBuf {
 /// copies it where a project at `project` loads it. `None` when this computer cannot build it,
 /// unless `BAYLEAF_PLUGIN_WASM_REQUIRED=1` asks for a failure instead.
 fn built_wasm(project: &Path) -> Option<()> {
-    let folder = spinner_folder();
+    built_plugin(project, &spinner_folder(), "example.spinner")
+}
+
+/// Builds the example plugin `id` in `folder` to WebAssembly, as [`built_wasm`] does.
+fn built_plugin(project: &Path, folder: &Path, id: &str) -> Option<()> {
     let target = folder.join("..").join("target");
-    let out = bayleaf_engine::plugins::wasm_path(project, "example.spinner");
-    match bayleaf_engine::plugins::build::build_wasm(&folder, &target, &out) {
+    let out = bayleaf_engine::plugins::wasm_path(project, id);
+    match bayleaf_engine::plugins::build::build_wasm(folder, &target, &out) {
         Ok(()) => Some(()),
         Err(why) if std::env::var("BAYLEAF_PLUGIN_WASM_REQUIRED").is_ok_and(|v| v == "1") => panic!("the example plugin did not build: {why}"),
         Err(why) => {
@@ -326,6 +338,7 @@ fn editor_parts(registry: &CommandRegistry, session: &mut Session, mode: &str) -
 /// Design decision 5 (docs/plugins.md): a plugin gives the same results isolated and built in.
 #[test]
 fn the_example_plugin_gives_the_same_results_isolated_and_built_in() {
+    let _turn = one_at_a_time();
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
     let base = std::env::temp_dir().join(format!("bayleaf-plugin-modes-{}", std::process::id()));

@@ -1,0 +1,54 @@
+{
+  "format": "bayleaf.plugin",
+  "manifest": 3,
+  "id": "example.ground",
+  "name": "Ground Patch",
+  "version": "0.1.0",
+  "description": "Patches of ground shaped by a height map file: drawn and collided with, raised with a brush, with markers planted on them.",
+  "author": "Bayleaf Engine contributors",
+  "api": ["0.1.1"],
+  "editor": "wasm",
+  "reach": { "projectFiles": true, "writeProjectFiles": true },
+  "components": [
+    {
+      "name": "patch",
+      "label": "Ground Patch",
+      "menu": "Environment/Ground Patch",
+      "description": "A square of ground its height map shapes; it is drawn and collides.",
+      "fields": [
+        { "name": "size", "type": "number", "default": 8, "min": 0.5, "max": 1000, "hint": "Metres along X and along Z" },
+        { "name": "height", "type": "number", "default": 2, "min": 0.01, "max": 1000, "hint": "Metres the highest ground stands" },
+        { "name": "samples", "type": "whole", "default": 17, "min": 2, "max": 257, "hint": "Heights along each side" },
+        { "name": "map", "type": "file", "default": "", "hint": "Its height map: samples by samples heights of 16 bits, little-endian, rows along Z; flat when empty" },
+        { "name": "color", "type": "color", "default": [0.35, 0.55, 0.3, 1] }
+      ]
+    },
+    {
+      "name": "marker",
+      "label": "Patch Marker",
+      "menu": "Environment/Patch Marker",
+      "description": "A small pyramid planted on a Ground Patch; it collides.",
+      "fields": [
+        { "name": "patch", "type": "object", "default": "", "hint": "The patch it was planted on" },
+        { "name": "size", "type": "number", "default": 0.5, "min": 0.05, "max": 10, "hint": "Metres across and tall" }
+      ]
+    }
+  ],
+  "ui": {
+    "tools": [
+      {
+        "name": "raise",
+        "label": "Raise Ground",
+        "icon": "sculpt",
+        "hint": "Click or drag over a Ground Patch to raise it (a negative amount lowers it); the circle shows where",
+        "command": "raise",
+        "hover": true,
+        "surface": true,
+        "options": [
+          { "name": "radius", "type": "number", "default": 2, "min": 0.1, "max": 100, "hint": "Metres the brush reaches" },
+          { "name": "amount", "type": "number", "default": 0.1, "min": -1, "max": 1, "hint": "Share of the patch's height added in the middle each time" }
+        ]
+      }
+    ]
+  }
+}

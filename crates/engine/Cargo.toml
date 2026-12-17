@@ -85,7 +85,8 @@ craft-fonts-build = { workspace = true }
 
 [dev-dependencies]
 wat = { workspace = true }
-# The example plugin, built in, for the tests that run it both ways (tests/it).
+# The example plugins, built in, for the tests that run them both ways (tests/it).
 example-spinner = { path = "../../plugins/spinner" }
+example-ground = { path = "../../plugins/ground" }
 # Pictures for importing terrain heights.
 png = { workspace = true }

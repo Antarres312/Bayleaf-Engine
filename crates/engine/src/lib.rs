@@ -1245,6 +1245,13 @@ impl CommandRegistry {
     /// Like [`Self::execute`], but consecutive mutating runs with the same `merge_key` share one
     /// undo step. The editor uses this while a value is being dragged or typed.
     pub fn execute_merging(&self, session: &mut Session, id: &str, params: &Value, merge_key: Option<&str>) -> Result<Value, CommandError> {
+        let result = self.run_merging(session, id, params, merge_key);
+        // What plugins draw and collide with follows what the command changed.
+        plugins::geometry::follow(session);
+        result
+    }
+
+    fn run_merging(&self, session: &mut Session, id: &str, params: &Value, merge_key: Option<&str>) -> Result<Value, CommandError> {
         if !(params.is_object() || params.is_null()) {
             return Err(CommandError::ParamsNotObject);
         }

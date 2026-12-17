@@ -648,6 +648,7 @@ dependencies = [
  "bayleaf-streaming",
  "bayleaf-terrain",
  "craft-fonts-build",
+ "example-ground",
  "example-spinner",
  "miniz_oxide 0.8.9",
  "png",
@@ -745,7 +746,7 @@ dependencies = [
 
 [[package]]
 name = "bayleaf-plugin-api"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bayleaf-core",
  "bayleaf-ecs",
@@ -2076,6 +2077,14 @@ checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
  "event-listener",
  "pin-project-lite",
+]
+
+[[package]]
+name = "example-ground"
+version = "0.1.0"
+dependencies = [
+ "bayleaf-plugin-api",
+ "serde",
 ]
 
 [[package]]

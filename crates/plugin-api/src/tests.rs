@@ -34,8 +34,30 @@ fn double(ctx: &mut Ctx<'_>, params: &serde_json::Value) -> Result<serde_json::V
     Ok(json!({ "speed": speed }))
 }
 
+/// `{under}`: makes two objects under `under`, one with a Spin, and takes `under` away.
+fn plant(ctx: &mut Ctx<'_>, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let under = params["under"].as_str().and_then(|h| Object::parse_hex(h).ok()).ok_or("give under")?;
+    let a = ctx.spawn(crate::NewObject::named("A").under(under).with(Spin { speed: 3.0, turns: 0.0 }))?;
+    let b = ctx.spawn(crate::NewObject::named("B").under(a).with_other("mesh", json!({})))?;
+    ctx.despawn(under);
+    ctx.rebuild(under);
+    Ok(json!({ "made": [a, b] }))
+}
+
+/// A triangle as tall as the Spin's speed.
+fn shape(ctx: &mut Ctx<'_>, object: Object) -> Result<crate::Geometry, String> {
+    let speed = ctx.get::<Spin>(object).ok_or("no Spin")?.speed as f32;
+    let mesh = crate::geometry::Mesh { positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, speed, 0.0]], indices: vec![0, 1, 2], ..Default::default() };
+    Ok(crate::Geometry { mesh: Some(mesh), collider: None })
+}
+
 fn plugin() -> Plugin {
-    Plugin::new("test.spinner").component::<Spin>().system("spin", spin).command("double", "Double", "{id}", true, double)
+    Plugin::new("test.spinner")
+        .component::<Spin>()
+        .system("spin", spin)
+        .command("double", "Double", "{id}", true, double)
+        .command("plant", "Plant", "{under}", true, plant)
+        .geometry::<Spin>(shape)
 }
 
 struct NoHost;
@@ -142,4 +164,40 @@ fn a_plugin_describes_its_parts_and_the_api_it_was_built_with() {
     assert_eq!(described["systems"], json!(["spin"]));
     assert_eq!(described["commands"][0]["name"], "double");
     assert!(plugin().component_type("test.spinner.spin").is_some() && plugin().component_type("other.spinner.spin").is_none());
+}
+
+#[test]
+fn objects_made_and_taken_away_are_answered_with_the_ids_the_engine_gave() {
+    let (world, ids) = world();
+    let fresh = Object::from_u128(0xabc0);
+    let answer = across(json!({"call": "command", "name": "plant", "params": {"under": ids[0].to_hex()}, "fresh": fresh.to_hex(), "objects": sent(&world)}));
+    assert!(guest::failure(&answer).is_none(), "{answer}");
+    let made = answer["made"].as_array().unwrap();
+    assert_eq!(made.len(), 2);
+    assert_eq!(made[0]["id"], fresh.to_hex(), "the first takes the id the engine sent");
+    assert_eq!(made[1]["id"], Object::from_u128(0xabc1).to_hex(), "the next the one after it");
+    assert_eq!((made[0]["parent"].as_str(), made[1]["parent"].as_str()), (Some(ids[0].to_hex().as_str()), Some(fresh.to_hex().as_str())));
+    assert_eq!(made[0]["components"]["spin"]["speed"], 3.0, "the plugin's own components by name");
+    assert_eq!(made[1]["others"], json!({"mesh": {}}));
+    assert_eq!((answer["removed"].clone(), answer["rebuild"].clone()), (json!([ids[0].to_hex()]), json!([ids[0].to_hex()])));
+    assert_eq!(answer["result"]["made"], json!([fresh.to_hex(), Object::from_u128(0xabc1).to_hex()]));
+    // Without ids from the engine, a call makes nothing.
+    let refused = across(json!({"call": "command", "name": "plant", "params": {"under": ids[0].to_hex()}, "objects": sent(&world)}));
+    assert!(guest::failure(&refused).is_some_and(|e| e.contains("cannot make objects")), "{refused}");
+    assert_eq!(refused["made"], json!([]));
+}
+
+#[test]
+fn geometry_is_made_for_an_object_by_its_component() {
+    let (world, ids) = world();
+    let answer = across(json!({"call": "geometry", "name": "spin", "object": ids[0].to_hex(), "objects": sent(&world)}));
+    assert!(guest::failure(&answer).is_none(), "{answer}");
+    let made = crate::Geometry::from_json(&answer["result"]).unwrap();
+    let mesh = made.mesh.unwrap();
+    assert!((f64::from(mesh.positions[2][1]) - 37.123_456_789).abs() < 1e-4, "made from the component's value: {:?}", mesh.positions);
+    assert_eq!(plugin().describe()["geometry"], json!(["spin"]));
+    let other = across(json!({"call": "geometry", "name": "other", "object": ids[0].to_hex(), "objects": sent(&world)}));
+    assert!(guest::failure(&other).is_some_and(|e| e.contains("other")));
+    let missing = across(json!({"call": "geometry", "name": "spin", "object": ids[2].to_hex(), "objects": sent(&world)}));
+    assert!(guest::failure(&missing).is_some_and(|e| e.contains("no Spin")), "an object without the component: {missing}");
 }

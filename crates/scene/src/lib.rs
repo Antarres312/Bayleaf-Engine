@@ -394,6 +394,16 @@ impl Scene {
     /// Creates an object with default components, appended to `parent`'s children.
     pub fn create_object(&mut self, parent: Option<StableId>, name: &str) -> Result<StableId, SceneError> {
         let id = StableId::random().map_err(|e| SceneError::Internal(e.to_string()))?;
+        self.create_object_as(id, parent, name)?;
+        Ok(id)
+    }
+
+    /// Creates an object with default components and the id `id`, appended to `parent`'s
+    /// children; refused when the scene has an object with that id already.
+    pub fn create_object_as(&mut self, id: StableId, parent: Option<StableId>, name: &str) -> Result<StableId, SceneError> {
+        if self.contains(id) {
+            return Err(SceneError::Internal(format!("the scene has an object {id} already")));
+        }
         let entity = self.insert_object(id, parent)?;
         for kind in self.registry.kinds().iter().filter(|k| !k.removable) {
             self.structure += 1;

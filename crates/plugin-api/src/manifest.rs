@@ -8,8 +8,9 @@ use serde_json::{Map, Value};
 
 /// What a manifest's `format` says.
 pub const FORMAT: &str = "bayleaf.plugin";
-/// The manifest's own format version.
-pub const MANIFEST_VERSION: u32 = 2;
+/// The manifest's own format version: 2 added `nodes`, `importers` and `writeProjectFiles`, 3 a
+/// tool's `surface`.
+pub const MANIFEST_VERSION: u32 = 3;
 /// Most components, fields of a component and choices of a field a manifest may list.
 const MAX_COMPONENTS: usize = 64;
 const MAX_FIELDS: usize = 64;

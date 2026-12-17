@@ -385,6 +385,8 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     session.no_prefab_open("play mode")?;
     let dir = session.script_dir();
     readable_modules(session, &session.scene)?;
+    // The colliders plugins make, as the scene is now.
+    crate::plugins::geometry::follow(session);
     let snapshot = session.scene.to_doc();
     let input = std::sync::Arc::clone(&session.input);
     // Input: the project's Input Map, and objects' own, ready before any script starts. A map that
@@ -656,8 +658,12 @@ fn build_physics(session: &Session, models: ColliderModels) -> Option<bayleaf_ph
     };
     let tile_sets = if worlds.two { crate::tile_cmds::tile_sets(session) } else { Default::default() };
     let layers = bayleaf_physics::LayerTable::new(project.layers.meets());
-    let (heightfields, uprights) = grounds(session, worlds.three);
-    let extras = bayleaf_physics::Extras { tile_sets, layers, models, heightfields, uprights, surfaces: surfaces(session, worlds.three) };
+    let (mut heightfields, uprights) = grounds(session, worlds.three);
+    let mut surfaces = surfaces(session, worlds.three);
+    if worlds.three {
+        plugin_colliders(session, &mut heightfields, &mut surfaces);
+    }
+    let extras = bayleaf_physics::Extras { tile_sets, layers, models, heightfields, uprights, surfaces };
     (settings.enabled && (worlds.three || worlds.two))
         .then(|| bayleaf_physics::Physics::build_with(&session.scene, settings.gravity.map(f64::from), precision, worlds, extras))
 }
@@ -731,6 +737,25 @@ pub(crate) fn add_grounds(session: &mut Session, roots: &[bayleaf_core::StableId
         }
     }
     let _ = (session, roots);
+}
+
+/// The colliders plugins made for objects from their data (`plugins::geometry`): height fields
+/// and triangles, each fixed, in place of the object's own Collider.
+#[cfg(any(feature = "physics", feature = "physics2d"))]
+fn plugin_colliders(session: &Session, heightfields: &mut bayleaf_physics::HeightFields, surfaces: &mut bayleaf_physics::Surfaces) {
+    use crate::plugins::geometry::Shape;
+    for (id, _, built) in session.plugins().geometry().all() {
+        match &built.collider {
+            Some(Shape::Heights { heights, samples, size, holes }) => {
+                let field = bayleaf_physics::HeightField { heights: heights.to_vec(), samples: *samples, size: *size, holes: holes.clone() };
+                heightfields.insert(id, std::sync::Arc::new(field));
+            }
+            Some(Shape::Triangles(mesh)) => {
+                surfaces.insert(id, std::sync::Arc::clone(mesh));
+            }
+            None => {}
+        }
+    }
 }
 
 /// The bent models that collide, for the 3D world; none without the splines module.

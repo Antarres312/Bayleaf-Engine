@@ -95,6 +95,11 @@ pub struct ToolDesc {
     /// draw where the tool would act; it may change nothing then.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hover: bool,
+    /// The command also gets where the ray under the pointer meets the scene's surfaces (the
+    /// triangles of models, terrains and plugins' meshes), with the way the surface faces there
+    /// ([`ToolEvent::surface`]): for brushes that work on the ground.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub surface: bool,
     /// Its options, sent with each event.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<FieldDesc>,
@@ -379,6 +384,16 @@ pub struct Hit {
     pub object: Option<crate::Object>,
 }
 
+/// Where the ray meets a surface of the scene: the point, which way the surface faces there (unit
+/// length, toward where the ray came from), and the object it belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Surface {
+    pub point: [f64; 3],
+    pub normal: [f64; 3],
+    #[serde(default)]
+    pub object: Option<crate::Object>,
+}
+
 /// What a tool's command gets for one event of the pointer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -386,9 +401,12 @@ pub struct ToolEvent {
     pub phase: Phase,
     /// The ray under the pointer, in the world.
     pub ray: Ray,
-    /// What it meets, if anything.
+    /// What it meets, if anything, by the boxes and spheres objects are picked by.
     #[serde(default)]
     pub hit: Option<Hit>,
+    /// Where it meets the scene's surfaces, for a tool that asks for it ([`ToolDesc::surface`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<Surface>,
     /// The tool's options, checked against their descriptions.
     #[serde(default)]
     pub options: Map<String, Value>,
@@ -517,6 +535,12 @@ mod tests {
         let event = ToolEvent::of(&json!({"phase": "drag", "ray": {"origin": [0, 1, 0], "direction": [0, -1, 0]}, "hit": {"point": [0, 0, 0]}})).unwrap();
         assert_eq!(event.phase, Phase::Drag);
         assert!(event.hit.is_some_and(|h| h.object.is_none()));
+        assert!(event.surface.is_none(), "a tool that does not ask gets no surface");
+        let on = ToolEvent::of(
+            &json!({"phase": "press", "ray": {"origin": [0, 1, 0], "direction": [0, -1, 0]}, "surface": {"point": [0, 0, 0], "normal": [0, 1, 0]}}),
+        )
+        .unwrap();
+        assert_eq!(on.surface.map(|s| s.normal), Some([0.0, 1.0, 0.0]));
         assert!(ToolEvent::of(&json!({"phase": "explode"})).is_err());
     }
 }

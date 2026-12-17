@@ -409,6 +409,8 @@ pub(crate) struct OfferedTool {
     pub hint: String,
     pub icon: String,
     pub hover: bool,
+    /// Its events say where the pointer meets the surface of what is drawn.
+    pub surface: bool,
 }
 
 impl OfferedTool {
@@ -438,6 +440,7 @@ pub(crate) fn offered_tools(editor: &Editor) -> Vec<OfferedTool> {
             hint: tool.hint.clone(),
             icon: tool.icon.clone(),
             hover: tool.hover,
+            surface: tool.surface,
         })
         .collect()
 }
@@ -489,7 +492,8 @@ fn options_of(editor: &Editor, tool: &OfferedTool) -> Map<String, Value> {
 
 /// The pointer over the Scene view while a plugin's tool is in use: a press, the drag after it and
 /// the release go to the tool's command as one undo step (`plugin.tool.apply`), with the ray under
-/// the pointer and what it meets first in `frame`; moving with no button down goes too, for a tool
+/// the pointer and what it meets first in `frame` (and, for a tool that asks, where it meets the
+/// surface of what `frame` draws and the way it faces there); moving with no button down goes too, for a tool
 /// that asks (`plugin.tool.hover`). Enter, while the view has focus, presses and lets go in its
 /// middle, for the keyboard.
 fn tool_pointer(
@@ -508,9 +512,13 @@ fn tool_pointer(
             let point = origin + ray.direction.as_dvec3() * f64::from(t);
             json!({"point": point.to_array(), "object": object})
         });
+        let surface = tool.surface.then(|| bayleaf_render::surface::surface_hit(&frame.items, ray, &|_| false)).flatten().map(|met| {
+            let point = frame.camera.origin + met.point.as_dvec3();
+            json!({"point": point.to_array(), "normal": met.normal.as_dvec3().normalize_or(bayleaf_core::math::DVec3::Y).to_array(), "object": met.object})
+        });
         json!({
             "plugin": tool.plugin, "tool": tool.name, "ray": {"origin": origin.to_array(), "direction": ray.direction.as_dvec3().to_array()},
-            "hit": hit, "options": options_of(editor, tool), "selected": editor.selection(),
+            "hit": hit, "surface": surface, "options": options_of(editor, tool), "selected": editor.selection(),
         })
     };
     let pointer = response.interact_pointer_pos().or_else(|| response.hover_pos());
