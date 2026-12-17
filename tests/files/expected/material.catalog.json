@@ -751,6 +751,12 @@
       ],
       "settings": [
         {
+          "files": [
+            "png",
+            "jpg",
+            "jpeg",
+            "exr"
+          ],
           "kind": {
             "text": ""
           },

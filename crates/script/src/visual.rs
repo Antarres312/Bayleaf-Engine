@@ -21,6 +21,8 @@ mod fields;
 mod members;
 pub use fields::{AS_KIND, BUILTIN, COMPONENTS, ComponentNodes, builtin_named, component_of, named_component_type, script_fields};
 pub use members::{ACTIONS, FIELD_KINDS, TypeNode, type_nodes};
+mod registered;
+pub use registered::{ActionStep, Expr, KindCompiler, KindStep, ValueStep};
 mod typed;
 pub use typed::{INTERFACE_KINDS, PROPERTY_KINDS, VARIABLE_KINDS, interface_text, item_type, item_value, named_type, node_type, unified_of};
 
@@ -74,11 +76,11 @@ const TEXT_OUT: &[PinDef] = &[pin("result", "Result", PinType::Text)];
 const RUN: PinDef = pin("run", "Run", Flow);
 const THEN: PinDef = pin("then", "Then", Flow);
 const MATH_OUT: &[PinDef] = &[pin("result", "Result", Any)];
-const MESSAGE: SettingDef = SettingDef { name: "message", label: "Message", kind: SettingKind::Name("hit") };
+const MESSAGE: SettingDef = SettingDef { name: "message", label: "Message", kind: SettingKind::Name("hit"), ..SettingDef::BASE };
 const CONTACT_OUT: &[PinDef] = &[THEN, pin("other", "Other Object", PinType::Object)];
 /// An event node for a physics contact: what it runs after, and the other object.
 const fn contact(kind: &'static str, label: &'static str, description: &'static str) -> NodeDef {
-    NodeDef { kind, label, category: "Physics", description, inputs: &[], outputs: CONTACT_OUT, settings: &[], unique: false }
+    NodeDef { kind, label, category: "Physics", description, inputs: &[], outputs: CONTACT_OUT, settings: &[], unique: false, ..NodeDef::BASE }
 }
 
 /// Whether an event node runs on a message: On Message, the interface's events and contacts.
@@ -234,36 +236,38 @@ fn contact_message(kind: &str) -> Option<&'static str> {
         _ => None,
     }
 }
-const VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("count") };
-const VECTOR_VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("target") };
+const VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("count"), ..SettingDef::BASE };
+const VECTOR_VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("target"), ..SettingDef::BASE };
 /// An action of an Input Map: `Jump` in the active map, or `Player/Jump`, live only while Player is active.
-const ACTION: SettingDef = SettingDef { name: "action", label: "Action", kind: SettingKind::Text("Jump") };
-const STATE_NAME: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("score") };
+const ACTION: SettingDef = SettingDef { name: "action", label: "Action", kind: SettingKind::Text("Jump"), ..SettingDef::BASE };
+const STATE_NAME: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("score"), ..SettingDef::BASE };
 /// Whose value: the game's, a player's (the one named in Player, else the first), this object's own
 /// when it is a player, or a saved one that lasts from one play to the next.
-const STATE_SCOPE: SettingDef = SettingDef { name: "scope", label: "Scope", kind: SettingKind::Choice(&["Game", "Player", "This Object", "Saved"]) };
-const STATE_PLAYER: SettingDef = SettingDef { name: "player", label: "Player", kind: SettingKind::Text("") };
-const FLAG: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("done") };
+const STATE_SCOPE: SettingDef =
+    SettingDef { name: "scope", label: "Scope", kind: SettingKind::Choice(&["Game", "Player", "This Object", "Saved"]), ..SettingDef::BASE };
+const STATE_PLAYER: SettingDef = SettingDef { name: "player", label: "Player", kind: SettingKind::Text(""), ..SettingDef::BASE };
+const FLAG: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("done"), ..SettingDef::BASE };
 /// A scene file of the project, relative to its folder.
-const SCENE_FILE: SettingDef = SettingDef { name: "scene", label: "Scene File", kind: SettingKind::Text("") };
-const TEXT_VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("label") };
-const OBJECT_VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("thing") };
-const COLOR_VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("tint") };
-const WHOLE_VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("total") };
+const SCENE_FILE: SettingDef = SettingDef::new("scene", "Scene File", SettingKind::Text("")).file(&["bscene"]);
+const TEXT_VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("label"), ..SettingDef::BASE };
+const OBJECT_VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("thing"), ..SettingDef::BASE };
+const COLOR_VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("tint"), ..SettingDef::BASE };
+const WHOLE_VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("total"), ..SettingDef::BASE };
 /// Most bytes a text variable keeps; longer text is cut at a character.
 pub const TEXT_VARIABLE_BYTES: u32 = 1024;
 /// The object an action works on or a value is read from, from a search or This Object; when it is not
 /// linked, the node uses the object named in Object Name (or its own default).
-pub(crate) const TARGET: PinDef = pin("target", "Object", PinType::Object);
+/// The object a node works on, when linked ([`KindCompiler::target`] reads it with [`OBJECT_NAME`]).
+pub const TARGET: PinDef = pin("target", "Object", PinType::Object);
 /// A file a node works on, by its path, from a pin (a file variable or property, say); while
 /// nothing is linked there, the node's own file setting says which.
 const FILE_PIN: PinDef = pin("file", "File", PinType::Text);
 /// The property a Property or Set Property node names, declared in the script's panel.
-const PROPERTY_NAME: SettingDef = SettingDef { name: "name", label: "Property", kind: SettingKind::Name("") };
+const PROPERTY_NAME: SettingDef = SettingDef { name: "name", label: "Property", kind: SettingKind::Name(""), ..SettingDef::BASE };
 /// The type of the variable or property a Variable, Set Variable, Property or Set Property node
 /// names (`["vector"]`; a number when left out), which its Value pin takes; kept in step with the
 /// declaration by the `graph.*` commands, and not shown.
-const TYPE_ITEM: SettingDef = SettingDef { name: "item", label: "Type", kind: SettingKind::Names };
+const TYPE_ITEM: SettingDef = SettingDef { name: "item", label: "Type", kind: SettingKind::Names, ..SettingDef::BASE };
 
 /// A Property node of one type: the property's value as an output.
 macro_rules! get_property {
@@ -277,6 +281,7 @@ macro_rules! get_property {
             outputs: &[pin("value", "Value", $ty)],
             settings: &[PROPERTY_NAME, TYPE_ITEM],
             unique: false,
+            ..NodeDef::BASE
         }
     };
 }
@@ -293,6 +298,7 @@ macro_rules! set_property {
             outputs: &[THEN],
             settings: &[PROPERTY_NAME, TYPE_ITEM],
             unique: false,
+            ..NodeDef::BASE
         }
     };
 }
@@ -304,22 +310,24 @@ const CALL_SETTINGS: [SettingDef; 5] = [
     FUNCTION_SETTINGS[0],
     FUNCTION_SETTINGS[1],
     FUNCTION_SETTINGS[2],
-    SettingDef { name: "script", label: "Script", kind: SettingKind::Text("") },
+    SettingDef { name: "script", label: "Script", kind: SettingKind::Text(""), ..SettingDef::BASE },
     fields::BASES,
 ];
 
 pub(crate) const FUNCTION_SETTINGS: [SettingDef; 3] = [
-    SettingDef { name: "function", label: "Function", kind: SettingKind::Name("") },
-    SettingDef { name: "inputs", label: "Inputs", kind: SettingKind::Names },
-    SettingDef { name: "outputs", label: "Outputs", kind: SettingKind::Names },
+    SettingDef { name: "function", label: "Function", kind: SettingKind::Name(""), ..SettingDef::BASE },
+    SettingDef { name: "inputs", label: "Inputs", kind: SettingKind::Names, ..SettingDef::BASE },
+    SettingDef { name: "outputs", label: "Outputs", kind: SettingKind::Names, ..SettingDef::BASE },
 ];
 
 /// The node kinds that name a function in their `function` setting.
 pub const FUNCTION_KINDS: [&str; 3] = ["functionStart", "functionReturn", "callFunction"];
 /// The event an On Event or Trigger Event node names, and its values' pins (`name:type`), kept in
 /// step with the graph's declaration by `graph.event.set`.
-pub(crate) const EVENT_SETTINGS: [SettingDef; 2] =
-    [SettingDef { name: "event", label: "Event", kind: SettingKind::Name("") }, SettingDef { name: "params", label: "Values", kind: SettingKind::Names }];
+pub(crate) const EVENT_SETTINGS: [SettingDef; 2] = [
+    SettingDef { name: "event", label: "Event", kind: SettingKind::Name(""), ..SettingDef::BASE },
+    SettingDef { name: "params", label: "Values", kind: SettingKind::Names, ..SettingDef::BASE },
+];
 /// The node kinds that name an event in their `event` setting.
 pub const EVENT_KINDS: [&str; 2] = ["eventStart", "triggerEvent"];
 /// A component input: a script on an object, from a Get Component that names a script or This
@@ -328,7 +336,7 @@ pub(crate) const COMPONENT_IN: PinDef = pin("component", "Component", PinType::C
 /// The script whose event a node names (its name as the Inspector shows it), the event, and its
 /// values' pins (`name:type`). The Graph panel picks the event from the script's own list.
 pub(crate) const COMPONENT_EVENT_SETTINGS: [SettingDef; 3] =
-    [SettingDef { name: "script", label: "Script", kind: SettingKind::Text("") }, EVENT_SETTINGS[0], EVENT_SETTINGS[1]];
+    [SettingDef { name: "script", label: "Script", kind: SettingKind::Text(""), ..SettingDef::BASE }, EVENT_SETTINGS[0], EVENT_SETTINGS[1]];
 /// The node kinds that name another script's event, with values: triggering it, and hearing it.
 pub const COMPONENT_EVENT_KINDS: [&str; 2] = ["triggerComponentEvent", "componentEventStart"];
 /// Every node kind that names another script's event (subscribing too).
@@ -336,12 +344,12 @@ pub const SCRIPT_EVENT_KINDS: [&str; 4] = ["triggerComponentEvent", "componentEv
 /// What a list or map node holds: the type code of its values, then of a map's keys
 /// (`["number", "text"]`). The list or map pin linked in sets it (`graph.link.add`), and on Get List
 /// and Get Map the declaration keeps it in step (`graph.variable.set`, `graph.property.set`).
-const HOLDS: SettingDef = SettingDef { name: "item", label: "Holds", kind: SettingKind::Names };
+const HOLDS: SettingDef = SettingDef { name: "item", label: "Holds", kind: SettingKind::Names, ..SettingDef::BASE };
 /// The list Get List gives, one the script declares, and what it holds. The other list nodes work
 /// only on the list linked into their List pin (graph version 15).
-pub(crate) const LIST_SETTINGS: [SettingDef; 2] = [SettingDef { name: "name", label: "List", kind: SettingKind::Name("") }, HOLDS];
+pub(crate) const LIST_SETTINGS: [SettingDef; 2] = [SettingDef { name: "name", label: "List", kind: SettingKind::Name(""), ..SettingDef::BASE }, HOLDS];
 /// The map Get Map gives, and what it holds, as for a list.
-pub(crate) const MAP_SETTINGS: [SettingDef; 2] = [SettingDef { name: "name", label: "Map", kind: SettingKind::Name("") }, HOLDS];
+pub(crate) const MAP_SETTINGS: [SettingDef; 2] = [SettingDef { name: "name", label: "Map", kind: SettingKind::Name(""), ..SettingDef::BASE }, HOLDS];
 /// Get List and Get Map: the list and map nodes that name a declared list or map.
 pub const COLLECTION_GETTERS: [&str; 2] = ["getList", "getMap"];
 /// The node kinds that work on a declared list.
@@ -383,28 +391,29 @@ const VALUE_IN: PinDef = number("value", "Value", Float, 0.0);
 const VALUE_OUT: PinDef = pin("value", "Value", Float);
 /// A list node: it works on the list linked into its List pin.
 const fn list_node(kind: &'static str, label: &'static str, description: &'static str, inputs: &'static [PinDef], outputs: &'static [PinDef]) -> NodeDef {
-    NodeDef { kind, label, category: "Lists", description, inputs, outputs, settings: &[HOLDS], unique: false }
+    NodeDef { kind, label, category: "Lists", description, inputs, outputs, settings: &[HOLDS], unique: false, ..NodeDef::BASE }
 }
 /// A map node: it works on the map linked into its Map pin.
 const fn map_node(kind: &'static str, label: &'static str, description: &'static str, inputs: &'static [PinDef], outputs: &'static [PinDef]) -> NodeDef {
-    NodeDef { kind, label, category: "Maps", description, inputs, outputs, settings: &[HOLDS], unique: false }
+    NodeDef { kind, label, category: "Maps", description, inputs, outputs, settings: &[HOLDS], unique: false, ..NodeDef::BASE }
 }
-const OBJECT_NAME: SettingDef = SettingDef { name: "object", label: "Object Name", kind: SettingKind::Text("") };
+/// The name of the object a node works on when none is linked into its [`TARGET`].
+pub const OBJECT_NAME: SettingDef = SettingDef { name: "object", label: "Object Name", kind: SettingKind::Text(""), ..SettingDef::BASE };
 /// The parameter an animation node sets.
-const ANIMATION_PARAMETER: SettingDef = SettingDef { name: "parameter", label: "Parameter", kind: SettingKind::Name("speed") };
+const ANIMATION_PARAMETER: SettingDef = SettingDef { name: "parameter", label: "Parameter", kind: SettingKind::Name("speed"), ..SettingDef::BASE };
 /// The morph target of a model a node sets, by its name in the file.
-const MORPH: SettingDef = SettingDef { name: "morph", label: "Morph Target", kind: SettingKind::Name("Smile") };
+const MORPH: SettingDef = SettingDef { name: "morph", label: "Morph Target", kind: SettingKind::Name("Smile"), ..SettingDef::BASE };
 /// The joint a limb of an object's Inverse Kinematics ends at, by its name in the model.
-const LIMB: SettingDef = SettingDef { name: "joint", label: "Limb Ends At", kind: SettingKind::Text("Hand.L") };
+const LIMB: SettingDef = SettingDef { name: "joint", label: "Limb Ends At", kind: SettingKind::Text("Hand.L"), ..SettingDef::BASE };
 /// The interface element a node works on, by its name.
-const ELEMENT: SettingDef = SettingDef { name: "element", label: "Element", kind: SettingKind::Text("Start") };
+const ELEMENT: SettingDef = SettingDef { name: "element", label: "Element", kind: SettingKind::Text("Start"), ..SettingDef::BASE };
 /// What Interface Value and Set Interface Value read or set: an element's number, or its text. The
 /// editor sets it from the kind of the element chosen.
-const INTERFACE_TYPE: SettingDef = SettingDef { name: "type", label: "Type", kind: SettingKind::Choice(&["Number", "Text"]) };
+const INTERFACE_TYPE: SettingDef = SettingDef { name: "type", label: "Type", kind: SettingKind::Choice(&["Number", "Text"]), ..SettingDef::BASE };
 /// What a search looks for: a component (Point Light, Character), a tag, or a script (by its name).
-const KIND: SettingDef = SettingDef { name: "kind", label: "Component, Tag or Script", kind: SettingKind::Text("Point Light") };
+const KIND: SettingDef = SettingDef { name: "kind", label: "Component, Tag or Script", kind: SettingKind::Text("Point Light"), ..SettingDef::BASE };
 /// The layers a query looks on, by name and separated by commas; empty for every layer.
-const LAYERS: SettingDef = SettingDef { name: "layers", label: "Layers", kind: SettingKind::Text("") };
+const LAYERS: SettingDef = SettingDef { name: "layers", label: "Layers", kind: SettingKind::Text(""), ..SettingDef::BASE };
 
 const fn node(
     kind: &'static str,
@@ -414,14 +423,20 @@ const fn node(
     inputs: &'static [PinDef],
     outputs: &'static [PinDef],
 ) -> NodeDef {
-    NodeDef { kind, label, category, description, inputs, outputs, settings: &[], unique: false }
+    NodeDef { kind, label, category, description, inputs, outputs, settings: &[], unique: false, ..NodeDef::BASE }
 }
 
 const fn action(kind: &'static str, label: &'static str, description: &'static str, inputs: &'static [PinDef]) -> NodeDef {
-    NodeDef { kind, label, category: "Actions", description, inputs, outputs: &[THEN], settings: &[], unique: false }
+    NodeDef { kind, label, category: "Actions", description, inputs, outputs: &[THEN], settings: &[], unique: false, ..NodeDef::BASE }
 }
 
-/// The node kinds of visual scripts.
+/// The node kinds of visual scripts: [`CATALOG`]'s and those the engine's modules registered
+/// (`bayleaf_graph::register`), as editors, commands and the compiler use them.
+pub fn catalog() -> &'static Catalog {
+    bayleaf_graph::registered(&CATALOG)
+}
+
+/// The node kinds visual scripts always have. [`catalog`] adds those the engine's modules register.
 pub const CATALOG: Catalog = Catalog {
     domain: "script",
     label: "Visual Script",
@@ -431,7 +446,8 @@ pub const CATALOG: Catalog = Catalog {
     variant: fields::variant,
     upgrade,
     fractional: &["sine", "squareRoot", "lerp"],
-    nodes: &[
+    added: std::borrow::Cow::Borrowed(&[]),
+    nodes: std::borrow::Cow::Borrowed(&[
         node(
             "init",
             "On Init",
@@ -550,6 +566,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN, pin("value", "Value", Float)],
             settings: &[MESSAGE],
             unique: false,
+            ..NodeDef::BASE
         },
         contact(
             "triggerEntered",
@@ -568,6 +585,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[MESSAGE, OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "action",
@@ -578,6 +596,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("value", "Value", Float), pin("held", "Held", Bool)],
             settings: &[ACTION],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "actionPressed",
@@ -588,6 +607,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[ACTION],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "actionReleased",
@@ -598,6 +618,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[ACTION],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "keyPressed",
@@ -606,8 +627,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Runs once in the step when the key goes down (names like W, Space, ArrowUp).",
             inputs: &[],
             outputs: &[THEN],
-            settings: &[SettingDef { name: "key", label: "Key", kind: SettingKind::Name("Space") }],
+            settings: &[SettingDef { name: "key", label: "Key", kind: SettingKind::Name("Space"), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "timer",
@@ -616,8 +638,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Runs every given number of seconds of play.",
             inputs: &[],
             outputs: &[THEN],
-            settings: &[SettingDef { name: "seconds", label: "Seconds", kind: SettingKind::Float(1.0) }],
+            settings: &[SettingDef { name: "seconds", label: "Seconds", kind: SettingKind::Float(1.0), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setVariable",
@@ -628,6 +651,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[VARIABLE, TYPE_ITEM],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "variable",
@@ -638,6 +662,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("value", "Value", Float)],
             settings: &[VARIABLE, TYPE_ITEM],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "log",
@@ -646,8 +671,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Writes the message, and the value if one is linked (any one value: a number, vector, true/false, whole number, text or object's name), to the console.",
             inputs: &[RUN, text("text", "Text", ""), pin("value", "Value", PinType::Value)],
             outputs: &[THEN],
-            settings: &[SettingDef { name: "message", label: "Message", kind: SettingKind::Text("Hello") }],
+            settings: &[SettingDef { name: "message", label: "Message", kind: SettingKind::Text("Hello"), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         action("setPosition", "Set Position", "Moves the object to a position (relative to its parent).", &[RUN, vector("position", "Position", [0.0; 3])]),
         action("moveBy", "Move By", "Moves the object by an offset.", &[RUN, vector("offset", "Offset", [0.0; 3])]),
@@ -663,6 +689,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("true", "True", Flow), pin("false", "False", Flow)],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "number",
@@ -671,8 +698,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "A fixed number.",
             inputs: &[],
             outputs: &[pin("value", "Value", Float)],
-            settings: &[SettingDef { name: "value", label: "Value", kind: SettingKind::Float(1.0) }],
+            settings: &[SettingDef { name: "value", label: "Value", kind: SettingKind::Float(1.0), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         node(
             "vector",
@@ -711,6 +739,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &FUNCTION_SETTINGS,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "functionReturn",
@@ -721,6 +750,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[],
             settings: &FUNCTION_SETTINGS,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "callFunction",
@@ -731,6 +761,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &CALL_SETTINGS,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "eventStart",
@@ -741,6 +772,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &EVENT_SETTINGS,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "triggerEvent",
@@ -751,6 +783,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[EVENT_SETTINGS[0], EVENT_SETTINGS[1], OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         node(
             "thisComponent",
@@ -769,6 +802,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("found", "Found", Bool), pin("component", "Component", PinType::Component)],
             settings: &[fields::AS_TYPE, fields::BASES],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "componentField",
@@ -779,6 +813,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("value", "Value", Float)],
             settings: &[members::TYPE, members::FIELD, fields::FIELDS, fields::BASES],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setComponentField",
@@ -789,6 +824,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[members::TYPE, members::FIELD, fields::FIELDS, fields::BASES],
             unique: false,
+            ..NodeDef::BASE
         },
         node(
             "componentObject",
@@ -807,6 +843,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &COMPONENT_EVENT_SETTINGS,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "subscribeEvent",
@@ -817,6 +854,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &COMPONENT_EVENT_SETTINGS,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "unsubscribeEvent",
@@ -827,6 +865,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &COMPONENT_EVENT_SETTINGS,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "componentEventStart",
@@ -837,6 +876,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &COMPONENT_EVENT_SETTINGS,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "getList",
@@ -847,6 +887,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[LIST],
             settings: &LIST_SETTINGS,
             unique: false,
+            ..NodeDef::BASE
         },
         list_node("listAdd", "Add to List", "Puts the value at the end of the list linked in.", &[RUN, LIST, VALUE_IN], &[THEN]),
         list_node(
@@ -902,6 +943,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[MAP],
             settings: &MAP_SETTINGS,
             unique: false,
+            ..NodeDef::BASE
         },
         map_node(
             "mapSet",
@@ -956,6 +998,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "mouseDown",
@@ -964,8 +1007,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "True while the mouse button (Left, Right or Middle) is held.",
             inputs: &[],
             outputs: &[pin("down", "Held", Bool)],
-            settings: &[SettingDef { name: "button", label: "Button", kind: SettingKind::Name("Left") }],
+            settings: &[SettingDef { name: "button", label: "Button", kind: SettingKind::Name("Left"), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "positionOf",
@@ -976,6 +1020,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("position", "Position", Vec3)],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setPositionOf",
@@ -986,6 +1031,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "spawn",
@@ -994,8 +1040,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Places a copy of a prefab file at a world position, after this step. A prefab linked into File (a Prefab variable or property, say) comes before the one chosen here.",
             inputs: &[RUN, FILE_PIN, vector("position", "Position", [0.0; 3])],
             outputs: &[THEN],
-            settings: &[SettingDef { name: "prefab", label: "Prefab File", kind: SettingKind::Text("") }],
+            settings: &[SettingDef::new("prefab", "Prefab File", SettingKind::Text("")).file(&["bprefab"])],
             unique: false,
+            ..NodeDef::BASE
         },
         node("thisObject", "This Object", "Find", "The object this script runs on.", &[], &[pin("object", "Object", PinType::Object)]),
         NodeDef {
@@ -1007,6 +1054,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[],
             settings: &[fields::DATA_SHAPE, fields::FIELDS],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "findNamed",
@@ -1015,8 +1063,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "The first object with this name, in hierarchy order, as the step began. Found is false when there is none.",
             inputs: &[text("named", "Name", "")],
             outputs: &[pin("object", "Object", PinType::Object), pin("found", "Found", Bool)],
-            settings: &[SettingDef { name: "name", label: "Name", kind: SettingKind::Text("Player") }],
+            settings: &[SettingDef { name: "name", label: "Name", kind: SettingKind::Text("Player"), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "findWith",
@@ -1027,6 +1076,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("object", "Object", PinType::Object), pin("found", "Found", Bool)],
             settings: &[KIND],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "countWith",
@@ -1037,6 +1087,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("count", "Count", PinType::Int)],
             settings: &[KIND],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "forEachWith",
@@ -1047,6 +1098,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("each", "Each", Flow), pin("object", "Object", PinType::Object), pin("index", "Index", PinType::Int), THEN],
             settings: &[KIND],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "destroyObject",
@@ -1057,6 +1109,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "getComponent",
@@ -1067,6 +1120,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[],
             settings: &[fields::COMPONENT, fields::FIELDS, fields::BASES],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "tryGetComponent",
@@ -1077,6 +1131,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("found", "Found", Bool)],
             settings: &[fields::COMPONENT, fields::FIELDS, fields::BASES],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setComponent",
@@ -1087,6 +1142,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[fields::COMPONENT, fields::FIELDS, fields::BASES],
             unique: false,
+            ..NodeDef::BASE
         },
         action("playSound", "Play Sound", "Plays the Audio Source of the linked object (else this object), after this step.", &[RUN, TARGET]),
         action("stopSound", "Stop Sound", "Stops the sounds the linked object (else this object) plays, after this step.", &[RUN, TARGET]),
@@ -1141,8 +1197,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Plays a sound file once from a world position, after this step, heard from the first camera. A sound linked into File (a Sound variable or property, say) comes before the one chosen here.",
             inputs: &[RUN, FILE_PIN, vector("position", "Position", [0.0; 3]), number("volume", "Volume", Float, 1.0)],
             outputs: &[THEN],
-            settings: &[SettingDef { name: "sound", label: "Sound File", kind: SettingKind::Text("") }],
+            settings: &[SettingDef::new("sound", "Sound File", SettingKind::Text("")).file(bayleaf_graph::SOUND_EXTENSIONS)],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "loadScene",
@@ -1153,6 +1210,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[SCENE_FILE],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "unloadScene",
@@ -1163,6 +1221,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[SCENE_FILE],
             unique: false,
+            ..NodeDef::BASE
         },
         action("destroySelf", "Destroy This Object", "Deletes this object and its children after this step.", &[RUN]),
         NodeDef {
@@ -1174,6 +1233,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("value", "Value", Float), pin("set", "Is Set", Bool)],
             settings: &[STATE_NAME, STATE_SCOPE, STATE_PLAYER],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setGameValue",
@@ -1184,6 +1244,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[STATE_NAME, STATE_SCOPE, STATE_PLAYER],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "changeGameValue",
@@ -1194,6 +1255,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[STATE_NAME, STATE_SCOPE, STATE_PLAYER],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setInputMap",
@@ -1203,10 +1265,11 @@ pub const CATALOG: Catalog = Catalog {
             inputs: &[RUN],
             outputs: &[THEN],
             settings: &[
-                SettingDef { name: "map", label: "Map", kind: SettingKind::Name("Menu") },
-                SettingDef { name: "scope", label: "Scope", kind: SettingKind::Choice(&["Project", "This Object"]) },
+                SettingDef { name: "map", label: "Map", kind: SettingKind::Name("Menu"), ..SettingDef::BASE },
+                SettingDef { name: "scope", label: "Scope", kind: SettingKind::Choice(&["Project", "This Object"]), ..SettingDef::BASE },
             ],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "endGame",
@@ -1217,6 +1280,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "gameText",
@@ -1227,6 +1291,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("text", "Text", PinType::Text)],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "gameTextCount",
@@ -1237,6 +1302,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("text", "Text", PinType::Text)],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "language",
@@ -1247,6 +1313,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("code", "Language", PinType::Text)],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setLanguage",
@@ -1257,6 +1324,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "groupVolume",
@@ -1267,6 +1335,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("volume", "Volume", PinType::Float)],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "saveGame",
@@ -1277,6 +1346,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setGroupVolume",
@@ -1287,6 +1357,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "loadGame",
@@ -1297,6 +1368,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "deleteSave",
@@ -1307,6 +1379,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "saveSlots",
@@ -1322,6 +1395,7 @@ pub const CATALOG: Catalog = Catalog {
             ],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "gameLoaded",
@@ -1332,6 +1406,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "playParticles",
@@ -1342,6 +1417,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "stopParticles",
@@ -1352,6 +1428,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "burstParticles",
@@ -1362,6 +1439,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "playClip",
@@ -1378,6 +1456,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "stopClip",
@@ -1388,6 +1467,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setAnimationNumber",
@@ -1398,6 +1478,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[ANIMATION_PARAMETER, OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setMorphWeight",
@@ -1408,6 +1489,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[MORPH, OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setLimbWeight",
@@ -1418,6 +1500,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[LIMB, OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setLimbTarget",
@@ -1428,6 +1511,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[LIMB, OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setLimp",
@@ -1438,6 +1522,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setAnimationFlag",
@@ -1448,6 +1533,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[ANIMATION_PARAMETER, OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "triggerAnimation",
@@ -1458,6 +1544,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[ANIMATION_PARAMETER, OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "animationState",
@@ -1468,6 +1555,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("state", "State", PinType::Text), pin("running", "In States", Bool)],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "jointPosition",
@@ -1476,8 +1564,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Where the joint named in Joint of the object's model is in the world, as the last step posed it (Found is false when the object is not animated or has no such joint). Which object: as Play Clip.",
             inputs: &[TARGET],
             outputs: &[pin("position", "Position", Vec3), pin("found", "Found", Bool)],
-            settings: &[SettingDef { name: "joint", label: "Joint", kind: SettingKind::Text("") }, OBJECT_NAME],
+            settings: &[SettingDef { name: "joint", label: "Joint", kind: SettingKind::Text(""), ..SettingDef::BASE }, OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "interfacePressed",
@@ -1488,6 +1577,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[ELEMENT],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "interfaceChanged",
@@ -1498,6 +1588,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN, pin("value", "Value", Float)],
             settings: &[ELEMENT],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setInterfaceValue",
@@ -1508,6 +1599,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[ELEMENT, OBJECT_NAME, INTERFACE_TYPE],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "showInterface",
@@ -1516,8 +1608,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Shows or hides the element named in Element, or the whole interface when Element is empty. Which interface: as Set Interface Value.",
             inputs: &[RUN, TARGET, PinDef::with("visible", "Visible", Bool, PinDefault::Bool(true))],
             outputs: &[THEN],
-            settings: &[SettingDef { name: "element", label: "Element", kind: SettingKind::Text("") }, OBJECT_NAME],
+            settings: &[SettingDef { name: "element", label: "Element", kind: SettingKind::Text(""), ..SettingDef::BASE }, OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "addInterfaceElement",
@@ -1527,11 +1620,12 @@ pub const CATALOG: Catalog = Catalog {
             inputs: &[RUN, TARGET, text("name", "Name", "Item")],
             outputs: &[THEN],
             settings: &[
-                SettingDef { name: "into", label: "Into", kind: SettingKind::Text("") },
-                SettingDef { name: "what", label: "What", kind: SettingKind::Text("button") },
+                SettingDef { name: "into", label: "Into", kind: SettingKind::Text(""), ..SettingDef::BASE },
+                SettingDef { name: "what", label: "What", kind: SettingKind::Text("button"), ..SettingDef::BASE },
                 OBJECT_NAME,
             ],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "interfaceValue",
@@ -1542,6 +1636,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("value", "Value", Float), pin("found", "Found", Bool)],
             settings: &[ELEMENT, OBJECT_NAME, INTERFACE_TYPE],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "removeInterfaceElement",
@@ -1552,6 +1647,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "walk",
@@ -1562,6 +1658,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "jump",
@@ -1572,6 +1669,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "dropThrough",
@@ -1582,6 +1680,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "onGround",
@@ -1592,6 +1691,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("grounded", "On Ground", Bool)],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "characterVelocity",
@@ -1602,6 +1702,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("velocity", "Velocity", Vec3)],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setCharacterVelocity",
@@ -1612,6 +1713,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "pushCharacter",
@@ -1622,6 +1724,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         node(
             "gravity",
@@ -1640,6 +1743,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setVelocity",
@@ -1650,6 +1754,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "velocity",
@@ -1660,6 +1765,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("velocity", "Velocity", Vec3)],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "findPath",
@@ -1670,6 +1776,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("found", "Found", Bool), pin("next", "Next Corner", Vec3), pin("corners", "Corners", PinType::Int)],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "moveTo",
@@ -1680,6 +1787,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "stopMoving",
@@ -1690,6 +1798,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         node(
             "arrived",
@@ -1699,26 +1808,6 @@ pub const CATALOG: Catalog = Catalog {
             &[],
             &[pin("arrived", "Arrived", Bool), pin("moving", "Moving", Bool), pin("noPath", "No Path", Bool)],
         ),
-        NodeDef {
-            kind: "splineAt",
-            label: "Point on Spline",
-            category: "Splines",
-            description: "Where the Spline of the linked object (else the first one named in Object Name, else this object) is, Distance world units along it from its first point, as the step began: the point, the way the spline runs there and its up, in world space. A closed spline goes round again; an open one holds at its ends. Found is false when the object has no Spline (or the Splines module is off), and the rest is 0.",
-            inputs: &[TARGET, number("distance", "Distance", Float, 0.0)],
-            outputs: &[pin("found", "Found", Bool), pin("point", "Point", Vec3), pin("direction", "Direction", Vec3), pin("up", "Up", Vec3)],
-            settings: &[OBJECT_NAME],
-            unique: false,
-        },
-        NodeDef {
-            kind: "splineLength",
-            label: "Spline Length",
-            category: "Splines",
-            description: "How long the Spline of the linked object (else the first one named in Object Name, else this object) is, in world units, as the step began; 0 without one.",
-            inputs: &[TARGET],
-            outputs: &[pin("length", "Length", Float)],
-            settings: &[OBJECT_NAME],
-            unique: false,
-        },
         NodeDef {
             kind: "raycast",
             label: "Cast Ray",
@@ -1733,6 +1822,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("hit", "Hit", Bool), pin("distance", "Hit Distance", Float), pin("point", "Hit Point", Vec3)],
             settings: &[LAYERS],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "forEachNear",
@@ -1743,6 +1833,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("each", "Each", Flow), pin("object", "Object", PinType::Object), pin("index", "Index", PinType::Int), THEN],
             settings: &[LAYERS],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "forEachInBox",
@@ -1753,6 +1844,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("each", "Each", Flow), pin("object", "Object", PinType::Object), pin("index", "Index", PinType::Int), THEN],
             settings: &[LAYERS],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "forEachRayHit",
@@ -1776,6 +1868,7 @@ pub const CATALOG: Catalog = Catalog {
             ],
             settings: &[LAYERS],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "layerOf",
@@ -1786,6 +1879,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("name", "Layer", PinType::Text), pin("number", "Layer Number", PinType::Int)],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setLayer",
@@ -1794,8 +1888,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Puts the linked object (else this object) on the layer named in Layer (Project Settings > Layers) after this step. Physics meets only the layers the project's table says meet. A name the project has not given stops the script with a reason.",
             inputs: &[RUN, TARGET],
             outputs: &[THEN],
-            settings: &[SettingDef { name: "layer", label: "Layer", kind: SettingKind::Text("Default") }],
+            settings: &[SettingDef { name: "layer", label: "Layer", kind: SettingKind::Text("Default"), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setSpriteImage",
@@ -1804,8 +1899,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Shows another image (PNG or JPEG) on the linked object's (else this object's) Sprite after this step, all of it: a file linked into File, else the one chosen here. In an exported game whose images went into sheets, the sprite shows the image's part of its sheet. An object without a Sprite says so in the console.",
             inputs: &[RUN, TARGET, FILE_PIN],
             outputs: &[THEN],
-            settings: &[SettingDef { name: "image", label: "Image File", kind: SettingKind::Text("") }],
+            settings: &[SettingDef::new("image", "Image File", SettingKind::Text("")).file(bayleaf_assets::IMAGE_EXTENSIONS)],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "getLighting",
@@ -1816,6 +1912,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: LIGHTING_PINS,
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setLighting",
@@ -1826,6 +1923,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "padStick",
@@ -1834,8 +1932,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Where a gamepad stick (Left or Right) points, from -1 to 1 (x right, y up); 0 without a gamepad.",
             inputs: &[],
             outputs: &[pin("direction", "Direction", Vec3), pin("connected", "Gamepad Connected", Bool)],
-            settings: &[SettingDef { name: "stick", label: "Stick", kind: SettingKind::Name("Left") }],
+            settings: &[SettingDef { name: "stick", label: "Stick", kind: SettingKind::Name("Left"), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "padTrigger",
@@ -1844,8 +1943,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "How far a gamepad trigger (Left or Right) is pressed, from 0 to 1.",
             inputs: &[],
             outputs: &[pin("amount", "Amount", Float)],
-            settings: &[SettingDef { name: "trigger", label: "Trigger", kind: SettingKind::Name("Right") }],
+            settings: &[SettingDef { name: "trigger", label: "Trigger", kind: SettingKind::Name("Right"), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "padButton",
@@ -1854,8 +1954,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "True while the gamepad button is held: South, East, West, North, LeftBumper, RightBumper, Select, Start, Up, Down, Left, Right and others.",
             inputs: &[],
             outputs: &[pin("down", "Held", Bool)],
-            settings: &[SettingDef { name: "button", label: "Button", kind: SettingKind::Name("South") }],
+            settings: &[SettingDef { name: "button", label: "Button", kind: SettingKind::Name("South"), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "keyDown",
@@ -1864,8 +1965,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "True while the key is held (names like W, Space, ArrowUp).",
             inputs: &[],
             outputs: &[pin("down", "Held", Bool)],
-            settings: &[SettingDef { name: "key", label: "Key", kind: SettingKind::Name("Space") }],
+            settings: &[SettingDef { name: "key", label: "Key", kind: SettingKind::Name("Space"), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         node(
             "touches",
@@ -1902,6 +2004,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         node(
             "padCanVibrate",
@@ -1920,6 +2023,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[ACTION],
             unique: false,
+            ..NodeDef::BASE
         },
         action("cancelRebind", "Cancel Rebind", "Stops listening for a new binding.", &[RUN]),
         action(
@@ -1942,6 +2046,7 @@ pub const CATALOG: Catalog = Catalog {
             ],
             settings: &[ACTION],
             unique: false,
+            ..NodeDef::BASE
         },
         node("add", "Add", "Math", "A + B.", &[number("a", "A", Any, 0.0), number("b", "B", Any, 0.0)], MATH_OUT),
         node("subtract", "Subtract", "Math", "A − B.", &[number("a", "A", Any, 0.0), number("b", "B", Any, 0.0)], MATH_OUT),
@@ -2039,10 +2144,11 @@ pub const CATALOG: Catalog = Catalog {
             inputs: &[],
             outputs: &[pin("value", "Value", PinType::Int)],
             settings: &[
-                SettingDef { name: "enum", label: "Enum", kind: SettingKind::Text("") },
-                SettingDef { name: "value", label: "Name", kind: SettingKind::Float(0.0) },
+                SettingDef { name: "enum", label: "Enum", kind: SettingKind::Text(""), ..SettingDef::BASE },
+                SettingDef { name: "value", label: "Name", kind: SettingKind::Float(0.0), ..SettingDef::BASE },
             ],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "toWhole",
@@ -2051,8 +2157,14 @@ pub const CATALOG: Catalog = Catalog {
             description: "A number made whole: Nearest (halves away from zero), Down, Up or Toward Zero. Numbers past the 32-bit range stop at its ends. A whole number stays as it is; true is 1 and false 0.",
             inputs: &[number("value", "Value", PinType::Value, 0.0)],
             outputs: &[pin("result", "Result", PinType::Int)],
-            settings: &[SettingDef { name: "rounding", label: "Rounding", kind: SettingKind::Choice(&["Nearest", "Down", "Up", "Toward Zero"]) }],
+            settings: &[SettingDef {
+                name: "rounding",
+                label: "Rounding",
+                kind: SettingKind::Choice(&["Nearest", "Down", "Up", "Toward Zero"]),
+                ..SettingDef::BASE
+            }],
             unique: false,
+            ..NodeDef::BASE
         },
         node(
             "remainder",
@@ -2190,6 +2302,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: TREE_VALUE_OUTPUTS[0],
             settings: &[TREE_VALUE_NAME, TREE_VALUE_TYPE],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setTreeValue",
@@ -2200,6 +2313,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[TREE_VALUE_NAME, TREE_VALUE_TYPE],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "finishTreeTask",
@@ -2210,8 +2324,9 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
-    ],
+    ]),
 };
 
 /// What a node's Object input works on while nothing is linked there and its Object Name (where
@@ -2227,11 +2342,11 @@ pub fn unlinked_object(kind: &str) -> Option<&'static str> {
 }
 
 /// The value of a behaviour tree that a Tree Value or Set Tree Value node names.
-const TREE_VALUE_NAME: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("") };
+const TREE_VALUE_NAME: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name(""), ..SettingDef::BASE };
 /// The types a Tree Value or Set Tree Value node reads or sets, as its Type says; its Value pin
 /// takes that type. A tree's lists and maps reach a script as a Run Function's inputs and outputs.
 pub const TREE_VALUE_TYPES: [&str; 6] = ["Number", "Whole Number", "True/False", "Vector", "Object", "Text"];
-const TREE_VALUE_TYPE: SettingDef = SettingDef { name: "type", label: "Type", kind: SettingKind::Choice(&TREE_VALUE_TYPES) };
+const TREE_VALUE_TYPE: SettingDef = SettingDef { name: "type", label: "Type", kind: SettingKind::Choice(&TREE_VALUE_TYPES), ..SettingDef::BASE };
 /// Tree Value (reads) and Set Tree Value.
 pub const TREE_VALUE_KINDS: [&str; 2] = ["treeValue", "setTreeValue"];
 /// Tree Value's outputs, by type (as [`TREE_VALUE_TYPES`]).
@@ -2292,6 +2407,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[THEN],
         settings: &[ELEMENT, OBJECT_NAME, INTERFACE_TYPE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "interfaceText",
@@ -2302,6 +2418,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[pin("text", "Text", PinType::Text)],
         settings: &[ELEMENT, OBJECT_NAME, INTERFACE_TYPE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "setVectorVariable",
@@ -2312,6 +2429,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[THEN],
         settings: &[VECTOR_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "vectorVariable",
@@ -2322,6 +2440,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[pin("value", "Value", Vec3)],
         settings: &[VECTOR_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "setFlag",
@@ -2332,6 +2451,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[THEN],
         settings: &[FLAG],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "flag",
@@ -2342,6 +2462,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[pin("value", "Value", Bool)],
         settings: &[FLAG],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "setWholeVariable",
@@ -2352,6 +2473,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[THEN],
         settings: &[WHOLE_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "wholeVariable",
@@ -2362,6 +2484,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[pin("value", "Value", PinType::Int)],
         settings: &[WHOLE_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "setTextVariable",
@@ -2372,6 +2495,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[THEN],
         settings: &[TEXT_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "textVariable",
@@ -2382,6 +2506,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[pin("value", "Value", PinType::Text)],
         settings: &[TEXT_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "setObjectVariable",
@@ -2392,6 +2517,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[THEN],
         settings: &[OBJECT_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "objectVariable",
@@ -2402,6 +2528,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[pin("value", "Value", PinType::Object), pin("found", "Found", Bool)],
         settings: &[OBJECT_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "setComponentVariable",
@@ -2412,6 +2539,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[THEN],
         settings: &[OBJECT_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "componentVariable",
@@ -2422,6 +2550,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[pin("value", "Value", PinType::Component), pin("found", "Found", Bool)],
         settings: &[OBJECT_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "setColorVariable",
@@ -2432,6 +2561,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[THEN],
         settings: &[COLOR_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "colorVariable",
@@ -2442,6 +2572,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[pin("value", "Value", PinType::Color)],
         settings: &[COLOR_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     get_property!("wholeProperty", "Whole Number Property", "A whole-number property: set per object in the Inspector, else its default.", PinType::Int),
     get_property!("flagProperty", "True/False Property", "A true/false property: set per object in the Inspector, else its default.", Bool),
@@ -2457,6 +2588,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[pin("value", "Value", PinType::Object), pin("found", "Found", Bool)],
         settings: &[PROPERTY_NAME],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "componentProperty",
@@ -2467,6 +2599,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[pin("value", "Value", PinType::Component), pin("found", "Found", Bool)],
         settings: &[PROPERTY_NAME],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "setComponentProperty",
@@ -2477,6 +2610,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[THEN],
         settings: &[PROPERTY_NAME],
         unique: false,
+        ..NodeDef::BASE
     },
     set_property!(
         "setWholeProperty",
@@ -2802,7 +2936,7 @@ fn component_globals(c: &Compiler<'_>, graph: &Graph) -> String {
 }
 
 fn to_wat_with(graph: &Graph, trace: bool) -> Result<String, Vec<Problem>> {
-    graph.check(&CATALOG).map_err(|e| vec![Problem::graph(e.to_string())])?;
+    graph.check(catalog()).map_err(|e| vec![Problem::graph(e.to_string())])?;
     let mismatched = typed::mismatched(graph);
     if !mismatched.is_empty() {
         return Err(mismatched);
@@ -3243,7 +3377,7 @@ impl Compiler<'_> {
     /// The text of a name setting (or its default, as the editor shows it) placed in memory, or a
     /// problem when it is empty.
     fn named(&mut self, node: u32, setting: &str, missing: &str) -> Result<(u32, u32), Problem> {
-        let default = self.graph.node_def(&CATALOG, node).ok().and_then(|(_, def)| def.setting(setting)).map_or("", |s| match s.kind {
+        let default = self.graph.node_def(catalog(), node).ok().and_then(|(_, def)| def.setting(setting)).map_or("", |s| match s.kind {
             SettingKind::Text(d) | SettingKind::Name(d) => d,
             _ => "",
         });
@@ -3601,21 +3735,6 @@ impl Compiler<'_> {
     }
 
     /// A value Get Lighting gives.
-    /// Point on Spline (`at`, which reads its Distance) and Spline Length: the target's Spline
-    /// sampled through `$spline_value`, its found flag straight from the host.
-    fn spline_value(&mut self, node: u32, at: bool, pin: &str) -> Result<Val, Problem> {
-        let handle = self.target(node, Ok("(call $self_handle)"))?;
-        let distance = if at { self.input(node, "distance").and_then(|v| as_float(node, v))? } else { lit(0.0) };
-        let part = |offset: u32| format!("(call $spline_value {handle} {distance} (i32.const {offset}))");
-        Ok(match pin {
-            "found" => Val::B(format!("(call $spline_sample {handle} {distance} (i32.const 576))")),
-            "point" => Val::V([part(0), part(4), part(8)]),
-            "direction" => Val::V([part(12), part(16), part(20)]),
-            "up" => Val::V([part(24), part(28), part(32)]),
-            _ => Val::F(part(36)),
-        })
-    }
-
     /// The Slots node's outputs: how many slots there are, and the name, label or time of the one
     /// at Index.
     fn slot_value(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
@@ -3697,7 +3816,7 @@ impl Compiler<'_> {
         let graph = self.graph;
         let Some(link) = graph.links_from(node, pin).next() else { return Ok(String::new()) };
         let next = link.to.node;
-        let (n, def) = graph.node_def(&CATALOG, next).map_err(|e| Problem::on(next, e.to_string()))?;
+        let (n, def) = graph.node_def(catalog(), next).map_err(|e| Problem::on(next, e.to_string()))?;
         let indent = "    ".repeat(depth + 1);
         let mut code = String::new();
         if self.trace {
@@ -4162,8 +4281,11 @@ impl Compiler<'_> {
                 }
                 let _ = writeln!(code, "{indent}(return {})", values.join(" "));
             }
-            // The drawing nodes, or a node that is no action.
-            other => return drawing::chained(self, next, (other, def.label), &indent, code, depth),
+            // A kind a module registered, the drawing nodes, or a node that is no action.
+            other => match registered::action(self, next, other, &indent, &mut code) {
+                Some(done) => done?,
+                None => return drawing::chained(self, next, (other, def.label), &indent, code, depth),
+            },
         }
         code.push_str(&self.chain(next, "then", depth)?);
         Ok(code)
@@ -4172,7 +4294,7 @@ impl Compiler<'_> {
     /// The value of an input: its link, its stored value, or its default.
     fn input(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
         let graph = self.graph;
-        let (_, def) = graph.node_def(&CATALOG, node).map_err(|e| Problem::on(node, e.to_string()))?;
+        let (_, def) = graph.node_def(catalog(), node).map_err(|e| Problem::on(node, e.to_string()))?;
         let pin_def = def.input(pin).ok_or_else(|| Problem::on(node, format!("{} has no input {pin}", def.label)))?;
         if let Some(link) = graph.link_into(node, pin) {
             let value = self.output(link.from.node, &link.from.pin)?;
@@ -4442,7 +4564,7 @@ impl Compiler<'_> {
     /// The value of one output of a data node.
     fn output(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
         let graph = self.graph;
-        let (n, def) = graph.node_def(&CATALOG, node).map_err(|e| Problem::on(node, e.to_string()))?;
+        let (n, def) = graph.node_def(catalog(), node).map_err(|e| Problem::on(node, e.to_string()))?;
         let transform = |base: u32| Val::V([0, 1, 2].map(|i| format!("(call $t (i32.const {}))", base + i)));
         Ok(match n.kind.as_str() {
             "eventStart" => self.event_value(node, pin)?,
@@ -4790,7 +4912,6 @@ impl Compiler<'_> {
                 let handle = self.target(node, Ok("(call $self_handle)"))?;
                 Val::V([0, 4, 8].map(|offset| format!("(call $velocity_value {handle} (i32.const {offset}))")))
             }
-            "splineAt" | "splineLength" => self.spline_value(node, n.kind == "splineAt", pin)?,
             "raycast" => {
                 let [ox, oy, oz] = self.input(node, "origin").and_then(|v| as_vec(node, v))?;
                 let [dx, dy, dz] = self.input(node, "direction").and_then(|v| as_vec(node, v))?;
@@ -4911,7 +5032,11 @@ impl Compiler<'_> {
             "listItem" | "listLength" | "listFind" | "listForEach" | "mapGet" | "mapCount" | "mapForEach" | "getList" | "getMap" => {
                 self.collection_value(node, &n.kind, pin)?
             }
-            _ => return Err(Problem::on(node, format!("{} gives no value here", def.label))),
+            // A kind a module registered, else a node without values.
+            other => match registered::value(self, node, other, pin) {
+                Some(value) => value?,
+                None => return Err(Problem::on(node, format!("{} gives no value here", def.label))),
+            },
         })
     }
 }
@@ -5541,6 +5666,9 @@ const PRELUDE: &str = r#"(module
     (f32.load (i32.add (i32.const 64) (local.get $offset))))
   ;; Samples the Spline of the object with handle h at distance d through bytes 576..616 (point,
   ;; direction and up x/y/z, then the length) and returns the value at $offset; 0 without a Spline.
+  ;; Whether the object has a Spline (and the Splines module is on), sampled at $d.
+  (func $spline_found (param $h i32) (param $d f32) (result i32)
+    (call $spline_sample (local.get $h) (local.get $d) (i32.const 576)))
   (func $spline_value (param $h i32) (param $d f32) (param $offset i32) (result f32)
     (drop (call $spline_sample (local.get $h) (local.get $d) (i32.const 576)))
     (f32.load (i32.add (i32.const 576) (local.get $offset))))

@@ -45,14 +45,25 @@
           "outputs": [],
           "settings": [
             {
+              "kind": {
+                "float": 0.0
+              },
               "label": "Outline Width",
               "name": "outlineWidth"
             },
             {
+              "kind": {
+                "color": [
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              },
               "label": "Outline Color",
               "name": "outlineColor"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Output",
@@ -74,14 +85,25 @@
           "outputs": [],
           "settings": [
             {
+              "kind": {
+                "float": 0.0
+              },
               "label": "Outline Width",
               "name": "outlineWidth"
             },
             {
+              "kind": {
+                "color": [
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              },
               "label": "Outline Color",
               "name": "outlineColor"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lights",
@@ -106,7 +128,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Lights",
@@ -121,7 +144,8 @@
               "type": "color"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -136,7 +160,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -151,7 +176,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -177,7 +203,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -198,7 +225,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -224,7 +252,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -255,7 +284,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -281,7 +311,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -322,7 +353,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Values",
@@ -339,10 +371,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "float": 1.0
+              },
               "label": "Value",
               "name": "value"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Values",
@@ -359,10 +395,18 @@
           ],
           "settings": [
             {
+              "kind": {
+                "color": [
+                  1.0,
+                  1.0,
+                  1.0
+                ]
+              },
               "label": "Color",
               "name": "color"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Values",
@@ -393,7 +437,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Values",
@@ -424,7 +469,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -444,7 +490,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -459,7 +506,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -474,7 +522,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -489,7 +538,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -504,7 +554,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -519,7 +570,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -534,7 +586,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -549,7 +602,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -577,10 +631,20 @@
           ],
           "settings": [
             {
+              "files": [
+                "png",
+                "jpg",
+                "jpeg",
+                "exr"
+              ],
+              "kind": {
+                "text": ""
+              },
               "label": "Image File",
               "name": "image"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -595,7 +659,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -621,7 +686,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -642,7 +708,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -668,7 +735,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -694,7 +762,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -720,7 +789,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -746,7 +816,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -777,7 +848,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -808,7 +880,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -834,7 +907,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -855,7 +929,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -876,7 +951,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -897,7 +973,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -918,7 +995,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -939,7 +1017,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Patterns",
@@ -965,7 +1044,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Patterns",
@@ -991,7 +1071,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Patterns",
@@ -1034,10 +1115,18 @@
           ],
           "settings": [
             {
+              "kind": {
+                "choice": [
+                  "Smooth",
+                  "Ridged",
+                  "Billowy"
+                ]
+              },
               "label": "Kind",
               "name": "kind"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Patterns",
@@ -1078,7 +1167,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Patterns",
@@ -1111,10 +1201,17 @@
           ],
           "settings": [
             {
+              "kind": {
+                "choice": [
+                  "Bands",
+                  "Rings"
+                ]
+              },
               "label": "Kind",
               "name": "kind"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Patterns",
@@ -1137,10 +1234,19 @@
           ],
           "settings": [
             {
+              "kind": {
+                "choice": [
+                  "Linear",
+                  "Quadratic",
+                  "Spherical",
+                  "Radial"
+                ]
+              },
               "label": "Kind",
               "name": "kind"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Patterns",
@@ -1171,7 +1277,8 @@
               "type": "color"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         }
       ]
     },
@@ -1193,7 +1300,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Events",
@@ -1208,7 +1316,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Events",
@@ -1228,7 +1337,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Events",
@@ -1243,7 +1353,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Events",
@@ -1258,7 +1369,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -1294,7 +1406,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -1330,7 +1443,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -1366,7 +1480,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -1402,7 +1517,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -1438,7 +1554,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -1479,7 +1596,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -1515,7 +1633,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -1551,7 +1670,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Events",
@@ -1573,10 +1693,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "hit"
+              },
               "label": "Message",
               "name": "message"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -1596,7 +1720,8 @@
               "type": "object"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -1616,7 +1741,8 @@
               "type": "object"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -1636,7 +1762,8 @@
               "type": "object"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -1656,7 +1783,8 @@
               "type": "object"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -1689,14 +1817,21 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "hit"
+              },
               "label": "Message",
               "name": "message"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -1718,10 +1853,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Jump"
+              },
               "label": "Action",
               "name": "action"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Events",
@@ -1738,10 +1877,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Jump"
+              },
               "label": "Action",
               "name": "action"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Events",
@@ -1758,10 +1901,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Jump"
+              },
               "label": "Action",
               "name": "action"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Events",
@@ -1778,10 +1925,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "Space"
+              },
               "label": "Key",
               "name": "key"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Events",
@@ -1798,10 +1949,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "float": 1.0
+              },
               "label": "Seconds",
               "name": "seconds"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Variables",
@@ -1829,14 +1984,19 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "count"
+              },
               "label": "Name",
               "name": "name"
             },
             {
+              "kind": "names",
               "label": "Type",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Variables",
@@ -1853,14 +2013,19 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "count"
+              },
               "label": "Name",
               "name": "name"
             },
             {
+              "kind": "names",
               "label": "Type",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -1893,10 +2058,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Hello"
+              },
               "label": "Message",
               "name": "message"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -1922,7 +2091,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -1948,7 +2118,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -1974,7 +2145,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -2000,7 +2172,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -2026,7 +2199,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Flow",
@@ -2057,7 +2231,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Values",
@@ -2074,10 +2249,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "float": 1.0
+              },
               "label": "Value",
               "name": "value"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Values",
@@ -2108,7 +2287,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Values",
@@ -2139,7 +2319,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Properties",
@@ -2156,14 +2337,19 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Property",
               "name": "name"
             },
             {
+              "kind": "names",
               "label": "Type",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Properties",
@@ -2191,14 +2377,19 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Property",
               "name": "name"
             },
             {
+              "kind": "names",
               "label": "Type",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Functions",
@@ -2215,18 +2406,24 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Function",
               "name": "function"
             },
             {
+              "kind": "names",
               "label": "Inputs",
               "name": "inputs"
             },
             {
+              "kind": "names",
               "label": "Outputs",
               "name": "outputs"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Functions",
@@ -2243,18 +2440,24 @@
           "outputs": [],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Function",
               "name": "function"
             },
             {
+              "kind": "names",
               "label": "Inputs",
               "name": "inputs"
             },
             {
+              "kind": "names",
               "label": "Outputs",
               "name": "outputs"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Functions",
@@ -2282,26 +2485,36 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Function",
               "name": "function"
             },
             {
+              "kind": "names",
               "label": "Inputs",
               "name": "inputs"
             },
             {
+              "kind": "names",
               "label": "Outputs",
               "name": "outputs"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Script",
               "name": "script"
             },
             {
+              "kind": "names",
               "label": "Bases",
               "name": "bases"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Events",
@@ -2318,14 +2531,19 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Event",
               "name": "event"
             },
             {
+              "kind": "names",
               "label": "Values",
               "name": "params"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -2353,18 +2571,26 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Event",
               "name": "event"
             },
             {
+              "kind": "names",
               "label": "Values",
               "name": "params"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Find",
@@ -2379,7 +2605,8 @@
               "type": "component"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Find",
@@ -2407,14 +2634,19 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Character"
+              },
               "label": "Type",
               "name": "type"
             },
             {
+              "kind": "names",
               "label": "Bases",
               "name": "bases"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Components",
@@ -2437,22 +2669,31 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Transform"
+              },
               "label": "Type",
               "name": "type"
             },
             {
+              "kind": {
+                "text": "position"
+              },
               "label": "Field",
               "name": "field"
             },
             {
+              "kind": "names",
               "label": "Fields",
               "name": "fields"
             },
             {
+              "kind": "names",
               "label": "Bases",
               "name": "bases"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Components",
@@ -2485,22 +2726,31 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Transform"
+              },
               "label": "Type",
               "name": "type"
             },
             {
+              "kind": {
+                "text": "position"
+              },
               "label": "Field",
               "name": "field"
             },
             {
+              "kind": "names",
               "label": "Fields",
               "name": "fields"
             },
             {
+              "kind": "names",
               "label": "Bases",
               "name": "bases"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Find",
@@ -2521,7 +2771,8 @@
               "type": "object"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -2549,18 +2800,26 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Script",
               "name": "script"
             },
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Event",
               "name": "event"
             },
             {
+              "kind": "names",
               "label": "Values",
               "name": "params"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -2588,18 +2847,26 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Script",
               "name": "script"
             },
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Event",
               "name": "event"
             },
             {
+              "kind": "names",
               "label": "Values",
               "name": "params"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -2627,18 +2894,26 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Script",
               "name": "script"
             },
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Event",
               "name": "event"
             },
             {
+              "kind": "names",
               "label": "Values",
               "name": "params"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Events",
@@ -2655,18 +2930,26 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Script",
               "name": "script"
             },
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Event",
               "name": "event"
             },
             {
+              "kind": "names",
               "label": "Values",
               "name": "params"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lists",
@@ -2685,14 +2968,19 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "List",
               "name": "name"
             },
             {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lists",
@@ -2727,10 +3015,12 @@
           ],
           "settings": [
             {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lists",
@@ -2770,10 +3060,12 @@
           ],
           "settings": [
             {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lists",
@@ -2813,10 +3105,12 @@
           ],
           "settings": [
             {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lists",
@@ -2851,10 +3145,12 @@
           ],
           "settings": [
             {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lists",
@@ -2884,10 +3180,12 @@
           ],
           "settings": [
             {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lists",
@@ -2922,10 +3220,12 @@
           ],
           "settings": [
             {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lists",
@@ -2950,10 +3250,12 @@
           ],
           "settings": [
             {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lists",
@@ -2983,10 +3285,12 @@
           ],
           "settings": [
             {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lists",
@@ -3031,10 +3335,12 @@
           ],
           "settings": [
             {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Maps",
@@ -3056,14 +3362,19 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Map",
               "name": "name"
             },
             {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Maps",
@@ -3106,10 +3417,12 @@
           ],
           "settings": [
             {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Maps",
@@ -3147,10 +3460,12 @@
           ],
           "settings": [
             {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Maps",
@@ -3183,10 +3498,12 @@
           ],
           "settings": [
             {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Maps",
@@ -3224,10 +3541,12 @@
           ],
           "settings": [
             {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Maps",
@@ -3255,10 +3574,12 @@
           ],
           "settings": [
             {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Maps",
@@ -3306,10 +3627,12 @@
           ],
           "settings": [
             {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Object",
@@ -3324,7 +3647,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Object",
@@ -3339,7 +3663,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Object",
@@ -3354,7 +3679,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -3369,7 +3695,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -3394,7 +3721,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -3414,7 +3742,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -3440,7 +3769,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -3457,10 +3787,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "Left"
+              },
               "label": "Button",
               "name": "button"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Object",
@@ -3483,10 +3817,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -3519,10 +3857,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -3555,10 +3897,17 @@
           ],
           "settings": [
             {
+              "files": [
+                "bprefab"
+              ],
+              "kind": {
+                "text": ""
+              },
               "label": "Prefab File",
               "name": "prefab"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Find",
@@ -3573,7 +3922,8 @@
               "type": "object"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Values",
@@ -3590,14 +3940,22 @@
           "outputs": [],
           "settings": [
             {
+              "files": [
+                "bshape"
+              ],
+              "kind": {
+                "text": ""
+              },
               "label": "Shape",
               "name": "shape"
             },
             {
+              "kind": "names",
               "label": "Fields",
               "name": "fields"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Find",
@@ -3625,10 +3983,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Player"
+              },
               "label": "Name",
               "name": "name"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Find",
@@ -3656,10 +4018,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Point Light"
+              },
               "label": "Component, Tag or Script",
               "name": "kind"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Find",
@@ -3676,10 +4042,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Point Light"
+              },
               "label": "Component, Tag or Script",
               "name": "kind"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Find",
@@ -3717,10 +4087,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Point Light"
+              },
               "label": "Component, Tag or Script",
               "name": "kind"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -3746,7 +4120,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Find",
@@ -3763,18 +4138,24 @@
           "outputs": [],
           "settings": [
             {
+              "kind": {
+                "text": "Point Light"
+              },
               "label": "Component",
               "name": "component"
             },
             {
+              "kind": "names",
               "label": "Fields",
               "name": "fields"
             },
             {
+              "kind": "names",
               "label": "Bases",
               "name": "bases"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Find",
@@ -3797,18 +4178,24 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Point Light"
+              },
               "label": "Component",
               "name": "component"
             },
             {
+              "kind": "names",
               "label": "Fields",
               "name": "fields"
             },
             {
+              "kind": "names",
               "label": "Bases",
               "name": "bases"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -3836,18 +4223,24 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Point Light"
+              },
               "label": "Component",
               "name": "component"
             },
             {
+              "kind": "names",
               "label": "Fields",
               "name": "fields"
             },
             {
+              "kind": "names",
               "label": "Bases",
               "name": "bases"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -3873,7 +4266,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -3899,7 +4293,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -3925,7 +4320,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -3951,7 +4347,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -3977,7 +4374,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -4003,7 +4401,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -4034,7 +4433,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -4065,7 +4465,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -4086,7 +4487,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -4124,10 +4526,25 @@
           ],
           "settings": [
             {
+              "files": [
+                "wav",
+                "ogg",
+                "flac",
+                "mp3",
+                "aif",
+                "aiff",
+                "opus",
+                "m4a",
+                "aac"
+              ],
+              "kind": {
+                "text": ""
+              },
               "label": "Sound File",
               "name": "sound"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -4155,10 +4572,17 @@
           ],
           "settings": [
             {
+              "files": [
+                "bscene"
+              ],
+              "kind": {
+                "text": ""
+              },
               "label": "Scene File",
               "name": "scene"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -4181,10 +4605,17 @@
           ],
           "settings": [
             {
+              "files": [
+                "bscene"
+              ],
+              "kind": {
+                "text": ""
+              },
               "label": "Scene File",
               "name": "scene"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -4205,7 +4636,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Game",
@@ -4227,18 +4659,33 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "score"
+              },
               "label": "Name",
               "name": "name"
             },
             {
+              "kind": {
+                "choice": [
+                  "Game",
+                  "Player",
+                  "This Object",
+                  "Saved"
+                ]
+              },
               "label": "Scope",
               "name": "scope"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Player",
               "name": "player"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Game",
@@ -4266,18 +4713,33 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "score"
+              },
               "label": "Name",
               "name": "name"
             },
             {
+              "kind": {
+                "choice": [
+                  "Game",
+                  "Player",
+                  "This Object",
+                  "Saved"
+                ]
+              },
               "label": "Scope",
               "name": "scope"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Player",
               "name": "player"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Game",
@@ -4305,18 +4767,33 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "score"
+              },
               "label": "Name",
               "name": "name"
             },
             {
+              "kind": {
+                "choice": [
+                  "Game",
+                  "Player",
+                  "This Object",
+                  "Saved"
+                ]
+              },
               "label": "Scope",
               "name": "scope"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Player",
               "name": "player"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -4339,14 +4816,24 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "Menu"
+              },
               "label": "Map",
               "name": "map"
             },
             {
+              "kind": {
+                "choice": [
+                  "Project",
+                  "This Object"
+                ]
+              },
               "label": "Scope",
               "name": "scope"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Game",
@@ -4372,7 +4859,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Game",
@@ -4393,7 +4881,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Game",
@@ -4419,7 +4908,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Game",
@@ -4434,7 +4924,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Game",
@@ -4460,7 +4951,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Game",
@@ -4481,7 +4973,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Game",
@@ -4517,7 +5010,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Game",
@@ -4548,7 +5042,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Game",
@@ -4574,7 +5069,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Game",
@@ -4600,7 +5096,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Game",
@@ -4636,7 +5133,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Events",
@@ -4651,7 +5149,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Effects",
@@ -4679,10 +5178,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Effects",
@@ -4710,10 +5213,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Effects",
@@ -4746,10 +5253,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Animation",
@@ -4792,10 +5303,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Animation",
@@ -4828,10 +5343,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Animation",
@@ -4864,14 +5383,21 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "speed"
+              },
               "label": "Parameter",
               "name": "parameter"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Animation",
@@ -4904,14 +5430,21 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "Smile"
+              },
               "label": "Morph Target",
               "name": "morph"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Animation",
@@ -4944,14 +5477,21 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Hand.L"
+              },
               "label": "Limb Ends At",
               "name": "joint"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Animation",
@@ -4984,14 +5524,21 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Hand.L"
+              },
               "label": "Limb Ends At",
               "name": "joint"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Animation",
@@ -5024,10 +5571,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Animation",
@@ -5060,14 +5611,21 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "speed"
+              },
               "label": "Parameter",
               "name": "parameter"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Animation",
@@ -5095,14 +5653,21 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "speed"
+              },
               "label": "Parameter",
               "name": "parameter"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Animation",
@@ -5130,10 +5695,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Animation",
@@ -5161,14 +5730,21 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Joint",
               "name": "joint"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Interface",
@@ -5185,10 +5761,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Start"
+              },
               "label": "Element",
               "name": "element"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Interface",
@@ -5210,10 +5790,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Start"
+              },
               "label": "Element",
               "name": "element"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Interface",
@@ -5246,18 +5830,31 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Start"
+              },
               "label": "Element",
               "name": "element"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             },
             {
+              "kind": {
+                "choice": [
+                  "Number",
+                  "Text"
+                ]
+              },
               "label": "Type",
               "name": "type"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Interface",
@@ -5290,14 +5887,21 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Element",
               "name": "element"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Interface",
@@ -5330,18 +5934,28 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Into",
               "name": "into"
             },
             {
+              "kind": {
+                "text": "button"
+              },
               "label": "What",
               "name": "what"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Interface",
@@ -5369,18 +5983,31 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Start"
+              },
               "label": "Element",
               "name": "element"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             },
             {
+              "kind": {
+                "choice": [
+                  "Number",
+                  "Text"
+                ]
+              },
               "label": "Type",
               "name": "type"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Interface",
@@ -5413,10 +6040,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -5449,10 +6080,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -5485,10 +6120,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -5521,10 +6160,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -5547,10 +6190,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -5573,10 +6220,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -5609,10 +6260,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -5645,10 +6300,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -5663,7 +6322,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -5696,10 +6356,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -5732,10 +6396,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -5758,10 +6426,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Navigation",
@@ -5797,7 +6469,8 @@
               "type": "int"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Navigation",
@@ -5830,10 +6503,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Navigation",
@@ -5861,10 +6538,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Navigation",
@@ -5889,79 +6570,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
-        },
-        {
-          "category": "Splines",
-          "description": "Where the Spline of the linked object (else the first one named in Object Name, else this object) is, Distance world units along it from its first point, as the step began: the point, the way the spline runs there and its up, in world space. A closed spline goes round again; an open one holds at its ends. Found is false when the object has no Spline (or the Splines module is off), and the rest is 0.",
-          "inputs": [
-            {
-              "label": "Object",
-              "name": "target",
-              "type": "object"
-            },
-            {
-              "label": "Distance",
-              "name": "distance",
-              "type": "float"
-            }
-          ],
-          "kind": "splineAt",
-          "label": "Point on Spline",
-          "outputs": [
-            {
-              "label": "Found",
-              "name": "found",
-              "type": "bool"
-            },
-            {
-              "label": "Point",
-              "name": "point",
-              "type": "vec3"
-            },
-            {
-              "label": "Direction",
-              "name": "direction",
-              "type": "vec3"
-            },
-            {
-              "label": "Up",
-              "name": "up",
-              "type": "vec3"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Object Name",
-              "name": "object"
-            }
-          ]
-        },
-        {
-          "category": "Splines",
-          "description": "How long the Spline of the linked object (else the first one named in Object Name, else this object) is, in world units, as the step began; 0 without one.",
-          "inputs": [
-            {
-              "label": "Object",
-              "name": "target",
-              "type": "object"
-            }
-          ],
-          "kind": "splineLength",
-          "label": "Spline Length",
-          "outputs": [
-            {
-              "label": "Length",
-              "name": "length",
-              "type": "float"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Object Name",
-              "name": "object"
-            }
-          ]
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Object",
@@ -6009,10 +6619,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Layers",
               "name": "layers"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Object",
@@ -6060,10 +6674,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Layers",
               "name": "layers"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Object",
@@ -6116,10 +6734,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Layers",
               "name": "layers"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Object",
@@ -6187,10 +6809,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Layers",
               "name": "layers"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Object",
@@ -6216,7 +6842,8 @@
               "type": "int"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -6244,10 +6871,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Default"
+              },
               "label": "Layer",
               "name": "layer"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -6280,10 +6911,20 @@
           ],
           "settings": [
             {
+              "files": [
+                "png",
+                "jpg",
+                "jpeg",
+                "exr"
+              ],
+              "kind": {
+                "text": ""
+              },
               "label": "Image File",
               "name": "image"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Find",
@@ -6343,7 +6984,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -6414,7 +7056,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -6436,10 +7079,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "Left"
+              },
               "label": "Stick",
               "name": "stick"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -6456,10 +7103,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "Right"
+              },
               "label": "Trigger",
               "name": "trigger"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -6476,10 +7127,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "South"
+              },
               "label": "Button",
               "name": "button"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -6496,10 +7151,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "Space"
+              },
               "label": "Key",
               "name": "key"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -6530,7 +7189,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -6585,7 +7245,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -6621,7 +7282,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -6636,7 +7298,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -6664,10 +7327,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Jump"
+              },
               "label": "Action",
               "name": "action"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -6688,7 +7355,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -6714,7 +7382,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -6752,10 +7421,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Jump"
+              },
               "label": "Action",
               "name": "action"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Math",
@@ -6781,7 +7454,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -6807,7 +7481,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -6833,7 +7508,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -6854,7 +7530,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -6880,7 +7557,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -6901,7 +7579,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -6927,7 +7606,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -6948,7 +7628,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -6969,7 +7650,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -6990,7 +7672,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -7021,7 +7704,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -7052,7 +7736,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -7083,7 +7768,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Logic",
@@ -7109,7 +7795,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Logic",
@@ -7135,7 +7822,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Logic",
@@ -7161,7 +7849,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Logic",
@@ -7182,7 +7871,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Values",
@@ -7203,7 +7893,8 @@
               "type": "int"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Values",
@@ -7220,14 +7911,21 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Enum",
               "name": "enum"
             },
             {
+              "kind": {
+                "float": 0.0
+              },
               "label": "Name",
               "name": "value"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Math",
@@ -7250,10 +7948,19 @@
           ],
           "settings": [
             {
+              "kind": {
+                "choice": [
+                  "Nearest",
+                  "Down",
+                  "Up",
+                  "Toward Zero"
+                ]
+              },
               "label": "Rounding",
               "name": "rounding"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Math",
@@ -7279,7 +7986,8 @@
               "type": "int"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -7305,7 +8013,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -7331,7 +8040,8 @@
               "type": "int"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -7357,7 +8067,8 @@
               "type": "int"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -7378,7 +8089,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -7404,7 +8116,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -7425,7 +8138,8 @@
               "type": "int"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -7446,7 +8160,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -7467,7 +8182,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Logic",
@@ -7488,7 +8204,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -7514,7 +8231,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -7540,7 +8258,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -7566,7 +8285,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -7592,7 +8312,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -7618,7 +8339,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -7644,7 +8366,8 @@
               "type": "int"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -7675,7 +8398,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -7706,7 +8430,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -7727,7 +8452,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -7748,7 +8474,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -7769,7 +8496,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -7790,7 +8518,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Behaviour Trees",
@@ -7813,14 +8542,28 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Name",
               "name": "name"
             },
             {
+              "kind": {
+                "choice": [
+                  "Number",
+                  "Whole Number",
+                  "True/False",
+                  "Vector",
+                  "Object",
+                  "Text"
+                ]
+              },
               "label": "Type",
               "name": "type"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Behaviour Trees",
@@ -7853,14 +8596,28 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Name",
               "name": "name"
             },
             {
+              "kind": {
+                "choice": [
+                  "Number",
+                  "Whole Number",
+                  "True/False",
+                  "Vector",
+                  "Object",
+                  "Text"
+                ]
+              },
               "label": "Type",
               "name": "type"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Behaviour Trees",
@@ -7886,7 +8643,101 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Splines",
+          "description": "Where the Spline of the linked object (else the first one named in Object Name, else this object) is, Distance world units along it from its first point, as the step began: the point, the way the spline runs there and its up, in world space. A closed spline goes round again; an open one holds at its ends. Found is false when the object has no Spline (or the Splines module is off), and the rest is 0.",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Distance",
+              "name": "distance",
+              "type": "float"
+            }
+          ],
+          "kind": "splineAt",
+          "label": "Point on Spline",
+          "module": "splines",
+          "outputs": [
+            {
+              "label": "Found",
+              "name": "found",
+              "type": "bool"
+            },
+            {
+              "label": "Point",
+              "name": "point",
+              "type": "vec3"
+            },
+            {
+              "label": "Direction",
+              "name": "direction",
+              "type": "vec3"
+            },
+            {
+              "label": "Up",
+              "name": "up",
+              "type": "vec3"
+            }
+          ],
+          "search": [
+            "curve",
+            "path",
+            "along",
+            "sample"
+          ],
+          "settings": [
+            {
+              "kind": {
+                "text": ""
+              },
+              "label": "Object Name",
+              "name": "object"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Splines",
+          "description": "How long the Spline of the linked object (else the first one named in Object Name, else this object) is, in world units, as the step began; 0 without one.",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
+          "kind": "splineLength",
+          "label": "Spline Length",
+          "module": "splines",
+          "outputs": [
+            {
+              "label": "Length",
+              "name": "length",
+              "type": "float"
+            }
+          ],
+          "search": [
+            "curve",
+            "path",
+            "distance"
+          ],
+          "settings": [
+            {
+              "kind": {
+                "text": ""
+              },
+              "label": "Object Name",
+              "name": "object"
+            }
+          ],
+          "version": 1
         }
       ]
     },
@@ -7904,10 +8755,14 @@
           "outputs": [],
           "settings": [
             {
+              "kind": {
+                "name": "Idle"
+              },
               "label": "State",
               "name": "state"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "States",
@@ -7924,10 +8779,14 @@
           "outputs": [],
           "settings": [
             {
+              "kind": {
+                "name": "Idle"
+              },
               "label": "Name",
               "name": "name"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "States",
@@ -7944,18 +8803,28 @@
           "outputs": [],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "From",
               "name": "from"
             },
             {
+              "kind": {
+                "name": ""
+              },
               "label": "To",
               "name": "to"
             },
             {
+              "kind": {
+                "float": 0.25
+              },
               "label": "Fade",
               "name": "fade"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Motions",
@@ -7972,18 +8841,31 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Clip",
               "name": "clip"
             },
             {
+              "kind": {
+                "float": 1.0
+              },
               "label": "Speed",
               "name": "speed"
             },
             {
+              "kind": {
+                "choice": [
+                  "Loop",
+                  "Once"
+                ]
+              },
               "label": "Play",
               "name": "play"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Motions",
@@ -8016,14 +8898,21 @@
           ],
           "settings": [
             {
+              "kind": {
+                "float": 0.0
+              },
               "label": "At A",
               "name": "atA"
             },
             {
+              "kind": {
+                "float": 1.0
+              },
               "label": "At B",
               "name": "atB"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Motions",
@@ -8091,10 +8980,47 @@
           ],
           "settings": [
             {
+              "kind": {
+                "points": [
+                  [
+                    0.0,
+                    0.0
+                  ],
+                  [
+                    0.0,
+                    1.0
+                  ],
+                  [
+                    1.0,
+                    0.0
+                  ],
+                  [
+                    0.0,
+                    -1.0
+                  ],
+                  [
+                    -1.0,
+                    0.0
+                  ],
+                  [
+                    0.0,
+                    2.0
+                  ],
+                  [
+                    2.0,
+                    0.0
+                  ],
+                  [
+                    0.0,
+                    -2.0
+                  ]
+                ]
+              },
               "label": "Points",
               "name": "points"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Motions",
@@ -8127,10 +9053,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Joint",
               "name": "joint"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Parameters",
@@ -8147,10 +9077,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Name",
               "name": "name"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Parameters",
@@ -8167,10 +9101,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Name",
               "name": "name"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Parameters",
@@ -8187,10 +9125,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Name",
               "name": "name"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Conditions",
@@ -8210,7 +9152,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Conditions",
@@ -8238,10 +9181,21 @@
           ],
           "settings": [
             {
+              "kind": {
+                "choice": [
+                  "Greater",
+                  "Less",
+                  "At Least",
+                  "At Most",
+                  "Equal",
+                  "Not Equal"
+                ]
+              },
               "label": "Test",
               "name": "test"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Conditions",
@@ -8267,7 +9221,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Conditions",
@@ -8293,7 +9248,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Conditions",
@@ -8314,7 +9270,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         }
       ]
     }

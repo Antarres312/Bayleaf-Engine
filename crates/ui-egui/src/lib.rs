@@ -46,6 +46,7 @@ mod markdown_view;
 mod merge_window;
 mod modules_window;
 mod new_project_window;
+mod node_inspector;
 mod number;
 mod overlay;
 mod packs_view;
@@ -225,6 +226,9 @@ pub struct Editor {
     builds: Vec<(String, std::sync::mpsc::Receiver<Result<bayleaf_engine::code_scripts::Built, String>>)>,
     /// The file clicked in the Project panel, shown in the Inspector while no object is selected.
     inspected_file: Option<file_inspector::Inspected>,
+    /// Nodes selected in the Graph panel, which the Inspector shows until an object or a file is
+    /// selected.
+    inspected_nodes: Option<node_inspector::InspectedNodes>,
     /// Tile sets as shown, and the brush tile maps are painted with.
     tiles: tile_palette::Tiles,
     /// The Scene view's ground brushes (Sculpt Terrain, Paint Terrain, Paint Scatter).
@@ -316,6 +320,7 @@ impl Default for Editor {
             close_confirmed: false,
             builds: Vec::new(),
             inspected_file: None,
+            inspected_nodes: None,
             tiles: tile_palette::Tiles::default(),
             terrain_brush: terrain_brush::Brush::default(),
             spline: spline_tool::SplineState::default(),
@@ -475,6 +480,7 @@ impl Editor {
     /// Selects only `id` (or nothing).
     pub(crate) fn select_only(&mut self, id: Option<StableId>) {
         self.scene_selected = false;
+        self.inspected_nodes = None;
         self.selected = id;
         self.also_selected.clear();
     }
@@ -494,6 +500,7 @@ impl Editor {
             return;
         }
         self.scene_selected = false;
+        self.inspected_nodes = None;
         if self.selected.is_some() {
             self.also_selected.push(id);
         } else {
@@ -503,6 +510,7 @@ impl Editor {
 
     /// Adds `id` to the selection as the primary object, or takes it out if it is already in.
     pub(crate) fn toggle_selected(&mut self, id: StableId) {
+        self.inspected_nodes = None;
         if self.is_selected(id) {
             if self.selected == Some(id) {
                 self.selected = self.also_selected.pop();
@@ -1481,11 +1489,13 @@ impl Editor {
                     && let Some(copy) = result.get("id").and_then(Value::as_str).and_then(|s| StableId::parse_hex(s).ok())
                 {
                     self.selected = Some(copy);
+                    self.inspected_nodes = None;
                 }
                 if id == "scene.object.create"
                     && let Some(created) = result.get("id").and_then(Value::as_str).and_then(|s| StableId::parse_hex(s).ok())
                 {
                     self.selected = Some(created);
+                    self.inspected_nodes = None;
                 }
                 if matches!(id, "timeline.new" | "timeline.open") {
                     self.show_panel(Panel::Keyframes);

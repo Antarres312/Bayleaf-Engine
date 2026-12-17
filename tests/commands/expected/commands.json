@@ -1148,7 +1148,7 @@
     "label": "Graph Node Kinds",
     "menu": "",
     "shortcut": "",
-    "params": "{domain: \"material\" | \"script\" | \"animation\" | \"behaviour\"}",
+    "params": "{domain: \"material\" | \"script\" | \"animation\" | \"behaviour\"}: every node kind of the domain, the modules' registered ones too: {kind, label, category, description, inputs, outputs, settings, version, search?, module?, off?}; each setting is {name, label, kind: its type and default ({float}, {color}, {vec3}, {text}, {name}, {choice: [...]}, \"names\", {points}), range?: [low, high], unit?, files?: the extensions of the project files it names}; module is the module that added the kind, off that module when the project turned it off (its nodes are kept and reported, and not added)",
     "prompt": "none",
     "enabled": true
   },
@@ -1252,6 +1252,16 @@
     "menu": "",
     "shortcut": "",
     "params": "{node, name, value} (null restores the default)",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open or create a graph first"
+  },
+  {
+    "id": "graph.nodes.set",
+    "label": "Set Value of Nodes",
+    "menu": "",
+    "shortcut": "",
+    "params": "{nodes: [id], name, value}: sets the setting or input value name of every node listed to value (null restores each one's default), as graph.node.set does each, in one undo step; refused, changing none, when any node lacks it or refuses the value",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open or create a graph first"

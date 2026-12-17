@@ -399,7 +399,7 @@ fn summary(module: &Module) -> String {
     }
     let counts = [
         (module.components.len(), "1 component", "{n} components"),
-        (module.nodes.len(), "1 graph node", "{n} graph nodes"),
+        (bayleaf_engine::modules::nodes_of(module).len(), "1 graph node", "{n} graph nodes"),
         (module.commands.len(), "1 command", "{n} commands"),
     ];
     for (count, one, other) in counts {
@@ -487,8 +487,13 @@ fn details(editor: &Editor, ui: &mut egui::Ui, t: &Tokens, window: &ModulesWindo
     part(ui, "Needs", module.needs.iter().filter_map(|id| bayleaf_engine::modules::module(id)).map(|m| tl(m.name).to_owned()).collect(), false);
     part(ui, "Needed by", needed_by.iter().filter_map(|id| bayleaf_engine::modules::module(id)).map(|m| tl(m.name).to_owned()).collect(), false);
     part(ui, "Components", module.components.iter().map(|c| tl(window.component_label(c)).to_owned()).collect(), false);
-    let script = &bayleaf_engine::script::visual::CATALOG;
-    part(ui, "Graph nodes", module.nodes.iter().map(|k| script.get(k).map_or((*k).to_owned(), |d| tl(d.label).to_owned())).collect(), false);
+    let script = bayleaf_engine::script::visual::catalog();
+    part(
+        ui,
+        "Graph nodes",
+        bayleaf_engine::modules::nodes_of(module).iter().map(|k| script.get(k).map_or((*k).to_owned(), |d| tl(d.label).to_owned())).collect(),
+        false,
+    );
     part(ui, "Commands", module.commands.iter().map(|id| (*id).to_owned()).collect(), true);
 }
 

@@ -62,6 +62,7 @@ pub mod sound_groups;
 #[cfg(feature = "splines")]
 mod spline_bend;
 pub mod spline_cmds;
+mod spline_nodes;
 mod spline_play;
 mod stream;
 pub mod terrain_cmds;
@@ -139,7 +140,7 @@ pub(crate) use bayleaf_core::msg;
 pub use bayleaf_scene as scene;
 pub use bayleaf_script as script;
 pub use bayleaf_script::NativeScript;
-pub use graph_cmds::{GraphDoc, catalog_for_domain, catalog_for_path, problems};
+pub use graph_cmds::{GraphDoc, catalog_for_domain, catalog_for_path, catalogs, graph_problems, module_kinds, problems, register_kinds};
 pub use scene_cmds::CLIPBOARD_FORMAT;
 
 use std::path::{Path, PathBuf};
@@ -1143,6 +1144,8 @@ pub struct CommandRegistry {
 impl CommandRegistry {
     /// Registry with the built-in commands.
     pub fn with_builtins() -> Self {
+        // Node kinds the modules add are in their graph domains before any command runs.
+        graph_cmds::register_kinds();
         let mut commands = builtin::commands();
         commands.extend(scene_cmds::commands());
         commands.extend(placing::commands());
@@ -1388,6 +1391,8 @@ mod undo_tests;
 mod cutscene_tests;
 #[cfg(test)]
 mod font_tests;
+#[cfg(test)]
+mod node_kind_tests;
 
 #[cfg(test)]
 mod merge_tests;

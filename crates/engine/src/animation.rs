@@ -518,7 +518,7 @@ fn timeline_clip(session: &Session, path: &str) -> Result<NamedClip, String> {
 fn load_states(session: &Session, path: &str) -> Result<Arc<Machine>, String> {
     let full = session.allowed(&session.script_dir().join(path), Access::Read).map_err(|e| e.to_string())?;
     let text = std::fs::read_to_string(&full).map_err(|e| format!("cannot be read: {e}"))?;
-    let graph = bayleaf_graph::Graph::from_json(&text, &states::CATALOG).map_err(|e| e.to_string())?;
+    let graph = bayleaf_graph::Graph::from_json(&text, bayleaf_graph::registered(&states::CATALOG)).map_err(|e| e.to_string())?;
     states::compile(&graph).map(Arc::new).map_err(|problems| bayleaf_graph::summary(&problems))
 }
 

@@ -26,7 +26,7 @@ pub const PLANE_INPUTS: &[&str] = &["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m
 
 const MOTION_OUT: &[PinDef] = &[pin("motion", "Motion", PinType::Motion)];
 const BOOL_OUT: &[PinDef] = &[pin("result", "Result", PinType::Bool)];
-const NAME: &[SettingDef] = &[SettingDef { name: "name", label: "Name", kind: SettingKind::Name("") }];
+const NAME: &[SettingDef] = &[SettingDef { name: "name", label: "Name", kind: SettingKind::Name(""), ..SettingDef::BASE }];
 
 /// The node kinds of animation states.
 pub const CATALOG: Catalog = Catalog {
@@ -38,7 +38,8 @@ pub const CATALOG: Catalog = Catalog {
     variant: bayleaf_graph::no_variant,
     upgrade: bayleaf_graph::no_upgrade,
     fractional: &[],
-    nodes: &[
+    added: std::borrow::Cow::Borrowed(&[]),
+    nodes: std::borrow::Cow::Borrowed(&[
         NodeDef {
             kind: "entry",
             label: "Start State",
@@ -46,8 +47,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "The state an object starts in. Without one, it starts in the first state.",
             inputs: &[],
             outputs: &[],
-            settings: &[SettingDef { name: "state", label: "State", kind: SettingKind::Name("Idle") }],
+            settings: &[SettingDef { name: "state", label: "State", kind: SettingKind::Name("Idle"), ..SettingDef::BASE }],
             unique: true,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "state",
@@ -56,8 +58,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "A state the object can be in, by its name, playing the motion linked in (at rest when none is).",
             inputs: &[pin("motion", "Motion", PinType::Motion)],
             outputs: &[],
-            settings: &[SettingDef { name: "name", label: "Name", kind: SettingKind::Name("Idle") }],
+            settings: &[SettingDef { name: "name", label: "Name", kind: SettingKind::Name("Idle"), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "transition",
@@ -67,11 +70,12 @@ pub const CATALOG: Catalog = Catalog {
             inputs: &[PinDef::with("when", "When", PinType::Bool, PinDefault::Bool(false))],
             outputs: &[],
             settings: &[
-                SettingDef { name: "from", label: "From", kind: SettingKind::Name("") },
-                SettingDef { name: "to", label: "To", kind: SettingKind::Name("") },
-                SettingDef { name: "fade", label: "Fade", kind: SettingKind::Float(0.25) },
+                SettingDef { name: "from", label: "From", kind: SettingKind::Name(""), ..SettingDef::BASE },
+                SettingDef { name: "to", label: "To", kind: SettingKind::Name(""), ..SettingDef::BASE },
+                SettingDef { name: "fade", label: "Fade", kind: SettingKind::Float(0.25), ..SettingDef::BASE },
             ],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "clip",
@@ -81,11 +85,12 @@ pub const CATALOG: Catalog = Catalog {
             inputs: &[],
             outputs: MOTION_OUT,
             settings: &[
-                SettingDef { name: "clip", label: "Clip", kind: SettingKind::Text("") },
-                SettingDef { name: "speed", label: "Speed", kind: SettingKind::Float(1.0) },
-                SettingDef { name: "play", label: "Play", kind: SettingKind::Choice(&["Loop", "Once"]) },
+                SettingDef { name: "clip", label: "Clip", kind: SettingKind::Text(""), ..SettingDef::BASE },
+                SettingDef { name: "speed", label: "Speed", kind: SettingKind::Float(1.0), ..SettingDef::BASE },
+                SettingDef { name: "play", label: "Play", kind: SettingKind::Choice(&["Loop", "Once"]), ..SettingDef::BASE },
             ],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "mix",
@@ -95,10 +100,11 @@ pub const CATALOG: Catalog = Catalog {
             inputs: &[pin("a", "A", PinType::Motion), pin("b", "B", PinType::Motion), number("by", "By", 0.0)],
             outputs: MOTION_OUT,
             settings: &[
-                SettingDef { name: "atA", label: "At A", kind: SettingKind::Float(0.0) },
-                SettingDef { name: "atB", label: "At B", kind: SettingKind::Float(1.0) },
+                SettingDef { name: "atA", label: "At A", kind: SettingKind::Float(0.0), ..SettingDef::BASE },
+                SettingDef { name: "atB", label: "At B", kind: SettingKind::Float(1.0), ..SettingDef::BASE },
             ],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "mixPlane",
@@ -118,8 +124,9 @@ pub const CATALOG: Catalog = Catalog {
                 number("y", "Y", 0.0),
             ],
             outputs: MOTION_OUT,
-            settings: &[SettingDef { name: "points", label: "Points", kind: SettingKind::Points(PLANE_POINTS) }],
+            settings: &[SettingDef { name: "points", label: "Points", kind: SettingKind::Points(PLANE_POINTS), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "layer",
@@ -128,8 +135,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Top over Base on the joint named Joint and every joint under it (a wave on the arm while the legs walk), by Weight from 0 to 1.",
             inputs: &[pin("base", "Base", PinType::Motion), pin("top", "Top", PinType::Motion), number("weight", "Weight", 1.0)],
             outputs: MOTION_OUT,
-            settings: &[SettingDef { name: "joint", label: "Joint", kind: SettingKind::Text("") }],
+            settings: &[SettingDef { name: "joint", label: "Joint", kind: SettingKind::Text(""), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "number",
@@ -140,6 +148,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("value", "Value", PinType::Float)],
             settings: NAME,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "flag",
@@ -150,6 +159,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("value", "Value", PinType::Bool)],
             settings: NAME,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "trigger",
@@ -160,6 +170,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("value", "Value", PinType::Bool)],
             settings: NAME,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "stateTime",
@@ -170,6 +181,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("seconds", "Seconds", PinType::Float), pin("runs", "Runs", PinType::Float)],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "compare",
@@ -182,8 +194,10 @@ pub const CATALOG: Catalog = Catalog {
                 name: "test",
                 label: "Test",
                 kind: SettingKind::Choice(&["Greater", "Less", "At Least", "At Most", "Equal", "Not Equal"]),
+                ..SettingDef::BASE
             }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "and",
@@ -194,6 +208,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: BOOL_OUT,
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "or",
@@ -204,6 +219,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: BOOL_OUT,
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "not",
@@ -214,8 +230,9 @@ pub const CATALOG: Catalog = Catalog {
             outputs: BOOL_OUT,
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
-    ],
+    ]),
 };
 
 /// What kind of value a parameter holds.

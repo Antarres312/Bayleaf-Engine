@@ -165,6 +165,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"folder": 5}),
         json!({"id": real, "selected": ["not-hex", 5]}),
         json!({"selected": ["0".repeat(32)]}),
+        json!({"nodes": [u32::MAX, 0, u32::MAX], "name": "\u{0}", "value": {"deep": [1e308]}}),
+        json!({"nodes": [], "name": "x".repeat(10_000), "value": null}),
         json!({"ours": "bayleaf-no-such-file.bscene", "theirs": "../../outside.bscene", "base": "C:/Windows/bayleaf-no-such.bscene", "output": "../../bayleaf-out.bscene"}),
         json!({"ours": 5, "theirs": [], "base": {}}),
         json!({"path": "bayleaf-no-such-file.bscene", "pick": "theirs", "conflicts": [usize::MAX]}),

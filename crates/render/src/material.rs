@@ -31,15 +31,15 @@ const fn node(
     inputs: &'static [PinDef],
     outputs: &'static [PinDef],
 ) -> NodeDef {
-    NodeDef { kind, label, category, description, inputs, outputs, settings: &[], unique: false }
+    NodeDef { kind, label, category, description, inputs, outputs, settings: &[], unique: false, ..NodeDef::BASE }
 }
 
 const MATH_OUT: &[PinDef] = &[pin("result", "Result", Any)];
 
 /// The outline option of a material's output: back faces grown by the width, in the colour.
 const OUTLINE_SETTINGS: &[SettingDef] = &[
-    SettingDef { name: "outlineWidth", label: "Outline Width", kind: SettingKind::Float(0.0) },
-    SettingDef { name: "outlineColor", label: "Outline Color", kind: SettingKind::Color([0.0, 0.0, 0.0]) },
+    SettingDef { name: "outlineWidth", label: "Outline Width", kind: SettingKind::Float(0.0), ..SettingDef::BASE },
+    SettingDef { name: "outlineColor", label: "Outline Color", kind: SettingKind::Color([0.0, 0.0, 0.0]), ..SettingDef::BASE },
 ];
 
 /// A surface facing straight out, as a tangent-space normal: x along the image's right, y up it,
@@ -57,7 +57,8 @@ pub const CATALOG: Catalog = Catalog {
     upgrade: bayleaf_graph::no_upgrade,
     // Materials have no whole numbers; the list stays for the rule's sake.
     fractional: &[],
-    nodes: &[
+    added: std::borrow::Cow::Borrowed(&[]),
+    nodes: std::borrow::Cow::Borrowed(&[
         NodeDef {
             kind: "output",
             label: "Material Output",
@@ -74,6 +75,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[],
             settings: OUTLINE_SETTINGS,
             unique: true,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "customLighting",
@@ -84,6 +86,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[],
             settings: OUTLINE_SETTINGS,
             unique: true,
+            ..NodeDef::BASE
         },
         node(
             "mainLight",
@@ -164,8 +167,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "A fixed number.",
             inputs: &[],
             outputs: &[pin("value", "Value", Float)],
-            settings: &[SettingDef { name: "value", label: "Value", kind: SettingKind::Float(1.0) }],
+            settings: &[SettingDef { name: "value", label: "Value", kind: SettingKind::Float(1.0), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "color",
@@ -174,8 +178,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "A fixed colour.",
             inputs: &[],
             outputs: &[pin("color", "Color", Color)],
-            settings: &[SettingDef { name: "color", label: "Color", kind: SettingKind::Color([1.0, 1.0, 1.0]) }],
+            settings: &[SettingDef { name: "color", label: "Color", kind: SettingKind::Color([1.0, 1.0, 1.0]), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         node(
             "vector",
@@ -243,8 +248,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Colours from a PNG image, laid over the surface by its texture coordinates.",
             inputs: &[PinDef::with("uv", "Coordinates", Vec3, PinDefault::Implicit("uv"))],
             outputs: &[pin("color", "Color", Color), pin("alpha", "Alpha", Float)],
-            settings: &[SettingDef { name: "image", label: "Image File", kind: SettingKind::Text("") }],
+            settings: &[SettingDef::new("image", "Image File", SettingKind::Text("")).file(bayleaf_assets::IMAGE_EXTENSIONS)],
             unique: false,
+            ..NodeDef::BASE
         },
         node("normal", "Normal", "Inputs", "Which way the surface faces, in world space.", &[], &[pin("normal", "Normal", Vec3)]),
         node(
@@ -339,8 +345,9 @@ pub const CATALOG: Catalog = Catalog {
                 number("lacunarity", "Lacunarity", Float, 2.0),
             ],
             outputs: &[pin("value", "Value", Float)],
-            settings: &[SettingDef { name: "kind", label: "Kind", kind: SettingKind::Choice(&["Smooth", "Ridged", "Billowy"]) }],
+            settings: &[SettingDef { name: "kind", label: "Kind", kind: SettingKind::Choice(&["Smooth", "Ridged", "Billowy"]), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         node(
             "voronoi",
@@ -365,8 +372,9 @@ pub const CATALOG: Catalog = Catalog {
                 number("distortion", "Distortion", Float, 0.0),
             ],
             outputs: &[pin("value", "Value", Float)],
-            settings: &[SettingDef { name: "kind", label: "Kind", kind: SettingKind::Choice(&["Bands", "Rings"]) }],
+            settings: &[SettingDef { name: "kind", label: "Kind", kind: SettingKind::Choice(&["Bands", "Rings"]), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "gradient",
@@ -375,8 +383,14 @@ pub const CATALOG: Catalog = Catalog {
             description: "0 to 1 across the coordinates: Linear along X, Quadratic (eased), Spherical (1 at the middle, 0 half a unit away) or Radial (round the middle); the middle is X and Y 0.5, the centre of texture coordinates.",
             inputs: &[PinDef::with("uv", "Coordinates", Vec3, PinDefault::Implicit("uv"))],
             outputs: &[pin("value", "Value", Float)],
-            settings: &[SettingDef { name: "kind", label: "Kind", kind: SettingKind::Choice(&["Linear", "Quadratic", "Spherical", "Radial"]) }],
+            settings: &[SettingDef {
+                name: "kind",
+                label: "Kind",
+                kind: SettingKind::Choice(&["Linear", "Quadratic", "Spherical", "Radial"]),
+                ..SettingDef::BASE
+            }],
             unique: false,
+            ..NodeDef::BASE
         },
         node(
             "random",
@@ -386,7 +400,7 @@ pub const CATALOG: Catalog = Catalog {
             &[PinDef::with("position", "Position", Vec3, PinDefault::Implicit("position")), number("scale", "Scale", Float, 100.0)],
             &[pin("value", "Value", Float), pin("color", "Color", Color)],
         ),
-    ],
+    ]),
 };
 
 /// Most images one material may use.

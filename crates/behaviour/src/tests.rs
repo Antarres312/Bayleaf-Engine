@@ -332,7 +332,7 @@ fn every_node() -> Build {
 #[test]
 fn a_tree_with_every_node_kind_compiles_and_runs() {
     let b = every_node();
-    for def in CATALOG.nodes {
+    for def in CATALOG.nodes.iter() {
         assert!(b.graph.nodes.iter().any(|n| n.kind == def.kind), "the test graph lacks {}", def.kind);
     }
     let tree = b.tree();

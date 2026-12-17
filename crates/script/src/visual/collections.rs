@@ -83,7 +83,7 @@ pub fn adopted_item(graph: &bayleaf_graph::Graph, link: &bayleaf_graph::Link) ->
     if !super::COLLECTION_KINDS.contains(&to.kind.as_str()) || !matches!(link.to.pin.as_str(), "list" | "map") {
         return None;
     }
-    let (_, from) = graph.node_def(&super::CATALOG, link.from.node).ok()?;
+    let (_, from) = graph.node_def(super::catalog(), link.from.node).ok()?;
     let (item, key) = match (from.output(&link.from.pin)?.ty, link.to.pin.as_str()) {
         (PinType::List(item), "list") => (item, VariableType::Text),
         (PinType::Map(key, item), "map") => (item, key),
@@ -119,12 +119,12 @@ pub(super) fn upgrade_named(graph: &mut Graph) {
         // Made on a copy: a graph too full for one more node keeps the list node unlinked, and the
         // compiler then says to link one.
         let mut trial = graph.clone();
-        let made = trial.add_node(&super::CATALOG, getter, position).and_then(|get| {
-            trial.set_value(&super::CATALOG, get, "name", serde_json::json!(name))?;
+        let made = trial.add_node(super::catalog(), getter, position).and_then(|get| {
+            trial.set_value(super::catalog(), get, "name", serde_json::json!(name))?;
             if let Some(item) = &item {
-                trial.set_value(&super::CATALOG, get, "item", item.clone())?;
+                trial.set_value(super::catalog(), get, "item", item.clone())?;
             }
-            trial.connect(&super::CATALOG, Link { from: PinRef::new(get, pin), to: PinRef::new(id, pin) })
+            trial.connect(super::catalog(), Link { from: PinRef::new(get, pin), to: PinRef::new(id, pin) })
         });
         if made.is_ok() {
             *graph = trial;
