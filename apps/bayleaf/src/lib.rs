@@ -1,4 +1,5 @@
-//! Bayleaf Engine editor (desktop).
+//! Bayleaf Engine editor (desktop). A library, so an editor with a project's plugins built in
+//! (`bayleaf_engine::plugins::build`) runs the same editor after registering them.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -37,6 +38,10 @@ struct Args {
     /// A folder agents may write (and read). Repeat for more.
     #[arg(long = "automation-write-root", requires = "control")]
     write_roots: Vec<PathBuf>,
+    /// Start without the plugins built into this editor, so one that breaks it cannot keep the
+    /// project shut; they are reported as not running until the editor starts as usual.
+    #[arg(long = "safe-start")]
+    safe_start: bool,
 }
 
 /// What the control channel needs once the window exists.
@@ -130,8 +135,22 @@ impl eframe::App for App {
     }
 }
 
-fn main() -> anyhow::Result<()> {
+/// Runs the editor with the command line's arguments, saying on failure why.
+pub fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Error: {error:#}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> anyhow::Result<()> {
     let args = Args::parse();
+    if args.safe_start {
+        bayleaf_engine::plugins::builtin::start_safely();
+    }
     // Checked before the window opens, so a bad setup fails at once with a clear message (AA 18).
     let setup = match args.control {
         Some(port) => {

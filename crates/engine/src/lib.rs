@@ -43,6 +43,7 @@ pub mod packs;
 mod placing;
 mod play;
 mod play_lighting;
+pub mod plugins;
 mod reflection_cmds;
 pub use placing::view_camera;
 pub mod player;
@@ -355,6 +356,8 @@ pub struct Session {
     script_debug: script_debug::ScriptDebug,
     /// Play mode loads visual scripts without trace points: a program that only runs games.
     plain_scripts: bool,
+    /// The project's plugins (`docs/plugins.md`): what each adds and whether it runs.
+    plugins: plugins::Plugins,
 }
 
 /// Paints the game's interfaces for `scene.render`. They are drawn by the editor's layer, which
@@ -678,9 +681,15 @@ impl Session {
             self.modules = modules::listed_in(self.project_dir.as_deref());
         }
         self.scene_path = path;
+        plugins::follow(self);
     }
     pub fn scene(&self) -> &Scene {
         &self.scene
+    }
+
+    /// The open project's plugins.
+    pub fn plugins(&self) -> &plugins::Plugins {
+        &self.plugins
     }
 
     /// File the scene was opened from or last saved to.
@@ -1077,6 +1086,7 @@ impl CommandRegistry {
         commands.extend(terrain_cmds::commands());
         commands.extend(spline_cmds::commands());
         commands.extend(drawings::commands());
+        commands.extend(plugins::commands());
         Self { commands }
     }
 
@@ -1085,7 +1095,8 @@ impl CommandRegistry {
     }
 
     pub fn list(&self, session: &Session) -> Vec<CommandInfo> {
-        self.commands
+        let mut list: Vec<CommandInfo> = self
+            .commands
             .iter()
             .map(|c| {
                 let state = modules::command_allowed(session, c.id).and_then(|()| (c.enabled)(session));
@@ -1101,7 +1112,10 @@ impl CommandRegistry {
                     disabled_message: state.err(),
                 }
             })
-            .collect()
+            .collect();
+        // The commands of the project's plugins that run, after the engine's own.
+        list.extend(plugins::command_infos(session).into_iter().filter(|c| self.get(c.id).is_none()));
+        list
     }
 
     /// Runs `id` with `params`, which must be a JSON object or null.
@@ -1117,7 +1131,15 @@ impl CommandRegistry {
         }
         // While recording, edits of the posed parts become keys.
         let id = if timeline_cmds::redirect(session, id, params) { "timeline.key.record" } else { id };
-        let spec = self.get(id).ok_or_else(|| CommandError::Unknown(id.to_owned()))?;
+        // A command of the project's plugins, where the engine has none by that id.
+        let plugin_spec;
+        let spec = match self.get(id) {
+            Some(spec) => spec,
+            None => {
+                plugin_spec = plugins::spec(session, id)?;
+                &plugin_spec
+            }
+        };
         // A change of the game's text shows on Text Labels at once, not at the next reading.
         if id.starts_with("text.") || id.starts_with("asset.") {
             session.forget_editor_text();

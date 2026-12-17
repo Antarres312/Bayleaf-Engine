@@ -197,6 +197,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut open_material: Option<std::path::PathBuf> = None;
     let mut pending = None;
     let mut gesture_ended = false;
+    // The project's plugins' components: on this object, and those Add Component offers.
+    let plugin_cards = plugin_cards(&editor.session, &components);
+    let plugin_menu = plugin_menu(&editor.session, &components, &kinds);
     // Where a card's Reset takes its values from, read only while its menu is open.
     let session = &editor.session;
     let reset_source = |component: &'static str, script: Option<usize>| move || bayleaf_engine::prefab_cmds::reset_source(session, id, component, script);
@@ -310,12 +313,14 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             let source = reset_source(kind.name, None);
             let menu = CardMenu { removable: kind.removable, script: None, reset: Some(&source) };
             let off = bayleaf_engine::modules::component_off(&editor.session, kind.name);
+            let plugin = plugin_cards.iter().find(|p| p.key == kind.name);
             let variant_change = variant.components.get(*name);
             let chosen = card(ui, t, ("component card", *name), kind.label, None, menu, |ui| {
                 if let Some(asked) = variant_change.and_then(|change| variant_rows(ui, t, id, (kind.name, tl(kind.label)), change)) {
                     pending = Some(asked);
                 }
                 card_warnings(ui, t, name, off, &player_problems, bend_note.as_deref());
+                plugin_warning(ui, t, plugin);
                 let mut edited = value.clone();
                 // File fields are picked from the project's files below, not typed.
                 let fields: Vec<&FileField> = file_fields.iter().filter(|f| f.component == *name).collect();
@@ -331,7 +336,12 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 let link = (kind.name == "transform").then_some(&mut link_scale);
                 let groups: &[String] = &sound_groups;
                 let kind_name = kind.name;
-                let named = move |field: &str| (field == "group" && matches!(kind_name, "audioSource" | "soundArea")).then_some(groups);
+                let plugin_choices: &[(String, Vec<String>)] = plugin.map_or(&[], |p| p.choices.as_slice());
+                let named = move |field: &str| {
+                    (field == "group" && matches!(kind_name, "audioSource" | "soundArea"))
+                        .then_some(groups)
+                        .or_else(|| plugin_choices.iter().find(|(f, _)| f == field).map(|(_, c)| c.as_slice()))
+                };
                 let changed_fields = changed_fields(variant_change);
                 let title = tl(kind.label);
                 let mut marks = value_editor::FieldMarks::new(changed_fields, title);
@@ -441,6 +451,28 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             }
         }
 
+        // Components of plugins this program does not have built in: edited by their descriptions.
+        for plugin in plugin_cards.iter().filter(|p| !kinds.iter().any(|k| k.name == p.key)) {
+            let source = reset_source(plugin.key, None);
+            let menu = CardMenu { removable: true, script: None, reset: Some(&source) };
+            let chosen = card(ui, t, ("plugin card", plugin.key), &plugin.label, Some(plugin.key), menu, |ui| {
+                plugin_warning(ui, t, Some(plugin));
+                let mut edited = plugin.value.clone();
+                let named = |field: &str| plugin.choices.iter().find(|(f, _)| f == field).map(|(_, c)| c.as_slice());
+                let outcome = value_editor::edit_fields(ui, &mut edited, plugin.key, &|_| &[], &named, value_editor::RowExtras::default());
+                gesture_ended |= outcome.ended;
+                if outcome.changed {
+                    pending = Some(Pending::Set { component: plugin.key, value: edited });
+                }
+            });
+            if chosen.removed {
+                pending = Some(Pending::Remove(plugin.key));
+            }
+            if chosen.reset {
+                pending = Some(Pending::Reset { component: plugin.key, script: None });
+            }
+        }
+
         for (index, card_data) in cards.iter().enumerate() {
             let title = card_data.script.display_name();
             let path = script_dir.join(&card_data.script.module);
@@ -487,6 +519,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 add: Pending::Add(kind.name),
             })
             .collect();
+        for (key, menu) in &plugin_menu {
+            entries.push(MenuEntry { path: menu.clone(), hint: Some((*key).to_owned()), add: Pending::Add(key) });
+        }
         for (module, menu) in &script_menus {
             let name = ScriptRef { module: module.clone(), properties: Default::default() }.display_name();
             let path = match menu {
@@ -844,6 +879,65 @@ struct CardChoice {
 /// The card's menu: Edit Script on a script's card, Reset (to Prefab on a prefab copy), and Remove.
 /// At the top of a component card: why it does nothing as it is (its module is off, the player's
 /// setup lacks something, a bend has a problem).
+/// A plugin's component on the object (`bayleaf_engine::plugins`): its label, why it does not run
+/// if it does not, its value and its fields' choices.
+struct PluginCard {
+    key: &'static str,
+    label: String,
+    off: Option<String>,
+    value: Value,
+    choices: Vec<(String, Vec<String>)>,
+}
+
+fn plugin_cards(session: &bayleaf_engine::Session, components: &[(&'static str, Value)]) -> Vec<PluginCard> {
+    use bayleaf_engine::scene::registry::is_plugin_key;
+    components
+        .iter()
+        .filter(|(key, _)| is_plugin_key(key))
+        .map(|(key, value)| {
+            let desc = session.plugins().of_component(key).and_then(|p| p.component(key));
+            PluginCard {
+                key,
+                label: desc.map_or_else(|| (*key).to_owned(), |d| d.label.clone()),
+                off: bayleaf_engine::plugins::component_off(session, key),
+                value: value.clone(),
+                choices: desc
+                    .map(|d| d.fields.iter().filter(|f| !f.choices.is_empty()).map(|f| (f.name.clone(), f.choices.clone())).collect())
+                    .unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+/// The plugins' components Add Component offers: those of the plugins that are on, not on the
+/// object yet, by their menu paths.
+fn plugin_menu(
+    session: &bayleaf_engine::Session,
+    components: &[(&'static str, Value)],
+    kinds: &[bayleaf_engine::scene::registry::ComponentKind],
+) -> Vec<(&'static str, Vec<String>)> {
+    let mut out = Vec::new();
+    for plugin in session.plugins().list().iter().filter(|p| p.entry.on) {
+        let Ok(manifest) = &plugin.manifest else { continue };
+        for desc in &manifest.components {
+            let key = manifest.key(&desc.name);
+            if components.iter().any(|(k, _)| *k == key) || kinds.iter().any(|k| k.name == key) {
+                continue;
+            }
+            let path = if desc.menu.is_empty() { vec![desc.label.clone()] } else { desc.menu.split('/').map(str::to_owned).collect() };
+            out.push((bayleaf_engine::scene::registry::intern(&key), path));
+        }
+    }
+    out
+}
+
+/// Why a plugin's component does nothing now, on its card.
+fn plugin_warning(ui: &mut egui::Ui, t: &theme::Tokens, plugin: Option<&PluginCard>) {
+    if let Some(why) = plugin.and_then(|p| p.off.as_deref()) {
+        ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tf("Warning: {message}", &[("message", why)])).small().color(t.warning)).wrap());
+    }
+}
+
 fn card_warnings(
     ui: &mut egui::Ui,
     t: &theme::Tokens,

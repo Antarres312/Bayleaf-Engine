@@ -9984,3 +9984,52 @@ fn call_function_on_a_script_s_component_picks_from_that_script_s_functions() {
     assert_eq!(graph(&harness).value(run, "function").and_then(serde_json::Value::as_str), Some("hurt"), "a tree's Run Function picks it too");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_plugin_is_turned_on_in_project_settings_and_its_component_is_added_and_edited_in_the_inspector() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-plugins-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir, "start": "empty" }), None).unwrap();
+    // The example plugin's manifest, with a crate beside it: isolated and not built, it is described but does not run.
+    let folder = dir.join("plugins").join("spinner");
+    std::fs::create_dir_all(&folder).unwrap();
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/spinner/plugin.json");
+    std::fs::copy(example, folder.join("plugin.json")).unwrap();
+    std::fs::write(folder.join("Cargo.toml"), "[package]\nname = \"spinner\"\nversion = \"0.1.0\"\nedition = \"2024\"\nlicense = \"MIT\"\n").unwrap();
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness.get_by_label("Modules").click();
+    harness.run();
+    harness.get_by_label("Plugin folder, from the project folder or a full path").click();
+    harness.run();
+    harness.get_by_label("Plugin folder, from the project folder or a full path").type_text("plugins/spinner");
+    harness.run();
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Add Plugin").click();
+    harness.run_steps(2);
+    harness.get_by_label("Spinner: use this plugin").click();
+    harness.run_steps(2);
+    let listed = harness.state_mut().dispatch("project.plugins", &json!({}), None).unwrap();
+    assert_eq!(listed["plugins"][0]["on"], true, "the switch turns it on through the command: {listed}");
+    assert!(harness.query_by_label_contains("Not running: it is not built yet").is_some(), "it says why it does not run");
+    harness.get_by_label("Built in: how Spinner runs in the editor").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("Trust it only if you trust who made it").is_some(), "built in asks for trust first");
+    assert!(harness.query_by_label_contains("cannot build itself with plugins").is_some(), "what is missing is said, not hidden");
+
+    // Its component, from its description: offered in Add Component, then edited in its card.
+    create_named(&mut harness, "Top");
+    harness.state_mut().show_panel(crate::Panel::Inspector);
+    harness.run_steps(2);
+    harness.get_by_label("Add Component").click();
+    harness.run();
+    harness.get_by_label("Search components").type_text("spin");
+    harness.run();
+    harness.get_by_label("Spin, in Motion").click();
+    harness.run_steps(2);
+    let top = harness.state().selected.unwrap();
+    let spin = harness.state().session.scene().component(top, "example.spinner.spin").unwrap();
+    assert_eq!(spin["axis"], "y", "added with its fields' defaults");
+    assert!(harness.query_by_label("Spin").is_some(), "its card is titled by its label");
+    std::fs::remove_dir_all(&dir).ok();
+}

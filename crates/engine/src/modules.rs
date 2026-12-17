@@ -760,6 +760,8 @@ fn set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     project.version = PROJECT_VERSION;
     project.write(&path)?;
     session.modules = Some(on.clone());
+    // A plugin needs modules on: whether each runs may have changed.
+    crate::plugins::load(session);
     Ok(json!({ "modules": on, "added": added, "problems": problems(session).iter().map(ToString::to_string).collect::<Vec<_>>() }))
 }
 

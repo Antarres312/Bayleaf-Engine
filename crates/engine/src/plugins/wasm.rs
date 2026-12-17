@@ -1,0 +1,232 @@
+//! Plugins run isolated: their WebAssembly in a sandbox of its own (wasmi, metered with fuel and
+//! held to a memory limit), reached only through the calls of `bayleaf_plugin_api::guest`. The only
+//! way out is reading project files, which [`Files`] allows as far as the person granted.
+
+use std::path::{Path, PathBuf};
+
+use bayleaf_plugin_api::wire;
+use serde_json::Value;
+use wasmi::{Caller, Config, Engine, Extern, Instance as WasmInstance, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder};
+
+use crate::confine::{Access, Confinement};
+
+/// Most memory a plugin's sandbox may take.
+const MEMORY_LIMIT: usize = 256 << 20;
+/// Instructions one call may run before it is stopped.
+const FUEL_PER_CALL: u64 = 4_000_000_000;
+/// Largest answer, description or file read a call may carry.
+const MAX_BYTES: usize = 64 << 20;
+
+/// How an isolated plugin may reach the project's files.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Files {
+    /// Whether the person granted the project's files.
+    pub granted: bool,
+    /// The project folder.
+    pub project: Option<PathBuf>,
+    /// The folders an automation request may read, while one runs.
+    pub confinement: Option<Confinement>,
+}
+
+impl Files {
+    /// Reads the project file `path` (from the project folder, `/` between folders) when granted.
+    pub fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        if !self.granted {
+            return Err("the plugin was not granted the project's files (Project Settings > Modules)".to_owned());
+        }
+        let project = self.project.as_deref().ok_or("there is no project open")?;
+        if path.is_empty() || path.starts_with('/') || path.contains('\\') || path.contains(':') || path.split('/').any(|p| p == ".." || p == ".") {
+            return Err(format!("{path:?} is not a path inside the project (from its folder, / between folders)"));
+        }
+        let full = path.split('/').fold(project.to_path_buf(), |at, part| at.join(part));
+        let full = match &self.confinement {
+            Some(confinement) => confinement.check(&full, Access::Read)?,
+            None => full,
+        };
+        let size = std::fs::metadata(&full).map_err(|e| format!("cannot read {path}: {e}"))?.len();
+        if size > MAX_BYTES as u64 {
+            return Err(format!("{path} is larger than {} MB", MAX_BYTES >> 20));
+        }
+        std::fs::read(&full).map_err(|e| format!("cannot read {path}: {e}"))
+    }
+}
+
+struct State {
+    limits: StoreLimits,
+    files: Files,
+    /// The bytes of the last file read (or why it failed), waiting for the plugin to take them.
+    pending: Vec<u8>,
+}
+
+/// One plugin's sandbox.
+pub(crate) struct Instance {
+    store: Store<State>,
+    instance: WasmInstance,
+    memory: Memory,
+    /// What the plugin says of itself (`Plugin::describe`).
+    pub description: Value,
+    /// The file it was loaded from and when that last changed.
+    pub path: PathBuf,
+    pub modified: Option<std::time::SystemTime>,
+}
+
+fn engine() -> Engine {
+    let mut config = Config::default();
+    config.consume_fuel(true);
+    Engine::new(&config)
+}
+
+fn memory_of(caller: &Caller<'_, State>) -> Option<Memory> {
+    caller.get_export("memory").and_then(Extern::into_memory)
+}
+
+impl Instance {
+    /// Loads the plugin built at `path` and asks what it is.
+    pub fn load(path: &Path, files: Files) -> Result<Self, String> {
+        let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let mut instance = Self::from_bytes(&bytes, files)?;
+        instance.path = path.to_path_buf();
+        instance.modified = modified;
+        Ok(instance)
+    }
+
+    /// Loads a plugin from its bytes and asks what it is.
+    pub fn from_bytes(bytes: &[u8], files: Files) -> Result<Self, String> {
+        let engine = engine();
+        let module = Module::new(&engine, bytes).map_err(|e| format!("it is not a WebAssembly module: {e}"))?;
+        let mut linker: Linker<State> = Linker::new(&engine);
+        linker
+            .func_wrap("bayleaf_plugin", "read_file", |mut caller: Caller<'_, State>, at: i32, len: i32| -> i64 {
+                let mut path = vec![0; usize::try_from(len).unwrap_or(0).min(4096)];
+                let read = memory_of(&caller).ok_or("no memory").and_then(|m| m.read(&caller, at as u32 as usize, &mut path).map_err(|_| "outside memory"));
+                let result = match read {
+                    Ok(()) => String::from_utf8(path).map_err(|_| "the path is not UTF-8".to_owned()).and_then(|path| caller.data().files.read(&path)),
+                    Err(e) => Err(e.to_owned()),
+                };
+                let (bytes, ok) = match result {
+                    Ok(bytes) => (bytes, true),
+                    Err(error) => (error.into_bytes(), false),
+                };
+                let len = bytes.len() as i64;
+                caller.data_mut().pending = bytes;
+                if ok { len } else { -len }
+            })
+            .map_err(|e| e.to_string())?;
+        linker
+            .func_wrap("bayleaf_plugin", "take_file", |mut caller: Caller<'_, State>, into: i32| -> Result<(), wasmi::Error> {
+                let pending = std::mem::take(&mut caller.data_mut().pending);
+                let memory = memory_of(&caller).ok_or_else(|| wasmi::Error::new("the plugin has no memory"))?;
+                memory.write(&mut caller, into as u32 as usize, &pending).map_err(|_| wasmi::Error::new("the plugin gave room outside its memory"))
+            })
+            .map_err(|e| e.to_string())?;
+        // What else it imports (the WebAssembly bindings a dependency brings, say) it may not use:
+        // each stops the call that reaches it, saying which.
+        for import in module.imports() {
+            if import.module() == "bayleaf_plugin" {
+                continue;
+            }
+            let wasmi::ExternType::Func(ty) = import.ty() else {
+                return Err(format!("it imports {}.{}, which plugins cannot have", import.module(), import.name()));
+            };
+            let name = format!("{}.{}", import.module(), import.name());
+            linker
+                .func_new(import.module(), import.name(), ty.clone(), move |_, _, _| {
+                    Err(wasmi::Error::new(format!("the plugin called {name}, which plugins cannot use")))
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        let state = State { limits: StoreLimitsBuilder::new().memory_size(MEMORY_LIMIT).instances(1).build(), files, pending: Vec::new() };
+        let mut store = Store::new(&engine, state);
+        store.limiter(|state| &mut state.limits);
+        store.set_fuel(FUEL_PER_CALL).map_err(|e| e.to_string())?;
+        let instance = linker.instantiate_and_start(&mut store, &module).map_err(|e| format!("it does not start: {e}"))?;
+        let memory = instance.get_export(&store, "memory").and_then(Extern::into_memory).ok_or("it exports no memory")?;
+        let mut loaded = Self { store, instance, memory, description: Value::Null, path: PathBuf::new(), modified: None };
+        let describe = loaded
+            .instance
+            .get_typed_func::<(), i64>(&loaded.store, "bayleaf_plugin_describe")
+            .map_err(|_| "it has no bayleaf_plugin_describe: is it a plugin built with bayleaf_plugin_api::export!?")?;
+        let packed = loaded.guest(|store| describe.call(store, ()))?;
+        loaded.description = wire::decode(&loaded.read(packed)?)?;
+        Ok(loaded)
+    }
+
+    /// Gives the files' reach again (the person changed what is granted).
+    pub fn set_files(&mut self, files: Files) {
+        self.store.data_mut().files = files;
+    }
+
+    /// Runs one guest call with a fresh allowance of fuel, saying how it failed.
+    fn guest<T>(&mut self, call: impl FnOnce(&mut Store<State>) -> Result<T, wasmi::Error>) -> Result<T, String> {
+        self.store.set_fuel(FUEL_PER_CALL).map_err(|e| e.to_string())?;
+        call(&mut self.store).map_err(|e| match e.as_trap_code() {
+            Some(wasmi::TrapCode::OutOfFuel) => format!("it ran longer than the limit of {FUEL_PER_CALL} instructions in one call"),
+            _ => e.to_string(),
+        })
+    }
+
+    /// The bytes an answer packed as `(place << 32) | length` points at.
+    fn read(&self, packed: i64) -> Result<Vec<u8>, String> {
+        let packed = packed as u64;
+        let (at, len) = ((packed >> 32) as usize, (packed & 0xffff_ffff) as usize);
+        if len > MAX_BYTES {
+            return Err(format!("its answer of {len} bytes is larger than {} MB", MAX_BYTES >> 20));
+        }
+        let mut bytes = vec![0; len];
+        self.memory.read(&self.store, at, &mut bytes).map_err(|_| "its answer is outside its memory".to_owned())?;
+        Ok(bytes)
+    }
+
+    /// Makes the call `input` (see `bayleaf_plugin_api::guest`) and gives its answer.
+    pub fn call(&mut self, input: &Value) -> Result<Value, String> {
+        let bytes = wire::encode(input);
+        let len = i32::try_from(bytes.len()).map_err(|_| "the call is too large".to_owned())?;
+        let buffer = self.instance.get_typed_func::<i32, i32>(&self.store, "bayleaf_plugin_buffer").map_err(|_| "it has no bayleaf_plugin_buffer")?;
+        let call = self.instance.get_typed_func::<i32, i64>(&self.store, "bayleaf_plugin_call").map_err(|_| "it has no bayleaf_plugin_call")?;
+        let at = self.guest(|store| buffer.call(store, len))?;
+        self.memory.write(&mut self.store, at as u32 as usize, &bytes).map_err(|_| "it gave room outside its memory".to_owned())?;
+        let packed = self.guest(|store| call.call(store, len))?;
+        wire::decode(&self.read(packed)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Files, Instance};
+
+    #[test]
+    fn a_module_that_is_not_a_plugin_is_refused_with_the_reason() {
+        assert!(Instance::from_bytes(b"not wasm", Files::default()).is_err_and(|e| e.contains("not a WebAssembly module")));
+        let empty = wat::parse_str("(module (memory (export \"memory\") 1))").unwrap();
+        assert!(Instance::from_bytes(&empty, Files::default()).is_err_and(|e| e.contains("bayleaf_plugin_describe")));
+        let no_memory = wat::parse_str("(module)").unwrap();
+        assert!(Instance::from_bytes(&no_memory, Files::default()).is_err_and(|e| e.contains("memory")));
+        let looping = wat::parse_str(
+            r#"(module (memory (export "memory") 1)
+                 (func (export "bayleaf_plugin_describe") (result i64) (loop $l (br $l)) (i64.const 0)))"#,
+        )
+        .unwrap();
+        assert!(Instance::from_bytes(&looping, Files::default()).is_err_and(|e| e.contains("limit")), "a plugin that never stops is stopped");
+    }
+
+    #[test]
+    fn files_are_read_only_when_granted_and_only_inside_the_project() {
+        let dir = std::env::temp_dir().join(format!("bayleaf-plugin-files-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(dir.join("data").join("a.json"), b"{}").unwrap();
+        let mut files = Files { granted: false, project: Some(dir.clone()), confinement: None };
+        assert!(files.read("data/a.json").is_err_and(|e| e.contains("not granted")));
+        files.granted = true;
+        assert_eq!(files.read("data/a.json").unwrap(), b"{}");
+        for outside in ["../a.json", "/etc/passwd", "C:/Windows/win.ini", "data\\a.json", "data/../../x", ""] {
+            assert!(files.read(outside).is_err(), "{outside}");
+        }
+        let elsewhere = std::env::temp_dir().join(format!("bayleaf-plugin-files-root-{}", std::process::id()));
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        files.confinement = Some(crate::confine::Confinement::new(std::slice::from_ref(&elsewhere), std::slice::from_ref(&elsewhere)).unwrap());
+        assert!(files.read("data/a.json").is_err(), "outside the folders an automation request may read");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&elsewhere).ok();
+    }
+}

@@ -134,6 +134,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             // The Modules window opens outside a project too, to read what each module adds.
             if category == Category::Modules {
                 open_modules = modules_section(ui, t, &editor.session);
+                ui.add_space(theme::GAP);
+                crate::plugins_view::section(editor, ui, t);
             }
             ui.add_enabled_ui(project.is_some(), |ui| match category {
                 Category::Modules => {}

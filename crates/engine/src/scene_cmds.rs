@@ -680,7 +680,15 @@ fn scene_objects(session: &mut Session, _: &Value) -> Result<Value, CommandError
 }
 
 fn scene_components(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
-    let kinds: Vec<Value> = session.scene.registry().kinds().iter().map(|k| json!({ "name": k.name, "label": k.label, "removable": k.removable })).collect();
+    let mut kinds: Vec<Value> =
+        session.scene.registry().kinds().iter().map(|k| json!({ "name": k.name, "label": k.label, "removable": k.removable })).collect();
+    // The components of the project's plugins that are on and not built into this program.
+    for plugin in session.plugins.list().iter().filter(|p| p.entry.on) {
+        for key in plugin.keys().into_iter().filter(|k| session.scene.registry().find(k).is_none()) {
+            let label = plugin.component(&key).map(|c| c.label.clone());
+            kinds.push(json!({ "name": key, "label": label, "removable": true, "plugin": plugin.entry.id }));
+        }
+    }
     Ok(Value::Array(kinds))
 }
 
@@ -691,6 +699,11 @@ fn object_create(session: &mut Session, params: &Value) -> Result<Value, Command
         session.scene.reparent(id, p.parent, p.index)?;
     }
     for (component, value) in p.components {
+        // A plugin's component is checked against its description and filled in.
+        if bayleaf_scene::registry::is_plugin_key(&component) {
+            crate::plugins::add_component(session, id, &component, &value)?;
+            continue;
+        }
         if session.scene.component(id, &component).is_err() {
             session.scene.add_component(id, &component)?;
         }
@@ -938,7 +951,8 @@ fn object_reparent(session: &mut Session, params: &Value) -> Result<Value, Comma
 
 fn component_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: SetParams = parse(params)?;
-    session.scene.set_component(p.id, &p.component, p.value)?;
+    let value = crate::plugins::checked(session, &p.component, &p.value)?.unwrap_or(p.value);
+    session.scene.set_component(p.id, &p.component, value)?;
     crate::prefab_cmds::note_override(&mut session.scene, p.id, &p.component);
     Ok(json!({}))
 }
@@ -948,7 +962,11 @@ fn component_add(session: &mut Session, params: &Value) -> Result<Value, Command
     if let Some(module) = crate::modules::component_off(session, &p.component) {
         return Err(CommandError::Failed(crate::modules::off_message(&format!("The component {}", p.component), module)));
     }
-    session.scene.add_component(p.id, &p.component)?;
+    if bayleaf_scene::registry::is_plugin_key(&p.component) {
+        crate::plugins::add_component(session, p.id, &p.component, &Value::Null)?;
+    } else {
+        session.scene.add_component(p.id, &p.component)?;
+    }
     crate::prefab_cmds::note_override(&mut session.scene, p.id, &p.component);
     Ok(json!({}))
 }
@@ -983,6 +1001,7 @@ fn component_reset(session: &mut Session, params: &Value) -> Result<Value, Comma
     let value = match p.script {
         None => match &from_prefab {
             Some((_, theirs)) => theirs.clone(),
+            None if bayleaf_scene::registry::is_plugin_key(&p.component) => crate::plugins::describing(session, &p.component)?.default_value(),
             None => session.scene.registry().find(&p.component).map(|kind| kind.default_value()).unwrap_or_default(),
         },
         Some(index) => {

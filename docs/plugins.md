@@ -106,3 +106,81 @@ the engine's own modules, need a framework for adding nodes:
   change its nodes without breaking saved graphs.
 - **Tested once for all.** The every-node tests (each kind compiles, survives hostile values, saves
   and reads back) run over whatever the catalog holds, plugin kinds included.
+
+## Making a plugin
+
+What is built so far (M17 part 1): components, systems and commands, isolated or built in. The
+example is `plugins/spinner` (a Spin component, a system that turns objects by it, and commands);
+`cargo xtask plugins` builds the plugins in `plugins/` to WebAssembly.
+
+**The folder.** A plugin's folder holds `plugin.json` and its crate (`Cargo.toml`, `src/lib.rs`).
+The crate is a plain library depending on `bayleaf-plugin-api`, by path to the engine's source
+(`crates/plugin-api`), so a game's player built with it uses the same copy of the API.
+
+**The manifest** (`plugin.json`):
+
+```json
+{
+  "format": "bayleaf.plugin", "manifest": 1,
+  "id": "example.spinner", "name": "Spinner", "version": "0.1.0",
+  "api": ["0.1"], "needs": [], "editor": "wasm",
+  "reach": { "projectFiles": true, "components": [] },
+  "components": [
+    { "name": "spin", "label": "Spin", "menu": "Motion/Spin", "fields": [
+      { "name": "speed", "type": "number", "default": 90, "min": -1440, "max": 1440 },
+      { "name": "axis", "type": "choice", "choices": ["x", "y", "z"], "default": "y" }
+    ] }
+  ]
+}
+```
+
+- `id` is the author's prefix and the plugin's name (`author.plugin`, each a lowercase letter then
+  letters and digits). A component's key in scene files is the id, a dot and its name
+  (`example.spinner.spin`); a command's id is the id, a dot and its name (`example.spinner.count`).
+- `api` lists the `bayleaf-plugin-api` versions it works with: `"0.1"` takes every 0.1.x, `"0.1.2"`
+  0.1.2 and later 0.1.x, `"1"` every 1.x. A plugin for another API is refused, saying which.
+- `needs` names modules (`docs/modules.md`) that must be on; `editor` is `wasm` or `builtin`, the
+  way it suggests running in the editor.
+- `reach` is what it asks to reach when isolated beyond its own components: `projectFiles`
+  (reading the project's files), `components` (other modules' components by key, read and
+  changed). `network` is accepted but nothing reaches the network yet.
+- Each component's `fields` describe its values: `type` is `number`, `whole`, `bool`, `text`,
+  `choice` (with `choices`), `vector` (three numbers), `color` (four, 0 to 1), `object` (an
+  object's id) or `file` (a path in the project); `min` and `max` clamp numbers. The editor shows,
+  checks, saves and undoes the component from these alone, so its values must match the crate's
+  type field by field.
+
+**The code.** Each component is a `serde` type with `Default` that implements
+`bayleaf_plugin_api::Component` (`const NAME: &str = "spin"`). A system is a `fn(&mut Ctx)` run each
+step of play; a command is a `fn(&mut Ctx, &Value) -> Result<Value, String>`. `Ctx` gives the
+step's `delta()` and `time()`, `each::<C>` and `each_moving::<C>` (each component in place, with
+its object's transform), `get`, `get_mut`, `add`, `remove`, `transform`, `set_transform`, `other`
+and `set_other` (granted components), `read_file` (granted project files) and `log`. The crate
+ends with `bayleaf_plugin_api::export!(plugin);`, where `plugin()` returns
+`Plugin::new("example.spinner").component::<Spin>().system("spin", spin).command(...)`.
+
+The same code runs both ways. Built in, `Ctx` reaches the ECS world directly. Isolated, the engine
+sends the objects with the plugin's components (and their transforms and the granted components)
+into the sandbox, and applies what changed. A command runs on a copy either way and its changes go
+through the scene's edits, so it is one undo step; a system's changes in play mode are not recorded.
+Test a plugin both ways, as `crates/engine/tests/it` does for the example.
+
+**In a project.** Project Settings > Modules > Plugins (or the commands): add the folder
+(`project.plugin.add {path}`), turn it on (`project.plugin.set {id, on: true}`), grant what it asks
+(`grant`), choose how it runs (`mode: isolated` or `builtin`; built in needs `trust: true` and
+licences on the list games may ship). Isolated, build it with Build (`project.plugin.build`, into the
+project's `.build/plugins`; needs Rust and `rustup target add wasm32-unknown-unknown`); it reloads
+when built again. `project.plugins` lists them, whether each runs and why not. Its commands are
+listed and run like the engine's, so the command line and agents (MCP) reach them as they are.
+
+**Built in, today.** `project.plugins.buildEditor` writes the Cargo workspace of an editor with the
+project's built-in plugins compiled in, kept per set of plugins in `~/.bayleaf/editors/<set>`, and
+builds it with `build: true`. The editor does not yet build itself and restart in it: start the
+program it builds (`bayleaf --safe-start` leaves its built-in plugins out). Exporting a game with
+plugins needs native mode, which builds them into its player; web games cannot have plugins yet.
+
+**Not yet** (later parts of M17): graph nodes, importers, editor parts, the network, writing project
+files, an exported game's notice of its plugins' licences, and the editor rebuilding and restarting
+itself. What Terrain needs before it can move onto the API: its brushes and Scene view tools (editor
+parts), its height maps as files a plugin writes, drawing (the render extract has no hook for a
+plugin's meshes), colliders for physics, and its graph nodes.
