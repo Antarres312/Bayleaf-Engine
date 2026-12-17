@@ -2692,6 +2692,33 @@ fn average(image: &bayleaf_render::Image, columns: std::ops::Range<u32>, rows: s
 }
 
 #[test]
+fn scene_reflections_are_drawn_again_once_an_edited_scene_keeps_still() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0}), [0.0; 3], [0.0; 3]);
+    let mut frame = extract(&scene, CameraView::look_at(Vec3::new(0.0, 1.0, 4.0), Vec3::ZERO, 50.0, 1.0), OPTIONS);
+    let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 32, 32);
+    renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+    assert!(renderer.stats().scene_captured, "the first frame draws them at once");
+    renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+    assert!(!renderer.stats().scene_captured && !renderer.stats().scene_waiting, "an unchanged scene is not drawn again");
+    // An edit, as each frame of a drag makes one: the reflections wait for the scene to keep still.
+    frame.scene_version = frame.scene_version.wrapping_add(1);
+    renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+    let stats = renderer.stats();
+    assert!(!stats.scene_captured && stats.scene_waiting, "right after an edit they wait");
+    std::thread::sleep(bayleaf_render::SCENE_REFLECTION_SETTLE * 2);
+    renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+    let stats = renderer.stats();
+    assert!(stats.scene_captured && !stats.scene_waiting, "once the scene kept still they are drawn again");
+    // Another size is drawn at once.
+    frame.scene_reflection_size = 256;
+    renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+    assert!(renderer.stats().scene_captured, "a new size is drawn at once");
+}
+
+#[test]
 fn a_mirror_without_a_reflection_volume_shows_the_floor_behind_the_camera() {
     let Some(gpu) = gpu() else { return };
     // A mirror facing the camera on a red floor under a blue sky, with no Reflection Volume and no

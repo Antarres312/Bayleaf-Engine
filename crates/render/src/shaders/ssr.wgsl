@@ -367,10 +367,58 @@ fn ray_meets(start: vec3<f32>, r: vec3<f32>, cone: f32) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
     let pixels = cone * hit.z / max(distance(start, globals.camera_pos.xyz), 1e-3) * picture_size().y * 0.25;
-    let color = textureSampleLevel(scene_color, color_sampler, hit.xy, clamp(log2(max(pixels, 1.0)), 0.0, reflect_info.b.z - 1.0)).rgb;
+    var color = textureSampleLevel(scene_color, color_sampler, hit.xy, clamp(log2(max(pixels, 1.0)), 0.0, reflect_info.b.z - 1.0)).rgb;
+    if (pixels <= 1.0) {
+        color = inside_outline(hit.xy, color);
+    }
     let border = min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y));
     let sure = hit.w * smoothstep(0.0, 0.06, border) * (1.0 - smoothstep(0.75, 1.0, hit.z / reach));
     return vec4<f32>(color * sure, sure);
+}
+
+// The colour a sharp ray takes where it met the point `uv` of the picture, `seen` as read there. At
+// a shape's outline the picture's pixel is part shape, part what lies beside it (its several
+// samples a pixel), and a mirror would show that blend as a pale or dark line along the shape's
+// reflected edge; there the pixel's neighbours on the same surface, on the side away from the
+// other one, give the shape's own colour.
+fn inside_outline(uv: vec2<f32>, seen: vec3<f32>) -> vec3<f32> {
+    let size = picture_size();
+    let at = clamp(vec2<i32>(floor(uv * size)), vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
+    let depth = textureLoad(scene_depth, at, 0).x;
+    let facing = textureLoad(surface_normal, at, 0).xyz;
+    if (depth >= 1.0 || dot(facing, facing) <= 1e-6) {
+        return seen;
+    }
+    let n = normalize(facing);
+    let point = world_at((vec2<f32>(at) + vec2<f32>(0.5)) / size, depth);
+    let far = distance(point, globals.camera_pos.xyz);
+    let around = array<vec2<i32>, 4>(vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1));
+    var sum = vec3<f32>(0.0);
+    var count = 0.0;
+    for (var k = 0; k < 4; k = k + 1) {
+        let out = at + around[k];
+        let inward = at - around[k];
+        if (any(out < vec2<i32>(0)) || any(out >= vec2<i32>(size)) || any(inward < vec2<i32>(0)) || any(inward >= vec2<i32>(size))) {
+            continue;
+        }
+        if (!same_surface(out, n, point, far, size) && same_surface(inward, n, point, far, size)) {
+            sum = sum + textureLoad(scene_color, inward, 0).rgb;
+            count = count + 1.0;
+        }
+    }
+    return select(seen, sum / max(count, 1.0), count > 0.0);
+}
+
+// Whether the pixel `p` shows the surface through `point` across `n` (`far` from the eye): facing
+// about the same way, in about the same plane.
+fn same_surface(p: vec2<i32>, n: vec3<f32>, point: vec3<f32>, far: f32, size: vec2<f32>) -> bool {
+    let depth = textureLoad(scene_depth, p, 0).x;
+    let facing = textureLoad(surface_normal, p, 0).xyz;
+    if (depth >= 1.0 || dot(facing, facing) <= 1e-6) {
+        return false;
+    }
+    let off_plane = abs(dot(n, world_at((vec2<f32>(p) + vec2<f32>(0.5)) / size, depth) - point));
+    return dot(normalize(facing), n) > 0.9 && off_plane < far * 0.01;
 }
 
 // Where a mirror's rays meet the edge of something (what neighbouring pixels' rays found differs

@@ -14,7 +14,8 @@
 //! Scene Reflections are one more such volume, made by the renderer rather than placed: a box
 //! around all of the frame's shapes, drawn from a point among them ([`ScenePlace`]), behind every
 //! placed volume (it is last, so a placed one covers it where they overlap). It is drawn again
-//! only when the scene changes ([`crate::Frame::scene_version`]), at [`SCENE_RESOLUTION`].
+//! only when the scene changes ([`crate::Frame::scene_version`]) and has kept still for
+//! [`SCENE_REFLECTION_SETTLE`], at [`crate::Frame::scene_reflection_size`].
 
 use bayleaf_core::StableId;
 use bayleaf_core::math::{DVec3, Mat4, Vec3};
@@ -28,8 +29,15 @@ const FACES: [(Vec3, Vec3); 6] =
     [(Vec3::X, Vec3::NEG_Y), (Vec3::NEG_X, Vec3::NEG_Y), (Vec3::NEG_Y, Vec3::NEG_Z), (Vec3::Y, Vec3::Z), (Vec3::Z, Vec3::NEG_Y), (Vec3::NEG_Z, Vec3::NEG_Y)];
 /// Under this id Scene Reflections keep their layer of the maps; no object has it.
 pub const SCENE_ID: StableId = StableId::from_u128(u128::MAX);
-/// Pixels along each side of the six pictures Scene Reflections draw.
-pub const SCENE_RESOLUTION: u32 = 128;
+/// The sizes Scene Reflections may draw their six pictures at, in pixels a side (Project Settings >
+/// Graphics), and the size unless the project says otherwise: sharp enough for a mirror (its maps
+/// are twice as large, 1024 texels a side: about 11 MB a layer with their smaller copies).
+pub const SCENE_REFLECTION_SIZES: [u32; 4] = [128, 256, 512, 1024];
+pub const DEFAULT_SCENE_REFLECTION_SIZE: u32 = 512;
+/// How long the scene keeps still, after a change, before Scene Reflections are drawn again (the
+/// first time they are drawn at once): while an object is dragged the views stay smooth, and the
+/// reflection follows when it stops.
+pub const SCENE_REFLECTION_SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
 /// How high above the bottom of the shapes' bounds Scene Reflections draw the scene from, at
 /// most (about a person's eye), and how much room the box leaves around the shapes.
 const SCENE_EYE: f64 = 1.5;
@@ -108,8 +116,10 @@ impl ScenePlace {
         Some(Self { version: frame.scene_version, lo, hi, at })
     }
 
-    /// As a volume of a frame measured from `origin`.
-    pub(crate) fn volume(&self, origin: DVec3) -> ReflectionVolumeItem {
+    /// As a volume of a frame measured from `origin`, drawn `size` pixels a side (one of
+    /// [`SCENE_REFLECTION_SIZES`], else the nearest below); a new size draws it again.
+    pub(crate) fn volume(&self, origin: DVec3, size: u32) -> ReflectionVolumeItem {
+        let resolution = SCENE_REFLECTION_SIZES.iter().copied().filter(|s| *s <= size).max().unwrap_or(SCENE_REFLECTION_SIZES[0]);
         let lo = (self.lo - origin).as_vec3();
         let extent = (self.hi - self.lo).as_vec3().max(Vec3::splat(1e-3));
         ReflectionVolumeItem {
@@ -119,9 +129,9 @@ impl ScenePlace {
             extent,
             blend_distance: 0.0,
             intensity: 1.0,
-            resolution: SCENE_RESOLUTION,
+            resolution,
             every_frame: false,
-            version: self.version,
+            version: self.version ^ u64::from(resolution).rotate_left(40),
         }
     }
 }
@@ -216,6 +226,7 @@ pub(crate) fn capture_frame(frame: &Frame, volume: &ReflectionVolumeItem) -> Fra
         baked_lights: frame.baked_lights.clone(),
         reflection_volumes: Vec::new(),
         scene_reflections: false,
+        scene_reflection_size: frame.scene_reflection_size,
         scene_version: frame.scene_version,
         mirrors: Vec::new(),
         clip_plane: None,

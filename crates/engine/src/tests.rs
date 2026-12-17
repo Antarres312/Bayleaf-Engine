@@ -3246,6 +3246,19 @@ fn scene_reflections_are_a_project_setting_and_a_picture_says_when_they_are_off(
     registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
     let read = registry.execute(&mut session, "project.settings", &Value::Null).unwrap();
     assert!(crate::project_cmds::settings_of(&session).graphics.scene_reflections, "on in a new project");
+    // Their pictures' size: one of the sizes on offer, kept in the file.
+    assert!(read["settings"]["graphics"].get("sceneReflectionSize").is_none(), "the size it starts with is not written: {read}");
+    for size in [0, 300, 2048] {
+        let mut settings = read["settings"].clone();
+        settings["graphics"]["sceneReflectionSize"] = json!(size);
+        assert!(registry.execute(&mut session, "project.settings.set", &json!({"settings": settings})).is_err(), "{size} is refused");
+    }
+    let mut sharper = read["settings"].clone();
+    sharper["graphics"]["sceneReflectionSize"] = json!(1024);
+    registry.execute(&mut session, "project.settings.set", &json!({"settings": sharper})).unwrap();
+    let mut reopened = Session::default();
+    registry.execute(&mut reopened, "project.open", &json!({"path": dir})).unwrap();
+    assert_eq!(crate::project_cmds::settings_of(&reopened).graphics.scene_reflection_size, 1024, "kept in the project file");
     create(
         &registry,
         &mut session,

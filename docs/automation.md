@@ -381,7 +381,11 @@ keep it for volumes where things move, with a low resolution. A scene without vo
 Scene Reflections stand in where no volume covers a shiny surface, so a scene without any volume
 still reflects its shapes, not only the sky: the renderer adds one volume of its own, a box around
 all of the frame's shapes (not its sprites or text; a little room around them, at least 2 units
-high), at 128 pixels a picture, with the same blurred copies for rough surfaces. It is drawn from a
+high), with the same blurred copies for rough surfaces. Its pictures are
+`settings.graphics.sceneReflectionSize` pixels a side: 128, 256, 512 (unless set; sharp enough for
+a mirror) or 1024 (written to the project only when not 512); its maps are twice that, so at 512
+each layer of the maps takes about 11 MB, and every volume's layer is as large as the sharpest
+volume's. It is drawn from a
 point up to 1.5 units above the box's bottom (half its height if lower), clear of the shapes
 standing in the box by up to 1.5 units and, of such points, nearest their middle; it sees only the
 shapes' fronts and leaves the sky out, so where it shows no shape the sky is reflected in the
@@ -391,8 +395,11 @@ walls, near enough for the shapes inside; a shape's side turned away from that p
 behind it). It is behind every
 placed volume (they cover it where they overlap; with 8 volumes in the frame there is none), and is
 drawn when the scene is first drawn, after each edit and when `render.reflections.capture` without
-an `id` asks: never because the camera moved or the game plays, so it costs six small pictures of
-the scene only then. A scene whose shapes spread far (a large world) gets a blurrier, less well
+an `id` asks: never because the camera moved or the game plays, so it costs six pictures of the
+scene only then. After an edit a view waits until the scene has kept still for 150 ms
+(`SCENE_REFLECTION_SETTLE`), so dragging an object stays smooth and the reflection follows when it
+stops; meanwhile it shows the scene before the edit and `RenderStats.scene_waiting` asks for another
+frame. A single picture (`scene.render`) draws it at once. A scene whose shapes spread far (a large world) gets a blurrier, less well
 placed reflection: place Reflection Volumes there. `settings.graphics.sceneReflections` (true unless
 set; written to the project only when false, project version 27) turns it off for the editor's
 views, `scene.render` and the exported game, which then reflect the sky outside volumes as before;
@@ -431,7 +438,10 @@ the front the pixel shows, facing the ray, where the picture holds the point the
 it. Else it went in through a side the picture does not hold (the shape's back, or a side turned
 away from the eye) and misses. So a mirror beside such a side shows the reflection it was drawn
 with there, not a faded, striped copy of the sides the picture shows, and a ray coming back toward
-the camera is as sure as any other: a shape beside a mirror shows in it whole, not faded. `steps`
+the camera is as sure as any other: a shape beside a mirror shows in it whole, not faded. Where a
+mirror's ray meets a shape at its outline, whose pixel is part shape and part what lies beside it,
+it takes the shape's own colour from the pixel just inside, so the reflected edge has no pale or
+dark line. `steps`
 (the Quality in the editor) sets how far a ray may go before it gives up: 128 plus three times
 `steps` moves through the copies, more in proportion for pictures taller than 720 pixels, at most
 1024, so the old meaning (fixed steps along the ray) maps onto the new one and old files keep

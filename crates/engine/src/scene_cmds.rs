@@ -533,7 +533,7 @@ pub(crate) fn scene_render(session: &mut Session, params: &Value) -> Result<Valu
         bayleaf_render::extract_with(scene, camera, options, &mut posed)
     };
     frame.hide_covered = graphics.hide_covered;
-    frame.scene_reflections = graphics.scene_reflections;
+    graphics.reflect_scene(&mut frame);
     particles.add_to(&mut frame, scene, &mut assets, crate::draw_paths(session).particles_as_sprites());
     frame.draw_as(mode);
     let mut warnings = assets.warnings;

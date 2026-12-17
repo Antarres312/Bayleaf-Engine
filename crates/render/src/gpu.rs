@@ -265,6 +265,9 @@ pub struct RenderStats {
     pub captured: u32,
     /// Whether the last frame drew Scene Reflections' six pictures again.
     pub scene_captured: bool,
+    /// Whether the last frame showed Scene Reflections of the scene before its latest change,
+    /// waiting for it to keep still ([`crate::SCENE_REFLECTION_SETTLE`]): draw another frame then.
+    pub scene_waiting: bool,
     /// Flat Mirrors the last frame drew the scene for again (one picture each).
     pub mirrored: u32,
 }
@@ -474,6 +477,10 @@ pub struct Renderer {
     scene_volume: Option<crate::extract::ReflectionVolumeItem>,
     /// Whether the last frame drew them again.
     scene_captured: bool,
+    /// The scene's version the frames show, and since when.
+    scene_seen: Option<(u64, bayleaf_core::time::Instant)>,
+    /// Whether the last frame waited for the scene to keep still before drawing them again.
+    scene_waiting: bool,
     /// The sizes the frame being drawn needs of its large images, so that the faces of a volume
     /// drawn before it, which upload them first, upload them at those sizes.
     seen_needs: HashMap<u64, usize>,
@@ -805,6 +812,8 @@ impl Renderer {
             scene_place: None,
             scene_volume: None,
             scene_captured: false,
+            scene_seen: None,
+            scene_waiting: false,
             seen_needs: HashMap::new(),
             joints,
             joint_rows: 1,
@@ -866,6 +875,7 @@ impl Renderer {
         };
         self.captured = 0;
         self.scene_captured = false;
+        self.scene_waiting = false;
         let mut volumes = frame.reflection_volumes.clone();
         self.scene_volume = self.scene_volume_of(frame);
         volumes.extend(self.scene_volume.clone());
@@ -915,17 +925,26 @@ impl Renderer {
     }
 
     /// Scene Reflections for `frame`, behind its Reflection Volumes: placed where they were last
-    /// drawn while the scene is unchanged, else around the frame's shapes now. None when they are
+    /// drawn while the scene is unchanged or has not yet kept still for
+    /// [`crate::SCENE_REFLECTION_SETTLE`] since it changed (so dragging an object does not draw them
+    /// every frame), else around the frame's shapes now; the first time at once. None when they are
     /// off, the frame is not drawn lit (the other views show no effects), or every volume's place
     /// is taken.
     fn scene_volume_of(&mut self, frame: &Frame) -> Option<crate::extract::ReflectionVolumeItem> {
         if !frame.scene_reflections || !frame.mode.shows_effects() || frame.reflection_volumes.len() >= MAX_REFLECTION_VOLUMES {
             return None;
         }
-        if self.scene_place.is_none_or(|place| place.version != frame.scene_version) {
-            self.scene_place = crate::reflections::ScenePlace::around(frame);
+        let now = bayleaf_core::time::Instant::now();
+        if self.scene_seen.is_none_or(|(version, _)| version != frame.scene_version) {
+            self.scene_seen = Some((frame.scene_version, now));
         }
-        self.scene_place.map(|place| place.volume(frame.camera.origin))
+        let still = self.scene_seen.is_some_and(|(_, since)| now.duration_since(since) >= crate::SCENE_REFLECTION_SETTLE);
+        match self.scene_place {
+            Some(place) if place.version != frame.scene_version && !still => self.scene_waiting = true,
+            Some(place) if place.version == frame.scene_version => {}
+            _ => self.scene_place = crate::reflections::ScenePlace::around(frame),
+        }
+        self.scene_place.map(|place| place.volume(frame.camera.origin, frame.scene_reflection_size))
     }
 
     /// Draws the scene around each of `volumes` (`frame`'s Reflection Volumes, then Scene
@@ -1227,6 +1246,7 @@ impl Renderer {
             unsorted: self.unsorted,
             captured: self.captured,
             scene_captured: self.scene_captured,
+            scene_waiting: self.scene_waiting,
             mirrored: self.mirrored,
         }
     }

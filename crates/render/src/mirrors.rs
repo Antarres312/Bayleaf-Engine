@@ -205,6 +205,7 @@ pub(crate) fn mirror_frame(frame: &Frame, mirror: &FlatMirrorItem) -> Option<Fra
         baked_lights: frame.baked_lights.clone(),
         reflection_volumes: frame.reflection_volumes.clone(),
         scene_reflections: frame.scene_reflections,
+        scene_reflection_size: frame.scene_reflection_size,
         scene_version: frame.scene_version,
         mirrors: Vec::new(),
         clip_plane: Some(plane),

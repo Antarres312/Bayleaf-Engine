@@ -452,6 +452,24 @@ fn graphics_section(ui: &mut egui::Ui, t: &theme::Tokens, settings: &mut Project
         .show(ui, |ui| {
             ui.checkbox(&mut graphics.scene_reflections, tl("Scene Reflections"))
                 .on_hover_text(tl("Shiny surfaces reflect the shapes around them, not only the sky"));
+            ui.add_enabled_ui(graphics.scene_reflections, |ui| {
+                crate::value_editor::row(ui, t, "Picture Size", |ui, label, width| {
+                    craft_ui::ComboBox::from_id_salt("scene reflection size")
+                        .width((width - 1.0).max(16.0))
+                        .selected_text(crate::i18n::tf("{size} × {size}", &[("size", &graphics.scene_reflection_size.to_string())]))
+                        .show_ui(ui, |ui| {
+                            for size in bayleaf_render::SCENE_REFLECTION_SIZES {
+                                let text = crate::i18n::tf("{size} × {size}", &[("size", &size.to_string())]);
+                                if ui.selectable_label(graphics.scene_reflection_size == size, text).clicked() {
+                                    graphics.scene_reflection_size = size;
+                                }
+                            }
+                        })
+                        .response
+                        .labelled_by(label)
+                        .on_hover_text(tl("Pixels per side of each of the six pictures of the scene: larger is sharper in mirrors and uses more graphics memory and time each time the scene changes"));
+                });
+            });
         });
 }
 

@@ -920,6 +920,10 @@ pub struct Frame {
     /// Reflection Volume covers reflect one picture of the whole scene, drawn around a point among
     /// its shapes (see [`crate::reflections::ScenePlace`]); off, they reflect the sky.
     pub scene_reflections: bool,
+    /// Pixels along each side of Scene Reflections' six pictures, one of
+    /// [`crate::SCENE_REFLECTION_SIZES`]: larger is sharper in a mirror and takes more memory and
+    /// time each time they are drawn.
+    pub scene_reflection_size: u32,
     /// Changes whenever that picture must be drawn again: the scene was edited or opened, or
     /// `render.reflections.capture` asked.
     pub scene_version: u64,
@@ -1712,6 +1716,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         baked_lights,
         reflection_volumes: nearest_reflections(reflection_volumes, camera.position),
         scene_reflections: true,
+        scene_reflection_size: crate::DEFAULT_SCENE_REFLECTION_SIZE,
         scene_version: scene_version(scene),
         mirrors,
         clip_plane: None,
@@ -1804,6 +1809,7 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         baked_lights: Vec::new(),
         reflection_volumes: Vec::new(),
         scene_reflections: false,
+        scene_reflection_size: crate::DEFAULT_SCENE_REFLECTION_SIZE,
         scene_version: 0,
         mirrors: Vec::new(),
         clip_plane: None,
