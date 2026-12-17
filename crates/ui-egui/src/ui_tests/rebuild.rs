@@ -241,6 +241,8 @@ fn a_web_export_asks_before_it_builds_the_games_web_player_with_its_plugins() {
     harness.run_steps(3);
     harness.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Web").click();
     harness.run_steps(3);
+    harness.get_by_label("Folder").click();
+    harness.run_steps(2);
     harness.get_by_label("Folder").type_text(&base.join("out").display().to_string());
     harness.run_steps(3);
 
