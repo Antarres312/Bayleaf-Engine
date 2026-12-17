@@ -1716,6 +1716,43 @@
     "disabledReason": "no prefab is open"
   },
   {
+    "id": "merge.files",
+    "label": "Merge Scene Files",
+    "menu": "",
+    "shortcut": "",
+    "params": "{ours, theirs, base?, output?}: merges two versions of a scene or prefab file (ours, the one merged into, and theirs) against the version both started from (base; left out when there is none, and then every difference is a conflict), by object, component and field: a value changed on one side takes that side's, and one changed differently on both is a conflict. Writes the result to output (ours when left out): a file with conflicts holds our side of each and lists them, and is mended with merge.conflicts and merge.resolve before it opens. A prefab variant is not merged by object. Returns {output, conflicts} (how many)",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "merge.conflicts",
+    "label": "Merge Conflicts",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path}: the conflicts a merge left in a scene or prefab file: those merge.files listed in it, or, for a file with a line merge's conflict markers, those of merging its sides by object (with the base when the markers carry it). Returns {path, markers, conflicts: [{index, kind (object, parent, component, field or settings), object?, name?, place, path, baseUnknown, base?, ours?, theirs?}]}: a side's value is left out where that side has none; for kind object (kept on one side, deleted on the other) a side's value is the list of objects it keeps",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "merge.resolve",
+    "label": "Resolve Merge Conflicts",
+    "menu": "File/Mend Merge Conflicts…",
+    "shortcut": "",
+    "params": "{path, pick, conflicts?}: chooses a side, pick ours or theirs, for the conflicts at the indexes in conflicts (as merge.conflicts numbers them; every one when left out) and writes the file; with none left it is a plain scene or prefab file again. A choice that would leave the file unreadable (an object inside one deleted, an object inside its own child) is refused and nothing is written. Returns {path, resolved, remaining}",
+    "prompt": "dialog",
+    "enabled": true
+  },
+  {
+    "id": "merge.setup",
+    "label": "Set Up Scene Merging",
+    "menu": "File/Set Up Scene Merging",
+    "shortcut": "",
+    "params": "{cli?}: sets the open project up so the version control tool merges its scenes and prefabs by object: adds the merge driver to the project's .gitattributes, and names the command that runs it (cli, the bayleaf-cli program: the one beside this program when left out) in the repository's settings with git config. Returns {attributes, added, driver, configured, note?}: configured is false, with the reason and the lines to run in note, when the settings could not be written",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
     "id": "script.new",
     "label": "New Script",
     "menu": "",

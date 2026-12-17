@@ -1032,7 +1032,12 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         Some(Action::OpenScene(path)) => editor.open_scene(&path),
         Some(Action::PlacePrefab(path)) => editor.place_prefab(&path),
         Some(Action::OpenPrefab(path)) => {
-            editor.dispatch("prefab.open", &json!({ "path": path }), None);
+            // A prefab a merge left conflicts in is mended first.
+            if crate::merge_window::conflicted(&path) {
+                crate::merge_window::open(editor, &path);
+            } else {
+                editor.dispatch("prefab.open", &json!({ "path": path }), None);
+            }
         }
         Some(Action::NewKeyframes(prefab)) => crate::timeline_view::new_for_prefab(editor, &prefab),
         Some(Action::CreateVariant(base)) => {

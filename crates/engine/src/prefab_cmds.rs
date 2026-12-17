@@ -377,8 +377,14 @@ fn read_file(session: &Session, source: &str) -> Result<(PathBuf, PrefabFile), C
     let path = session.allowed(&session.script_dir().join(source), Access::Read)?;
     let text =
         bayleaf_core::files::read_to_string(&path).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?;
+    let read =
+        bayleaf_scene::doc::read_text(&text).map_err(|e| CommandError::Said(crate::msg!("{path} is not a prefab: {e}", path = path.display(), e = e)))?;
+    if !read.conflicts.is_empty() {
+        let why = bayleaf_scene::merge::still_conflicted(read.conflicts.len());
+        return Err(CommandError::Said(crate::msg!("{path}: {why}", path = path.display(), why = why)));
+    }
     let file: PrefabFile =
-        serde_json::from_str(&text).map_err(|e| CommandError::Said(crate::msg!("{path} is not a prefab: {e}", path = path.display(), e = e)))?;
+        serde_json::from_value(read.value).map_err(|e| CommandError::Said(crate::msg!("{path} is not a prefab: {e}", path = path.display(), e = e)))?;
     if file.format != PREFAB_FORMAT || !(1..=bayleaf_scene::doc::VERSION).contains(&file.version) {
         return Err(CommandError::Said(crate::msg!("{path} is not a prefab this engine can read", path = path.display())));
     }
@@ -516,7 +522,9 @@ fn write_file(path: &Path, file: &PrefabFile) -> Result<PathBuf, CommandError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| CommandError::Said(crate::msg!("cannot make {parent}: {e}", parent = parent.display(), e = e)))?;
     }
-    let text = serde_json::to_string_pretty(&file).map_err(|e| CommandError::Failed(e.to_string()))?;
+    // Written as scenes are, so two people's changes to it merge (scene format 82).
+    let value = serde_json::to_value(file).map_err(|e| CommandError::Failed(e.to_string()))?;
+    let text = bayleaf_scene::doc::file_text(&value, &[]);
     std::fs::write(&path, text).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
     Ok(path)
 }

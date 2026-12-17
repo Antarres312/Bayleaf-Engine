@@ -45,6 +45,23 @@ enum Cmd {
         #[arg(long)]
         scene: Option<PathBuf>,
     },
+    /// Merge three versions of a scene or prefab file by object, component and field: the merge
+    /// driver a version control tool runs (`docs/version-control.md`), as `merge %O %A %B`. The
+    /// result goes to ours unless --output names another file. Exits with 0 when it merged cleanly
+    /// and 1 when conflicts are left in the file (mend them in the editor, or with merge.conflicts
+    /// and merge.resolve). A file it cannot merge by object (a prefab variant) is merged by line
+    /// with `git merge-file` instead, which marks its conflicts in the text.
+    Merge {
+        /// The version both sides started from (empty when both sides added the file).
+        base: PathBuf,
+        /// Our version, the one merged into; the result is written here.
+        ours: PathBuf,
+        /// Their version, the one merged in.
+        theirs: PathBuf,
+        /// Write the result here instead of over ours.
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
     /// Run an MCP server on stdio for AI agents. It refuses to start without both automation roots,
     /// and refuses file access outside them (AA 18).
     Mcp {
@@ -105,6 +122,29 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             println!("{}", serde_json::to_string_pretty(&json!({ "results": results }))?);
+        }
+        Cmd::Merge { base, ours, theirs, output } => {
+            let params = json!({ "base": base, "ours": ours, "theirs": theirs, "output": output.as_ref().unwrap_or(&ours) });
+            let conflicts = match registry.execute(&mut session, "merge.files", &params) {
+                // Quiet when it merged, as merge drivers are.
+                Ok(result) => result["conflicts"].as_u64().unwrap_or(0),
+                Err(error) if output.as_ref().is_none_or(|o| *o == ours) => {
+                    eprintln!("bayleaf merge: {error}; merging by line instead");
+                    let status = std::process::Command::new("git")
+                        .args(["merge-file", "-L", "ours", "-L", "base", "-L", "theirs"])
+                        .arg(&ours)
+                        .arg(&base)
+                        .arg(&theirs)
+                        .status()
+                        .context("git merge-file could not run")?;
+                    u64::try_from(status.code().unwrap_or(1)).unwrap_or(1)
+                }
+                Err(error) => bail!("{error}"),
+            };
+            if conflicts > 0 {
+                eprintln!("bayleaf merge: {conflicts} conflict(s) left in {}", output.as_ref().unwrap_or(&ours).display());
+                std::process::exit(1);
+            }
         }
         Cmd::Mcp { read_roots, write_roots, bridge, token_file, scene } => {
             // Checked in both modes, so the roots are always real folders (AA 18).
