@@ -136,7 +136,11 @@ pub fn inside(project: &Path, relative: &str) -> PathBuf {
 /// A named path made plain: `\` as `/`, `.` and `..` worked out, relative to the project; `None`
 /// for one outside it (absolute, or above it).
 pub fn plain(named: &str) -> Option<String> {
-    let named = named.replace('\\', "/");
+    // A drive path (`C:/…`) is outside on every system, and doubled separators read as one.
+    if bayleaf_core::files::names_absolute(named) {
+        return None;
+    }
+    let named = bayleaf_core::files::tidy_named(named);
     let path = Path::new(&named);
     let mut parts: Vec<String> = Vec::new();
     for component in path.components() {
@@ -302,6 +306,80 @@ pub fn named_by(project: &Path, file: &str) -> Vec<String> {
     }
     let mut seen = BTreeSet::new();
     named.into_iter().filter_map(|n| plain(&n)).filter(|n| n != file && seen.insert(n.clone())).collect()
+}
+
+/// A file a project file names outside the project. The game takes only the project's files, so
+/// it would not have it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Outside {
+    /// The file named: a full path, with `/`.
+    pub path: String,
+    /// The name as the file writes it.
+    pub written: String,
+    /// When the full path leads back into the project, the file there, relative to the project
+    /// folder: the game still lacks it, as it finds files only by their place in the project.
+    pub inside: Option<String>,
+}
+
+/// The full path of a name not made from the project folder: an absolute one, or one that climbs
+/// above the project folder (`joined`: as written, or for a model's name, joined to the model's
+/// folder); `None` for a name inside the project. A name written with doubled separators
+/// (`C:/\/Folder/…`) reads as the plain one.
+pub fn outside_path(project: &Path, joined: &str) -> Option<PathBuf> {
+    if plain(joined).is_some() {
+        return None;
+    }
+    let tidy = bayleaf_core::files::tidy_named(joined);
+    let full = if bayleaf_core::files::names_absolute(&tidy) { PathBuf::from(&tidy) } else { project.join(&tidy) };
+    Some(bayleaf_core::files::plain(&full))
+}
+
+/// What a name [`outside_path`] gives a full path for stands for (`written`: the name as written).
+pub fn outside(project: &Path, written: String, joined: &str) -> Option<Outside> {
+    let full = outside_path(project, joined)?;
+    let inside = relative_to(&bayleaf_core::files::plain(project), &full);
+    Some(Outside { path: full.to_string_lossy().replace('\\', "/"), written, inside })
+}
+
+/// The files `file` (relative to `project`) names outside the project, each once, in the order
+/// found: absolute names and names that climb above the project folder. The same readers as
+/// [`named_by`]; a JSON file's names of fonts and game text count too.
+pub fn outside_named_by(project: &Path, file: &str) -> Vec<Outside> {
+    let full = inside(project, file);
+    if bayleaf_core::files::len(&full).is_ok_and(|len| len > MAX_READ_BYTES) {
+        return Vec::new();
+    }
+    let extension = Path::new(file).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let folder = file.rsplit_once('/').map_or("", |(folder, _)| folder);
+    // A model names its files beside it; an absolute name stands as it is.
+    let beside = |name: &str| {
+        if folder.is_empty() || bayleaf_core::files::names_absolute(name) { name.to_owned() } else { format!("{folder}/{name}") }
+    };
+    let read_json = || bayleaf_core::files::read(&full).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    // Each name as written, and as a path from the project folder.
+    let mut names: Vec<(String, String)> = Vec::new();
+    match extension.as_str() {
+        "gltf" => {
+            if let Some(value) = read_json() {
+                names.extend(gltf_names_at(&value).into_iter().map(|(_, uri)| (uri.clone(), beside(&uri.replace("%20", " ")))));
+            }
+        }
+        "obj" | "mtl" => {
+            if let Ok(bytes) = bayleaf_core::files::read(&full) {
+                names.extend(obj_names_at(&String::from_utf8_lossy(&bytes)).into_iter().map(|(_, name)| (name.clone(), beside(&name))));
+            }
+        }
+        e if JSON_EXTENSIONS.contains(&e) => {
+            if let Some(value) = read_json() {
+                let mut found = Vec::new();
+                json_names_at(&value, &mut Vec::new(), true, &crate::usages::can_be_named, &mut found);
+                names.extend(found.into_iter().map(|f| (f.text.clone(), f.text)));
+            }
+        }
+        _ => {}
+    }
+    let mut seen = BTreeSet::new();
+    names.into_iter().filter_map(|(written, joined)| outside(project, written, &joined)).filter(|o| seen.insert(o.written.clone())).collect()
 }
 
 /// A named file that is not there.

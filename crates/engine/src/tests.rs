@@ -182,6 +182,9 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"plugin": "example.ground", "tool": "raise", "phase": "press", "ray": {"origin": [0, 10, 0], "direction": [0, -1, 0]}, "surface": {"point": [f64::MAX, f64::NAN, 0], "normal": [0, 0, 0], "object": "0".repeat(32)}}),
         json!({"plugin": "example.ground", "tool": "raise", "ray": {"origin": [0, 10, 0], "direction": [0, -1, 0]}, "surface": {"point": [0, 0], "normal": "up"}}),
         json!({"id": "0".repeat(32), "plugin": 5}),
+        // project.files.bringIn: a path of the wrong type, and a folder for one.
+        json!({"path": ["C:/\\/bayleaf-no-such-folder/x.png"]}),
+        json!({"path": {"folder": "assets/imported"}}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {

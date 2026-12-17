@@ -303,7 +303,25 @@ the export writes it as the packed project's main scene. `project.export.check` 
 and returns `{ready, findings, scripts, files, startScene, scenes}` (each scene's `path`, whether it is `included`
 and whether it is the `start`); it warns of a file that names a scene the game leaves out: each finding an `error`, `warning` or `note` with
 its message and file, and how each script would run. The export refuses while the check finds an
-error. For another desktop system, `player` must be a player built there (the check reads its first
+error, and gives the check's warnings again in its result (`warnings`). A game takes only the
+project's files, so the check warns of every file the game's files name outside the project folder
+(a full path, or a path that climbs above the project folder): an image a material's node names, a
+model, sound, font, script or prefab a scene or prefab names, a file a model names beside it. Each
+warning names the file that names it and the outside path, on every platform, and carries a `fix`:
+`{command: "project.files.bringIn", params: {path}}`. A path an older editor wrote with doubled
+separators (`C:/\/Folder/…`) reads as the plain one.
+
+`project.files.bringIn` (`{path?}`, Copy Into Project) copies those files into `assets/imported`,
+keeping each name (a number added when it is taken; a file already there with the same contents is
+used again; a model brings the files it names beside it), and names the copies instead in every
+project file, the open graphs and the open scene. A file a model names goes beside that model. A
+full path that leads into the project is written relative to it, with nothing copied. The open
+scene changes in memory as one undo step (save it to keep it); an open graph whose file was
+written stays saved. With `path` (the outside file's full path) it copies that file only, also when
+nothing names it yet: the editor does that when a file from outside the project is picked for a
+field, after asking (Copy or Link Anyway). It returns `{copied: [{from, to, new}], changed, scene,
+missing: [{file, by}], notChanged?}`; the outside files must be inside the read roots and the
+project files it writes inside the write roots, or it refuses before copying anything. For another desktop system, `player` must be a player built there (the check reads its first
 bytes to tell which system a program is for), since this computer cannot build one. A desktop player program carries the newest project and scene versions it reads, and the check refuses one that reads older versions than the editor writes, or that carries none (built before players said so): such a player would close as the game starts. A player that cannot open its game shows why in its window. For `web` the folder holds `index.html`, the web player
 (`bayleaf_player.js` and `bayleaf_player_bg.wasm`, copied from `player`, a folder, by default the
 one `cargo xtask web-player` built) and `game.pack`, the game's files in one file, which the web

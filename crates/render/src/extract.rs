@@ -153,7 +153,8 @@ pub struct FileAssets<'a> {
 
 impl FileAssets<'_> {
     fn load<T>(&mut self, path: &str, load: impl FnOnce(&mut Self, &std::path::Path) -> Result<T, String>) -> Option<T> {
-        let result = (self.allow)(&self.base.join(path)).and_then(|full| load(self, &full));
+        // A path an older editor wrote with doubled separators (`C:/\/Folder/…`) reads as the plain one.
+        let result = (self.allow)(&self.base.join(bayleaf_core::files::tidy_named(path))).and_then(|full| load(self, &full));
         match result {
             Ok(value) => Some(value),
             Err(error) => {

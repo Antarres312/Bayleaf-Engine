@@ -465,6 +465,28 @@ pub fn plain(path: &Path) -> PathBuf {
     out
 }
 
+/// A path as a file names it, tidied: `\` written as `/`, and a run of separators as one (a
+/// leading pair, which starts a network path, stays). Older editors wrote a drive path as
+/// `C:/\/Folder/…`; it reads as `C:/Folder/…`.
+pub fn tidy_named(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (index, c) in text.chars().enumerate() {
+        let c = if c == '\\' { '/' } else { c };
+        if c == '/' && index > 1 && out.ends_with('/') {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Whether a named path is absolute on any system: it starts with `/` or `\`, or with a drive
+/// letter and a separator (`C:/`), so a project made on one system reads the same on another.
+pub fn names_absolute(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    matches!(bytes.first(), Some(b'/' | b'\\')) || (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::memory::Store;
@@ -580,5 +602,14 @@ mod tests {
         store.remove_file(saves).unwrap();
         assert!(store.read(saves).is_err() && store.remove_file(saves).is_err(), "a removed file is gone");
         assert_eq!(store.take_written(), [saves.to_path_buf()], "and its removal is reported, so a browser forgets it too");
+    }
+
+    /// A drive path an older editor wrote with a stray `\` reads as the plain one; a network
+    /// path keeps its leading pair.
+    #[test]
+    fn a_named_path_with_doubled_separators_reads_as_the_plain_one() {
+        assert_eq!(super::tidy_named("C:/\\/Workspace/art\\logo.png"), super::tidy_named("C:/Workspace/art/logo.png"));
+        assert!(super::tidy_named("\\\\server\\share\\a.png").starts_with("//server/"));
+        assert!(super::names_absolute("C:/\\/Workspace/a.png") && super::names_absolute("/home/a.png") && !super::names_absolute("art/a.png"));
     }
 }

@@ -79,7 +79,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Export Game…",
             menu: "File/Export Game…",
             shortcut: "",
-            params: "{folder, platform?, mode?, player?, build?: bool}: writes the open project as a game into a new folder named after it inside folder: the player program under the game's name, and its scenes, assets and scripts in one file, game.pack, beside it (visual scripts compiled; Rust sources, build output and saved values left out; in native mode the pack is built into the program). platform is windows, linux, mac or web (default: this computer's); mode is how scripts run: interpreted, compiled or native (default: the project's choice for the platform); player is the program built on another system, or for the web the folder of the web player (default: the one cargo xtask web-player built). For the web the folder holds index.html, the web player and game.pack (the game's files in one file) instead; plugins run there as in the editor: isolated ones from game.pack, built-in ones compiled into a web player of the game's own, kept per set of plugins, which build: true builds when it is not built yet (many minutes the first time; ask the person first, as project.export.check's webPlayer says whether it is needed and why); NOTICE.txt lists the plugins' licences. The game starts with Project Settings' game.startScene (else the main scene) and takes along the scenes game.scenes lists (else every scene). Refused, with the reasons, when project.export.check finds an error; returns {path, program, files, compiled, skipped, bytes} (bytes: the size of the game's folder), and for the web plugins: {isolated, builtin, player: {folder, built (built by this export), kept (used as it was kept)}}",
+            params: "{folder, platform?, mode?, player?, build?: bool}: writes the open project as a game into a new folder named after it inside folder: the player program under the game's name, and its scenes, assets and scripts in one file, game.pack, beside it (visual scripts compiled; Rust sources, build output and saved values left out; in native mode the pack is built into the program). platform is windows, linux, mac or web (default: this computer's); mode is how scripts run: interpreted, compiled or native (default: the project's choice for the platform); player is the program built on another system, or for the web the folder of the web player (default: the one cargo xtask web-player built). For the web the folder holds index.html, the web player and game.pack (the game's files in one file) instead; plugins run there as in the editor: isolated ones from game.pack, built-in ones compiled into a web player of the game's own, kept per set of plugins, which build: true builds when it is not built yet (many minutes the first time; ask the person first, as project.export.check's webPlayer says whether it is needed and why); NOTICE.txt lists the plugins' licences. The game starts with Project Settings' game.startScene (else the main scene) and takes along the scenes game.scenes lists (else every scene). Refused, with the reasons, when project.export.check finds an error; returns {path, program, files, compiled, skipped, bytes, warnings} (bytes: the size of the game's folder; warnings: what the check warned of, as its findings, such as files named outside the project, which the game does not have), and for the web plugins: {isolated, builtin, player: {folder, built (built by this export), kept (used as it was kept)}}",
             prompt: Prompt::Dialog,
             mutates: Mutates::No,
             enabled: exportable,
@@ -90,7 +90,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Check Export",
             menu: "",
             shortcut: "",
-            params: "{platform?, mode?, player?}: whether the open project can be exported for platform with its scripts run in mode (defaults as for project.export), without writing anything; returns {platform, mode, ready, findings: [{severity: error|warning|note, message, file?}], scripts: [{path, kind, runs, note}], files, startScene, scenes: [{path, included, start}] (every scene of the project; Project Settings game.startScene and game.scenes choose them), and for the web webPlayer: {isolated, builtin, names, built, needed (the web player with the built-in plugins must be built first: project.export with build: true, after asking the person), reasons, set, folder, player, cannotBuild}}",
+            params: "{platform?, mode?, player?}: whether the open project can be exported for platform with its scripts run in mode (defaults as for project.export), without writing anything; returns {platform, mode, ready, findings: [{severity: error|warning|note, message, file?, fix?: {command, params} (a command that mends it: a file named outside the project, which the game would not have, is copied in by project.files.bringIn)}], scripts: [{path, kind, runs, note}], files, startScene, scenes: [{path, included, start}] (every scene of the project; Project Settings game.startScene and game.scenes choose them), and for the web webPlayer: {isolated, builtin, names, built, needed (the web player with the built-in plugins must be built first: project.export with build: true, after asking the person), reasons, set, folder, player, cannotBuild}}",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: exportable,
@@ -291,6 +291,8 @@ pub struct Job {
     target: Target,
     /// Native mode: build the player now, else leave it to build (`build` in the result).
     wait: bool,
+    /// What the check warned of, given again in the result (`warnings`).
+    warnings: Vec<Finding>,
 }
 
 impl Job {
@@ -372,7 +374,8 @@ pub fn prepare(session: &Session, params: &Value) -> Result<Job, CommandError> {
             Target::Native { engine, folder, icon: game_icon_path(session, &project), modules: crate::modules::used(session), plugins }
         }
     };
-    Ok(Job { name, project, out, platform, mode, target, wait: p.wait })
+    let warnings = report.findings.into_iter().filter(|f| f.severity == Severity::Warning).collect();
+    Ok(Job { name, project, out, platform, mode, target, wait: p.wait, warnings })
 }
 
 /// A step of an export, in the order they come.
@@ -625,6 +628,7 @@ pub fn run(job: &Job, report: &mut dyn FnMut(&Progress), stop: &AtomicBool) -> R
                 "build": Value::Null,
                 "bytes": bytes,
                 "plugins": plugins,
+                "warnings": job.warnings,
             }),
             lines,
         });
@@ -654,6 +658,7 @@ pub fn run(job: &Job, report: &mut dyn FnMut(&Progress), stop: &AtomicBool) -> R
             "build": pending,
             "packs": packs_report,
             "bytes": bytes,
+            "warnings": job.warnings,
         }),
         lines,
     })
@@ -905,6 +910,16 @@ pub struct Finding {
     /// The project file it is about, relative to the project folder.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    /// A command that mends it, when one does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<Fix>,
+}
+
+/// A command that mends what a finding says, with its params.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Fix {
+    pub command: &'static str,
+    pub params: Value,
 }
 
 /// How one script of the project would run in the chosen mode.
@@ -1374,7 +1389,7 @@ pub fn check(session: &Session, platform: Platform, mode: ScriptMode, player: Op
     let project = session.project_dir().map(Path::to_path_buf).ok_or_else(|| CommandError::Said(crate::msg!("open a project first")))?;
     let project = session.allowed(&project, Access::Read)?;
     let mut findings = Vec::new();
-    let mut found = |severity: Severity, message: String, file: Option<String>| findings.push(Finding { severity, message, file });
+    let mut found = |severity: Severity, message: String, file: Option<String>| findings.push(Finding { severity, message, file, fix: None });
     let relative = |path: &Path| path.strip_prefix(&project).unwrap_or(path).to_string_lossy().replace('\\', "/");
 
     // What a web game needs for its plugins.
@@ -1489,19 +1504,21 @@ pub fn check(session: &Session, platform: Platform, mode: ScriptMode, player: Op
             crate::packs::Severity::Warning => Severity::Warning,
             crate::packs::Severity::Note => Severity::Note,
         };
-        findings.push(Finding { severity, message: finding.message, file: finding.scene });
+        findings.push(Finding { severity, message: finding.message, file: finding.scene, fix: None });
     }
+    // Files the game's files name outside the project: the game takes only the project's files.
+    findings.extend(crate::outside_files::export_findings(&project, files.iter().map(|path| slashed(path))));
     findings.extend(crate::game_text::export_findings(session));
     findings.extend(crate::language_files::export_findings(session));
     findings.extend(crate::font_cmds::export_findings(session));
     if mode == ScriptMode::Native && !scripts.iter().any(|s| s.runs == ScriptMode::Native) {
         let message =
             "There is no Rust script with its source in the project, so Native builds a player that runs the scripts as Compiled to machine code does.";
-        findings.push(Finding { severity: Severity::Note, message: message.to_owned(), file: None });
+        findings.push(Finding { severity: Severity::Note, message: message.to_owned(), file: None, fix: None });
     }
     // Native's warning already says what it gives up.
     if mode != ScriptMode::Native && findings.iter().all(|f| f.severity != Severity::Error) {
-        findings.push(Finding { severity: Severity::Note, message: mode.summary().to_owned(), file: None });
+        findings.push(Finding { severity: Severity::Note, message: mode.summary().to_owned(), file: None, fix: None });
     }
     let ready = findings.iter().all(|f| f.severity != Severity::Error);
     Ok(Report { platform, mode, ready, findings, scripts, files: files.len(), start_scene: choice.start, scenes, web_player })

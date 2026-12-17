@@ -319,7 +319,7 @@ pub(crate) fn export_findings(session: &Session) -> Vec<crate::export::Finding> 
     }
     let taken = crate::export::taken_along(dir).map(|(taken, ..)| taken).unwrap_or_default();
     let mut out = Vec::new();
-    let mut warn = |message: String, file: &str| out.push(Finding { severity: Severity::Warning, message, file: Some(file.to_owned()) });
+    let mut warn = |message: String, file: &str| out.push(Finding { severity: Severity::Warning, message, file: Some(file.to_owned()), fix: None });
     for (file, stand_ins) in &text.files {
         if !bayleaf_core::files::is_file(crate::uses::inside(dir, file)) {
             warn(format!("{file} has stand-ins per language but is not there itself."), file);

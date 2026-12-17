@@ -354,6 +354,27 @@ fn copy_in(session: &Session, plan: &Planned, folder: &Path, created: &mut Vec<P
     Ok(to)
 }
 
+/// The files a model at `source` names beside it (none for another kind of file), each checked
+/// for reading.
+pub(crate) fn files_beside(session: &Session, source: &Path) -> Result<Vec<PathBuf>, CommandError> {
+    if Kind::of(source) != Some(Kind::Model) {
+        return Ok(Vec::new());
+    }
+    let beside = bayleaf_render::assets::model_files(source).map_err(CommandError::Failed)?;
+    let source_folder = source.parent().unwrap_or(Path::new("."));
+    for extra in &beside {
+        session.allowed(&source_folder.join(extra), Access::Read)?;
+    }
+    Ok(beside)
+}
+
+/// Copies `source` from outside the project into `folder` as `asset.import` copies a file (a model
+/// with the files it names beside it, `beside` from [`files_beside`]), under a name not taken;
+/// every path made goes into `created`, so a caller that fails later can take them away.
+pub(crate) fn copy_into(session: &Session, source: &Path, beside: Vec<PathBuf>, folder: &Path, created: &mut Vec<PathBuf>) -> Result<PathBuf, CommandError> {
+    copy_in(session, &Planned { source: source.to_path_buf(), kind: Kind::of(source), beside, importer: None }, folder, created)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PathParams {

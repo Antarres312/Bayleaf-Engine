@@ -788,6 +788,7 @@ pub(crate) fn export_findings(session: &Session) -> Vec<crate::export::Finding> 
             severity: Severity::Warning,
             message: format!("A text table does not read, so its keys show as themselves: {}", texts(problem)),
             file: None,
+            fix: None,
         });
     }
     for clash in check["clashes"].as_array().into_iter().flatten() {
@@ -796,6 +797,7 @@ pub(crate) fn export_findings(session: &Session) -> Vec<crate::export::Finding> 
             severity: Severity::Warning,
             message: format!("The game text key {} is in {}; the first one's texts are used.", texts(&clash["key"]), tables.join(" and ")),
             file: tables.first().cloned(),
+            fix: None,
         });
     }
     let default = texts(&check["defaultLanguage"]);
@@ -810,7 +812,7 @@ pub(crate) fn export_findings(session: &Session) -> Vec<crate::export::Finding> 
         } else {
             format!("{count} game texts have no {language} text; they show {shown}.")
         };
-        out.push(Finding { severity: Severity::Warning, message, file: None });
+        out.push(Finding { severity: Severity::Warning, message, file: None, fix: None });
     }
     out
 }

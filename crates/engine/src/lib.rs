@@ -39,6 +39,7 @@ mod model_objects;
 pub mod modules;
 pub mod native_export;
 pub mod navigation;
+pub mod outside_files;
 pub mod pack;
 pub mod packs;
 mod placing;
@@ -1184,6 +1185,7 @@ impl CommandRegistry {
         commands.extend(asset_info::commands());
         commands.extend(uses::commands());
         commands.extend(usages::commands());
+        commands.extend(outside_files::commands());
         commands.extend(packs::commands());
         commands.extend(folder_styles::commands());
         commands.extend(asset_cmds::commands());
