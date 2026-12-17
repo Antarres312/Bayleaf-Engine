@@ -1086,8 +1086,8 @@ What a larger 3D scene needs to stay fast and look finished.
   `bayleaf-plugin-api`, which the engine's own modules move onto too (Terrain first, as the test
   that the API is complete). In the editor it runs isolated as WebAssembly (no rebuild, reloads
   while the editor runs) or built in (the editor rebuilds itself with it, cached per set of
-  plugins, for full speed); the plugin suggests which, the project chooses. An exported game always
-  has its plugins compiled into the player natively. A manifest with an author-prefixed id, API
+  plugins, for full speed); the plugin suggests which, the project chooses. An exported desktop game
+  has its plugins compiled into the player natively; a web game runs each as the editor does. A manifest with an author-prefixed id, API
   versions, needs and what it asks to reach; a warning before code runs built in; a safe start
   without built-in plugins; licences checked when a plugin is turned on. In order: components,
   systems and commands; graph nodes (the framework above); importers; editor parts described as
@@ -1106,8 +1106,10 @@ What a larger 3D scene needs to stay fast and look finished.
   and a safe start after a broken one; an exported game's `NOTICE.txt` of its plugins' licences.
   The API pieces Terrain needs: plugins make and take away objects, give meshes the render extract
   draws and height-field or triangle colliders, read and write binary files, and tools get where the
-  pointer meets the surface (`plugins/ground`, tested both ways). Left: web games with plugins, the
-  network grant, an upgrade step for plugin node kinds, and moving Terrain onto the API.)
+  pointer meets the surface (`plugins/ground`, tested both ways). Web games with plugins: isolated
+  ones from the game's pack in the browser's sandbox, built-in ones compiled into a web player of the
+  game's own, built only when asked and kept per set.
+  Left: the network grant, an upgrade step for plugin node kinds, and Terrain on the API.)
 - **Undo for very large scenes.** Steps that store each command's inverse instead of a snapshot of the
   whole scene (an open question in `docs/vision.md`). (Done: the scene records how each object,
   component, hierarchy place and its settings were the first time an edit touches them

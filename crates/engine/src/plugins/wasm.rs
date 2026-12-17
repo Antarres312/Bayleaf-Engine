@@ -1,7 +1,8 @@
 //! Plugins run isolated: their WebAssembly in a sandbox of its own (wasmi, metered with fuel and
 //! held to a memory limit), reached only through the calls of `bayleaf_plugin_api::guest`. The only
 //! ways out are reading and writing project files, which [`Files`] allows as far as the person
-//! granted.
+//! granted. Files go through the game's files (`bayleaf_core::files`), so a web game's plugins read
+//! its pack.
 
 use std::path::{Path, PathBuf};
 
@@ -58,11 +59,11 @@ impl Files {
             return Err("the plugin was not granted the project's files (Project Settings > Modules)".to_owned());
         }
         let full = self.full(path, Access::Read)?;
-        let size = std::fs::metadata(&full).map_err(|e| format!("cannot read {path}: {e}"))?.len();
+        let size = bayleaf_core::files::len(&full).map_err(|e| format!("cannot read {path}: {e}"))?;
         if size > MAX_BYTES as u64 {
             return Err(format!("{path} is larger than {} MB", MAX_BYTES >> 20));
         }
-        std::fs::read(&full).map_err(|e| format!("cannot read {path}: {e}"))
+        bayleaf_core::files::read(&full).map_err(|e| format!("cannot read {path}: {e}"))
     }
 
     /// Writes `bytes` as the project file `path` (from the project folder, `/` between folders),
@@ -82,13 +83,13 @@ impl Files {
             return Err(format!("{path}: a plugin writes at most {} MB at once", MAX_BYTES >> 20));
         }
         let full = self.full(path, Access::Write)?;
-        if full.is_dir() {
+        if bayleaf_core::files::is_dir(&full) {
             return Err(format!("{path} is a folder"));
         }
         if let Some(parent) = full.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("cannot make the folder of {path}: {e}"))?;
+            bayleaf_core::files::create_dir_all(parent).map_err(|e| format!("cannot make the folder of {path}: {e}"))?;
         }
-        std::fs::write(&full, bytes).map_err(|e| format!("cannot write {path}: {e}"))
+        bayleaf_core::files::write(&full, bytes).map_err(|e| format!("cannot write {path}: {e}"))
     }
 }
 
@@ -124,8 +125,8 @@ fn memory_of(caller: &Caller<'_, State>) -> Option<Memory> {
 impl Instance {
     /// Loads the plugin built at `path` and asks what it is.
     pub fn load(path: &Path, files: Files) -> Result<Self, String> {
-        let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let modified = bayleaf_core::files::modified(path);
+        let bytes = bayleaf_core::files::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let mut instance = Self::from_bytes(&bytes, files)?;
         instance.path = path.to_path_buf();
         instance.modified = modified;

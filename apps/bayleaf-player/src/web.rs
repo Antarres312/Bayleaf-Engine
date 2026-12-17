@@ -9,7 +9,6 @@ use bayleaf_engine::pack::{PACK_FILE, mount};
 use bayleaf_engine::{CommandRegistry, Session};
 use eframe::egui;
 use wasm_bindgen::JsCast;
-use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen_futures::JsFuture;
 
 /// Where the pack's files are in the game's file store.
@@ -23,8 +22,9 @@ const KEEP_EVERY: f64 = 2.0;
 /// The start of the browser storage keys of this game's files: `bayleaf/<game>/`.
 static STORAGE_PREFIX: OnceLock<String> = OnceLock::new();
 
-/// Runs when the page has loaded the module.
-#[wasm_bindgen(start)]
+/// Runs when the page has loaded the module. In a game's web player with its plugins built in (the
+/// `wrapped` feature), that player's own start registers them and then calls this.
+#[cfg_attr(not(feature = "wrapped"), wasm_bindgen::prelude::wasm_bindgen(start))]
 pub fn start() {
     // What eframe and the player say goes to the browser's console.
     let _ = eframe::WebLogger::init(log::LevelFilter::Info);

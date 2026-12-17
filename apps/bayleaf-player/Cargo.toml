@@ -53,6 +53,10 @@ splines = ["bayleaf-engine/splines"]
 # A 2D game's player and a 3D game's.
 set-2d = ["render2d", "physics2d", "gameplay", "audio", "navigation", "splines"]
 set-3d = ["render3d", "physics", "gameplay", "audio", "streaming", "navigation", "terrain", "splines"]
+# The web player inside a game's own web player with its plugins built in (docs/plugins.md), whose
+# start registers the plugins and then calls `web::start`: this player's start is then not the
+# module's start.
+wrapped = []
 
 [lints]
 workspace = true

@@ -40,13 +40,24 @@ const KEPT_LINES: usize = 60;
 /// How often a waiting command and a build look whether they are done or asked to stop.
 const POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// What runs Rust's cargo for a rebuild: [`SystemCargo`], or a stand-in in tests.
+/// What runs Rust's cargo for a rebuild, and for a game's web player with plugins built in
+/// (`super::web`): [`SystemCargo`], or a stand-in in tests.
 pub trait Cargo: Send + Sync {
     /// Whether cargo runs here; why not when it does not.
     fn found(&self) -> Result<(), String>;
     /// Builds the editor workspace in `folder` with `jobs` jobs, telling `said` each line cargo
     /// writes (its progress line too), until it is done or `stop` is set. An error says why.
     fn build(&self, folder: &Path, jobs: usize, said: &mut dyn FnMut(&str), stop: &AtomicBool) -> Result<(), String>;
+    /// Whether a game's web player can be built here: cargo, the WebAssembly target and
+    /// wasm-bindgen at `bindgen` (the version the engine's `Cargo.lock` holds); why not when not.
+    fn web_found(&self, bindgen: &str) -> Result<(), String> {
+        let _ = bindgen;
+        self.found()
+    }
+    /// Builds the web player workspace in `folder` (`super::web::prepare_player`) for WebAssembly
+    /// as [`Cargo::build`] builds the editor's, then has wasm-bindgen write the player (its module
+    /// and the script that loads it) into `out`.
+    fn build_web(&self, folder: &Path, out: &Path, jobs: usize, said: &mut dyn FnMut(&str), stop: &AtomicBool) -> Result<(), String>;
 }
 
 /// The cargo installed on this computer (`CARGO`, else `cargo` on the path).
@@ -62,66 +73,120 @@ impl Cargo for SystemCargo {
     }
 
     fn build(&self, folder: &Path, jobs: usize, said: &mut dyn FnMut(&str), stop: &AtomicBool) -> Result<(), String> {
-        use std::io::Read;
-        let mut child = std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        let mut cargo = std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+        cargo
             .args(["build", "--release", "--manifest-path"])
             .arg(folder.join("Cargo.toml"))
             .args(["-p", "bayleaf-editor-with-plugins", "-j", &jobs.max(1).to_string()])
-            .env("CARGO_TARGET_DIR", folder.join("target"))
-            // Cargo's progress line also when its output is not a terminal, wide enough to read.
-            .env("CARGO_TERM_PROGRESS_WHEN", "always")
-            .env("CARGO_TERM_PROGRESS_WIDTH", "200")
-            .env("CARGO_TERM_COLOR", "never")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("building the editor needs Rust (cargo): {e}"))?;
-        // Cargo's output is read on a thread of its own, so a stop is seen while cargo says nothing.
-        let (tell, heard) = mpsc::channel::<String>();
-        if let Some(mut stderr) = child.stderr.take() {
-            std::thread::spawn(move || {
-                let (mut line, mut chunk) = (Vec::new(), [0u8; 4096]);
-                while let Ok(read) = stderr.read(&mut chunk) {
-                    if read == 0 {
-                        break;
-                    }
-                    for &byte in &chunk[..read] {
-                        // The progress line is redrawn after a carriage return; others end with a newline.
-                        if byte != b'\r' && byte != b'\n' {
-                            line.push(byte);
-                            continue;
-                        }
-                        let text = String::from_utf8_lossy(&line).into_owned();
-                        line.clear();
-                        if !text.trim().is_empty() && tell.send(text).is_err() {
-                            return;
-                        }
-                    }
-                }
-            });
-        }
-        let status = loop {
-            if stop.load(Ordering::Relaxed) {
-                child.kill().ok();
-                child.wait().ok();
-                return Err("the build was cancelled".to_owned());
-            }
-            match heard.recv_timeout(POLL) {
-                Ok(text) => said(&text),
-                Err(mpsc::RecvTimeoutError::Disconnected) => break child.wait(),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if let Some(status) = child.try_wait().transpose() {
-                        while let Ok(text) = heard.recv_timeout(POLL) {
-                            said(&text);
-                        }
-                        break status;
-                    }
-                }
-            }
-        };
-        let status = status.map_err(|e| format!("the editor's build did not finish: {e}"))?;
-        if status.success() { Ok(()) } else { Err("the editor did not build".to_owned()) }
+            .env("CARGO_TARGET_DIR", folder.join("target"));
+        run_cargo(cargo, said, stop).map_err(|e| e.unwrap_or_else(|| "the editor did not build".to_owned()))
     }
+
+    fn web_found(&self, bindgen: &str) -> Result<(), String> {
+        if !crate::native_export::cargo_found() {
+            return Err("Rust (cargo) is not installed here, and building plugins into a web game needs it (https://rustup.rs)".to_owned());
+        }
+        let install = format!("cargo install wasm-bindgen-cli --version {bindgen} --locked");
+        match std::process::Command::new("wasm-bindgen").arg("--version").output() {
+            Ok(out) if String::from_utf8_lossy(&out.stdout).split_whitespace().nth(1) == Some(bindgen) => Ok(()),
+            Ok(out) => Err(format!("wasm-bindgen {bindgen} is needed, and {} is installed: run {install}", String::from_utf8_lossy(&out.stdout).trim())),
+            Err(_) => Err(format!("wasm-bindgen is not installed, and building plugins into a web game needs it: run {install}")),
+        }
+    }
+
+    fn build_web(&self, folder: &Path, out: &Path, jobs: usize, said: &mut dyn FnMut(&str), stop: &AtomicBool) -> Result<(), String> {
+        let target = build::WASM_TARGET;
+        let mut cargo = std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+        cargo
+            .args(["build", "--release", "--target", target, "--manifest-path"])
+            .arg(folder.join("Cargo.toml"))
+            .args(["-p", super::web::PACKAGE, "-j", &jobs.max(1).to_string()])
+            .env("CARGO_TARGET_DIR", folder.join("target"))
+            // Only its own settings: no `.cargo/config.toml` of wherever this program runs.
+            .current_dir(folder)
+            // Random numbers through the browser's, as the web player takes them (the engine's
+            // `.cargo/config.toml`, which a workspace elsewhere does not read).
+            .env("CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS", "--cfg getrandom_backend=\"wasm_js\"");
+        run_cargo(cargo, said, stop)
+            .map_err(|e| e.unwrap_or_else(|| format!("the web player did not build (it needs the WebAssembly target: rustup target add {target})")))?;
+        let module = folder.join("target").join(target).join("release").join(format!("{}.wasm", super::web::PACKAGE.replace('-', "_")));
+        if out.exists() {
+            std::fs::remove_dir_all(out).map_err(|e| format!("cannot clear {}: {e}", out.display()))?;
+        }
+        let bindgen = std::process::Command::new("wasm-bindgen")
+            .args(["--target", "web", "--no-typescript", "--out-name", super::web::PLAYER_NAME, "--out-dir"])
+            .arg(out)
+            .arg(&module)
+            .output()
+            .map_err(|e| format!("wasm-bindgen does not run: {e}"))?;
+        if bindgen.status.success() {
+            return Ok(());
+        }
+        for line in String::from_utf8_lossy(&bindgen.stderr).lines() {
+            said(line);
+        }
+        Err(format!("wasm-bindgen could not prepare {}", module.display()))
+    }
+}
+
+/// Runs `cargo` (a build), telling `said` each line it writes (its progress line too), until it is
+/// done or `stop` is set. An error says why when it is not cargo's own failure (`None`).
+fn run_cargo(mut cargo: std::process::Command, said: &mut dyn FnMut(&str), stop: &AtomicBool) -> Result<(), Option<String>> {
+    use std::io::Read;
+    let mut child = cargo
+        // Cargo's progress line also when its output is not a terminal, wide enough to read.
+        .env("CARGO_TERM_PROGRESS_WHEN", "always")
+        .env("CARGO_TERM_PROGRESS_WIDTH", "200")
+        .env("CARGO_TERM_COLOR", "never")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| Some(format!("building plugins in needs Rust (cargo): {e}")))?;
+    // Cargo's output is read on a thread of its own, so a stop is seen while cargo says nothing.
+    let (tell, heard) = mpsc::channel::<String>();
+    if let Some(mut stderr) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let (mut line, mut chunk) = (Vec::new(), [0u8; 4096]);
+            while let Ok(read) = stderr.read(&mut chunk) {
+                if read == 0 {
+                    break;
+                }
+                for &byte in &chunk[..read] {
+                    // The progress line is redrawn after a carriage return; others end with a newline.
+                    if byte != b'\r' && byte != b'\n' {
+                        line.push(byte);
+                        continue;
+                    }
+                    let text = String::from_utf8_lossy(&line).into_owned();
+                    line.clear();
+                    if !text.trim().is_empty() && tell.send(text).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+    }
+    let status = loop {
+        if stop.load(Ordering::Relaxed) {
+            child.kill().ok();
+            child.wait().ok();
+            return Err(Some("the build was cancelled".to_owned()));
+        }
+        match heard.recv_timeout(POLL) {
+            Ok(text) => said(&text),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break child.wait(),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Some(status) = child.try_wait().transpose() {
+                    while let Ok(text) = heard.recv_timeout(POLL) {
+                        said(&text);
+                    }
+                    break status;
+                }
+            }
+        }
+    };
+    let status = status.map_err(|e| Some(format!("the build did not finish: {e}")))?;
+    if status.success() { Ok(()) } else { Err(None) }
 }
 
 /// What a rebuild runs with: cargo, where editors are kept, how many jobs cargo runs, and where
@@ -284,14 +349,14 @@ pub fn take_restart(session: &mut Session) -> Option<Restart> {
 }
 
 /// FNV-1a over `bytes`, from `hash`: stable across builds and systems.
-fn fnv(hash: u64, bytes: &[u8]) -> u64 {
+pub(super) fn fnv(hash: u64, bytes: &[u8]) -> u64 {
     bytes.iter().fold(hash, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
 }
 
-const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
+pub(super) const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
 
 /// The fingerprint of a plugin's source: its files' paths and bytes, leaving out build output
-/// (`target`) and hidden folders. It changes when the source does, so the editor can tell when
+/// (`target`), its `Cargo.lock` and hidden folders. It changes when the source does, so the editor can tell when
 /// an editor built with the plugin is out of date.
 pub fn fingerprint(folder: &Path) -> String {
     let mut files = Vec::new();
@@ -324,7 +389,9 @@ fn gather(dir: &Path, relative: &str, out: &mut Vec<String>, depth: usize) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') || (depth == 0 && name == "target") {
+        // Its own lock file plays no part where it is built in (the build's workspace has one), and
+        // cargo writes it when it only reads the crate (`cargo metadata`, for its licences).
+        if name.starts_with('.') || (depth == 0 && (name == "target" || name == "Cargo.lock")) {
             continue;
         }
         let inside = if relative.is_empty() { name.clone() } else { format!("{relative}/{name}") };
@@ -671,17 +738,17 @@ fn run(cargo: &dyn Cargo, job: &Job, progress: &Mutex<Progress>, stop: &AtomicBo
 
 /// What cargo's output has said so far.
 #[derive(Default)]
-struct Heard {
+pub(super) struct Heard {
     progress: Progress,
     kept: VecDeque<String>,
     /// The packages cargo could not compile.
-    failed: Vec<String>,
-    first_error: Option<String>,
+    pub(super) failed: Vec<String>,
+    pub(super) first_error: Option<String>,
 }
 
 impl Heard {
     /// Takes one line of cargo's output; the progress when it changed.
-    fn line(&mut self, line: &str) -> Option<Progress> {
+    pub(super) fn line(&mut self, line: &str) -> Option<Progress> {
         if let Some((done, total, doing)) = crate::native_export::progress_line(line) {
             self.progress = Progress { done, total, doing };
             return Some(self.progress.clone());
@@ -705,7 +772,7 @@ impl Heard {
         None
     }
 
-    fn log(&self) -> String {
+    pub(super) fn log(&self) -> String {
         Vec::from(self.kept.clone()).join("\n")
     }
 }

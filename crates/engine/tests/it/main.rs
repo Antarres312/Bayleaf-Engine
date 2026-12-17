@@ -4,6 +4,7 @@
 
 mod editor_build;
 mod ground;
+mod web_export;
 
 use std::path::{Path, PathBuf};
 

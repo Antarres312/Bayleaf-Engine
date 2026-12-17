@@ -13,7 +13,7 @@ use serde::Serialize;
 use toml_edit::{DocumentMut, Item, Table, value};
 
 /// The WebAssembly target plugins are built for.
-const WASM_TARGET: &str = "wasm32-unknown-unknown";
+pub(crate) const WASM_TARGET: &str = "wasm32-unknown-unknown";
 
 /// What a licence check of a plugin found.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -185,31 +185,7 @@ pub fn registration(plugins: &[Source]) -> String {
 pub fn prepare_editor(engine: &Path, plugins: &[Source], folder: &Path) -> Result<PathBuf, String> {
     let fail = |what: &Path, e: std::io::Error| format!("cannot write {}: {e}", what.display());
     std::fs::create_dir_all(folder.join("editor").join("src")).map_err(|e| fail(folder, e))?;
-    let engine_text = std::fs::read_to_string(engine.join("Cargo.toml")).map_err(|e| format!("cannot read the engine's Cargo.toml: {e}"))?;
-    let engine_doc: DocumentMut = engine_text.parse().map_err(|e| format!("the engine's Cargo.toml does not read: {e}"))?;
-    let mut doc = DocumentMut::new();
-    doc.decor_mut().set_prefix("# Builds the editor with a project's plugins in. Written by Bayleaf; do not edit.\n");
-    let mut workspace = Table::new();
-    workspace.insert("resolver", value("3"));
-    let mut members = toml_edit::Array::new();
-    members.push("editor");
-    workspace.insert("members", value(members));
-    doc.insert("workspace", Item::Table(workspace));
-    if let Some(patch) = engine_doc.get("patch") {
-        doc.insert("patch", patch.clone());
-    }
-    if let Some(release) = engine_doc.get("profile").and_then(|p| p.get("release")) {
-        let mut profile = Table::new();
-        profile.set_implicit(true);
-        profile.insert("release", release.clone());
-        doc.insert("profile", Item::Table(profile));
-    }
-    let root = folder.join("Cargo.toml");
-    std::fs::write(&root, doc.to_string()).map_err(|e| fail(&root, e))?;
-    let lock = engine.join("Cargo.lock");
-    if lock.is_file() {
-        std::fs::copy(&lock, folder.join("Cargo.lock")).map_err(|e| fail(&folder.join("Cargo.lock"), e))?;
-    }
+    write_workspace(engine, folder, "editor", "Builds the editor with a project's plugins in")?;
     let path = |p: PathBuf| p.to_string_lossy().replace('\\', "/");
     let manifest = format!(
         "[package]\nname = \"bayleaf-editor-with-plugins\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[[bin]]\nname = \"bayleaf\"\npath = \"src/main.rs\"\n\n[dependencies]\nbayleaf = {{ path = \"{}\" }}\nbayleaf-engine = {{ path = \"{}\" }}\n{}",
@@ -230,6 +206,39 @@ pub fn prepare_editor(engine: &Path, plugins: &[Source], folder: &Path) -> Resul
     let main_path = folder.join("editor").join("src").join("main.rs");
     std::fs::write(&main_path, main).map_err(|e| fail(&main_path, e))?;
     Ok(folder.join("target").join("release").join(format!("bayleaf{}", std::env::consts::EXE_SUFFIX)))
+}
+
+/// Writes the root of a workspace in `folder` whose one member is `member`, saying what it builds
+/// (`what`): the engine's patches (which cargo takes only from the workspace being built), its
+/// release profile and its `Cargo.lock`, so the program builds as the engine does.
+pub(crate) fn write_workspace(engine: &Path, folder: &Path, member: &str, what: &str) -> Result<(), String> {
+    let fail = |what: &Path, e: std::io::Error| format!("cannot write {}: {e}", what.display());
+    let engine_text = std::fs::read_to_string(engine.join("Cargo.toml")).map_err(|e| format!("cannot read the engine's Cargo.toml: {e}"))?;
+    let engine_doc: DocumentMut = engine_text.parse().map_err(|e| format!("the engine's Cargo.toml does not read: {e}"))?;
+    let mut doc = DocumentMut::new();
+    doc.decor_mut().set_prefix(format!("# {what}. Written by Bayleaf; do not edit.\n"));
+    let mut workspace = Table::new();
+    workspace.insert("resolver", value("3"));
+    let mut members = toml_edit::Array::new();
+    members.push(member);
+    workspace.insert("members", value(members));
+    doc.insert("workspace", Item::Table(workspace));
+    if let Some(patch) = engine_doc.get("patch") {
+        doc.insert("patch", patch.clone());
+    }
+    if let Some(release) = engine_doc.get("profile").and_then(|p| p.get("release")) {
+        let mut profile = Table::new();
+        profile.set_implicit(true);
+        profile.insert("release", release.clone());
+        doc.insert("profile", Item::Table(profile));
+    }
+    let root = folder.join("Cargo.toml");
+    std::fs::write(&root, doc.to_string()).map_err(|e| fail(&root, e))?;
+    let lock = engine.join("Cargo.lock");
+    if lock.is_file() {
+        std::fs::copy(&lock, folder.join("Cargo.lock")).map_err(|e| fail(&folder.join("Cargo.lock"), e))?;
+    }
+    Ok(())
 }
 
 /// Builds the workspace [`prepare_editor`] wrote. Runs cargo: many minutes the first time.

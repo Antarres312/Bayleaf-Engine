@@ -548,17 +548,34 @@ impl<'w> Ctx<'w> {
 /// Makes the crate a plugin: for a program that builds it in, `bayleaf_plugin()` gives the plugin
 /// and its manifest; built for WebAssembly, the functions the engine calls across the sandbox.
 /// `$plugin` is a function that makes the [`Plugin`]; the manifest is `plugin.json` beside the
-/// crate's `Cargo.toml`.
+/// crate's `Cargo.toml`. A program for WebAssembly that builds plugins in (a game's web player with
+/// its plugins) turns on this crate's `builtin` feature, so they are built in there too.
 #[macro_export]
 macro_rules! export {
     ($plugin:path) => {
+        $crate::__export_as! { $plugin }
+    };
+}
+
+/// [`export!`] for a program that builds the plugin in.
+#[cfg(any(not(target_arch = "wasm32"), feature = "builtin"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __export_as {
+    ($plugin:path) => {
         /// This plugin and its manifest, for a program that builds it in.
-        #[cfg(not(target_arch = "wasm32"))]
         pub fn bayleaf_plugin() -> ($crate::Plugin, &'static str) {
             ($plugin(), include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plugin.json")))
         }
+    };
+}
 
-        #[cfg(target_arch = "wasm32")]
+/// [`export!`] for a plugin built to WebAssembly on its own, to run isolated.
+#[cfg(all(target_arch = "wasm32", not(feature = "builtin")))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __export_as {
+    ($plugin:path) => {
         #[link(wasm_import_module = "bayleaf_plugin")]
         unsafe extern "C" {
             #[link_name = "read_file"]
@@ -570,7 +587,6 @@ macro_rules! export {
         }
 
         /// Reads a project file through the engine, which checks what the person granted.
-        #[cfg(target_arch = "wasm32")]
         fn bayleaf_plugin_read_file(path: &str) -> Result<Vec<u8>, String> {
             // SAFETY: the engine reads `len` bytes at `path` in this module's memory, which the
             // string holds, and answers a length.
@@ -583,7 +599,6 @@ macro_rules! export {
         }
 
         /// Writes a project file through the engine, which checks what the person granted.
-        #[cfg(target_arch = "wasm32")]
         fn bayleaf_plugin_write_file(path: &str, bytes: &[u8]) -> Result<(), String> {
             // SAFETY: the engine reads `len` bytes at `path` and `count` at `bytes` in this
             // module's memory, which the string and the slice hold, and answers 0 or how long the
@@ -599,21 +614,18 @@ macro_rules! export {
             Err(String::from_utf8_lossy(&why).into_owned())
         }
 
-        #[cfg(target_arch = "wasm32")]
         fn bayleaf_plugin_instance() -> &'static $crate::Plugin {
             static PLUGIN: ::std::sync::OnceLock<$crate::Plugin> = ::std::sync::OnceLock::new();
             PLUGIN.get_or_init($plugin)
         }
 
         /// Room for `len` bytes the engine writes before a call.
-        #[cfg(target_arch = "wasm32")]
         #[unsafe(no_mangle)]
         pub extern "C" fn bayleaf_plugin_buffer(len: i32) -> i32 {
             $crate::guest::buffer(len)
         }
 
         /// What the plugin is, in the wire form: where it is and how long, packed.
-        #[cfg(target_arch = "wasm32")]
         #[unsafe(no_mangle)]
         pub extern "C" fn bayleaf_plugin_describe() -> i64 {
             $crate::guest::describe(bayleaf_plugin_instance())
@@ -621,7 +633,6 @@ macro_rules! export {
 
         /// Runs the call the engine wrote in the buffer (`len` bytes) and answers where the
         /// answer is and how long, packed.
-        #[cfg(target_arch = "wasm32")]
         #[unsafe(no_mangle)]
         pub extern "C" fn bayleaf_plugin_call(len: i32) -> i64 {
             $crate::guest::call_buffer_with(bayleaf_plugin_instance(), len, bayleaf_plugin_read_file, bayleaf_plugin_write_file)

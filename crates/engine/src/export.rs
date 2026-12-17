@@ -79,7 +79,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Export Game…",
             menu: "File/Export Game…",
             shortcut: "",
-            params: "{folder, platform?, mode?, player?}: writes the open project as a game into a new folder named after it inside folder: the player program under the game's name, and its scenes, assets and scripts in one file, game.pack, beside it (visual scripts compiled; Rust sources, build output and saved values left out; in native mode the pack is built into the program). platform is windows, linux, mac or web (default: this computer's); mode is how scripts run: interpreted, compiled or native (default: the project's choice for the platform); player is the program built on another system, or for the web the folder of the web player (default: the one cargo xtask web-player built). For the web the folder holds index.html, the web player and game.pack (the game's files in one file) instead. The game starts with Project Settings' game.startScene (else the main scene) and takes along the scenes game.scenes lists (else every scene). Refused, with the reasons, when project.export.check finds an error; returns {path, program, files, compiled, skipped, bytes} (bytes: the size of the game's folder)",
+            params: "{folder, platform?, mode?, player?, build?: bool}: writes the open project as a game into a new folder named after it inside folder: the player program under the game's name, and its scenes, assets and scripts in one file, game.pack, beside it (visual scripts compiled; Rust sources, build output and saved values left out; in native mode the pack is built into the program). platform is windows, linux, mac or web (default: this computer's); mode is how scripts run: interpreted, compiled or native (default: the project's choice for the platform); player is the program built on another system, or for the web the folder of the web player (default: the one cargo xtask web-player built). For the web the folder holds index.html, the web player and game.pack (the game's files in one file) instead; plugins run there as in the editor: isolated ones from game.pack, built-in ones compiled into a web player of the game's own, kept per set of plugins, which build: true builds when it is not built yet (many minutes the first time; ask the person first, as project.export.check's webPlayer says whether it is needed and why); NOTICE.txt lists the plugins' licences. The game starts with Project Settings' game.startScene (else the main scene) and takes along the scenes game.scenes lists (else every scene). Refused, with the reasons, when project.export.check finds an error; returns {path, program, files, compiled, skipped, bytes} (bytes: the size of the game's folder), and for the web plugins: {isolated, builtin, player: {folder, built (built by this export), kept (used as it was kept)}}",
             prompt: Prompt::Dialog,
             mutates: Mutates::No,
             enabled: exportable,
@@ -90,7 +90,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Check Export",
             menu: "",
             shortcut: "",
-            params: "{platform?, mode?, player?}: whether the open project can be exported for platform with its scripts run in mode (defaults as for project.export), without writing anything; returns {platform, mode, ready, findings: [{severity: error|warning|note, message, file?}], scripts: [{path, kind, runs, note}], files, startScene, scenes: [{path, included, start}] (every scene of the project; Project Settings game.startScene and game.scenes choose them)}",
+            params: "{platform?, mode?, player?}: whether the open project can be exported for platform with its scripts run in mode (defaults as for project.export), without writing anything; returns {platform, mode, ready, findings: [{severity: error|warning|note, message, file?}], scripts: [{path, kind, runs, note}], files, startScene, scenes: [{path, included, start}] (every scene of the project; Project Settings game.startScene and game.scenes choose them), and for the web webPlayer: {isolated, builtin, names, built, needed (the web player with the built-in plugins must be built first: project.export with build: true, after asking the person), reasons, set, folder, player, cannotBuild}}",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: exportable,
@@ -113,6 +113,10 @@ struct ExportParams {
     /// is ready to run (`build` in the result), for a program that builds it in the background.
     #[serde(default = "yes")]
     wait: bool,
+    /// For the web: build the game's web player with its built-in plugins when it is not built
+    /// yet. Never without it: the first build takes many minutes, so the person is asked first.
+    #[serde(default)]
+    build: bool,
 }
 
 fn yes() -> bool {
@@ -304,8 +308,10 @@ enum Target {
     /// A player built with the game's Rust scripts in, in the workspace `folder`, from the engine's
     /// source in `engine`, with the `modules` the project uses and the game's icon (an image).
     Native { engine: PathBuf, folder: PathBuf, icon: Option<PathBuf>, modules: Vec<&'static str>, plugins: Vec<crate::plugins::build::Source> },
-    /// The web player, from its folder.
-    Web { player: PathBuf },
+    /// The web player, from its folder, and what the game does with its plugins: the isolated ones
+    /// go in its pack, the built-in ones are in a web player of its own (`player`), built first
+    /// when it is not built yet.
+    Web { player: PathBuf, plugins: crate::plugins::web::WebPlan },
 }
 
 /// Checks an export as `project.export` takes its params and settles what it reads and writes,
@@ -344,8 +350,16 @@ pub fn prepare(session: &Session, params: &Value) -> Result<Job, CommandError> {
     let target = match player {
         Some(program) => Target::Player { program, icon: game_icon_path(session, &project) },
         None if platform == Platform::Web => {
-            let folder = crate::web_export::player_folder(p.player.as_deref()).ok_or_else(|| CommandError::Failed(WEB_PLAYER_MISSING.to_owned()))?;
-            Target::Web { player: session.allowed(&folder, Access::Read)? }
+            let plugins = crate::plugins::web::plan(session, p.build)?;
+            let player = match &plugins.build {
+                // The game's own web player, with its built-in plugins.
+                Some(build) => build.player(),
+                None => {
+                    let folder = crate::web_export::player_folder(p.player.as_deref()).ok_or_else(|| CommandError::Failed(WEB_PLAYER_MISSING.to_owned()))?;
+                    session.allowed(&folder, Access::Read)?
+                }
+            };
+            Target::Web { player, plugins }
         }
         None => {
             let engine = crate::native_export::engine_source().ok_or_else(|| CommandError::Said(crate::msg!("the engine's source is not found")))?;
@@ -486,7 +500,11 @@ pub fn run(job: &Job, report: &mut dyn FnMut(&Progress), stop: &AtomicBool) -> R
     let natives = crate::native_export::sources(project, &files);
     let native = matches!(job.target, Target::Native { .. });
     let left_out: Vec<PathBuf> = if native { natives.iter().map(|s| PathBuf::from(&s.module)).collect() } else { Vec::new() };
-    let packed = packed_files(project, &files, &compiled, (job.platform, job.mode, &choice.start), &left_out, &mut steps)?;
+    let mut packed = packed_files(project, &files, &compiled, (job.platform, job.mode, &choice.start), &left_out, &mut steps)?;
+    if let Target::Web { plugins, .. } = &job.target {
+        // The plugins it runs isolated: their manifests and WebAssembly.
+        packed.extend(crate::plugins::web::pack_files(plugins).map_err(CommandError::Failed)?);
+    }
     let (base, named) = if job.platform == Platform::Web { (packed, Vec::new()) } else { split_packs(project, packed)? };
     let total = base.len() + named.iter().map(|(_, f)| f.len()).sum::<usize>();
     let game = pack_step(&mut steps, &base, 0, total, crate::pack::PACK_FILE)?;
@@ -504,7 +522,17 @@ pub fn run(job: &Job, report: &mut dyn FnMut(&Progress), stop: &AtomicBool) -> R
     let mut pending = None;
     let program = out.join(format!("{name}{}", if job.platform == Platform::Windows { ".exe" } else { "" }));
     let program = match &job.target {
-        Target::Web { player } => {
+        Target::Web { player, plugins } => {
+            if let Some(build) = plugins.build.as_ref().filter(|b| b.now) {
+                // The game's own web player, with its built-in plugins compiled in.
+                let stop = steps.stop;
+                steps.at(Step::Building, 0, 0, "");
+                match crate::plugins::web::build_player(build, &mut |now| steps.at(Step::Building, now.done, now.total, &now.doing), stop) {
+                    Ok(()) => {}
+                    Err(_) if stop.load(Ordering::Relaxed) => return Err(stopped()),
+                    Err(why) => return Err(CommandError::Failed(why)),
+                }
+            }
             steps.at(Step::Writing, 0, 0, "");
             let failed = |what: &Path, e: std::io::Error| CommandError::Said(crate::msg!("cannot write {what}: {e}", what = what.display(), e = e));
             std::fs::create_dir_all(out).map_err(|e| failed(out, e))?;
@@ -514,6 +542,10 @@ pub fn run(job: &Job, report: &mut dyn FnMut(&Progress), stop: &AtomicBool) -> R
             crate::web_export::copy_player(player, out).map_err(CommandError::Failed)?;
             let pack = out.join(crate::web_export::PACK_FILE);
             std::fs::write(&pack, &game).map_err(|e| failed(&pack, e))?;
+            if !plugins.notice.is_empty() {
+                // The plugins it holds, with their licences and their crates'.
+                crate::plugins::notice::write(out, &plugins.notice).map_err(CommandError::Failed)?;
+            }
             page
         }
         Target::Player { program: player, icon } => {
@@ -574,6 +606,14 @@ pub fn run(job: &Job, report: &mut dyn FnMut(&Progress), stop: &AtomicBool) -> R
     if job.platform == Platform::Web {
         let text = format!("Exported {name} for the web to {}: {} files, {} visual scripts compiled.", out.display(), files.len(), compiled.len());
         lines.push(crate::ConsoleLine { level: crate::Level::Info, text, message: None });
+        let plugins = match &job.target {
+            Target::Web { plugins, .. } => json!({
+                "isolated": plugins.isolated.iter().map(|p| p.id.clone()).collect::<Vec<_>>(),
+                "builtin": plugins.build.iter().flat_map(|b| b.ids()).collect::<Vec<_>>(),
+                "player": plugins.build.as_ref().map(|b| json!({"folder": b.player(), "built": b.now, "kept": !b.now})),
+            }),
+            _ => Value::Null,
+        };
         return Ok(Finished {
             result: json!({
                 "path": out,
@@ -584,6 +624,7 @@ pub fn run(job: &Job, report: &mut dyn FnMut(&Progress), stop: &AtomicBool) -> R
                 "native": Vec::<String>::new(),
                 "build": Value::Null,
                 "bytes": bytes,
+                "plugins": plugins,
             }),
             lines,
         });
@@ -894,6 +935,10 @@ pub struct Report {
     pub start_scene: String,
     /// Every scene of the project, and whether the game takes it along.
     pub scenes: Vec<SceneEntry>,
+    /// For the web: what the game needs for its plugins, and whether a web player with its
+    /// built-in plugins must be built first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_player: Option<crate::plugins::web::WebNeed>,
 }
 
 /// The script mode Project Settings choose for `platform`.
@@ -907,8 +952,16 @@ pub fn chosen_mode(session: &Session, platform: Platform) -> ScriptMode {
 fn for_game(text: &str, platform: Platform, mode: ScriptMode, start: &str) -> Result<String, String> {
     let mut project: crate::project_cmds::ProjectFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
     project.settings.game.script_modes.insert(platform, mode);
-    // A game has its plugins built in: it runs them so, and asks no one to trust them.
     for plugin in project.plugins.iter_mut().filter(|p| p.on) {
+        if platform == Platform::Web {
+            // A web game runs each plugin as the editor does, from its pack (an isolated one's
+            // manifest and WebAssembly) or built into its web player; no folder of this computer.
+            plugin.path = crate::plugins::web::game_path(&plugin.id);
+            if plugin.mode == crate::plugins::Mode::Isolated {
+                continue;
+            }
+        }
+        // A game has its plugins built in: it runs them so, and asks no one to trust them.
         plugin.mode = crate::plugins::Mode::Builtin;
         plugin.trusted = true;
     }
@@ -920,14 +973,17 @@ fn for_game(text: &str, platform: Platform, mode: ScriptMode, start: &str) -> Re
 
 /// What exporting for `platform` from this computer needs: the web takes the web player, and another
 /// desktop system a player built there, since this computer cannot build one.
-fn system_findings(session: &Session, platform: Platform, player: Option<&Path>) -> Vec<(Severity, String)> {
+fn system_findings(session: &Session, platform: Platform, player: Option<&Path>, own_player: bool) -> Vec<(Severity, String)> {
     let mut findings = Vec::new();
     let mut push = |severity: Severity, message: String| findings.push((severity, message));
     if platform == Platform::Web {
-        match crate::web_export::player_folder(player).map(|p| session.allowed(&p, Access::Read)) {
-            None => push(Severity::Error, WEB_PLAYER_MISSING.to_owned()),
-            Some(Err(e)) => push(Severity::Error, e.to_string()),
-            Some(Ok(folder)) if !crate::web_export::has_player(&folder) => push(
+        // A game with built-in plugins takes a web player of its own (`crate::plugins::web`).
+        let prebuilt = if own_player { None } else { Some(crate::web_export::player_folder(player).map(|p| session.allowed(&p, Access::Read))) };
+        match prebuilt {
+            None => {}
+            Some(None) => push(Severity::Error, WEB_PLAYER_MISSING.to_owned()),
+            Some(Some(Err(e))) => push(Severity::Error, e.to_string()),
+            Some(Some(Ok(folder))) if !crate::web_export::has_player(&folder) => push(
                 Severity::Error,
                 format!(
                     "{} holds no web player ({} and {}); build it with cargo xtask web-player.",
@@ -936,7 +992,7 @@ fn system_findings(session: &Session, platform: Platform, player: Option<&Path>)
                     crate::web_export::PLAYER_MODULE
                 ),
             ),
-            Some(Ok(folder)) => push(Severity::Note, format!("The game uses the web player in {}.", folder.display())),
+            Some(Some(Ok(folder))) => push(Severity::Note, format!("The game uses the web player in {}.", folder.display())),
         }
         push(
             Severity::Note,
@@ -1321,11 +1377,14 @@ pub fn check(session: &Session, platform: Platform, mode: ScriptMode, player: Op
     let mut found = |severity: Severity, message: String, file: Option<String>| findings.push(Finding { severity, message, file });
     let relative = |path: &Path| path.strip_prefix(&project).unwrap_or(path).to_string_lossy().replace('\\', "/");
 
-    for (severity, message) in system_findings(session, platform, player) {
+    // What a web game needs for its plugins.
+    let web_player = (platform == Platform::Web).then(|| crate::plugins::web::need(session));
+    let own_player = web_player.as_ref().is_some_and(|need| !need.builtin.is_empty());
+    for (severity, message) in system_findings(session, platform, player, own_player) {
         found(severity, message, None);
     }
     // What the player needs, and the plugins built into it.
-    let plugins = crate::plugins::export_findings(session, platform == Platform::Web, mode == ScriptMode::Native);
+    let plugins = crate::plugins::export_findings(session, web_player.as_ref(), mode == ScriptMode::Native);
     for (severity, message) in player_findings(session, &project, platform, mode, player).into_iter().chain(plugins) {
         found(severity, message, None);
     }
@@ -1445,7 +1504,7 @@ pub fn check(session: &Session, platform: Platform, mode: ScriptMode, player: Op
         findings.push(Finding { severity: Severity::Note, message: mode.summary().to_owned(), file: None });
     }
     let ready = findings.iter().all(|f| f.severity != Severity::Error);
-    Ok(Report { platform, mode, ready, findings, scripts, files: files.len(), start_scene: choice.start, scenes })
+    Ok(Report { platform, mode, ready, findings, scripts, files: files.len(), start_scene: choice.start, scenes, web_player })
 }
 
 #[derive(Deserialize)]

@@ -221,7 +221,7 @@ fn apply(editor: &mut Editor, asked: Asked) {
 
 /// A dialog's frame: a heading read out when it opens, then `body`. Each title is a window of its
 /// own, sized afresh, so one question following another does not open where the last one was.
-fn dialog<R>(ctx: &egui::Context, key: &str, title: &str, body: impl FnOnce(&mut egui::Ui, &Tokens, bool) -> R) -> (R, bool) {
+pub(crate) fn dialog<R>(ctx: &egui::Context, key: &str, title: &str, body: impl FnOnce(&mut egui::Ui, &Tokens, bool) -> R) -> (R, bool) {
     let mut opened = false;
     let modal = egui::Modal::new(egui::Id::unique(("editor rebuild", title))).show(ctx, |ui| {
         let t = theme::tokens(ui);
@@ -241,12 +241,12 @@ fn dialog<R>(ctx: &egui::Context, key: &str, title: &str, body: impl FnOnce(&mut
 }
 
 /// A text paragraph that wraps.
-fn para(ui: &mut egui::Ui, color: egui::Color32, text: &str) {
+pub(crate) fn para(ui: &mut egui::Ui, color: egui::Color32, text: &str) {
     ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
 }
 
 /// The dialog's main button: accent filled, taking the keyboard when the dialog opens.
-fn main_button(ui: &mut egui::Ui, t: &Tokens, label: &str, focus: bool) -> egui::Response {
+pub(crate) fn main_button(ui: &mut egui::Ui, t: &Tokens, label: &str, focus: bool) -> egui::Response {
     let button = ui.add(egui::Button::new(egui::RichText::new(label).color(t.on_accent)).fill(t.accent).min_size(egui::vec2(0.0, ROW_HEIGHT)));
     if focus {
         button.request_focus();
@@ -254,7 +254,7 @@ fn main_button(ui: &mut egui::Ui, t: &Tokens, label: &str, focus: bool) -> egui:
     button
 }
 
-fn plain_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+pub(crate) fn plain_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     ui.add(egui::Button::new(label).min_size(egui::vec2(0.0, ROW_HEIGHT)))
 }
 

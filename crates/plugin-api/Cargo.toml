@@ -16,5 +16,11 @@ bayleaf-scene = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+[features]
+# Plugins built into a program for WebAssembly (a game's web player with its plugins,
+# docs/plugins.md): `export!` gives `bayleaf_plugin()` there, as it does for every other target,
+# instead of the functions an isolated plugin's sandbox calls.
+builtin = []
+
 [lints]
 workspace = true
