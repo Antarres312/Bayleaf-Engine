@@ -60,10 +60,11 @@ fn octahedral_dir(uv: vec2<f32>) -> vec3<f32> {
 }
 
 // A face's next smaller copy: the level above read through this texel's middle, which blends the
-// four texels it covers.
+// four texels it covers. Alpha is how much of it shapes cover (Scene Reflections draw no sky; a
+// Reflection Volume's pictures are covered everywhere), and the colour is already multiplied by it.
 @fragment
 fn fs_down(in: FullOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(textureSampleLevel(source, source_sampler, face_dir(u32(pass_info.a.x), in.uv), 0.0).rgb, 1.0);
+    return textureSampleLevel(source, source_sampler, face_dir(u32(pass_info.a.x), in.uv), 0.0);
 }
 
 // A level of the reflection map: the faces seen around this texel's direction, over a cone as wide
@@ -74,7 +75,7 @@ fn fs_convert(in: FullOut) -> @location(0) vec4<f32> {
     let d = octahedral_dir(in.uv);
     let spread = pass_info.a.y;
     let level = pass_info.a.z;
-    var sum = textureSampleLevel(source, source_sampler, in_cube(d), level).rgb;
+    var sum = textureSampleLevel(source, source_sampler, in_cube(d), level);
     var weights = 1.0;
     if (spread > 0.0) {
         let side = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(d.y) > 0.9);
@@ -87,10 +88,10 @@ fn fs_convert(in: FullOut) -> @location(0) vec4<f32> {
             for (var k = 0; k < 8; k = k + 1) {
                 let around = (f32(k) + 0.5 * f32(ring)) * 0.7853982;
                 let dir = normalize(d * cos(r) + (t * cos(around) + b * sin(around)) * sin(r));
-                sum = sum + textureSampleLevel(source, source_sampler, in_cube(dir), level).rgb * w;
+                sum = sum + textureSampleLevel(source, source_sampler, in_cube(dir), level) * w;
                 weights = weights + w;
             }
         }
     }
-    return vec4<f32>(sum / weights, 1.0);
+    return sum / weights;
 }

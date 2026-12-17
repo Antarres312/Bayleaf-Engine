@@ -187,6 +187,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
         bayleaf_render::extract_with(scene, camera, options, &mut posed)
     };
     frame.hide_covered = graphics.hide_covered;
+    graphics.reflect_scene(&mut frame);
     if let Some(particles) = editor.session.particles() {
         particles.add_to(&mut frame, scene, &mut assets, particles_as_sprites);
     }
@@ -201,6 +202,10 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     target.renderer.render(&gpu.device, &gpu.queue, &target.target, &frame);
     // The game's frame, for the profiler while it records.
     let stats = target.renderer.stats();
+    // Scene Reflections wait for the scene to keep still after an edit, then are drawn again.
+    if stats.scene_waiting {
+        ui.ctx().request_repaint_after(bayleaf_render::SCENE_REFLECTION_SETTLE);
+    }
     let drawn = bayleaf_engine::profiler::DrawnStats {
         extract,
         draw: drawing.elapsed(),

@@ -10,9 +10,15 @@
 //!
 //! Nothing here runs for a frame without volumes. A volume whose update is Once is drawn again
 //! only when its [`ReflectionVolumeItem::version`] changes.
+//!
+//! Scene Reflections are one more such volume, made by the renderer rather than placed: a box
+//! around all of the frame's shapes, drawn from a point among them ([`ScenePlace`]), behind every
+//! placed volume (it is last, so a placed one covers it where they overlap). It is drawn again
+//! only when the scene changes ([`crate::Frame::scene_version`]) and has kept still for
+//! [`SCENE_REFLECTION_SETTLE`], at [`crate::Frame::scene_reflection_size`].
 
 use bayleaf_core::StableId;
-use bayleaf_core::math::{Mat4, Vec3};
+use bayleaf_core::math::{DVec3, Mat4, Vec3};
 
 use crate::extract::{CameraView, Frame, ReflectionVolumeItem};
 use crate::gpu::{HDR_FORMAT, RenderTarget};
@@ -21,6 +27,115 @@ use crate::gpu::{HDR_FORMAT, RenderTarget};
 /// every face upside down, so the +Y face holds what lies below and the -Y face what lies above.
 const FACES: [(Vec3, Vec3); 6] =
     [(Vec3::X, Vec3::NEG_Y), (Vec3::NEG_X, Vec3::NEG_Y), (Vec3::NEG_Y, Vec3::NEG_Z), (Vec3::Y, Vec3::Z), (Vec3::Z, Vec3::NEG_Y), (Vec3::NEG_Z, Vec3::NEG_Y)];
+/// Under this id Scene Reflections keep their layer of the maps; no object has it.
+pub const SCENE_ID: StableId = StableId::from_u128(u128::MAX);
+/// The sizes Scene Reflections may draw their six pictures at, in pixels a side (Project Settings >
+/// Graphics), and the size unless the project says otherwise: sharp enough for a mirror (its maps
+/// are twice as large, 1024 texels a side: about 11 MB a layer with their smaller copies).
+pub const SCENE_REFLECTION_SIZES: [u32; 4] = [128, 256, 512, 1024];
+pub const DEFAULT_SCENE_REFLECTION_SIZE: u32 = 512;
+/// How long the scene keeps still, after a change, before Scene Reflections are drawn again (the
+/// first time they are drawn at once): while an object is dragged the views stay smooth, and the
+/// reflection follows when it stops.
+pub const SCENE_REFLECTION_SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
+/// How high above the bottom of the shapes' bounds Scene Reflections draw the scene from, at
+/// most (about a person's eye), and how much room the box leaves around the shapes.
+const SCENE_EYE: f64 = 1.5;
+const SCENE_ROOM: f64 = 0.05;
+/// The least height of Scene Reflections' box, so a flat scene (a floor alone) is still seen
+/// from above it.
+const SCENE_LEAST_HEIGHT: f64 = 2.0;
+/// How far from the shapes standing in the scene Scene Reflections try to draw it from, and how
+/// many steps across the box (each way) they look for such a point in.
+const SCENE_CLEARANCE: f64 = 1.5;
+const SCENE_TRIES: u32 = 12;
+
+/// Where Scene Reflections stand, in the world (so the camera moving changes nothing): a box
+/// around the frame's shapes when they were drawn, and the point they were drawn from (up to
+/// [`SCENE_EYE`] above the box's bottom, clear of the shapes standing in it and near their
+/// middle; see [`ScenePlace::around`]). The scene's version they show is kept
+/// with them, so the renderer draws them again only when it changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ScenePlace {
+    pub(crate) version: u64,
+    lo: DVec3,
+    hi: DVec3,
+    at: DVec3,
+}
+
+impl ScenePlace {
+    /// Around `frame`'s shapes (not its sprites or text); `None` when it has none.
+    pub(crate) fn around(frame: &Frame) -> Option<Self> {
+        let boxes: Vec<(Vec3, Vec3)> = frame
+            .items
+            .iter()
+            .filter(|i| i.sprite.is_none() && i.text.is_none())
+            .filter_map(|item| {
+                let (a, b) = item.local_bounds();
+                let middle = item.model.transform_point3((a + b) * 0.5);
+                let half = (b - a) * 0.5;
+                let reach =
+                    item.model.x_axis.truncate().abs() * half.x + item.model.y_axis.truncate().abs() * half.y + item.model.z_axis.truncate().abs() * half.z;
+                (middle.is_finite() && reach.is_finite()).then_some((middle - reach, middle + reach))
+            })
+            .collect();
+        let (lo, hi) = boxes.iter().fold((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)), |(lo, hi), (a, b)| (lo.min(*a), hi.max(*b)));
+        if !(lo.is_finite() && hi.is_finite()) {
+            return None;
+        }
+        let origin = frame.camera.origin;
+        let room = DVec3::splat(SCENE_ROOM);
+        let lo = lo.as_dvec3() + origin - room;
+        let mut hi = hi.as_dvec3() + origin + room;
+        hi.y = hi.y.max(lo.y + SCENE_LEAST_HEIGHT);
+        let middle = (lo + hi) * 0.5;
+        let height = lo.y + ((hi.y - lo.y) * 0.5).min(SCENE_EYE);
+        // The shapes narrower than half the scene, which the point keeps clear of: a wider one (the
+        // ground, a room) is what the pictures should show around them.
+        let across = (hi - lo) * 0.5;
+        let standing: Vec<(DVec3, DVec3)> =
+            boxes.iter().map(|(a, b)| (a.as_dvec3() + origin, b.as_dvec3() + origin)).filter(|(a, b)| b.x - a.x < across.x && b.z - a.z < across.z).collect();
+        let (near_lo, near_hi) = standing.iter().fold((hi, lo), |(l, h), (a, b)| (l.min(*a), h.max(*b)));
+        let aim = if standing.is_empty() { middle } else { (near_lo + near_hi) * 0.5 };
+        // Of points across the box at that height, the one furthest from those shapes, up to
+        // [`SCENE_CLEARANCE`] (so none stands inside a shape or close against one, which would
+        // fill its pictures), and of those the nearest the shapes' middle.
+        let clearance = |p: DVec3| standing.iter().map(|(a, b)| (*a - p).max(p - *b).max(DVec3::ZERO).length()).fold(f64::INFINITY, f64::min);
+        let mut at = DVec3::new(aim.x, height, aim.z);
+        let mut best = (clearance(at).min(SCENE_CLEARANCE), 0.0);
+        for i in 0..=SCENE_TRIES {
+            for j in 0..=SCENE_TRIES {
+                let share = |k: u32| 0.05 + 0.9 * f64::from(k) / f64::from(SCENE_TRIES);
+                let p = DVec3::new(lo.x + (hi.x - lo.x) * share(i), height, lo.z + (hi.z - lo.z) * share(j));
+                let score = (clearance(p).min(SCENE_CLEARANCE), -(p - aim).length());
+                if score.0 > best.0 || (score.0 == best.0 && score.1 > best.1) {
+                    (at, best) = (p, score);
+                }
+            }
+        }
+        Some(Self { version: frame.scene_version, lo, hi, at })
+    }
+
+    /// As a volume of a frame measured from `origin`, drawn `size` pixels a side (one of
+    /// [`SCENE_REFLECTION_SIZES`], else the nearest below); a new size draws it again.
+    pub(crate) fn volume(&self, origin: DVec3, size: u32) -> ReflectionVolumeItem {
+        let resolution = SCENE_REFLECTION_SIZES.iter().copied().filter(|s| *s <= size).max().unwrap_or(SCENE_REFLECTION_SIZES[0]);
+        let lo = (self.lo - origin).as_vec3();
+        let extent = (self.hi - self.lo).as_vec3().max(Vec3::splat(1e-3));
+        ReflectionVolumeItem {
+            object: SCENE_ID,
+            to_box: Mat4::from_scale(extent.recip()) * Mat4::from_translation(-lo),
+            capture: (self.at - origin).as_vec3(),
+            extent,
+            blend_distance: 0.0,
+            intensity: 1.0,
+            resolution,
+            every_frame: false,
+            version: self.version ^ u64::from(resolution).rotate_left(40),
+        }
+    }
+}
+
 /// How near and far the faces' cameras see.
 const NEAR: f32 = 0.05;
 const FAR: f32 = 5000.0;
@@ -85,7 +200,19 @@ pub(crate) fn capture_frame(frame: &Frame, volume: &ReflectionVolumeItem) -> Fra
     };
     Frame {
         camera: face_camera(frame, volume, 0),
-        items: frame.items.iter().filter(seen).cloned().collect(),
+        items: frame
+            .items
+            .iter()
+            .filter(seen)
+            .map(|item| {
+                let mut item = item.clone();
+                // Scene Reflections see only the shapes' fronts: one whose box holds the point they
+                // are drawn from shows nothing of itself from inside (a room's walls, facing in,
+                // still show).
+                item.look.double_sided &= volume.object != SCENE_ID;
+                item
+            })
+            .collect(),
         lights: frame.lights.clone(),
         ambient2d: frame.ambient2d,
         lights2d: frame.lights2d.clone(),
@@ -98,12 +225,16 @@ pub(crate) fn capture_frame(frame: &Frame, volume: &ReflectionVolumeItem) -> Fra
         sky_image: frame.sky_image.clone(),
         baked_lights: frame.baked_lights.clone(),
         reflection_volumes: Vec::new(),
+        scene_reflections: false,
+        scene_reflection_size: frame.scene_reflection_size,
+        scene_version: frame.scene_version,
         mirrors: Vec::new(),
         clip_plane: None,
         particle_systems: frame.particle_systems.clone(),
         still: frame.still.clone(),
         hide_covered: false,
-        background: true,
+        // Scene Reflections leave the sky out, so it is reflected in the ray's own direction.
+        background: volume.object != SCENE_ID,
         fog: frame.fog,
         show_grid: false,
         selected: None,

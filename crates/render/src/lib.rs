@@ -27,6 +27,7 @@ pub mod path;
 mod post;
 mod pyramid;
 mod reflections;
+pub use reflections::{DEFAULT_SCENE_REFLECTION_SIZE, SCENE_REFLECTION_SETTLE, SCENE_REFLECTION_SIZES};
 pub mod sky_light;
 pub mod splat;
 pub mod surface;

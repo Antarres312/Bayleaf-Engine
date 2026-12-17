@@ -66,6 +66,11 @@ struct Player {
     shadows: render::ShadowSettings,
     /// Leaves out shapes hidden behind others (Project Settings > Graphics > Hide Covered Shapes).
     hide_covered: bool,
+    /// Shiny surfaces reflect a picture of the whole scene (Project Settings > Graphics > Scene
+    /// Reflections).
+    scene_reflections: bool,
+    /// Pixels a side of their pictures (Project Settings > Graphics > Scene Reflections).
+    scene_reflection_size: u32,
     /// Samples per pixel asked for (Project Settings > Graphics > Antialiasing).
     samples: u32,
     /// The post-processing effects the project lets the game use.
@@ -170,6 +175,8 @@ impl Player {
             render::extract_with(scene, camera, options, &mut posed)
         };
         frame.hide_covered = self.hide_covered;
+        frame.scene_reflections = self.scene_reflections;
+        frame.scene_reflection_size = self.scene_reflection_size;
         if let Some(particles) = self.session.particles() {
             let as_sprites = bayleaf_engine::draw_paths(&self.session).particles_as_sprites();
             particles.add_to(&mut frame, scene, &mut assets, as_sprites);
@@ -307,6 +314,8 @@ impl Player {
             pointer_lock: bayleaf_ui_egui::pointer_lock::PointerLock::default(),
             shadows,
             hide_covered: graphics.hide_covered,
+            scene_reflections: graphics.scene_reflections,
+            scene_reflection_size: graphics.scene_reflection_size,
             samples,
             effects,
             failure,

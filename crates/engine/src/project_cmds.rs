@@ -37,9 +37,11 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// the one its text draws in and one for each language that needs its own (`settings.text.font`,
 /// `settings.text.fonts`); version 25 the project's plugins, each with its folder, whether it is on,
 /// how it runs in the editor and what it was granted (`plugins`, see `crate::plugins`); version 26
-/// a plugin granted writing the project's files (`writeProjectFiles`).
+/// a plugin granted writing the project's files (`writeProjectFiles`); version 27 Scene Reflections
+/// turned off or drawn at another size (`settings.graphics.sceneReflections` and
+/// `sceneReflectionSize`, each written only when not as it starts).
 /// Older files still open; opening one moves its actions and writes the shapes' files it lacks.
-pub(crate) const PROJECT_VERSION: u32 = 26;
+pub(crate) const PROJECT_VERSION: u32 = 27;
 /// The first project version whose projects hold the basic shapes' files.
 const SHAPES_SINCE: u32 = 20;
 /// The modules a list written before they existed gains, as what they hold was always on then:
@@ -209,6 +211,24 @@ pub struct GraphicsSettings {
     /// read in earlier versions.
     #[serde(default = "yes", skip_serializing_if = "is_on")]
     pub hide_covered: bool,
+    /// Scene Reflections: shiny surfaces no Reflection Volume covers reflect one picture of the whole
+    /// scene, drawn again when the scene changes; off, they reflect only the sky. On unless turned
+    /// off; written only when off (project version 27).
+    #[serde(default = "yes", skip_serializing_if = "is_on")]
+    pub scene_reflections: bool,
+    /// Pixels along each side of Scene Reflections' six pictures, one of
+    /// [`bayleaf_render::SCENE_REFLECTION_SIZES`]; written only when not
+    /// [`bayleaf_render::DEFAULT_SCENE_REFLECTION_SIZE`] (project version 27).
+    #[serde(default = "default_scene_reflection_size", skip_serializing_if = "is_default_scene_reflection_size")]
+    pub scene_reflection_size: u32,
+}
+
+fn default_scene_reflection_size() -> u32 {
+    bayleaf_render::DEFAULT_SCENE_REFLECTION_SIZE
+}
+
+fn is_default_scene_reflection_size(size: &u32) -> bool {
+    *size == bayleaf_render::DEFAULT_SCENE_REFLECTION_SIZE
 }
 
 fn is_on(value: &bool) -> bool {
@@ -312,6 +332,8 @@ impl Default for GraphicsSettings {
             effects: EffectsAllowed::default(),
             multisampling: bayleaf_render::DEFAULT_SAMPLES,
             hide_covered: true,
+            scene_reflections: true,
+            scene_reflection_size: bayleaf_render::DEFAULT_SCENE_REFLECTION_SIZE,
         }
     }
 }
@@ -322,6 +344,12 @@ impl GraphicsSettings {
     /// below it ([`bayleaf_render::usable_samples`]).
     pub fn samples(&self) -> u32 {
         self.multisampling
+    }
+
+    /// Gives `frame` the project's Scene Reflections: whether they are drawn, and at what size.
+    pub fn reflect_scene(&self, frame: &mut bayleaf_render::Frame) {
+        frame.scene_reflections = self.scene_reflections;
+        frame.scene_reflection_size = self.scene_reflection_size;
     }
 
     pub fn shadows(&self) -> bayleaf_render::ShadowSettings {
@@ -346,6 +374,9 @@ impl GraphicsSettings {
         }
         if !(1..=4).contains(&self.shadow_lights) {
             return Err(CommandError::BadParams("graphics.shadowLights must be between 1 and 4".to_owned()));
+        }
+        if !bayleaf_render::SCENE_REFLECTION_SIZES.contains(&self.scene_reflection_size) {
+            return Err(CommandError::BadParams("graphics.sceneReflectionSize must be 128, 256, 512 or 1024".to_owned()));
         }
         if !bayleaf_render::SAMPLE_COUNTS.contains(&self.multisampling) {
             return Err(CommandError::BadParams("graphics.multisampling must be 1 (off), 2, 4 or 8".to_owned()));

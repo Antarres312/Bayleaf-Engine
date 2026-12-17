@@ -734,7 +734,9 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         frame
     };
     add_particles(&view.preview, editor, &mut frame, &mut assets);
-    frame.hide_covered = crate::project_settings::current(editor).graphics.hide_covered;
+    let graphics = crate::project_settings::current(editor).graphics;
+    frame.hide_covered = graphics.hide_covered;
+    graphics.reflect_scene(&mut frame);
     frame.highlighted = editor.also_selected.clone();
     // The object a dragged script would go to is outlined too.
     frame.highlighted.extend(view.script_target);
@@ -748,6 +750,10 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         crate::world_interface::View { gpu, renderer: &mut gpu_view.renderer, camera: &frame.camera, pointer: &no_pointer, interactive: false, rect: picture };
     editor.world_scene.prepare(parts, &mut editor.session, &mut editor.game_interfaces, &mut frame.items);
     gpu_view.renderer.render(&gpu.device, &gpu.queue, &gpu_view.target, &frame);
+    // Scene Reflections wait for the scene to keep still after an edit, then are drawn again.
+    if gpu_view.renderer.stats().scene_waiting {
+        ui.ctx().request_repaint_after(bayleaf_render::SCENE_REFLECTION_SETTLE);
+    }
     let depth = covering(&mut view.depth_asked, gpu_view, gpu, &frame, ui.ctx());
 
     // What the selected camera sees, rendered small.
@@ -770,7 +776,8 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         // The selected camera's view, with its own post-processing.
         let effects = bayleaf_render::Effects { camera: editor.selected, ..options.effects };
         let options = FrameOptions { show_grid: false, selected: None, effects, ..options };
-        let preview_frame = bayleaf_render::extract_with(editor.session.scene(), camera, options, &mut assets);
+        let mut preview_frame = bayleaf_render::extract_with(editor.session.scene(), camera, options, &mut assets);
+        graphics.reflect_scene(&mut preview_frame);
         if let Some((target, texture)) = &gpu_view.preview {
             gpu_view.renderer.render(&gpu.device, &gpu.queue, target, &preview_frame);
             *texture

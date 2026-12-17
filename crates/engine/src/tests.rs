@@ -3238,6 +3238,55 @@ impl crate::InterfacePainter for Banner {
 }
 
 #[test]
+fn scene_reflections_are_a_project_setting_and_a_picture_says_when_they_are_off() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-scene-reflections-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    let read = registry.execute(&mut session, "project.settings", &Value::Null).unwrap();
+    assert!(crate::project_cmds::settings_of(&session).graphics.scene_reflections, "on in a new project");
+    // Their pictures' size: one of the sizes on offer, kept in the file.
+    assert!(read["settings"]["graphics"].get("sceneReflectionSize").is_none(), "the size it starts with is not written: {read}");
+    for size in [0, 300, 2048] {
+        let mut settings = read["settings"].clone();
+        settings["graphics"]["sceneReflectionSize"] = json!(size);
+        assert!(registry.execute(&mut session, "project.settings.set", &json!({"settings": settings})).is_err(), "{size} is refused");
+    }
+    let mut sharper = read["settings"].clone();
+    sharper["graphics"]["sceneReflectionSize"] = json!(1024);
+    registry.execute(&mut session, "project.settings.set", &json!({"settings": sharper})).unwrap();
+    let mut reopened = Session::default();
+    registry.execute(&mut reopened, "project.open", &json!({"path": dir})).unwrap();
+    assert_eq!(crate::project_cmds::settings_of(&reopened).graphics.scene_reflection_size, 1024, "kept in the project file");
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Mirror", "components": {"mesh": {"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0}}}),
+    );
+    let off = |warnings: &Value| warnings.as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("Scene Reflections are off"));
+    let picture = dir.join("picture.png");
+    let Ok(on) = registry.execute(&mut session, "scene.render", &json!({"path": picture, "width": 32, "height": 32})) else {
+        std::fs::remove_dir_all(&dir).ok();
+        return; // no GPU here
+    };
+    assert!(!off(&on["warnings"]), "{on}");
+    let mut settings = read["settings"].clone();
+    settings["graphics"]["sceneReflections"] = json!(false);
+    registry.execute(&mut session, "project.settings.set", &json!({"settings": settings})).unwrap();
+    assert!(!crate::project_cmds::settings_of(&session).graphics.scene_reflections);
+    let written = registry.execute(&mut session, "project.settings", &Value::Null).unwrap();
+    assert_eq!(written["settings"]["graphics"]["sceneReflections"], false, "{written}");
+    let turned_off = registry.execute(&mut session, "scene.render", &json!({"path": picture, "width": 32, "height": 32})).unwrap();
+    assert!(off(&turned_off["warnings"]), "{turned_off}");
+    // A fresh session that opens the project reads it back from the file.
+    let mut other = Session::default();
+    registry.execute(&mut other, "project.open", &json!({"path": dir})).unwrap();
+    assert!(!crate::project_cmds::settings_of(&other).graphics.scene_reflections, "kept in the project file");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_rendered_picture_shows_the_particles_of_its_moment_and_the_interfaces() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
@@ -7334,7 +7383,10 @@ fn screen_reflections_and_flat_mirrors_are_set_and_seen_by_command_alone() {
     let screen = render(&mut session, "screen.png", &front).unwrap();
     assert!(reds(&screen) > reds(&plain) + 20, "the mirror cube shows the red cube: {} red pixels, {} before", reds(&screen), reds(&plain));
 
-    // A Flat Mirror on the pool: added and set by command, a bad value refused, and seen.
+    // A Flat Mirror on the pool: added and set by command, a bad value refused, and seen. Without
+    // Scene Reflections, which would show the block too, only the Flat Mirror shows what is off
+    // the picture.
+    run(&mut session, "project.settings.set", json!({"settings": {"graphics": {"effects": {"reflections": true}, "sceneReflections": false}}}));
     let middle = |image: &bayleaf_render::assets::Image| pixel(image, image.width / 2, image.height / 2);
     let before = middle(&render(&mut session, "pool.png", &down).unwrap());
     assert!(!red(before), "screen reflections cannot show the block off the picture: {before:?}");

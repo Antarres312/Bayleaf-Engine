@@ -263,6 +263,11 @@ pub struct RenderStats {
     pub unsorted: u32,
     /// Reflection Volumes the last frame drew the scene around again (six pictures each).
     pub captured: u32,
+    /// Whether the last frame drew Scene Reflections' six pictures again.
+    pub scene_captured: bool,
+    /// Whether the last frame showed Scene Reflections of the scene before its latest change,
+    /// waiting for it to keep still ([`crate::SCENE_REFLECTION_SETTLE`]): draw another frame then.
+    pub scene_waiting: bool,
     /// Flat Mirrors the last frame drew the scene for again (one picture each).
     pub mirrored: u32,
 }
@@ -466,6 +471,19 @@ pub struct Renderer {
     unsorted: u32,
     /// Reflection Volumes the last frame drew again.
     captured: u32,
+    /// Where Scene Reflections were last drawn, and the scene's version they show.
+    scene_place: Option<crate::reflections::ScenePlace>,
+    /// Scene Reflections as a volume of the frame being drawn, when it has them.
+    scene_volume: Option<crate::extract::ReflectionVolumeItem>,
+    /// Whether the last frame drew them again.
+    scene_captured: bool,
+    /// The scene's version the frames show, and since when.
+    scene_seen: Option<(u64, bayleaf_core::time::Instant)>,
+    /// Whether the last frame waited for the scene to keep still before drawing them again.
+    scene_waiting: bool,
+    /// The sizes the frame being drawn needs of its large images, so that the faces of a volume
+    /// drawn before it, which upload them first, upload them at those sizes.
+    seen_needs: HashMap<u64, usize>,
     /// Every skinned item's matrices this frame, four texels a matrix, [`JOINTS_PER_ROW`] to a row;
     /// the vertex shader reads it (group 0, binding 1). Its rows, grown as needed.
     joints: wgpu::Texture,
@@ -791,6 +809,12 @@ impl Renderer {
             hiding_ms: 0.0,
             unsorted: 0,
             captured: 0,
+            scene_place: None,
+            scene_volume: None,
+            scene_captured: false,
+            scene_seen: None,
+            scene_waiting: false,
+            seen_needs: HashMap::new(),
             joints,
             joint_rows: 1,
             cluster_textures,
@@ -850,8 +874,14 @@ impl Renderer {
             frame
         };
         self.captured = 0;
-        if !frame.reflection_volumes.is_empty() {
-            self.capture_reflections(device, queue, frame);
+        self.scene_captured = false;
+        self.scene_waiting = false;
+        let mut volumes = frame.reflection_volumes.clone();
+        self.scene_volume = self.scene_volume_of(frame);
+        volumes.extend(self.scene_volume.clone());
+        if !volumes.is_empty() {
+            self.seen_needs = crate::image_stream::levels_needed(&frame.items, &frame.camera, target.size().1, &self.streamed);
+            self.capture_reflections(device, queue, frame, &volumes);
         }
         self.draw_mirrors(device, queue, target, frame);
         self.draw_frame(device, queue, target, frame, true);
@@ -894,10 +924,33 @@ impl Renderer {
         globals.mirrors = [count as f32, self.mirrors.top_level(), 0.0, 0.0];
     }
 
-    /// Draws the scene around each of `frame`'s Reflection Volumes that needs it into its faces,
-    /// and makes its layer of the reflection maps from them.
-    fn capture_reflections(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame) {
-        let volumes = &frame.reflection_volumes;
+    /// Scene Reflections for `frame`, behind its Reflection Volumes: placed where they were last
+    /// drawn while the scene is unchanged or has not yet kept still for
+    /// [`crate::SCENE_REFLECTION_SETTLE`] since it changed (so dragging an object does not draw them
+    /// every frame), else around the frame's shapes now; the first time at once. None when they are
+    /// off, the frame is not drawn lit (the other views show no effects), or every volume's place
+    /// is taken.
+    fn scene_volume_of(&mut self, frame: &Frame) -> Option<crate::extract::ReflectionVolumeItem> {
+        if !frame.scene_reflections || !frame.mode.shows_effects() || frame.reflection_volumes.len() >= MAX_REFLECTION_VOLUMES {
+            return None;
+        }
+        let now = bayleaf_core::time::Instant::now();
+        if self.scene_seen.is_none_or(|(version, _)| version != frame.scene_version) {
+            self.scene_seen = Some((frame.scene_version, now));
+        }
+        let still = self.scene_seen.is_some_and(|(_, since)| now.duration_since(since) >= crate::SCENE_REFLECTION_SETTLE);
+        match self.scene_place {
+            Some(place) if place.version != frame.scene_version && !still => self.scene_waiting = true,
+            Some(place) if place.version == frame.scene_version => {}
+            _ => self.scene_place = crate::reflections::ScenePlace::around(frame),
+        }
+        self.scene_place.map(|place| place.volume(frame.camera.origin, frame.scene_reflection_size))
+    }
+
+    /// Draws the scene around each of `volumes` (`frame`'s Reflection Volumes, then Scene
+    /// Reflections) that needs it into its faces, and makes its layer of the reflection maps from
+    /// them.
+    fn capture_reflections(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, volumes: &[crate::extract::ReflectionVolumeItem]) {
         if self.probes.fit(device, volumes) {
             self.regroup(device);
         }
@@ -906,7 +959,11 @@ impl Renderer {
             if !stale {
                 continue;
             }
-            self.captured += 1;
+            if volume.object == crate::reflections::SCENE_ID {
+                self.scene_captured = true;
+            } else {
+                self.captured += 1;
+            }
             let capture = self.probes.take_capture(device, volume.resolution, self.samples);
             let mut seen = crate::reflections::capture_frame(frame, volume);
             for face in 0..6 {
@@ -1143,10 +1200,12 @@ impl Renderer {
         }
     }
 
-    /// The frame's Reflection Volumes whose pictures are drawn, in its order (smallest first).
+    /// The frame's Reflection Volumes whose pictures are drawn, in its order (smallest first),
+    /// then Scene Reflections when the frame has them.
     fn reflection_globals(&self, frame: &Frame, globals: &mut Globals) {
         let mut count = 0;
-        for volume in &frame.reflection_volumes {
+        let scene = self.scene_volume.as_ref().filter(|_| frame.scene_reflections);
+        for volume in frame.reflection_volumes.iter().chain(scene) {
             let Some(layer) = self.probes.layer_of(volume.object) else { continue };
             if count >= MAX_REFLECTION_VOLUMES {
                 break;
@@ -1186,6 +1245,8 @@ impl Renderer {
             hiding_ms: self.hiding_ms,
             unsorted: self.unsorted,
             captured: self.captured,
+            scene_captured: self.scene_captured,
+            scene_waiting: self.scene_waiting,
             mirrored: self.mirrored,
         }
     }
@@ -1202,14 +1263,15 @@ impl Renderer {
     /// only at the sizes they are seen at, on a picture `height` pixels high), and makes the image
     /// groups its items need.
     /// A Reflection Volume's face (`shown` false) streams no image toward the sizes it sees them at
-    /// and keeps the merged meshes the shown frame draws.
+    /// (it uploads one the shown frame has not yet at the size that frame needs) and keeps the
+    /// merged meshes the shown frame draws.
     fn upload_assets(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, height: u32, shown: bool) {
         self.textures.entry(0).or_insert_with(|| upload_image(device, queue, &bayleaf_assets::Image::new(0, 1, 1, vec![255; 4])));
         // A normal straight out of the surface: (0.5, 0.5, 1) read as plain numbers.
         self.textures.entry(FLAT_NORMAL).or_insert_with(|| {
             upload_image(device, queue, &bayleaf_assets::Image { data: true, ..bayleaf_assets::Image::new(FLAT_NORMAL, 1, 1, vec![128, 128, 255, 255]) })
         });
-        let needed = if shown { crate::image_stream::levels_needed(&frame.items, &frame.camera, height, &self.streamed) } else { HashMap::new() };
+        let needed = if shown { crate::image_stream::levels_needed(&frame.items, &frame.camera, height, &self.streamed) } else { self.seen_needs.clone() };
         if shown {
             self.stream_images(device, queue, &needed);
         }
