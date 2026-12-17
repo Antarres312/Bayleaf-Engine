@@ -11,7 +11,9 @@ use std::fmt::Write as _;
 
 use bayleaf_graph::Problem;
 
-use super::{Compiler, Val, as_bool, as_float, as_vec};
+use serde_json::Value;
+
+use super::{Compiler, Val, as_bool, as_float, as_int, as_object, as_vec};
 
 /// What one of a kind's outputs gives: the node, the output's name.
 pub type ValueStep = fn(&mut KindCompiler<'_, '_>, u32, &str) -> Result<Expr, Problem>;
@@ -49,6 +51,11 @@ pub struct KindCompiler<'a, 'g> {
 }
 
 impl KindCompiler<'_, '_> {
+    /// The kind of the node `node` (empty when there is none).
+    pub fn kind(&self, node: u32) -> &str {
+        self.c.graph.node(node).map_or("", |n| n.kind.as_str())
+    }
+
     /// The `i32` handle of the object the node works on: the one linked into its `target` input,
     /// else the first named in its `object` setting, else this object.
     pub fn target(&mut self, node: u32) -> Result<String, Problem> {
@@ -70,9 +77,29 @@ impl KindCompiler<'_, '_> {
         self.c.input(node, pin).and_then(|v| as_bool(node, v))
     }
 
+    /// The input `pin` as an `i32` whole number.
+    pub fn whole(&mut self, node: u32, pin: &str) -> Result<String, Problem> {
+        self.c.input(node, pin).and_then(|v| as_int(node, v))
+    }
+
+    /// The input `pin` as an object's `i32` handle (0 for none).
+    pub fn object(&mut self, node: u32, pin: &str) -> Result<String, Problem> {
+        self.c.input(node, pin).and_then(|v| as_object(node, v))
+    }
+
     /// The text setting `name` (else `default`).
     pub fn setting_text(&self, node: u32, name: &str, default: &str) -> String {
         self.c.setting_text(node, name, default)
+    }
+
+    /// The number setting `name` (else `default`).
+    pub fn setting_number(&self, node: u32, name: &str, default: f32) -> f32 {
+        self.c.setting_number(node, name, default)
+    }
+
+    /// The value the node keeps for the setting `name`, if any.
+    pub fn setting(&self, node: u32, name: &str) -> Option<&Value> {
+        self.c.graph.value(node, name)
     }
 }
 

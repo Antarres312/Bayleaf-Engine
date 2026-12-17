@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.plugin",
-  "manifest": 1,
+  "manifest": 2,
   "id": "example.spinner",
   "name": "Spinner",
   "version": "0.1.0",
@@ -8,7 +8,7 @@
   "author": "Bayleaf Engine contributors",
   "api": ["0.1"],
   "editor": "wasm",
-  "reach": { "projectFiles": true },
+  "reach": { "projectFiles": true, "writeProjectFiles": true },
   "components": [
     {
       "name": "spin",
@@ -21,5 +21,123 @@
         { "name": "turned", "type": "number", "default": 0, "min": 0, "hint": "Degrees turned since play started" }
       ]
     }
-  ]
+  ],
+  "nodes": [
+    {
+      "domain": "material", "name": "pulse", "label": "Spin Pulse", "category": "Spinner",
+      "description": "Rises and falls between Low and High, Rate times a second.",
+      "inputs": [{ "name": "rate", "label": "Rate", "type": "float", "default": 1 }],
+      "outputs": [{ "name": "value", "label": "Value", "type": "float" }],
+      "settings": [
+        { "name": "low", "label": "Low", "type": "number", "default": 0.2, "min": 0, "max": 1 },
+        { "name": "high", "label": "High", "type": "number", "default": 1, "min": 0, "max": 1 }
+      ],
+      "search": ["blink", "throb"]
+    },
+    {
+      "domain": "script", "name": "degrees", "label": "Turns to Degrees", "category": "Spinner",
+      "description": "The degrees in a number of whole turns.",
+      "inputs": [{ "name": "turns", "label": "Turns", "type": "float", "default": 1 }],
+      "outputs": [{ "name": "degrees", "label": "Degrees", "type": "float" }]
+    },
+    {
+      "domain": "script", "name": "hush", "label": "Stop Spinner Sound", "category": "Spinner",
+      "description": "Stops the sound the object plays.",
+      "inputs": [{ "name": "run", "label": "Run", "type": "flow" }, { "name": "target", "label": "Object", "type": "object" }],
+      "outputs": [{ "name": "then", "label": "Then", "type": "flow" }]
+    },
+    {
+      "domain": "animation", "name": "spinClip", "label": "Spin Clip", "category": "Spinner",
+      "description": "Plays a clip at the rate set.",
+      "outputs": [{ "name": "motion", "label": "Motion", "type": "motion" }],
+      "settings": [
+        { "name": "clip", "label": "Clip", "type": "text", "default": "spin" },
+        { "name": "rate", "label": "Rate", "type": "number", "default": 1, "min": 0, "max": 10 }
+      ]
+    },
+    {
+      "domain": "animation", "name": "spunFor", "label": "Spun For", "category": "Spinner",
+      "description": "True once the state has played the seconds set.",
+      "outputs": [{ "name": "result", "label": "Result", "type": "bool" }],
+      "settings": [{ "name": "seconds", "label": "Seconds", "type": "number", "default": 2, "min": 0, "max": 600, "unit": "s" }]
+    },
+    {
+      "domain": "behaviour", "name": "dizzy", "label": "Dizzy Pause", "category": "Spinner",
+      "description": "Waits the seconds set, plus up to Extra more.",
+      "inputs": [{ "name": "parent", "label": "Parent", "type": "behaviour" }, { "name": "extra", "label": "Extra", "type": "float", "default": 0 }],
+      "settings": [{ "name": "seconds", "label": "Seconds", "type": "number", "default": 1, "min": 0, "max": 600, "unit": "s" }]
+    },
+    {
+      "domain": "behaviour", "name": "near", "label": "Near Spinner", "category": "Spinner",
+      "description": "Whether the object linked in is within the distance set.",
+      "inputs": [{ "name": "object", "label": "Object", "type": "object" }],
+      "outputs": [{ "name": "result", "label": "Result", "type": "bool" }],
+      "settings": [{ "name": "within", "label": "Within", "type": "number", "default": 2, "min": 0, "max": 1000 }]
+    }
+  ],
+  "importers": [
+    {
+      "name": "spins", "label": "Spin List", "extensions": ["spins"],
+      "description": "A text file of lines, each an object's id and a speed; imported as a JSON map Load Spin Speeds reads.",
+      "settings": [{ "name": "scale", "type": "number", "default": 1, "min": -10, "max": 10, "hint": "Each speed is multiplied by this" }]
+    }
+  ],
+  "ui": {
+    "cards": [
+      {
+        "component": "spin",
+        "refresh": "describe",
+        "rows": [
+          { "row": "field", "field": "speed", "label": "Speed" },
+          { "row": "field", "field": "axis", "label": "Axis" },
+          { "row": "value", "label": "Turns", "from": "turns" },
+          { "row": "button", "label": "Reverse", "command": "reverse", "hint": "Turn the other way at the same speed" },
+          { "row": "help", "text": "Turns count up while the game plays." }
+        ]
+      }
+    ],
+    "panels": [
+      {
+        "name": "spinners",
+        "title": "Spinners",
+        "refresh": "list",
+        "fields": [
+          { "name": "speed", "type": "number", "default": 90, "min": -1440, "max": 1440, "hint": "Degrees a second" }
+        ],
+        "rows": [
+          { "row": "heading", "text": "In this scene" },
+          { "row": "value", "label": "Spinners", "from": "spinners" },
+          { "row": "value", "label": "Turned in all", "from": "turned", "unit": "\u00b0" },
+          { "row": "list", "label": "Objects", "from": "objects", "empty": "No object spins yet: give one a Spin, or use the Give Spin tool." },
+          {
+            "row": "section",
+            "title": "Every spinner",
+            "rows": [
+              { "row": "field", "field": "speed", "label": "Speed" },
+              { "row": "button", "label": "Set Every Speed", "command": "setAll", "hint": "Gives every Spin in the scene this speed" }
+            ]
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "name": "give",
+        "label": "Give Spin",
+        "icon": "spin",
+        "hint": "Click or drag over objects to make them spin; the circle shows the object under the pointer",
+        "command": "give",
+        "hover": true,
+        "options": [
+          { "name": "speed", "type": "number", "default": 90, "min": -1440, "max": 1440, "hint": "Degrees a second" },
+          { "name": "axis", "type": "choice", "choices": ["x", "y", "z"], "default": "y", "hint": "The axis it turns about" }
+        ],
+        "rows": [
+          { "row": "field", "field": "speed", "label": "Speed" },
+          { "row": "field", "field": "axis", "label": "Axis" },
+          { "row": "help", "text": "Objects that spin already take the new speed and axis." }
+        ]
+      }
+    ]
+  }
 }

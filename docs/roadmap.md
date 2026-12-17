@@ -1094,12 +1094,18 @@ What a larger 3D scene needs to stay fast and look finished.
   data the editor draws. (Done for part 1: `bayleaf-plugin-api` 0.1, the manifest, components described by
   their fields, systems and commands, isolated with grants and reloading, built in through the native
   API, Project Settings > Modules > Plugins, the `project.plugin*` commands, export into the native
-  player, the example `plugins/spinner` tested both ways. Then: the editor rebuilding itself with its
-  built-in plugins when a project needs it, asked first (`project.plugins.editorStatus`, `rebuild`,
-  `rebuildCancel`, `restart`), kept per set and source, with progress, Cancel, a failure that names
-  the plugin, a restart that asks about unsaved changes, and a safe start after a broken one; an
-  exported game's `NOTICE.txt` of its plugins' licences. Left: web games with plugins, the network
-  grant, graph nodes, importers, editor parts, and Terrain on the API.)
+  player, the example `plugins/spinner` tested both ways; graph nodes from plugins in every domain
+  (described in the manifest, compiled from steps their code gives, the same both ways), compile
+  hooks for materials, animation states and behaviour trees, importers for file kinds through
+  `asset.import` and the import settings commands, and the `writeProjectFiles` grant. Editor parts
+  done: cards, panels and Scene view tools as data in the manifest, drawn by the editor and reached
+  by the `plugin.parts`, `plugin.card.show`, `plugin.panel.show` and `plugin.tool.*` commands. The
+  editor rebuilding itself with its built-in plugins when a project needs it, asked first
+  (`project.plugins.editorStatus`, `rebuild`, `rebuildCancel`, `restart`), kept per set and source,
+  with progress, Cancel, a failure that names the plugin, a restart that asks about unsaved changes,
+  and a safe start after a broken one; an exported game's `NOTICE.txt` of its plugins' licences.
+  Left: web games with plugins, the network grant, an upgrade step for plugin node kinds, and Terrain
+  on the API.)
 - **Undo for very large scenes.** Steps that store each command's inverse instead of a snapshot of the
   whole scene (an open question in `docs/vision.md`). (Done: the scene records how each object,
   component, hierarchy place and its settings were the first time an edit touches them

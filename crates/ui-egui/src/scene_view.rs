@@ -196,6 +196,12 @@ pub(crate) struct SceneView {
     pub(crate) terrain_tool: Option<crate::terrain_brush::Kind>,
     /// A ground brush stroke being dragged.
     pub(crate) terrain_stroke: Option<crate::terrain_brush::Stroke>,
+    /// The palette's plugin tool in use: its plugin and its name.
+    pub(crate) plugin_tool: Option<(String, String)>,
+    /// A plugin tool's press, drag and release going on, and where the pointer last was for it.
+    pub(crate) plugin_stroke: Option<egui::Pos2>,
+    /// Where the pointer last hovered for a plugin tool that follows it.
+    pub(crate) plugin_hover: Option<egui::Pos2>,
     /// The right button went down on the view and is held: the view flies, and W, A, S, D, Q and E
     /// move it instead of picking tools.
     pub(crate) flying: bool,
@@ -835,7 +841,9 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     let tiles = tile_target(view, editor);
     let ground = crate::terrain_brush::target(view, editor);
     end_stroke_without_brush(view, editor, ground.is_some());
-    let painting = tiles.is_some() || ground.is_some();
+    // A plugin's tool in use takes the mouse too.
+    let plugin_tool = crate::plugin_parts::tool_for_view(view, editor);
+    let painting = tiles.is_some() || ground.is_some() || plugin_tool.is_some();
     // The palette's tool: the handles, or a tool for what the selection has.
     let handles_on = matches!(crate::scene_tools::current(view, editor), crate::scene_tools::Tool::Handles(_));
     let hovered = target.as_ref().filter(|_| !painting && handles_on).and_then(|(_, world, _, _)| {
@@ -867,6 +875,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     if let Some(ground) = ground {
         crate::terrain_brush::stroke(view, editor, ui, &response, &projector, ground);
     }
+    crate::plugin_parts::use_tool(view, editor, ui, (&response, &frame, &projector), plugin_tool.as_ref());
     paint_colliders(ui, editor, &mut view.assets, &projector, view.overlays.colliders, response.rect);
     let gripping = tool_grips(view, editor, ui, &response, &projector, &frame);
     crate::spline_tool::paint(ui, view, editor, &projector, response.rect);
@@ -953,6 +962,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     }
     // The tool palette, over the view's left edge, and the view palette, at first over its right.
     let tools = crate::scene_tools::palette(ui, view, editor, response.rect);
+    crate::plugin_parts::tool_options(ui, view, editor, response.rect, tools);
     crate::view_palette::palette(ui, view, editor, response.rect, tools);
 }
 

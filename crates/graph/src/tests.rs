@@ -316,3 +316,29 @@ fn a_node_saved_at_an_older_version_of_its_kind_is_upgraded_and_a_newer_one_refu
 fn every_kind_of_the_test_catalog_passes_the_checks_for_all_kinds() {
     assert_eq!(check_kinds(&CATALOG), Vec::<String>::new());
 }
+
+/// A domain of its own for the plugin tests, as [`REGISTERING`] is.
+static PLUGGING: Catalog = Catalog { domain: "plugging", ..CATALOG };
+
+#[test]
+fn a_plugin_read_again_replaces_its_kinds_and_names_them_after_itself() {
+    static FIRST: [NodeDef; 1] = [NodeDef { kind: "test.plugin.wave", label: "Wave", category: "Test", outputs: &[NUM], ..NodeDef::BASE }];
+    static SECOND: [NodeDef; 2] = [
+        NodeDef { kind: "test.plugin.wave", label: "Wave Again", category: "Test", outputs: &[NUM], ..NodeDef::BASE },
+        NodeDef { kind: "test.plugin.ripple", label: "Ripple", category: "Test", outputs: &[NUM], ..NodeDef::BASE },
+    ];
+    let set = |kinds: &'static [NodeDef]| KindSet { domain: "plugging", owner: "test.plugin", kinds, compile: None };
+    register(&PLUGGING, set(&FIRST)).unwrap();
+    assert_eq!(registered(&PLUGGING).get("test.plugin.wave").map(|d| d.label), Some("Wave"));
+    assert!(register(&PLUGGING, set(&SECOND)).is_err(), "registered again, its ids are taken");
+    replace(&PLUGGING, set(&SECOND)).unwrap();
+    let catalog = registered(&PLUGGING);
+    assert_eq!(catalog.get("test.plugin.wave").map(|d| d.label), Some("Wave Again"), "read again, the catalog is built again");
+    assert_eq!(catalog.nodes.iter().filter(|d| d.kind == "test.plugin.wave").count(), 1);
+    assert_eq!(catalog.owner("test.plugin.ripple"), Some("test.plugin"));
+    // A plugin's kinds start with its id; a module's have no dots.
+    static STRAY: [NodeDef; 1] = [NodeDef { kind: "other.plugin.wave", label: "Wave", category: "Test", outputs: &[NUM], ..NodeDef::BASE }];
+    assert!(replace(&PLUGGING, set(&STRAY)).is_err_and(|e| e.contains("its id")));
+    assert!(register(&PLUGGING, KindSet { domain: "plugging", owner: "effects", kinds: &FIRST, compile: None }).is_err());
+    assert!(check_kinds(registered(&PLUGGING)).is_empty(), "{:?}", check_kinds(registered(&PLUGGING)));
+}

@@ -96,6 +96,15 @@ fn heading(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, catalog: &Catalog
         let text = tf("The {module} module is off in this project: this node is kept but does nothing until it is on again.", &[("module", tl(module.name))]);
         ui.add(egui::Label::new(egui::RichText::new(text).color(t.warning)).wrap());
     }
+    if let Some(def) = def
+        && let Some(plugin) = catalog.owner(def.kind).and_then(|owner| editor.session.plugins().get(owner))
+    {
+        ui.label(egui::RichText::new(tf("Added by the plugin {plugin}", &[("plugin", plugin.name())])).color(t.text_muted));
+        // The engine's own message: why it does nothing here (AA 16, known departure).
+        if let Some(why) = bayleaf_engine::plugins::nodes::node_off(&editor.session, catalog, def.kind) {
+            ui.add(egui::Label::new(egui::RichText::new(why).color(t.warning)).wrap());
+        }
+    }
     ui.add_space(4.0);
     let button = ui.button(tl("Show in Graph")).on_hover_text(tl("Select these nodes in the Graph panel and bring them into view"));
     if button.clicked() {

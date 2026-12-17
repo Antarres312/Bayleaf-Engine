@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bayleaf_core::StableId;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Most shapes one script of one object may draw in a step, and again in each drawing pass.
 pub const MAX_SHAPES: u32 = 1024;
@@ -18,8 +18,8 @@ pub const MAX_TEXT: usize = 256;
 /// A point's size in pixels when the script gives 0.
 pub const POINT_SIZE: f32 = 6.0;
 
-/// One shape, in world space.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// One shape, in world space. Read back too: a plugin's Scene view tool answers shapes to draw.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Shape {
     Line {

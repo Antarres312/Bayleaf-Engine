@@ -33,7 +33,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Project Plugins",
             menu: "",
             shortcut: "",
-            params: "none; returns {api, safeStart, plugins: [{id, name, version, description, author, path, on, mode (isolated or builtin), suggested, running, failure, needs, asks (what it asks to reach: projectFiles, network, components), granted, trusted, built (its WebAssembly is built), builtIn (this program has it compiled in), components: [{key, label, menu, description, fields}], systems, commands}], problems, editor: {available, note}}: the open project's plugins (docs/plugins.md), whether each runs and why not, and what the scene keeps of plugins that do not run",
+            params: "none; returns {api, safeStart, plugins: [{id, name, version, description, author, path, on, mode (isolated or builtin), suggested, running, failure, needs, asks (what it asks to reach: projectFiles, writeProjectFiles, network, components), granted, trusted, built (its WebAssembly is built), builtIn (this program has it compiled in), components: [{key, label, menu, description, fields}], systems, commands, nodes: [{kind, domain, label}], importers: [{id, label, extensions, settings}]}], problems, editor: {available, note}}: the open project's plugins (docs/plugins.md), whether each runs and why not, and what the scene keeps of plugins that do not run",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: crate::always,
@@ -44,7 +44,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Add Plugin",
             menu: "",
             shortcut: "",
-            params: "{path, on?: bool, mode?: isolated|builtin, grant?: {projectFiles?, components?}, trust?: bool}: adds the plugin whose folder (with plugin.json and its crate) is path to the project, off unless on is given; the other params are project.plugin.set's",
+            params: "{path, on?: bool, mode?: isolated|builtin, grant?: {projectFiles?, writeProjectFiles?, components?}, trust?: bool}: adds the plugin whose folder (with plugin.json and its crate) is path to the project, off unless on is given; the other params are project.plugin.set's",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: not_playing,
@@ -66,7 +66,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Change Plugin",
             menu: "",
             shortcut: "",
-            params: "{id, on?: bool, mode?: isolated|builtin, grant?: {projectFiles?: bool, components?: [key]}, trust?: bool}: turns the plugin on or off for the project, chooses how it runs in the editor (isolated: WebAssembly in a sandbox; builtin: compiled into the editor, with every right the editor has, which needs trust: true and licences on the list games may ship), and grants what it asks to reach (never more than its manifest asks). Returns the plugin as project.plugins lists it",
+            params: "{id, on?: bool, mode?: isolated|builtin, grant?: {projectFiles?: bool, writeProjectFiles?: bool, network?: bool, components?: [key]}, trust?: bool}: turns the plugin on or off for the project, chooses how it runs in the editor (isolated: WebAssembly in a sandbox; builtin: compiled into the editor, with every right the editor has, which needs trust: true and licences on the list games may ship), and grants what it asks to reach (never more than its manifest asks; the network is refused, as plugins cannot reach it yet). Returns the plugin as project.plugins lists it",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: not_playing,
@@ -148,6 +148,10 @@ fn described(session: &Session, plugin: &super::Loaded) -> Value {
         "components": components,
         "systems": plugin.parts.systems,
         "commands": plugin.parts.commands.iter().map(|c| json!({"id": c.id, "label": c.label, "params": c.params, "changes": c.changes})).collect::<Vec<_>>(),
+        "nodes": manifest.map(|m| m.nodes.iter().map(|n| json!({"kind": n.kind(&m.id), "domain": n.domain, "label": n.label})).collect::<Vec<_>>()).unwrap_or_default(),
+        "importers": manifest
+            .map(|m| m.importers.iter().map(|i| json!({"id": format!("{}.{}", m.id, i.name), "label": i.label, "extensions": i.extensions, "settings": i.settings})).collect::<Vec<_>>())
+            .unwrap_or_default(),
         "licence": session.plugins.licences.get(&plugin.entry.id),
     })
 }
@@ -170,6 +174,10 @@ fn list(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
 struct Grant {
     #[serde(default)]
     project_files: Option<bool>,
+    #[serde(default)]
+    write_project_files: Option<bool>,
+    #[serde(default)]
+    network: Option<bool>,
     #[serde(default)]
     components: Option<Vec<String>>,
 }
@@ -285,6 +293,15 @@ fn change(session: &mut Session, p: SetParams) -> Result<(), CommandError> {
     if let Some(grant) = p.grant {
         if let Some(files) = grant.project_files {
             entry.granted.project_files = files;
+        }
+        if let Some(write) = grant.write_project_files {
+            entry.granted.write_project_files = write;
+        }
+        if grant.network == Some(true) {
+            return Err(CommandError::Failed(format!(
+                "the plugin {} cannot be granted the network: plugins have no way to reach it yet, in either way of running (docs/plugins.md)",
+                p.id
+            )));
         }
         if let Some(components) = grant.components {
             entry.granted.components = components;

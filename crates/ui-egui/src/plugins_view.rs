@@ -136,6 +136,15 @@ fn card(ui: &mut egui::Ui, t: &theme::Tokens, plugin: &Loaded, unavailable: Opti
                     asked.push(Asked::Command("project.plugin.set", json!({"id": id, "grant": {"projectFiles": granted}})));
                 }
             }
+            if asks.write_project_files {
+                let mut granted = plugin.entry.granted.write_project_files;
+                if ui.checkbox(&mut granted, tl("The project's files (writing)")).changed() {
+                    asked.push(Asked::Command("project.plugin.set", json!({"id": id, "grant": {"writeProjectFiles": granted}})));
+                }
+            }
+            if asks.network {
+                ui.label(tl("The network: plugins cannot reach it yet, so it is not granted"));
+            }
             for key in &asks.components {
                 let mut granted = plugin.entry.granted.components.contains(key);
                 if ui.checkbox(&mut granted, tf("The {component} component", &[("component", key)])).changed() {

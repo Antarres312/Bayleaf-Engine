@@ -206,7 +206,7 @@
           "compression": "none",
           "mipmaps": true
         },
-        "version": 4
+        "version": 5
       }
     },
     {
@@ -221,7 +221,7 @@
           "compression": "none",
           "mipmaps": false
         },
-        "version": 4
+        "version": 5
       }
     },
     {
@@ -238,7 +238,7 @@
           "scale": 0.009999999776482582,
           "upAxis": "z"
         },
-        "version": 4
+        "version": 5
       }
     },
     {
@@ -249,7 +249,7 @@
           "scale": 1.0,
           "upAxis": "y"
         },
-        "version": 4
+        "version": 5
       }
     },
     {

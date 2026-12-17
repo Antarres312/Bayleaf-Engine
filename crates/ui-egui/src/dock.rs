@@ -33,6 +33,9 @@ pub enum Panel {
     Keyframes,
     /// How to work the editor (Help > Editor Guide, F1), below the scene view.
     Guide,
+    /// A panel a plugin of the project adds (`crate::plugin_parts`), by its key
+    /// (`bayleaf_engine::plugins::editor_parts::panel_key`), beside the Inspector.
+    Plugin(u64),
 }
 
 impl Panel {
@@ -67,6 +70,7 @@ impl Panel {
             Panel::GameText => tl("Game Text"),
             Panel::Keyframes => tl("Keyframes"),
             Panel::Guide => tl("Editor Guide"),
+            Panel::Plugin(_) => tl("Plugin Panel"),
         }
     }
 
@@ -187,6 +191,13 @@ pub(crate) fn set_open(dock: &mut DockState<Panel>, panel: Panel, open: bool) {
         (Some(path), false) if panel.closable() => {
             dock.remove_tab(path);
         }
+        // A plugin's panel joins the Inspector's tabs, where the Inspector is open.
+        (None, true) if matches!(panel, Panel::Plugin(_)) && dock.find_tab(&Panel::Inspector).is_some() => {
+            if let Some(inspector) = dock.find_tab(&Panel::Inspector) {
+                let node = inspector.node_path().node;
+                dock.main_surface_mut()[node].append_tab(panel);
+            }
+        }
         (None, true) => match dock.find_tab(&Panel::Scene) {
             Some(scene) => {
                 let surface = dock.main_surface_mut();
@@ -236,6 +247,12 @@ impl TabViewer for Panels<'_> {
         {
             return crate::graph_view::tab_title(doc).into();
         }
+        // A plugin's panel shows the title its plugin gives it.
+        if let Panel::Plugin(key) = *tab
+            && let Some(title) = crate::plugin_parts::panel_title(self.editor, key)
+        {
+            return title.into();
+        }
         tab.title().into()
     }
 
@@ -266,6 +283,7 @@ impl TabViewer for Panels<'_> {
             Panel::GameText => crate::game_text_view::show(self.editor, ui),
             Panel::Keyframes => crate::timeline_view::show(self.editor, ui),
             Panel::Guide => crate::guide::show(ui),
+            Panel::Plugin(key) => crate::plugin_parts::show_panel(self.editor, ui, *key),
         }
     }
 

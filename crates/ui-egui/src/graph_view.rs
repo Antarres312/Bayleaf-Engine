@@ -2938,7 +2938,10 @@ fn add_menu(editor: &mut Editor, ctx: &egui::Context, graph: &Graph, catalog: &'
     }
     // Nodes of modules the project turned off are not offered.
     let session = &editor.session;
-    let module_off_kind = |kind: &str| bayleaf_engine::modules::node_off_in(session, catalog, kind).is_some();
+    // A kind of a module or plugin that does not run here is not offered.
+    let module_off_kind = |kind: &str| {
+        bayleaf_engine::modules::node_off_in(session, catalog, kind).is_some() || bayleaf_engine::plugins::nodes::node_off(session, catalog, kind).is_some()
+    };
     let module_off = |def: &NodeDef| module_off_kind(def.kind);
     let area = egui::Area::new(egui::Id::unique("graph add node")).order(egui::Order::Foreground).fixed_pos(menu.screen).show(ctx, |ui| {
         let t = theme::tokens(ui);

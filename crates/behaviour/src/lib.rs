@@ -24,8 +24,8 @@ mod tree;
 pub use catalog::CATALOG;
 pub use run::{Action, Answer, Face, Held, Runner, Status, Steer, World, turn_between};
 pub use tree::{
-    Data, DataNode, Expr, Find, HearingSpec, Kind, ListChange, MAX_ITEMS, MAX_RANGE, MAX_TEXT, MAX_VALUES, MapChange, SightSpec, Stops, Test, TextTest, Tree,
-    TreeNode, Val, ValueDecl, compile, ordered_children,
+    Data, DataNode, DataStep, Expr, Find, HearingSpec, Kind, KindCompiler, KindStep, ListChange, MAX_ITEMS, MAX_RANGE, MAX_TEXT, MAX_VALUES, MapChange,
+    SightSpec, Stops, TaskStep, Test, TextTest, Tree, TreeNode, Val, ValueDecl, compile, ordered_children,
 };
 
 #[cfg(test)]

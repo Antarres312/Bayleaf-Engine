@@ -53,9 +53,172 @@ fn state(registry: &CommandRegistry, session: &mut Session) -> Value {
     Value::Object(out)
 }
 
+/// The graph in use, as graph.get gives it, with what it stops from compiling.
+fn graph(registry: &CommandRegistry, session: &mut Session) -> Value {
+    run(registry, session, "graph.get", Value::Null)
+}
+
+/// Adds a node of `kind` with `values` to the graph in use; its id.
+fn add(registry: &CommandRegistry, session: &mut Session, kind: &str, values: Value) -> Value {
+    run(registry, session, "graph.node.add", json!({"kind": kind, "position": [0, 0], "values": values}))["node"].clone()
+}
+
+fn link(registry: &CommandRegistry, session: &mut Session, from: (&Value, &str), to: (&Value, &str)) {
+    run(registry, session, "graph.link.add", json!({"from": {"node": from.0, "pin": from.1}, "to": {"node": to.0, "pin": to.1}}));
+}
+
+/// The node of `kind` the graph in use has.
+fn node_of(registry: &CommandRegistry, session: &mut Session, kind: &str) -> Value {
+    graph(registry, session)["graph"]["nodes"].as_array().unwrap().iter().find(|n| n["kind"] == kind).unwrap()["id"].clone()
+}
+
+/// What the graph in use compiles to, as text to compare: the domain's own compiler's output.
+fn compiled(registry: &CommandRegistry, session: &mut Session) -> String {
+    let got = graph(registry, session);
+    assert_eq!(got["problems"], json!([]), "{}", got["graph"]);
+    let domain = got["domain"].as_str().unwrap();
+    let catalog = bayleaf_engine::catalog_for_domain(domain).unwrap();
+    let graph = bayleaf_engine::graph::Graph::from_json(&got["graph"].to_string(), catalog).unwrap();
+    match domain {
+        "material" => format!("{:?}", bayleaf_engine::render::material::compile(&graph).unwrap()),
+        "script" => format!("{:?}", bayleaf_engine::script::visual::compile(&graph).unwrap()),
+        "animation" => format!("{:?}", bayleaf_engine::anim::states::compile(&graph).unwrap()),
+        _ => format!("{:?}", bayleaf_engine::behaviour_tree::compile(&graph).unwrap()),
+    }
+}
+
+/// The plugin's node kinds in every domain, its importer and its file writes, through commands
+/// alone as an agent reaches them over MCP; what they give, to compare between the two ways of
+/// running.
+fn reaches(registry: &CommandRegistry, session: &mut Session, project: &Path, mode: &str) -> Value {
+    let mut out = serde_json::Map::new();
+    // The kinds are listed as the plugin's, each domain's, and pass the checks every kind does.
+    for (domain, kinds) in
+        [("material", &["pulse"][..]), ("script", &["degrees", "hush"]), ("animation", &["spinClip", "spunFor"]), ("behaviour", &["dizzy", "near"])]
+    {
+        let catalog = run(registry, session, "graph.catalog", json!({"domain": domain}));
+        for name in kinds {
+            let kind = format!("example.spinner.{name}");
+            let listed = catalog["nodes"].as_array().unwrap().iter().find(|n| n["kind"] == kind.as_str()).unwrap_or_else(|| panic!("{mode}: {kind}"));
+            assert_eq!(listed["plugin"], "example.spinner", "{listed}");
+            assert!(listed.get("off").is_none() && listed.get("module").is_none(), "{listed}");
+        }
+        let registered = bayleaf_engine::catalog_for_domain(domain).unwrap();
+        assert_eq!(bayleaf_engine::graph::check_kinds(registered), Vec::<String>::new(), "{mode}: {domain} kinds");
+        // Every kind alone, as the every-node tests try the engine's own: never failing inside a compiler.
+        for def in registered.nodes.iter().filter(|d| d.kind.starts_with("example.spinner.")) {
+            let mut alone = bayleaf_engine::graph::Graph::new(registered);
+            alone.add_node(registered, def.kind, [0.0, 400.0]).unwrap();
+            for problem in bayleaf_engine::problems(&alone) {
+                assert!(!problem.message.contains("internal compiler error"), "{} {}: {}", domain, def.kind, problem.message);
+            }
+        }
+    }
+
+    // A material whose roughness pulses.
+    run(registry, session, "graph.new", json!({"domain": "material"}));
+    let pulse = add(registry, session, "example.spinner.pulse", json!({"low": 0.25, "rate": 2.0}));
+    let output = node_of(registry, session, "output");
+    link(registry, session, (&pulse, "value"), (&output, "roughness"));
+    let material = compiled(registry, session);
+    assert!(material.contains("sin(") && material.contains("0.25"), "{mode}: the plugin's code with its settings: {material}");
+    run(registry, session, "graph.save", json!({"path": project.join("pulse.bmaterial")}));
+    out.insert("material".to_owned(), json!(material));
+
+    // A script: on start, an action of the plugin, then a log of a value of the plugin.
+    run(registry, session, "graph.new", json!({"domain": "script"}));
+    let start = node_of(registry, session, "start");
+    let hush = add(registry, session, "example.spinner.hush", json!({}));
+    let degrees = add(registry, session, "example.spinner.degrees", json!({"turns": 0.5}));
+    let log = add(registry, session, "log", json!({"message": "degrees"}));
+    link(registry, session, (&start, "then"), (&hush, "run"));
+    link(registry, session, (&hush, "then"), (&log, "run"));
+    link(registry, session, (&degrees, "degrees"), (&log, "value"));
+    out.insert("script".to_owned(), json!(compiled(registry, session)));
+    run(registry, session, "graph.save", json!({"path": project.join("spin.bscript")}));
+
+    // Animation states: the plugin's clip in a state, its condition on a transition.
+    run(registry, session, "graph.new", json!({"domain": "animation"}));
+    let state = node_of(registry, session, "state");
+    let starter = node_of(registry, session, "clip");
+    run(registry, session, "graph.node.remove", json!({"node": starter}));
+    let clip = add(registry, session, "example.spinner.spinClip", json!({"clip": "Twirl", "rate": 1.5}));
+    link(registry, session, (&clip, "motion"), (&state, "motion"));
+    add(registry, session, "state", json!({"name": "Dizzy"}));
+    let transition = add(registry, session, "transition", json!({"from": "Idle", "to": "Dizzy"}));
+    let spun = add(registry, session, "example.spinner.spunFor", json!({"seconds": 3}));
+    link(registry, session, (&spun, "result"), (&transition, "when"));
+    let machine = compiled(registry, session);
+    assert!(machine.contains("Twirl") && machine.contains("Seconds"), "{mode}: {machine}");
+    out.insert("animation".to_owned(), json!(machine));
+
+    // A behaviour tree: a task of the plugin under a condition the plugin's data decides.
+    run(registry, session, "graph.new", json!({"domain": "behaviour"}));
+    let (root, selector) = (node_of(registry, session, "root"), node_of(registry, session, "selector"));
+    link(registry, session, (&root, "child"), (&selector, "parent"));
+    let condition = add(registry, session, "condition", json!({}));
+    let dizzy = add(registry, session, "example.spinner.dizzy", json!({"seconds": 4, "extra": 1}));
+    let near = add(registry, session, "example.spinner.near", json!({"within": 3}));
+    let find = add(registry, session, "findObject", json!({"what": "Player"}));
+    link(registry, session, (&selector, "children"), (&condition, "parent"));
+    link(registry, session, (&condition, "child"), (&dizzy, "parent"));
+    link(registry, session, (&near, "result"), (&condition, "when"));
+    link(registry, session, (&find, "object"), (&near, "object"));
+    let tree = compiled(registry, session);
+    assert!(tree.contains("Wait") && tree.contains("Distance"), "{mode}: {tree}");
+    out.insert("behaviour".to_owned(), json!(tree));
+    run(registry, session, "graph.save", json!({"path": project.join("dizzy.bbehaviour")}));
+
+    // A .spins file imported through the plugin's importer, which writes what it makes: refused
+    // until the person grants writing the project's files, leaving nothing behind.
+    let fast = object(session, "Fast").to_hex();
+    let incoming = project.join("..").join("incoming.spins");
+    std::fs::write(&incoming, format!("# speeds\n{fast} 60\n")).unwrap();
+    std::fs::create_dir_all(project.join("data")).unwrap();
+    let refused = registry.execute(session, "asset.import", &json!({"files": [incoming], "folder": "data"}));
+    assert!(refused.is_err_and(|e| e.to_string().contains("not granted")), "{mode}: writes only once granted");
+    assert_eq!(std::fs::read_dir(project.join("data")).unwrap().count(), 0, "{mode}: nothing half-imported stays");
+    run(registry, session, "project.plugin.set", json!({"id": "example.spinner", "grant": {"writeProjectFiles": true}}));
+    let imported = run(registry, session, "asset.import", json!({"files": [incoming], "folder": "data"}));
+    let entry = &imported["imported"][0];
+    assert_eq!((entry["kind"].as_str(), entry["importer"].as_str()), (Some("plugin"), Some("example.spinner.spins")), "{imported}");
+    assert_eq!(entry["made"], json!(["data/incoming.speeds.json"]), "{imported}");
+    let made = |project: &Path| -> Value { serde_json::from_slice(&std::fs::read(project.join("data").join("incoming.speeds.json")).unwrap()).unwrap() };
+    assert_eq!(made(project)[&fast], 60.0);
+    // Its settings, as other files' are: read, changed, and imported again with them.
+    let settings = run(registry, session, "asset.importSettings.get", json!({"path": "data/incoming.spins"}));
+    assert_eq!((settings["settings"]["plugin"]["settings"]["scale"].as_f64(), settings["saved"].as_bool()), (Some(1.0), Some(true)), "{settings}");
+    let bad =
+        registry.execute(session, "asset.importSettings.set", &json!({"path": "data/incoming.spins", "settings": {"plugin": {"settings": {"scale": "big"}}}}));
+    assert!(bad.is_err(), "settings are checked against the importer's fields");
+    run(registry, session, "asset.importSettings.set", json!({"path": "data/incoming.spins", "settings": {"plugin": {"settings": {"scale": 2}}}}));
+    assert_eq!(made(project)[&fast], 120.0, "{mode}: imported again with its new settings");
+    // What it made is a project file the plugin's command reads; a command writes one too.
+    run(registry, session, "example.spinner.loadSpeeds", json!({"path": "data/incoming.speeds.json"}));
+    assert_eq!(session.scene().component(object(session, "Fast"), SPIN).unwrap()["speed"], 120.0);
+    let saved = run(registry, session, "example.spinner.saveSpeeds", json!({"path": "data/saved/speeds.json"}));
+    // Every Spin of the scene, also the one the editor parts' tool gave earlier in this run.
+    let spinners = run(registry, session, "example.spinner.count", Value::Null)["spinners"].clone();
+    assert!(spinners.as_u64().is_some_and(|n| n >= 2), "{mode}: {spinners}");
+    assert_eq!(saved["saved"], spinners, "{mode}: it saves every spinner");
+    out.insert("saved".to_owned(), serde_json::from_slice(&std::fs::read(project.join("data").join("saved").join("speeds.json")).unwrap()).unwrap());
+    // Never outside the project, into hidden folders or over the project file.
+    for path in ["../outside.json", "/outside.json", "C:/outside.json", ".build/plugins/x.wasm", "data/.hidden.json", "Spinners.bproject"] {
+        let refused = registry.execute(session, "example.spinner.saveSpeeds", &json!({"path": path}));
+        assert!(refused.is_err(), "{mode}: {path}");
+    }
+    assert!(!project.join("..").join("outside.json").exists());
+    out.insert("imported".to_owned(), imported);
+    // The next phase starts as this one did.
+    run(registry, session, "project.plugin.set", json!({"id": "example.spinner", "grant": {"writeProjectFiles": false}}));
+    std::fs::remove_dir_all(project.join("data")).unwrap();
+    std::fs::remove_file(&incoming).unwrap();
+    Value::Object(out)
+}
+
 /// One run of the example plugin as `mode` runs it: the saved scene opened, its commands, then a
-/// second of play.
-fn phase(registry: &CommandRegistry, session: &mut Session, scene: &Path, mode: &str) -> (Value, Value) {
+/// second of play, then its graph nodes, importer and file writes.
+fn phase(registry: &CommandRegistry, session: &mut Session, scene: &Path, mode: &str) -> (Value, Value, Value) {
     run(registry, session, "project.plugin.set", json!({"id": "example.spinner", "mode": mode, "trust": true}));
     let listed = run(registry, session, "project.plugins", json!({}));
     assert_eq!(listed["plugins"][0]["running"], true, "{mode}: {listed}");
@@ -69,13 +232,95 @@ fn phase(registry: &CommandRegistry, session: &mut Session, scene: &Path, mode: 
     run(registry, session, "edit.redo", Value::Null);
     // A command reading a project file it was granted.
     run(registry, session, "example.spinner.loadSpeeds", json!({"path": "speeds.json"}));
-    let commands = state(registry, session);
+    let parts = editor_parts(registry, session, mode);
+    let mut commands = state(registry, session);
+    commands["parts"] = parts;
     run(registry, session, "play.start", Value::Null);
     run(registry, session, "play.step", json!({"seconds": 0.05, "steps": 20}));
     let played = state(registry, session);
     run(registry, session, "play.stop", Value::Null);
     assert!(!session.console().iter().any(|l| l.level == bayleaf_engine::Level::Error), "{mode}: {:?}", session.console());
-    (commands, played)
+    let project = scene.parent().and_then(Path::parent).unwrap();
+    let reached = reaches(registry, session, project, mode);
+    (commands, played, reached)
+}
+
+/// The rows of a part, sections' rows among them, in order.
+fn flat_rows(rows: &Value) -> Vec<Value> {
+    rows.as_array().into_iter().flatten().flat_map(|row| std::iter::once(row.clone()).chain(flat_rows(&row["rows"]))).collect()
+}
+
+/// The example's editor parts, through commands only, as an agent reaches them: its card, its
+/// panel and a button of it, and its tool's events. What they gave, to compare between the modes.
+fn editor_parts(registry: &CommandRegistry, session: &mut Session, mode: &str) -> Value {
+    let parts = run(registry, session, "plugin.parts", json!({"plugin": "example.spinner"}));
+    assert_eq!([&parts["cards"], &parts["panels"], &parts["tools"]].map(|p| p.as_array().map_or(0, Vec::len)), [1, 1, 1], "{mode}: {parts}");
+    assert_eq!(parts["tools"][0]["command"], "example.spinner.give");
+
+    // The card of Slow's Spin: its fields' values, and what its refresh command answers.
+    let slow = object(session, "Slow").to_hex();
+    let card = run(registry, session, "plugin.card.show", json!({"id": slow, "component": SPIN}));
+    let rows = flat_rows(&card["rows"]);
+    let field = rows.iter().find(|r| r["field"] == "axis").unwrap();
+    assert_eq!(field["value"], "x", "{mode}: a field row shows the component's value: {card}");
+    assert!(rows.iter().any(|r| r["row"] == "value" && r["value"].is_number()), "{mode}: the refresh answered: {card}");
+    let reverse = rows.iter().find(|r| r["row"] == "button").unwrap();
+    assert_eq!(reverse["params"]["id"], slow, "a card's button runs for its object");
+
+    // The panel, with its own field: its list names the scene's objects, and its button runs with
+    // the field's value.
+    let panel = run(registry, session, "plugin.panel.show", json!({"plugin": "example.spinner", "panel": "spinners", "fields": {"speed": 60}}));
+    let rows = flat_rows(&panel["rows"]);
+    let list = rows.iter().find(|r| r["row"] == "list").unwrap();
+    let mut names: Vec<&str> = list["items"].as_array().unwrap().iter().filter_map(|i| i["name"].as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["Fast", "Slow"], "{mode}: {panel}");
+    let button = rows.iter().find(|r| r["row"] == "button").unwrap();
+    assert_eq!(button["params"]["speed"], 60.0, "the panel's fields go with its buttons");
+    assert!(registry.execute(session, "plugin.panel.show", &json!({"plugin": "example.spinner", "panel": "spinners", "fields": {"speed": "fast"}})).is_err());
+    run(registry, session, button["command"].as_str().unwrap(), button["params"].clone());
+    assert_eq!(session.scene().component(object(session, "Fast"), SPIN).unwrap()["speed"], 60.0, "{mode}: the panel's button ran");
+
+    // The tool: a press with only a ray; the engine finds what it meets.
+    let target = object(session, "Target");
+    let ray = json!({"origin": [5, 0, 10], "direction": [0, 0, -1]});
+    let tool = |phase: &str| json!({"plugin": "example.spinner", "tool": "give", "phase": phase, "ray": ray, "options": {"speed": 120, "axis": "z"}});
+    let hover = run(registry, session, "plugin.tool.hover", json!({"plugin": "example.spinner", "tool": "give", "ray": ray}));
+    assert!(hover["draw"].as_array().is_some_and(|d| !d.is_empty()), "{mode}: hovering draws where the tool would act: {hover}");
+    assert!(session.scene().component(target, SPIN).is_err(), "hovering changes nothing");
+    // Missing every object, it gives nothing.
+    let missed = run(
+        registry,
+        session,
+        "plugin.tool.apply",
+        json!({"plugin": "example.spinner", "tool": "give", "phase": "press", "ray": {"origin": [50, 0, 10], "direction": [0, 0, -1]}}),
+    );
+    assert!(missed["hit"].is_null(), "{missed}");
+    let pressed = run(registry, session, "plugin.tool.apply", tool("press"));
+    assert_eq!(pressed["hit"]["object"], target.to_hex(), "{mode}: {pressed}");
+    assert!((pressed["hit"]["point"][2].as_f64().unwrap() - 0.5).abs() < 1e-3, "it meets the cube's near side: {pressed}");
+    assert_eq!(session.scene().component(target, SPIN).unwrap()["axis"], "z", "{mode}: the tool gave the object a Spin");
+    run(registry, session, "plugin.tool.apply", tool("drag"));
+    run(registry, session, "plugin.tool.apply", tool("release"));
+    // Each event is a step of its own here (the editor merges a gesture's): back past the press.
+    for _ in 0..3 {
+        run(registry, session, "edit.undo", Value::Null);
+    }
+    assert!(session.scene().component(target, SPIN).is_err(), "{mode}: undo takes back what the tool gave");
+    for _ in 0..3 {
+        run(registry, session, "edit.redo", Value::Null);
+    }
+    assert!(session.scene().component(target, SPIN).is_ok());
+    assert!(
+        registry
+            .execute(
+                session,
+                "plugin.tool.apply",
+                &json!({"plugin": "example.spinner", "tool": "give", "phase": "press", "ray": {"origin": [0, 0, 0], "direction": [0, 0, 0]}})
+            )
+            .is_err()
+    );
+    json!({"card": card, "panel": panel, "pressed": pressed["result"], "draw": pressed["draw"]})
 }
 
 /// Design decision 5 (docs/plugins.md): a plugin gives the same results isolated and built in.
@@ -94,6 +339,14 @@ fn the_example_plugin_gives_the_same_results_isolated_and_built_in() {
     assert_eq!(added["running"], true, "{added}");
     let fast = run(&registry, &mut session, "scene.object.create", json!({"name": "Fast", "components": {SPIN: {"speed": 90}}}))["id"].clone();
     run(&registry, &mut session, "scene.object.create", json!({"name": "Slow", "components": {SPIN: {"speed": -45, "axis": "x"}}}));
+    // A cube the tool is pointed at.
+    let cube = json!({"position": [5, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]});
+    run(
+        &registry,
+        &mut session,
+        "scene.object.create",
+        json!({"name": "Target", "components": {"transform": cube, "mesh": {"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}}}),
+    );
     assert!(
         registry.execute(&mut session, "scene.object.create", &json!({"name": "Bad", "components": {SPIN: {"speed": "fast"}}})).is_err(),
         "values are checked against the component's fields"
@@ -121,6 +374,10 @@ fn the_example_plugin_gives_the_same_results_isolated_and_built_in() {
     assert!(session.scene().registry().find(SPIN).is_some(), "built in, the component is stored as its type");
     assert_eq!(isolated, built_in, "the same results isolated and built in");
 
+    // The network cannot be granted: plugins have no way to it yet, which the refusal says.
+    let network = registry.execute(&mut session, "project.plugin.set", &json!({"id": "example.spinner", "grant": {"network": true}}));
+    assert!(network.is_err_and(|e| e.to_string().contains("network")));
+
     // Turned off, the plugin's commands are refused and its components kept and reported.
     run(&registry, &mut session, "project.plugin.set", json!({"id": "example.spinner", "on": false}));
     run(&registry, &mut session, "scene.open", json!({"path": scene}));
@@ -129,6 +386,20 @@ fn the_example_plugin_gives_the_same_results_isolated_and_built_in() {
     assert!(session.scene().component(object(&session, "Fast"), SPIN).is_ok(), "kept as written");
     let problems = run(&registry, &mut session, "project.plugins", json!({}))["problems"].clone();
     assert!(problems.as_array().is_some_and(|p| p.iter().any(|line| line.as_str().is_some_and(|l| l.contains("example.spinner")))), "{problems}");
+    // Its graph nodes are kept and reported, listed as off, and not added; its importer says why it
+    // does not import.
+    run(&registry, &mut session, "graph.open", json!({"path": project.join("dizzy.bbehaviour")}));
+    let kept = graph(&registry, &mut session);
+    assert!(kept["graph"]["nodes"].as_array().unwrap().iter().any(|n| n["kind"] == "example.spinner.dizzy"), "kept as written");
+    assert!(kept["problems"].as_array().unwrap().iter().any(|p| p["message"].as_str().is_some_and(|m| m.contains("turned off"))), "{}", kept["problems"]);
+    let catalog = run(&registry, &mut session, "graph.catalog", json!({"domain": "behaviour"}));
+    let near = catalog["nodes"].as_array().unwrap().iter().find(|n| n["kind"] == "example.spinner.near").cloned().unwrap();
+    assert_eq!(near["off"], "example.spinner");
+    let added = registry.execute(&mut session, "graph.node.add", &json!({"kind": "example.spinner.near", "position": [0, 0]}));
+    assert!(added.is_err_and(|e| e.to_string().contains("turned off")));
+    std::fs::write(base.join("late.spins"), "").unwrap();
+    let import = registry.execute(&mut session, "asset.import", &json!({"files": [base.join("late.spins")]}));
+    assert!(import.is_err_and(|e| e.to_string().contains("turned off")));
     assert!(is_plugin_key(SPIN));
     std::fs::remove_dir_all(&base).ok();
 }

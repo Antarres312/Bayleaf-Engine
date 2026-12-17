@@ -17,6 +17,9 @@
 pub mod build;
 pub mod builtin;
 mod cmds;
+pub mod editor_parts;
+pub mod importers;
+pub mod nodes;
 pub mod notice;
 pub mod rebuild;
 pub(crate) mod wasm;
@@ -39,9 +42,11 @@ use crate::{CommandError, CommandSpec, Level, Mutates, Prompt, Session};
 pub use cmds::REBUILD_NOTE;
 pub(crate) use cmds::builtin_sources;
 
-/// The plugin commands: the project's plugins, and the editor rebuilding itself with them.
+/// The plugin commands: the project's plugins, their editor parts, and the editor rebuilding
+/// itself with them.
 pub(crate) fn commands() -> Vec<CommandSpec> {
     let mut all = cmds::commands();
+    all.extend(editor_parts::commands());
     all.extend(rebuild::commands());
     all
 }
@@ -99,6 +104,9 @@ pub struct Entry {
 pub struct Parts {
     pub systems: Vec<String>,
     pub commands: Vec<CommandPart>,
+    /// Its node kinds' names, each with how it compiles (`Compile::to_json`).
+    pub nodes: Vec<(String, Value)>,
+    pub importers: Vec<String>,
 }
 
 /// One of a plugin's commands.
@@ -175,6 +183,8 @@ pub struct Plugins {
     current: Option<String>,
     /// The licence checks made when plugins were turned on, by plugin id.
     pub(crate) licences: std::collections::BTreeMap<String, build::Licence>,
+    /// What a plugin's Scene view tool drew with its last event.
+    pub(crate) tool_drawing: Option<editor_parts::ToolDrawing>,
     /// The editor building itself with the project's built-in plugins.
     pub(crate) rebuild: rebuild::Rebuild,
 }
@@ -236,7 +246,13 @@ pub fn matches(manifest: &Manifest, described: &Value) -> Result<(), String> {
             return Err(format!("{name:?} is not a name for a system or command (a lowercase letter, then letters and digits)"));
         }
     }
-    Ok(())
+    let mut importers: Vec<String> = manifest.importers.iter().map(|i| i.name.clone()).collect();
+    importers.sort();
+    if names(&described["importers"]) != importers {
+        return Err(format!("its code imports with {:?}, its manifest describes the importers {:?}", names(&described["importers"]), importers));
+    }
+    nodes::matches(manifest, described)?;
+    editor_parts::check_commands(manifest, described)
 }
 
 /// The parts the code described as `described` adds.
@@ -256,6 +272,8 @@ fn parts(id: &str, described: &Value) -> Parts {
                 changes: c["changes"].as_bool().unwrap_or(true),
             })
             .collect(),
+        nodes: described["nodes"].as_array().into_iter().flatten().map(|n| (text(&n["name"]), n["compile"].clone())).collect(),
+        importers: described["importers"].as_array().into_iter().flatten().map(text).collect(),
     }
 }
 
@@ -270,7 +288,13 @@ pub(crate) fn entries(project: Option<&Path>) -> Vec<Entry> {
 
 /// What an isolated plugin of `session`'s project may reach of the files.
 fn files(session: &Session, entry: &Entry) -> wasm::Files {
-    wasm::Files { granted: entry.granted.project_files, project: session.project_dir().map(Path::to_path_buf), confinement: session.confinement.clone() }
+    wasm::Files {
+        granted: entry.granted.project_files,
+        write: entry.granted.write_project_files,
+        project: session.project_dir().map(Path::to_path_buf),
+        confinement: session.confinement.clone(),
+        source: None,
+    }
 }
 
 /// Reads one plugin: its manifest, and its code as the project asks it to run.
@@ -373,6 +397,7 @@ pub(crate) fn load(session: &mut Session) {
     session.plugins.loaded = loaded;
     session.plugins.read_for = Some(project);
     session.plugins.checked = Some(bayleaf_core::time::Instant::now());
+    nodes::register(session);
 }
 
 /// Reads the plugins when the project changed since they were read.
@@ -406,6 +431,7 @@ pub fn reload_changed(session: &mut Session) {
             changed.push(i);
         }
     }
+    let any = !changed.is_empty();
     for i in changed {
         let entry = session.plugins.loaded[i].entry.clone();
         let reloaded = load_one(session, entry);
@@ -416,6 +442,9 @@ pub fn reload_changed(session: &mut Session) {
         let level = if reloaded.failure().is_some() { Level::Error } else { Level::Info };
         session.plugins.loaded[i] = reloaded;
         session.say(level, said);
+    }
+    if any {
+        nodes::register(session);
     }
 }
 
@@ -573,6 +602,10 @@ impl Host for NativeHost<'_> {
         self.files.read(path)
     }
 
+    fn write_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        self.files.write(path, bytes)
+    }
+
     fn other(&self, world: &World, entity: Entity, key: &str) -> Option<Value> {
         if !self.granted.components.iter().any(|k| k == key) {
             return None;
@@ -665,6 +698,7 @@ fn stop(session: &mut Session, index: usize, why: String) {
     let name = session.plugins.loaded[index].name().to_owned();
     session.say(Level::Error, crate::msg!("The plugin {name} stopped: {why}", name = name, why = why));
     session.plugins.loaded[index].run = Run::Failed(why);
+    nodes::register(session);
 }
 
 /// Runs every running plugin's systems once, `dt` seconds after the last step of play.
@@ -720,6 +754,11 @@ pub(crate) fn step(session: &mut Session, dt: f32) {
             }
         }
     }
+}
+
+/// The command `name` of the open project's running plugin `plugin`, with the plugin's place.
+pub(crate) fn command_named(session: &Session, plugin: &str, name: &str) -> Option<(usize, CommandPart)> {
+    command_of(session, &format!("{plugin}.{name}"))
 }
 
 /// The plugin command `id` of the open project, with the plugin that adds it.
@@ -791,30 +830,55 @@ pub(crate) fn command_infos(session: &Session) -> Vec<crate::CommandInfo> {
         .collect()
 }
 
+/// Runs a call (`bayleaf_plugin_api::guest`) of the plugin at `index`, built in or isolated, with
+/// the project's files as the person granted them (and the file `source` readable, for an
+/// importer); answers what it gave back, or why it failed. Logs the files it wrote.
+fn call(session: &mut Session, index: usize, input: &Value, source: Option<String>) -> Result<Value, String> {
+    let plain = files(session, &session.plugins.loaded[index].entry);
+    let files = wasm::Files { source, ..plain.clone() };
+    let answer = match &mut session.plugins.loaded[index].run {
+        Run::Builtin(found) => {
+            let plugin = &found.plugin;
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                guest::call_with(plugin, input, &mut |path| files.read(path), &mut |path, bytes| files.write(path, bytes))
+            }))
+            .map_err(|_| "it panicked".to_owned())
+        }
+        Run::Isolated(instance) => {
+            instance.set_files(files);
+            let answer = instance.call(input);
+            // What an importer may read stays with that import.
+            instance.set_files(plain);
+            answer
+        }
+        _ => Err("it does not run".to_owned()),
+    }?;
+    let name = session.plugins.loaded[index].name().to_owned();
+    for path in answer["written"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        session.log(Level::Info, format!("[{name}] wrote {path}"));
+    }
+    Ok(answer)
+}
+
 /// Runs the plugin command [`spec`] was asked for: on a copy of the objects, in both ways of
 /// running, whose changes then go through the scene's edits.
 fn run_current(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let id = session.plugins.current.take().ok_or_else(|| CommandError::Failed("no plugin command was asked for".to_owned()))?;
     let (index, command) = command_of(session, &id).ok_or_else(|| CommandError::Unknown(id.clone()))?;
+    call_command(session, index, &command, params, command.changes)
+}
+
+/// Runs the command `command` of the plugin at `index` with `params`, on a copy of the objects in
+/// both ways of running, and applies its changes through the scene's edits; a change is refused
+/// unless `may_change`.
+pub(crate) fn call_command(session: &mut Session, index: usize, command: &CommandPart, params: &Value, may_change: bool) -> Result<Value, CommandError> {
     let input = json!({
         "call": "command", "name": command.name, "params": if params.is_null() { json!({}) } else { params.clone() },
         "delta": 0.0, "time": session.play_time(),
         "granted": session.plugins.loaded[index].entry.granted.components,
         "objects": sent(session, &session.plugins.loaded[index], true),
     });
-    let files = files(session, &session.plugins.loaded[index].entry);
-    let answer = match &mut session.plugins.loaded[index].run {
-        Run::Builtin(found) => {
-            let plugin = &found.plugin;
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| guest::call(plugin, &input, &mut |path| files.read(path))))
-                .map_err(|_| "it panicked".to_owned())
-        }
-        Run::Isolated(instance) => {
-            instance.set_files(files);
-            instance.call(&input)
-        }
-        _ => Err("it does not run".to_owned()),
-    };
+    let answer = call(session, index, &input, None);
     let name = session.plugins.loaded[index].name().to_owned();
     let answer = match answer {
         Ok(answer) => answer,
@@ -827,8 +891,13 @@ fn run_current(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     if let Some(why) = guest::failure(&answer) {
         return Err(CommandError::Failed(why));
     }
-    if !command.changes && answer["changes"].as_array().is_some_and(|c| !c.is_empty()) {
-        return Err(CommandError::Failed(format!("{} changed the scene, but the plugin says it does not change it", command.label)));
+    if !may_change && answer["changes"].as_array().is_some_and(|c| !c.is_empty()) {
+        let why = if command.changes {
+            "it may change nothing here (a refresh, or a tool's pointer moving without a button down)"
+        } else {
+            "the plugin says it does not change it"
+        };
+        return Err(CommandError::Failed(format!("{} changed the scene, but {why}", command.label)));
     }
     apply(session, index, answer["changes"].as_array().map_or(&[][..], Vec::as_slice))
         .map_err(|why| CommandError::Failed(format!("{}: {why}", command.label)))?;

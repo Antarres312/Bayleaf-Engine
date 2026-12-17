@@ -16,7 +16,10 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod guest;
+pub mod importers;
 pub mod manifest;
+pub mod nodes;
+pub mod ui;
 pub mod wire;
 
 use std::collections::HashMap;
@@ -27,6 +30,8 @@ use serde::de::DeserializeOwned;
 
 pub use bayleaf_core::StableId as Object;
 pub use bayleaf_scene::components::Transform;
+pub use importers::Import;
+pub use nodes::Compile;
 pub use serde_json::{self, Value, json};
 
 /// This API's version, which a plugin's manifest names in `api` and the engine checks.
@@ -43,6 +48,9 @@ pub trait Component: Serialize + DeserializeOwned + Default + Send + Sync + 'sta
 pub type SystemFn = fn(&mut Ctx<'_>);
 /// A command: takes its params and answers a value, or why it failed.
 pub type CommandFn = fn(&mut Ctx<'_>, &Value) -> Result<Value, String>;
+/// An importer: reads the file brought in and writes what it makes of it as project files
+/// ([`Ctx::write_file`]); answers a value, or why it failed.
+pub type ImportFn = fn(&mut Ctx<'_>, &Import) -> Result<Value, String>;
 
 /// One of a plugin's component types, erased.
 #[derive(Clone, Copy)]
@@ -94,6 +102,13 @@ pub struct Command {
     pub run: CommandFn,
 }
 
+/// One of a plugin's importers. Its id is the plugin's id, a dot, and its name.
+#[derive(Clone, Copy)]
+pub struct Importer {
+    pub name: &'static str,
+    pub run: ImportFn,
+}
+
 /// What a plugin adds.
 #[derive(Clone)]
 pub struct Plugin {
@@ -102,11 +117,13 @@ pub struct Plugin {
     components: Vec<ComponentType>,
     systems: Vec<System>,
     commands: Vec<Command>,
+    nodes: Vec<(&'static str, Compile)>,
+    importers: Vec<Importer>,
 }
 
 impl Plugin {
     pub fn new(id: &'static str) -> Self {
-        Self { id, components: Vec::new(), systems: Vec::new(), commands: Vec::new() }
+        Self { id, components: Vec::new(), systems: Vec::new(), commands: Vec::new(), nodes: Vec::new(), importers: Vec::new() }
     }
 
     /// Adds the component type `C`.
@@ -125,6 +142,27 @@ impl Plugin {
     pub fn command(mut self, name: &'static str, label: &'static str, params: &'static str, changes: bool, run: CommandFn) -> Self {
         self.commands.push(Command { name, label, params, changes, run });
         self
+    }
+
+    /// Gives how the node kind `name` (described in the manifest's `nodes`) compiles.
+    pub fn node(mut self, name: &'static str, compile: Compile) -> Self {
+        self.nodes.push((name, compile));
+        self
+    }
+
+    /// Adds the importer `name` (described in the manifest's `importers`).
+    pub fn importer(mut self, name: &'static str, run: ImportFn) -> Self {
+        self.importers.push(Importer { name, run });
+        self
+    }
+
+    /// Its node kinds' names, each with how it compiles.
+    pub fn nodes(&self) -> &[(&'static str, Compile)] {
+        &self.nodes
+    }
+
+    pub fn importers(&self) -> &[Importer] {
+        &self.importers
     }
 
     pub fn components(&self) -> &[ComponentType] {
@@ -150,8 +188,8 @@ impl Plugin {
         self.components.iter().find(|c| c.name == name)
     }
 
-    /// What the plugin says of itself to the engine: the API it was built with, its id, and its
-    /// components', systems' and commands' names.
+    /// What the plugin says of itself to the engine: the API it was built with, its id, its
+    /// components', systems', commands' and importers' names, and how its node kinds compile.
     pub fn describe(&self) -> Value {
         json!({
             "api": API_VERSION,
@@ -159,6 +197,8 @@ impl Plugin {
             "components": self.components.iter().map(|c| c.name).collect::<Vec<_>>(),
             "systems": self.systems.iter().map(|s| s.name).collect::<Vec<_>>(),
             "commands": self.commands.iter().map(|c| json!({"name": c.name, "label": c.label, "params": c.params, "changes": c.changes})).collect::<Vec<_>>(),
+            "nodes": self.nodes.iter().map(|(name, compile)| json!({"name": name, "compile": compile.to_json()})).collect::<Vec<_>>(),
+            "importers": self.importers.iter().map(|i| i.name).collect::<Vec<_>>(),
         })
     }
 }
@@ -172,6 +212,12 @@ pub trait Host {
     fn other(&self, world: &World, entity: Entity, key: &str) -> Option<Value>;
     /// Writes another module's component `key` on `entity`, when granted.
     fn set_other(&mut self, world: &mut World, entity: Entity, key: &str, value: Value) -> Result<(), String>;
+    /// Writes `bytes` as the project file at `path` (from the project folder, `/` between
+    /// folders), making its folders, when the person granted writing the project's files.
+    fn write_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        let _ = (path, bytes);
+        Err("this program does not let plugins write files".to_owned())
+    }
 }
 
 /// What a system or command works with: the world (the engine's own when built in, a copy of
@@ -185,6 +231,7 @@ pub struct Ctx<'w> {
     moved: Vec<Object>,
     changed: bool,
     log: Vec<String>,
+    written: Vec<String>,
 }
 
 /// What a system or command did besides its own changes in place: the objects it moved, whether it
@@ -194,12 +241,14 @@ pub struct Done {
     pub moved: Vec<Object>,
     pub changed: bool,
     pub log: Vec<String>,
+    /// The project files it wrote, from the project folder.
+    pub written: Vec<String>,
 }
 
 impl<'w> Ctx<'w> {
     /// A context over `world`, `delta` seconds after the last frame and `time` seconds into play.
     pub fn new(world: &'w mut World, host: &'w mut dyn Host, delta: f64, time: f64) -> Self {
-        Self { world, host, delta, time, entities: None, moved: Vec::new(), changed: false, log: Vec::new() }
+        Self { world, host, delta, time, entities: None, moved: Vec::new(), changed: false, log: Vec::new(), written: Vec::new() }
     }
 
     /// What it did, once the system or command is done.
@@ -207,7 +256,9 @@ impl<'w> Ctx<'w> {
         let mut moved = self.moved;
         moved.sort_unstable();
         moved.dedup();
-        Done { moved, changed: self.changed, log: self.log }
+        let mut written = self.written;
+        written.dedup();
+        Done { moved, changed: self.changed, log: self.log, written }
     }
 
     /// Seconds since the last frame (0 in a command).
@@ -324,6 +375,15 @@ impl<'w> Ctx<'w> {
         self.host.read_file(path)
     }
 
+    /// Writes `bytes` as a project file (from the project folder, `/` between folders), making the
+    /// folders it is in, when the person granted the plugin writing the project's files. Written
+    /// files are not undone with the scene's edits.
+    pub fn write_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        self.host.write_file(path, bytes)?;
+        self.written.push(path.to_owned());
+        Ok(())
+    }
+
     /// The world itself, for what the calls above do not cover. Built in it is the engine's own;
     /// isolated it holds only the objects the plugin may reach.
     pub fn world(&mut self) -> &mut World {
@@ -352,6 +412,8 @@ macro_rules! export {
             fn bayleaf_plugin_host_read_file(path: i32, len: i32) -> i64;
             #[link_name = "take_file"]
             fn bayleaf_plugin_host_take_file(into: i32);
+            #[link_name = "write_file"]
+            fn bayleaf_plugin_host_write_file(path: i32, len: i32, bytes: i32, count: i32) -> i64;
         }
 
         /// Reads a project file through the engine, which checks what the person granted.
@@ -365,6 +427,23 @@ macro_rules! export {
             // this vector holds.
             unsafe { bayleaf_plugin_host_take_file(bytes.as_mut_ptr() as i32) };
             if answer >= 0 { Ok(bytes) } else { Err(String::from_utf8_lossy(&bytes).into_owned()) }
+        }
+
+        /// Writes a project file through the engine, which checks what the person granted.
+        #[cfg(target_arch = "wasm32")]
+        fn bayleaf_plugin_write_file(path: &str, bytes: &[u8]) -> Result<(), String> {
+            // SAFETY: the engine reads `len` bytes at `path` and `count` at `bytes` in this
+            // module's memory, which the string and the slice hold, and answers 0 or how long the
+            // reason it failed is.
+            let answer = unsafe { bayleaf_plugin_host_write_file(path.as_ptr() as i32, path.len() as i32, bytes.as_ptr() as i32, bytes.len() as i32) };
+            if answer == 0 {
+                return Ok(());
+            }
+            let mut why = vec![0u8; answer.unsigned_abs().min(u64::from(u32::MAX)) as usize];
+            // SAFETY: the engine writes the reason's bytes, as many as it said, at `into`, which
+            // this vector holds.
+            unsafe { bayleaf_plugin_host_take_file(why.as_mut_ptr() as i32) };
+            Err(String::from_utf8_lossy(&why).into_owned())
         }
 
         #[cfg(target_arch = "wasm32")]
@@ -392,7 +471,7 @@ macro_rules! export {
         #[cfg(target_arch = "wasm32")]
         #[unsafe(no_mangle)]
         pub extern "C" fn bayleaf_plugin_call(len: i32) -> i64 {
-            $crate::guest::call_buffer(bayleaf_plugin_instance(), len, bayleaf_plugin_read_file)
+            $crate::guest::call_buffer_with(bayleaf_plugin_instance(), len, bayleaf_plugin_read_file, bayleaf_plugin_write_file)
         }
     };
 }
