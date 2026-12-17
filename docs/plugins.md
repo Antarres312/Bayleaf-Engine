@@ -182,14 +182,32 @@ project's `.build/plugins`; needs Rust and `rustup target add wasm32-unknown-unk
 when built again. `project.plugins` lists them, whether each runs and why not. Its commands are
 listed and run like the engine's, so the command line and agents (MCP) reach them as they are.
 
-**Built in, today.** `project.plugins.buildEditor` writes the Cargo workspace of an editor with the
-project's built-in plugins compiled in, kept per set of plugins in `~/.bayleaf/editors/<set>`, and
-builds it with `build: true`. The editor does not yet build itself and restart in it: start the
-program it builds (`bayleaf --safe-start` leaves its built-in plugins out). Exporting a game with
-plugins needs native mode, which builds them into its player; web games cannot have plugins yet.
+**Built in: the editor rebuilds itself.** When the plugins a project runs built in need an editor
+build other than the one running (the project opened in another editor, a built-in plugin turned
+on or off or changed to built in, its version or source changed, a safe start), the editor says
+why and asks: Rebuild Now, or Later, the plugins not running meanwhile (or running their old code,
+when only their source changed). It never rebuilds unasked. A yes builds an editor with those
+plugins (cargo, half the processors) in `~/.bayleaf/editors/<set>` (`BAYLEAF_EDITORS_DIR` names
+another folder), where it is kept for that set and used again with no build while its plugins'
+source is unchanged; a notice shows how far cargo is, with Cancel, and the editor stays in use.
+Built, the editor asks to restart: it ends, asking about unsaved changes first, and starts that
+build with the same scene or project open (and the same control channel for agents). A failed
+build says which plugin did not compile and why, with cargo's last lines, and offers to run it
+isolated or turn it off. Without Rust (cargo) built in is not offered, with the reason. An editor
+whose last start did not finish starts safely by itself and offers Start as Usual; a plugin-less
+editor offers to start such a build safely (`bayleaf --safe-start` does the same by hand). Agents
+and the command line do the same with `project.plugins.editorStatus` (whether a rebuild or restart
+is needed and why, the build's progress and result), `project.plugins.rebuild` (`wait: true` for
+the command line), `project.plugins.rebuildCancel` and `project.plugins.restart`; nothing restarts
+without that last command, and only the editor restarts itself. `project.plugins.buildEditor`
+still writes (and with `build: true` builds) the workspace without the rest.
+
+**Exported games.** Exporting a game with plugins needs native mode, which builds them into its
+player, and writes `NOTICE.txt` beside the program: each plugin with its licence, then the crates it
+is built from with theirs. Web games cannot have plugins yet: the web player is prebuilt, and
+building it with plugins compiled in (for WebAssembly, then wasm-bindgen) is not done.
 
 **Not yet** (later parts of M17): graph nodes, importers, editor parts, the network, writing project
-files, an exported game's notice of its plugins' licences, and the editor rebuilding and restarting
-itself. What Terrain needs before it can move onto the API: its brushes and Scene view tools (editor
+files, and web games with plugins. What Terrain needs before it can move onto the API: its brushes and Scene view tools (editor
 parts), its height maps as files a plugin writes, drawing (the render extract has no hook for a
 plugin's meshes), colliders for physics, and its graph nodes.
