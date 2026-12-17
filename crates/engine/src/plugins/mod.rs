@@ -836,7 +836,11 @@ pub(crate) fn call_command(session: &mut Session, index: usize, command: &Comman
         return Err(CommandError::Failed(why));
     }
     if !may_change && answer["changes"].as_array().is_some_and(|c| !c.is_empty()) {
-        let why = if command.changes { "it may change nothing here (a refresh, or a tool's pointer moving without a button down)" } else { "the plugin says it does not change it" };
+        let why = if command.changes {
+            "it may change nothing here (a refresh, or a tool's pointer moving without a button down)"
+        } else {
+            "the plugin says it does not change it"
+        };
         return Err(CommandError::Failed(format!("{} changed the scene, but {why}", command.label)));
     }
     apply(session, index, answer["changes"].as_array().map_or(&[][..], Vec::as_slice))

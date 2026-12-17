@@ -15,13 +15,15 @@
 use bayleaf_core::StableId;
 use bayleaf_core::math::{DVec3, Vec3};
 use bayleaf_plugin_api::manifest::{ComponentDesc, FieldDesc, Manifest};
-use bayleaf_plugin_api::ui::{CardDesc, Hit, PanelDesc, Phase, Ray, Row, ToolDesc, ToolEvent, Use, read_path};
+use bayleaf_plugin_api::ui::{CardDesc, Hit, PanelDesc, Phase, Ray, Row, ToolEvent, Use, read_path};
 use bayleaf_script::drawing::{Drawn, MAX_SHAPES, MAX_TEXT, Shape};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::Loaded;
 use crate::{CommandError, CommandSpec, Mutates, Prompt, Session};
+
+pub use bayleaf_plugin_api::ui::{ICONS, ToolDesc};
 
 /// What the editor draws of a tool when its command gives no colour.
 const DRAW_COLOR: [f32; 4] = [1.0, 0.8, 0.25, 1.0];
@@ -39,7 +41,10 @@ pub struct ToolDrawing {
 pub(crate) fn check_commands(manifest: &Manifest, described: &Value) -> Result<(), String> {
     let commands = described["commands"].as_array().map_or(&[][..], Vec::as_slice);
     for (name, wanted) in manifest.ui.commands() {
-        let found = commands.iter().find(|c| c["name"].as_str() == Some(name)).ok_or_else(|| format!("its editor parts run a command {name:?} its code does not have"))?;
+        let found = commands
+            .iter()
+            .find(|c| c["name"].as_str() == Some(name))
+            .ok_or_else(|| format!("its editor parts run a command {name:?} its code does not have"))?;
         if wanted == Use::Read && found["changes"].as_bool() != Some(false) {
             return Err(format!("its editor parts read what the command {name:?} answers, but it says it changes the scene; a refresh must change nothing"));
         }
@@ -68,7 +73,9 @@ pub fn card_of<'s>(session: &'s Session, key: &str) -> Option<(&'s Loaded, &'s C
 
 /// The panel the editor keeps as `key` ([`panel_key`]), with its plugin.
 pub fn panel_by_key(session: &Session, key: u64) -> Option<(&Loaded, &PanelDesc)> {
-    plugins_on(session).into_iter().find_map(|(plugin, manifest)| manifest.ui.panels.iter().find(|p| panel_key(&manifest.id, &p.name) == key).map(|p| (plugin, p)))
+    plugins_on(session)
+        .into_iter()
+        .find_map(|(plugin, manifest)| manifest.ui.panels.iter().find(|p| panel_key(&manifest.id, &p.name) == key).map(|p| (plugin, p)))
 }
 
 /// The tools the palette may offer: those of the plugins that run.
@@ -249,6 +256,13 @@ pub fn tool_rows(tool: &ToolDesc) -> Vec<Row> {
     if tool.rows.is_empty() { tool.options.iter().map(|f| Row::Field { field: f.name.clone(), label: String::new() }).collect() } else { tool.rows.clone() }
 }
 
+/// The rows of the tool `tool` of the plugin `plugin` with its options at `options`, filled in as
+/// a panel's are; the editor draws them while the tool is in use.
+pub fn tool_rows_shown(plugin: &str, tool: &ToolDesc, options: &Map<String, Value>) -> Value {
+    let filling = Filling { session: None, plugin, fields: &tool.options, values: options, answer: None, params: options };
+    filling.rows(&tool_rows(tool))
+}
+
 /// `given` as the fields `fields` hold it: each checked, the missing at their defaults.
 pub fn checked_fields(what: &str, fields: &[FieldDesc], given: &Value) -> Result<Map<String, Value>, String> {
     let desc = ComponentDesc { name: "part".to_owned(), label: what.to_owned(), menu: String::new(), description: String::new(), fields: fields.to_vec() };
@@ -263,7 +277,8 @@ pub fn checked_fields(what: &str, fields: &[FieldDesc], given: &Value) -> Result
 /// description from `fields`); value and list rows read `answer`; buttons run the plugin's command
 /// with `params` joined to their own.
 struct Filling<'a> {
-    session: &'a Session,
+    /// The scene a list's objects are named from.
+    session: Option<&'a Session>,
     plugin: &'a str,
     fields: &'a [FieldDesc],
     values: &'a Map<String, Value>,
@@ -289,7 +304,8 @@ impl Filling<'_> {
                 json!({"row": "value", "label": label, "from": from, "unit": unit, "value": value})
             }
             Row::List { label, from, empty } => {
-                let items = self.answer.and_then(|a| read_path(a, from)).and_then(Value::as_array).map(|items| items.iter().map(|i| self.item(i)).collect::<Vec<_>>());
+                let items =
+                    self.answer.and_then(|a| read_path(a, from)).and_then(Value::as_array).map(|items| items.iter().map(|i| self.item(i)).collect::<Vec<_>>());
                 json!({"row": "list", "label": label, "from": from, "empty": empty, "items": items.unwrap_or_default()})
             }
             Row::Button { label, command, params, hint } => {
@@ -312,8 +328,9 @@ impl Filling<'_> {
             },
             other => other.to_string(),
         };
-        let object = item["object"].as_str().and_then(|h| StableId::parse_hex(h).ok()).filter(|id| self.session.scene.contains(*id));
-        let name = object.and_then(|id| self.session.scene.name(id)).map(str::to_owned);
+        let scene = self.session.map(Session::scene);
+        let object = item["object"].as_str().and_then(|h| StableId::parse_hex(h).ok()).filter(|id| scene.is_some_and(|s| s.contains(*id)));
+        let name = object.and_then(|id| scene?.name(id)).map(str::to_owned);
         json!({"text": text, "object": object, "name": name, "detail": item["detail"].as_str()})
     }
 }
@@ -337,7 +354,8 @@ fn card_show(session: &mut Session, params: &Value) -> Result<Value, CommandErro
     let p: P = crate::parse(params)?;
     super::follow(session);
     let value = session.scene.component(p.id, &p.component).map_err(|_| CommandError::Failed(format!("object {} has no component {}", p.id, p.component)))?;
-    let (plugin, card, component) = card_of(session, &p.component).ok_or_else(|| CommandError::Failed(format!("no plugin of this project gives {} a card", p.component)))?;
+    let (plugin, card, component) =
+        card_of(session, &p.component).ok_or_else(|| CommandError::Failed(format!("no plugin of this project gives {} a card", p.component)))?;
     let (plugin_id, label, card, fields) = (plugin.entry.id.clone(), component.label.clone(), card.clone(), component.fields.clone());
     let failure = not_running(plugin);
     let ids = json!({"id": p.id});
@@ -348,7 +366,7 @@ fn card_show(session: &mut Session, params: &Value) -> Result<Value, CommandErro
         Ok(answer) => (answer, None),
         Err(why) => (None, Some(why)),
     };
-    let filling = Filling { session, plugin: &plugin_id, fields: &fields, values: &values, answer: answer.as_ref(), params: &params };
+    let filling = Filling { session: Some(session), plugin: &plugin_id, fields: &fields, values: &values, answer: answer.as_ref(), params: &params };
     Ok(json!({
         "plugin": plugin_id, "component": p.component, "label": label, "running": failure.is_none(), "failure": failure,
         "rows": filling.rows(&card.rows), "error": error,
@@ -376,7 +394,7 @@ fn panel_show(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         Ok(answer) => (answer, None),
         Err(why) => (None, Some(why)),
     };
-    let filling = Filling { session, plugin: &p.plugin, fields: &panel.fields, values: &values, answer: answer.as_ref(), params: &values };
+    let filling = Filling { session: Some(session), plugin: &p.plugin, fields: &panel.fields, values: &values, answer: answer.as_ref(), params: &values };
     Ok(json!({
         "plugin": p.plugin, "panel": p.panel, "title": panel.title, "running": failure.is_none(), "failure": failure,
         "fields": values, "rows": filling.rows(&panel.rows), "error": error,
@@ -479,7 +497,9 @@ fn shapes(answer: &Value) -> Result<Vec<Drawn>, String> {
     list.iter()
         .map(|item| {
             let color = match item.get("color") {
-                Some(color) => serde_json::from_value::<[f32; 4]>(color.clone()).map_err(|_| format!("a shape's color takes four numbers from 0 to 1, not {color}"))?,
+                Some(color) => {
+                    serde_json::from_value::<[f32; 4]>(color.clone()).map_err(|_| format!("a shape's color takes four numbers from 0 to 1, not {color}"))?
+                }
                 None => DRAW_COLOR,
             };
             let mut plain = item.clone();

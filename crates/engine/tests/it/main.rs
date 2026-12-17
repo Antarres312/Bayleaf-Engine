@@ -122,7 +122,12 @@ fn editor_parts(registry: &CommandRegistry, session: &mut Session, mode: &str) -
     assert!(hover["draw"].as_array().is_some_and(|d| !d.is_empty()), "{mode}: hovering draws where the tool would act: {hover}");
     assert!(session.scene().component(target, SPIN).is_err(), "hovering changes nothing");
     // Missing every object, it gives nothing.
-    let missed = run(registry, session, "plugin.tool.apply", json!({"plugin": "example.spinner", "tool": "give", "phase": "press", "ray": {"origin": [50, 0, 10], "direction": [0, 0, -1]}}));
+    let missed = run(
+        registry,
+        session,
+        "plugin.tool.apply",
+        json!({"plugin": "example.spinner", "tool": "give", "phase": "press", "ray": {"origin": [50, 0, 10], "direction": [0, 0, -1]}}),
+    );
     assert!(missed["hit"].is_null(), "{missed}");
     let pressed = run(registry, session, "plugin.tool.apply", tool("press"));
     assert_eq!(pressed["hit"]["object"], target.to_hex(), "{mode}: {pressed}");
@@ -139,7 +144,15 @@ fn editor_parts(registry: &CommandRegistry, session: &mut Session, mode: &str) -
         run(registry, session, "edit.redo", Value::Null);
     }
     assert!(session.scene().component(target, SPIN).is_ok());
-    assert!(registry.execute(session, "plugin.tool.apply", &json!({"plugin": "example.spinner", "tool": "give", "phase": "press", "ray": {"origin": [0, 0, 0], "direction": [0, 0, 0]}})).is_err());
+    assert!(
+        registry
+            .execute(
+                session,
+                "plugin.tool.apply",
+                &json!({"plugin": "example.spinner", "tool": "give", "phase": "press", "ray": {"origin": [0, 0, 0], "direction": [0, 0, 0]}})
+            )
+            .is_err()
+    );
     json!({"card": card, "panel": panel, "pressed": pressed["result"], "draw": pressed["draw"]})
 }
 
@@ -161,7 +174,12 @@ fn the_example_plugin_gives_the_same_results_isolated_and_built_in() {
     run(&registry, &mut session, "scene.object.create", json!({"name": "Slow", "components": {SPIN: {"speed": -45, "axis": "x"}}}));
     // A cube the tool is pointed at.
     let cube = json!({"position": [5, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]});
-    run(&registry, &mut session, "scene.object.create", json!({"name": "Target", "components": {"transform": cube, "mesh": {"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}}}));
+    run(
+        &registry,
+        &mut session,
+        "scene.object.create",
+        json!({"name": "Target", "components": {"transform": cube, "mesh": {"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}}}),
+    );
     assert!(
         registry.execute(&mut session, "scene.object.create", &json!({"name": "Bad", "components": {SPIN: {"speed": "fast"}}})).is_err(),
         "values are checked against the component's fields"

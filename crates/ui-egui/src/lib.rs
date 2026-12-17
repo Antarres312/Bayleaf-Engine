@@ -53,6 +53,7 @@ mod packs_view;
 pub mod personalization;
 mod placing;
 mod plane_panel;
+mod plugin_parts;
 mod plugins_view;
 pub mod pointer_lock;
 mod profiler_view;
@@ -236,6 +237,8 @@ pub struct Editor {
     terrain_brush: terrain_brush::Brush,
     /// The chosen point of the selected Spline, and what the last change to its points did.
     spline: spline_tool::SplineState,
+    /// The plugins' panels' fields, their tools' options, and what their parts showed last.
+    parts: plugin_parts::PartsState,
     /// The Sprite Animation card's clip and frame being edited.
     sprite_clips: sprite_card::ClipEditing,
     /// Gamepads, read in play mode.
@@ -325,6 +328,7 @@ impl Default for Editor {
             tiles: tile_palette::Tiles::default(),
             terrain_brush: terrain_brush::Brush::default(),
             spline: spline_tool::SplineState::default(),
+            parts: plugin_parts::PartsState::default(),
             sprite_clips: sprite_card::ClipEditing::default(),
             gamepads: gamepad::Gamepads::default(),
             project_settings: project_settings::Shown::default(),
@@ -815,6 +819,18 @@ impl Editor {
                 if panel == Panel::ProjectSettings && ui.button(tl("Modules…")).clicked() {
                     self.open_modules_window();
                     ui.close();
+                }
+            }
+            // The panels of the project's plugins, by the titles they give them.
+            let plugin_panels = plugin_parts::panels(self);
+            if !plugin_panels.is_empty() {
+                ui.separator();
+                for (key, title) in plugin_panels {
+                    let panel = Panel::Plugin(key);
+                    let mut open = dock::is_open(&self.dock, panel);
+                    if ui.checkbox(&mut open, title).changed() {
+                        dock::set_open(&mut self.dock, panel, open);
+                    }
                 }
             }
             ui.separator();

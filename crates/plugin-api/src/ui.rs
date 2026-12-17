@@ -15,7 +15,8 @@ use serde_json::{Map, Value};
 use crate::manifest::{ComponentDesc, FieldDesc};
 
 /// The names of the editor's own icons a tool may show (`"icon"`).
-pub const ICONS: &[&str] = &["move", "rotate", "scale", "bounds", "collider", "paint", "erase", "pick", "sculpt", "paintGround", "spline", "scatter", "brush", "place", "spin"];
+pub const ICONS: &[&str] =
+    &["move", "rotate", "scale", "bounds", "collider", "paint", "erase", "pick", "sculpt", "paintGround", "spline", "scatter", "brush", "place", "spin"];
 
 /// Most cards, panels and tools a plugin adds, rows in one part (sections' rows counted), and
 /// sections inside sections.
@@ -286,7 +287,8 @@ fn text(at: &str, what: &str, value: &str, empty: bool) -> Result<(), String> {
 
 /// Checks a part's own fields as a component's are checked.
 fn check_fields(at: &str, fields: &[FieldDesc]) -> Result<(), String> {
-    let as_component = ComponentDesc { name: "part".to_owned(), label: "part".to_owned(), menu: String::new(), description: String::new(), fields: fields.to_vec() };
+    let as_component =
+        ComponentDesc { name: "part".to_owned(), label: "part".to_owned(), menu: String::new(), description: String::new(), fields: fields.to_vec() };
     crate::manifest::check_fields(&as_component).map_err(|e| format!("{at}: {e}"))
 }
 

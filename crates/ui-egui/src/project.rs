@@ -533,6 +533,20 @@ impl ProjectView {
         files
     }
 
+    /// Every file in the project (no folders), for a plugin's file fields, which take any.
+    pub(crate) fn all_files(&self) -> Vec<String> {
+        let Some(root) = &self.root else { return Vec::new() };
+        let mut files: Vec<String> = self
+            .tree
+            .values()
+            .flatten()
+            .filter(|e| !matches!(e.kind, Kind::Folder | Kind::ScriptSource) && e.path.starts_with(root))
+            .map(|e| relative_path(root, &e.path))
+            .collect();
+        files.sort();
+        files
+    }
+
     fn files_of(&self, kinds: &[Kind]) -> Vec<String> {
         let Some(root) = &self.root else { return Vec::new() };
         let mut files: Vec<String> =

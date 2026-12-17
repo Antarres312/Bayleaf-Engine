@@ -35,6 +35,10 @@ enum Pending {
     OpenPrefab(String),
     /// A script's button: send this object the message while the game plays.
     Message(String),
+    /// A plugin card's button: run the plugin's command with these params.
+    PluginCommand(String, Value),
+    /// A plugin card's list names an object: select it.
+    Select(bayleaf_core::StableId),
     /// Open a script to change it: a visual script in its graph tab, a Rust script's source in the
     /// code editor.
     EditScript(std::path::PathBuf),
@@ -201,7 +205,12 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut open_material: Option<std::path::PathBuf> = None;
     let mut pending = None;
     let mut gesture_ended = false;
-    // The project's plugins' components: on this object, and those Add Component offers.
+    // The project's plugins' components: on this object, and those Add Component offers; and what
+    // the cards their plugins describe show (`crate::plugin_parts`).
+    let described = crate::plugin_parts::cards_shown(editor, id, &components, ui.input(|i| i.time));
+    let (part_objects, part_files) =
+        if described.is_empty() { Default::default() } else { (crate::plugin_parts::scene_objects(editor), editor.project.all_files()) };
+    let part_choices = crate::plugin_parts::Choices { objects: &part_objects, files: &part_files, selected: Some(id) };
     let plugin_cards = plugin_cards(&editor.session, &components);
     let plugin_menu = plugin_menu(&editor.session, &components, &kinds);
     // Where a card's Reset takes its values from, read only while its menu is open.
@@ -325,6 +334,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 }
                 card_warnings(ui, t, name, off, &player_problems, bend_note.as_deref());
                 plugin_warning(ui, t, plugin);
+                // A plugin that describes its card shows that in place of the field list.
+                if described_card(ui, described.get(name), &part_choices, (kind.name, value), (&mut pending, &mut gesture_ended)) {
+                    return;
+                }
                 let mut edited = value.clone();
                 // File fields are picked from the project's files below, not typed.
                 let fields: Vec<&FileField> = file_fields.iter().filter(|f| f.component == *name).collect();
@@ -461,6 +474,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             let menu = CardMenu { removable: true, script: None, reset: Some(&source) };
             let chosen = card(ui, t, ("plugin card", plugin.key), &plugin.label, Some(plugin.key), menu, |ui| {
                 plugin_warning(ui, t, Some(plugin));
+                if described_card(ui, described.get(plugin.key), &part_choices, (plugin.key, &plugin.value), (&mut pending, &mut gesture_ended)) {
+                    return;
+                }
                 let mut edited = plugin.value.clone();
                 let named = |field: &str| plugin.choices.iter().find(|(f, _)| f == field).map(|(_, c)| c.as_slice());
                 let outcome = value_editor::edit_fields(ui, &mut edited, plugin.key, &|_| &[], &named, value_editor::RowExtras::default());
@@ -935,6 +951,33 @@ fn plugin_menu(
     out
 }
 
+/// A plugin component's card as its plugin describes it (`shown`, from `plugin.card.show`), for the
+/// component `key` holding `value`, when the plugin describes one: what the person asked goes to
+/// `pending`, and whether an edit ended with it to `ended`. Gives whether it was drawn.
+fn described_card(
+    ui: &mut egui::Ui,
+    shown: Option<&Value>,
+    choices: &crate::plugin_parts::Choices,
+    (key, value): (&'static str, &Value),
+    (pending, ended): (&mut Option<Pending>, &mut bool),
+) -> bool {
+    let Some(shown) = shown else { return false };
+    let asked = match crate::plugin_parts::card(ui, shown, choices) {
+        Some(crate::plugin_parts::Ask::Field { field, value: new, ended: done }) => {
+            let mut value = value.clone();
+            *ended |= done;
+            value.as_object_mut().map(|object| object.insert(field, new)).and(Some(Pending::Set { component: key, value }))
+        }
+        Some(crate::plugin_parts::Ask::Run { command, params }) => Some(Pending::PluginCommand(command, params)),
+        Some(crate::plugin_parts::Ask::Select(object)) => Some(Pending::Select(object)),
+        None => None,
+    };
+    if asked.is_some() {
+        *pending = asked;
+    }
+    true
+}
+
 /// Why a plugin's component does nothing now, on its card.
 fn plugin_warning(ui: &mut egui::Ui, t: &theme::Tokens, plugin: Option<&PluginCard>) {
     if let Some(why) = plugin.and_then(|p| p.off.as_deref()) {
@@ -1402,6 +1445,8 @@ fn apply(editor: &mut Editor, id: bayleaf_core::StableId, pending: Option<Pendin
         Some(Pending::Command(command, params)) => {
             editor.dispatch(command, &params, None);
         }
+        Some(Pending::PluginCommand(command, params)) => crate::plugin_parts::run(editor, &command, &params),
+        Some(Pending::Select(object)) => editor.select_only(Some(object)),
         Some(Pending::Drag(command, params)) => {
             let key = format!("drag:{id}:{command}:{}", editor.gesture);
             editor.dispatch(command, &params, Some(&key));

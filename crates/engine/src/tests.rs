@@ -175,6 +175,9 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"undo": -1, "redo": "all", "steps": u64::MAX}),
         json!({"id": "../../etc", "path": "../../outside", "on": "yes", "mode": "root", "grant": {"components": ["../../etc"], "network": true}, "trust": 5}),
         json!({"id": "example.spinner", "path": "C:/Windows", "on": true, "mode": "builtin", "trust": true, "build": true, "folder": "C:/Windows"}),
+        json!({"plugin": "../../etc", "panel": 5, "tool": "", "phase": "explode", "ray": {"origin": [f64::MAX, 0, 0], "direction": [0, 0, 0]}}),
+        json!({"plugin": "example.spinner", "tool": "give", "phase": "press", "ray": {"origin": "here", "direction": [1, 2]}, "hit": {"point": [f64::NAN, 0, 0], "object": "not-hex"}, "options": [], "selected": [5]}),
+        json!({"plugin": "example.spinner", "panel": "spinners", "fields": {"speed": "fast", "../../etc": 1}, "id": real, "component": "example.spinner.spin"}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {
