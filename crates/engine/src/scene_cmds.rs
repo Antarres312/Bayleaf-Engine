@@ -403,6 +403,7 @@ fn scene_save(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     session.scene.save(&path)?;
     crate::terrain_cmds::save_all(session)?;
     session.dirty = false;
+    session.mark_saved(crate::Doc::Scene);
     Ok(json!({ "path": path }))
 }
 
@@ -414,6 +415,7 @@ fn scene_save_as(session: &mut Session, params: &Value) -> Result<Value, Command
     crate::terrain_cmds::save_all(session)?;
     session.set_scene_path(Some(path.clone()));
     session.dirty = false;
+    session.mark_saved(crate::Doc::Scene);
     Ok(json!({ "path": path }))
 }
 

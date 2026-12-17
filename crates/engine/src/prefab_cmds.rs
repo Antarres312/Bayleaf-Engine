@@ -175,6 +175,8 @@ pub(crate) struct PrefabEdit {
     pub(crate) terrain: crate::terrain_cmds::Kept,
     /// When the prefab is a variant: its base, and what it would hold with no changes of its own.
     variant: Option<OpenVariant>,
+    /// The scene's saved point and floor in the undo history ([`Session::swap_scene_points`]).
+    points: (Option<u64>, Option<u64>),
 }
 
 /// The base of a variant open on its own.
@@ -191,6 +193,11 @@ impl PrefabEdit {
     }
 
     /// The scene it stands in front of, whether that has unsaved changes, and its undo and redo steps.
+    /// The undo steps of the scene it stands in front of.
+    pub(crate) fn undo_steps(&self) -> &[crate::HistoryStep] {
+        &self.undo
+    }
+
     pub(crate) fn underneath(&mut self) -> (&mut Scene, &mut bool, &mut Vec<crate::HistoryStep>, &mut Vec<crate::HistoryStep>) {
         (&mut self.scene, &mut self.dirty, &mut self.undo, &mut self.redo)
     }
@@ -244,6 +251,11 @@ fn prefab_open(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         redo: std::mem::take(&mut session.redo),
         terrain: crate::terrain_cmds::Kept::default(),
         variant: None,
+        // The prefab starts as its file is, with no steps of its own.
+        points: {
+            let fresh = session.fresh_serial();
+            session.swap_scene_points((Some(fresh), Some(fresh)))
+        },
     };
     session.prefab_edits.push(edit);
     // Copies of other prefabs inside it come from their own files.
@@ -290,6 +302,7 @@ fn prefab_save(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     // Its Terrains' height maps are files of their own.
     crate::terrain_cmds::save_kept(session)?;
     session.dirty = false;
+    session.mark_saved(crate::Doc::Scene);
     Ok(json!({ "path": path }))
 }
 
@@ -314,6 +327,7 @@ fn prefab_close(session: &mut Session, params: &Value) -> Result<Value, CommandE
     session.dirty = edit.dirty;
     session.undo = edit.undo;
     session.redo = edit.redo;
+    session.swap_scene_points(edit.points);
     // The copies underneath follow the file, keeping their own changes.
     let mut problems = refresh_all(session);
     // A variant underneath is edited against its base with the copies in it as they now are.
