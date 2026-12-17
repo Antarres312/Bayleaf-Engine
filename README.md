@@ -5,20 +5,22 @@
 <h1 align="center">Bayleaf Engine</h1>
 
 <p align="center">
-  <a href="docs/releasing.md"><img alt="Version 0.4.0" src="https://img.shields.io/badge/version-0.4.0-3f8f4f?style=flat-square"></a>
+  <a href="docs/changelog/0.6.0.md"><img alt="Version 0.6.1" src="https://img.shields.io/badge/version-0.6.1-3f8f4f?style=flat-square"></a>
   <a href="docs/vision.md"><img alt="Status: pre-alpha" src="https://img.shields.io/badge/status-pre--alpha-c98a2b?style=flat-square"></a>
   <img alt="Rust 1.95 or newer" src="https://img.shields.io/badge/rust-1.95%2B-b7410e?style=flat-square&logo=rust&logoColor=white">
+  <img alt="Windows, Linux, macOS and the web" src="https://img.shields.io/badge/runs%20on-Windows%20%C2%B7%20Linux%20%C2%B7%20macOS%20%C2%B7%20web-5a6f7d?style=flat-square">
   <a href="#license"><img alt="License: MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-4b6cb7?style=flat-square"></a>
 </p>
 
-<p align="center"><strong>A game engine and editor written in Rust, where every action is a command that people, scripts and AI agents share.</strong></p>
+<p align="center"><strong>A game engine and editor written in Rust, where every action is a command<br>that people, scripts, plugins and AI agents share.</strong></p>
 
 <p align="center">
+  <a href="#whats-new-in-060">What's new</a> ·
   <a href="#showcase">Showcase</a> ·
+  <a href="#features">Features</a> ·
   <a href="#build-from-source">Build from source</a> ·
-  <a href="docs/roadmap.md">Roadmap</a> ·
-  <a href="#documentation">Documentation</a> ·
-  <a href="docs/releasing.md">Versions</a>
+  <a href="#ai-agents">AI agents</a> ·
+  <a href="#documentation">Documentation</a>
 </p>
 
 <p align="center">
@@ -26,17 +28,40 @@
   <a href="docs/images/sample-2d-night.png"><img src="docs/images/sample-2d-night.png" width="404" alt="The 2D sample game: a pixel-art hero at night, with a beacon sweeping from a stone tower, lamps and coins"></a>
 </p>
 
-Bayleaf Engine is a native editor, a player and a headless CLI built on one engine. Scenes are
-objects with components on an archetype ECS, games are scripted in sandboxed WebAssembly or
-with node graphs, and everything the editor can do is a registered command. That makes the same
-features available from the menus, the CLI and AI agents over MCP. Anything above the core is
-opt-in: physics, sound, gameplay roles and world streaming are cargo features that small projects
-can leave out.
+Bayleaf Engine is a native editor, a player and a headless CLI, all built on one engine.
+
+- **One engine, many hands.** Everything the editor does is a registered command, so the same
+  features work from the menus, from command batches, from plugins and from AI agents over MCP.
+- **Scenes on an ECS.** Scenes are objects with components on an archetype ECS, saved as readable
+  JSON that merges cleanly in version control.
+- **Scripts your way.** Write game code in Rust, sandboxed as WebAssembly, or build it from nodes
+  in visual scripts. Both run on the same ABI.
+- **Only what a game needs.** 2D and 3D drawing, physics, sound, gameplay, navigation, terrain and
+  world streaming are modules. A small game leaves out what it doesn't use, and its player is
+  smaller for it.
+- **Games for the desktop and the browser.** Export writes a game for Windows, Linux, macOS or the
+  web, with its files packed into one file.
+
+## What's new in 0.6.0
+
+Released 2026-12-17. The full list is in the [changelog](docs/changelog/0.6.0.md).
+
+| | |
+|---|---|
+| 🧩 **Plugins** | Rust crates that add components, systems, commands, graph nodes, importers, editor panels and tools, meshes and colliders. They run isolated in a sandbox, or built in at full speed, and the editor rebuilds itself with them after asking. They also run in web games. See [plugins](docs/plugins.md). |
+| 🪞 **Reflections** | Reflection Volumes, rewritten Screen Reflections, Flat Mirrors for mirrors, water and polished floors, and Scene Reflections, so shiny surfaces reflect the scene even with nothing placed. |
+| 💾 **Save games and cutscenes** | Saved Objects and save slots for scripts and agents. Cutscenes on a timeline, with camera cuts that blend, sound, events, lights and post-processing. |
+| 🧬 **Prefab variants** | A prefab made from another keeps only its own changes and follows its base, with Revert and Apply to Base for each field. |
+| 🔀 **Version control** | Scenes and prefabs merge by object, component and field through a merge driver, and the editor's Mend Merge Conflicts window settles what is left. See [version control](docs/version-control.md). |
+| 🪲 **Visual script debugging** | Breakpoints, stepping and watching an object while the game plays. Type conversions, typed component pins, calls between scripts that give back outputs, and drawing in the Scene view. |
+| 🦴 **Animation** | Clips shared between models with the same skeleton, Mix on a Plane, Inverse Kinematics for feet and hands, and Skeleton Bodies that fall limp and get back up. |
+| 🔊 **Sound and input** | Sound groups with filters, echo and ducking, and Sound Areas. Touch gestures, on-screen controls and rebinding by the player. |
+| ↩️ **Undo for large scenes** | Each undo step keeps only what changed, so very large scenes stay quick to edit. |
 
 ## Showcase
 
 Two sample games, one in 3D and one in 2D, were made in the editor and by command batches to show
-what the engine does now. Every picture below is the editor's own Game view, drawn on the GPU.
+what the engine does. Every picture below is the editor's own Game view, drawn on the GPU.
 The samples are projects of their own and are not in this repository yet; the
 [showcase example](#the-showcase-example) below is.
 
@@ -64,7 +89,6 @@ Walk the robot across the islands, find the 10 crystals and step into the portal
 - **Material graphs:** a sea of stripes bent by drifting noise, glowing crystals and the portal.
 - **Lights and effects:** flickering torches with particles, and an effects area that changes the
   look of the grove.
-- **Shading:** the models are flat, as made, and the clouds use the Mesh's Smooth shading.
 - **Interfaces:** the crystal counter is bound to a game value, and the signs stand in the world.
 
 <p align="center">
@@ -103,10 +127,14 @@ Run and jump through a pixel-art level, collect the 16 coins and reach the flag.
 
 [`examples/showcase`](examples/showcase) is a smaller project in this repository, built entirely by
 commands: [`build.json`](examples/showcase/build.json) is the `bayleaf-cli batch` recipe that wrote
-its interfaces, its post-processing and its objects. It shows an animated glTF windmill, OBJ crates
-with their MTL library and texture, sparks from a sphere's surface, post-processing with a warm
-colour lookup image, interfaces in the world and on the screen, and a floor repeating the Bayleaf
-leaf through a material graph.
+its interfaces, its post-processing and its objects. It shows:
+
+- an animated glTF windmill;
+- OBJ crates with their MTL library and texture;
+- sparks from a sphere's surface;
+- post-processing with a warm colour lookup image;
+- interfaces in the world and on the screen;
+- a floor that repeats the Bayleaf leaf through a material graph.
 
 <p align="center">
   <a href="docs/images/showcase-game.png"><img src="docs/images/showcase-game.png" width="404" alt="The showcase playing: a windmill whose sails turn, an interface sign standing in the world, a sphere giving off sparks and textured crates on a floor patterned with the Bayleaf leaf, and a row of cards along the bottom naming each feature"></a>
@@ -123,64 +151,112 @@ cargo run -p bayleaf -- examples/showcase/Showcase.bproject   # open it, then Pl
 
 ## Features
 
-Every feature below works both in the editor and through commands.
+Every feature below works both in the editor and through commands. A name in `code` after a
+feature is the module that brings it; a project turns modules on or off in its Modules window.
 
-### Editor
+<details open>
+<summary><strong>🖥️ Editor</strong></summary>
 
 | Feature | What it does |
 |---|---|
-| **Docked panels**<br>Hierarchy, Scene, Game, Inspector, Project, Console, Graph, Interface, Profiler | Panels you can resize, rearrange and maximise; layouts are saved between runs. Graphs open in tabs of their own, side by side. |
+| **Docked panels**<br>Hierarchy, Scene, Game, Inspector, Project, Console, Graph, Interface, Keyframes, Profiler | Panels you can resize, rearrange and maximise; layouts are saved between runs. Graphs open in tabs of their own, side by side. |
 | **New Project window**<br>presets and modules | A new project starts as a 3D game, a 2D game, a large world or empty, with the modules it needs and, if asked, a small sample game. |
-| **Projects and prefabs**<br>`.bproject`, `.bscene`, `.bprefab` | Projects in plain folders, scenes as readable JSON, and prefabs whose copies keep their own changes. |
-| **Tool palette**<br>Scene view | Move, turn and resize tools, and grips on an object's bounds that size it from the other side, on a palette dragged to any edge of the Scene view, with the tools for what the selection has: collider editing and tile painting. |
-| **Data files and enums**<br>`.bdata`, `.benum` | Shapes of game data with their files, and enums (one name or several flags) shared by the whole project, in the Inspector and in scripts. |
-| **Keyframes panel**<br>`.btimeline` | Keyframe animations on a time ruler, recorded from the scene and played as clips. |
-| **Bringing files in**<br>drag and drop | Files dropped on the editor are copied in and placed: glTF and OBJ models, PNG, JPEG and OpenEXR images, WAV, Ogg Vorbis, FLAC, MP3 and other sounds. Each keeps import settings beside it (scale and axes; mipmaps, colour or data, BC1 or BC3 compression; streaming). |
+| **Projects and prefabs**<br>`.bproject`, `.bscene`, `.bprefab` | Projects in plain folders and scenes as readable JSON. Prefab copies keep their own changes, and prefab variants keep only what differs from their base. |
+| **Scene view tools**<br>tool palette, view palette | Move, rotate and scale tools, the Bounds tool and grid snapping, on a palette dragged to any edge, with the tools for what the selection has: colliders, splines, terrain brushes and tile painting. Gizmos behind surfaces show dimmed and dashed, and tool handles always show whole. |
+| **Inspector**<br>cards, ranges, files | A card for each component, ranged numbers with a bar in their field, file fields that search the project, and the settings of selected graph nodes. |
+| **Project panel**<br>files and usage | Folder colours and badges, selecting many files, Used By and Find Usages, Unused Files, and Copy Into Project for files that live outside the project. |
+| **Bringing files in**<br>drag and drop | Files dropped on the editor are copied in and placed: glTF, FBX and OBJ models, PNG, JPEG and OpenEXR images, WAV, Ogg Vorbis, FLAC, MP3 and other sounds, and `.ttf` and `.otf` fonts. Each keeps its import settings beside it. |
 | **Play mode**<br>Play, Pause, Step | Runs the game inside the editor and puts the scene back when it stops. Scripts reload while it plays. |
-| **Profiler**<br>CPU and GPU | Each frame's time by part (scripts, physics, sound, particles, drawing) and the GPU's own time, as a graph to pause on. |
-| **Accessible and translatable**<br>keyboard, screen readers, languages | Controls are reachable by keyboard and named for assistive technology, interfaces in the world included; UI tests check both. The interface goes through craft-i18n (Window > Language). |
-| **Undo everywhere**<br>whole-scene snapshots | Edits, drags and graph changes undo and redo as single steps. |
+| **Undo**<br>every edit | Edits, drags and graph changes undo and redo as single steps. Each step keeps only what changed, and undoing back to the saved point clears the unsaved mark. |
+| **Version control**<br>merge driver, Mend Merge Conflicts | Scenes and prefabs merge by object, component and field, and a window shows each conflict that is left so you can pick a side. |
+| **Profiler**<br>CPU and GPU | Each frame's time by part (scripts, physics, sound, particles, drawing) and the GPU's own time, as a graph you can pause. |
+| **Accessible and translatable**<br>keyboard, screen readers, languages | Controls are reachable by keyboard and named for assistive technology; UI tests check both. Eight themes, two of them high contrast, with an accent colour of your own. The interface goes through craft-i18n (Window > Language). |
 
-### Scripts and graphs
+</details>
+
+<details open>
+<summary><strong>🧠 Scripts and graphs</strong></summary>
 
 | Feature | What it does |
 |---|---|
-| **WebAssembly scripts**<br>Rust SDK, hot reload | Game code runs sandboxed, with limits on fuel and memory, and reloads when the file changes. See [the script ABI](docs/script-abi.md). |
-| **Visual scripts**<br>`.bscript` | Node graphs that compile to the same WebAssembly ABI: variables, lists and maps, events, contacts, object search, components, interfaces, animation and particles. |
+| **WebAssembly scripts**<br>Rust SDK, hot reload | Game code runs sandboxed, with limits on fuel and memory, and reloads when the file changes. Scripts call each other's functions and get back their outputs. See [the script ABI](docs/script-abi.md). |
+| **Visual scripts**<br>`.bscript` | Node graphs that compile to the same WebAssembly ABI: variables, lists and maps, events, contacts, object search, typed component pins with nodes each component gives, conversions between types, interfaces, animation and particles. |
+| **Debugging**<br>breakpoints, stepping | While the game plays, a visual script follows the object you watch, stops at breakpoints and steps node by node. |
+| **Scripts that draw**<br>On Draw, On Draw Selected | Scripts draw lines, arrows, boxes, spheres and text in the Scene view, solid or dashed, for patrol routes, view cones and other helpers. |
+| **Material graphs**<br>compiled to WGSL | Surface materials built from nodes, with a live preview: noise, patterns, normal maps, the object's own position, and lighting of your own. See [graphs](docs/graphs.md). |
 | **Several cores**<br>an option per project | The ECS's systems, the scripts' updates and the physics step can spread over the processor's cores. |
-| **Material graphs**<br>compiled to WGSL | Surface materials built from nodes, with a live preview. See [graphs](docs/graphs.md). |
 
-### Runtime
+</details>
+
+<details open>
+<summary><strong>🌄 Worlds and AI</strong></summary>
 
 | Feature | What it does |
 |---|---|
-| **Rendering**<br>wgpu | Lights, shadows, sky and models drawn smooth or flat. Positions are double precision, so large worlds don't jitter. |
-| **2D** (`render2d`)<br>sprites, Tile Map, Light 2D | Sprites by layer and order, a camera in whole pixels with sharp images, tile maps painted in the Scene view, and point, spot and global 2D lights. |
-| **Post-processing**<br>`.bpost`, Effects Area | Tone mapping, bloom, colour adjustment with a lookup image, vignette, depth fog, ambient occlusion and antialiasing, per scene or per camera, and areas that blend their own in by place. |
-| **Model animation**<br>glTF nodes and skins | Skinned on the GPU; clips fade, mix and layer, driven by animation states (`.banim`) with events and root motion. |
-| **Sprite animation** (`animation2d`)<br>Sprite Animation | Clips of frames cut from a sprite sheet, played on their own or by the same animation states as models, with events on frames. |
-| **Particles**<br>Particle Emitter | Sprites or meshes from a point, shape or a mesh's surface, with size and colour curves; in a 2D game they draw among the sprites by layer. |
-| **Game interfaces**<br>`.bui`, `.bstyle` | Layouts of panels, text, buttons, toggles, sliders, fields and lists, with style files and reusable parts; on the screen or standing in the world, driven by gamepad, keyboard or pointer. See [interfaces](docs/interface.md). |
-| **Physics** (`physics`, `physics2d`)<br>Rapier | Rigid bodies, colliders, characters, joints with motors, ray and shape casts, in 3D and in 2D. Precision can be single or double. On desktops each step spreads over the processor's cores with the same results as on one. |
-| **Sound** (`audio`)<br>craft-audio, cpal | Audio Sources heard from the camera, sounds that scripts play at a position, and long music read from its file as it plays. |
-| **Gameplay** (`gameplay`)<br>opt-in roles | Input Maps, player control, game rules and saved values. |
+| **Terrain** (`terrain`)<br>height maps, Scatter | Ground sculpted and painted in the Scene view, drawn in chunks with distance levels, with holes and layer normal maps. Scatter spreads trees, grass and rocks over it, with wind and collision. Large terrains split into tiles that stream. |
+| **Splines** (`splines`)<br>curves | Curves edited in the Scene view, with Follow Spline, Spread Along Spline and models bent along a curve. |
+| **Navigation** (`navigation`)<br>areas, agents, links | Areas baked from colliders, Tile Maps and Terrain; paths across joined areas; agents that avoid each other; links for jumps and doors; moving obstacles; side-view 2D areas. |
+| **Behaviour trees**<br>`.bbehaviour` | Flow, decorator, task and sense nodes, tree values (numbers, text, lists and maps), Move To along navigation paths, and Run Function into visual scripts. |
 | **World streaming** (`streaming`)<br>Streamed Areas | Parts of the world load in the background as the camera nears them; one command splits a scene into grid cells. |
 
-### Automation
+</details>
+
+<details open>
+<summary><strong>🎮 Gameplay, sound and input</strong></summary>
 
 | Feature | What it does |
 |---|---|
+| **Gameplay** (`gameplay`)<br>roles | Input Maps, player control, game rules and saved values. |
+| **Save games**<br>Saved Object, slots | Mark what to keep, then save and load slots from scripts, visual scripts and agents; a browser game keeps its slots in the browser. |
+| **Cutscenes**<br>timeline | Camera cuts that blend, sound, event, light and post-processing tracks, played by the Cutscene Player or by scripts. |
+| **Sound** (`audio`)<br>sound groups, Sound Areas | Audio Sources heard from the camera, music read from its file as it plays, and sound groups with volume, filters, echo and ducking that areas change by place. |
+| **Input**<br>keyboard, mouse, gamepads, touch | Bindings the player can change, touch gestures, and on-screen controls such as the Virtual Stick. |
+| **Game text**<br>`.btext` | Text in many languages with plural forms, right-to-left and joined scripts, and pictures and sounds for each language. |
+| **Content packs**<br>tagged files | Scenes name the packs they need, and a game loads and lets them go. |
+
+</details>
+
+<details open>
+<summary><strong>🎨 Rendering and animation</strong></summary>
+
+| Feature | What it does |
+|---|---|
+| **3D rendering** (`render3d`)<br>wgpu | Lights and shadows, a sky, hundreds of small lights in clusters, Baked Light Areas, decals, levels of detail, culling and image streaming. Positions are double precision, so large worlds don't jitter. |
+| **Reflections**<br>Reflection Volumes, Flat Mirrors | Reflection Volumes, Screen Reflections, Flat Mirrors, and Scene Reflections for shiny surfaces that no volume covers. |
+| **2D** (`render2d`)<br>sprites, Tile Map, Light 2D | Sprites by layer and order, a camera in whole pixels, tile maps painted in the Scene view (layers, isometric and hexagonal grids, tiles that join their neighbours), and point, spot and global 2D lights with shadows. |
+| **Post-processing**<br>`.bpost`, Effects Area | Tone mapping, bloom, colour adjustment with a lookup image, vignette, depth fog, ambient occlusion and antialiasing, per scene or per camera, and areas that blend their own in by place. |
+| **Model animation**<br>glTF skins, animation states | Skinned on the GPU; clips fade, mix and layer through animation states (`.banim`), with events, root motion, Mix on a Plane, Inverse Kinematics and Skeleton Bodies. |
+| **Keyframe animation**<br>`.btimeline` | Animations on a time ruler in the Keyframes panel, recorded from the scene and played as clips. |
+| **Sprite animation** (`animation2d`)<br>Sprite Animation | Clips of frames cut from a sprite sheet, played on their own or by the same animation states as models. |
+| **Particles**<br>Particle Emitter | Sprites or meshes from a point, a shape or a mesh's surface, with size and colour curves, and up to a million on the GPU. |
+| **Game interfaces**<br>`.bui`, `.bstyle` | Layouts of panels, text, buttons, toggles, sliders, fields and lists, with style files and reusable parts, on the screen or standing in the world. See [interfaces](docs/interface.md). |
+| **Physics** (`physics`, `physics2d`)<br>Rapier | Rigid bodies, colliders shaped by models, characters, joints with motors, layers, and ray, shape and area casts, in 3D and in 2D. |
+
+</details>
+
+<details open>
+<summary><strong>🧩 Plugins and automation</strong></summary>
+
+| Feature | What it does |
+|---|---|
+| **Plugins**<br>`bayleaf-plugin-api` | Rust crates that add components, systems, commands, graph nodes, importers, Inspector cards, panels and Scene view tools, meshes and colliders. They run isolated (WebAssembly in a sandbox, reloaded when rebuilt) or built in (compiled into the editor and the game). See [plugins](docs/plugins.md) and the examples in [`plugins/`](plugins). |
 | **Commands**<br>`bayleaf-cli run`, `batch` | Every editor action can run headless, one at a time or as a batch. |
 | **AI agents**<br>`bayleaf-cli mcp` | An MCP server whose tools are the commands. Agents can only read and write inside the folders you allow. See [automation](docs/automation.md). |
-| **Live editor control**<br>`--control` | Agents can also drive an open editor, which shows when they can. |
+| **Live editor control**<br>`--control` | Agents can also drive an open editor, which shows when they do. |
+| **Pictures without a window**<br>`scene.render` | Draws a scene to a PNG, to check its look from the command line or an agent. |
+| **Export**<br>desktop and web | Writes a game folder for Windows, Linux, macOS or the browser, warns about files a game uses from outside the project, and offers to copy them in. |
+
+</details>
 
 ## Build from source
 
-You need Rust 1.95 or newer. To build the example scripts, you also need the WebAssembly target:
+You need Rust 1.95 or newer. To build the example scripts and plugins, you also need the
+WebAssembly target:
 
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo xtask scripts                                     # build the example scripts (once)
+cargo xtask plugins                                     # build the example plugins (once)
 ```
 
 Then run the editor, the player or the CLI:
@@ -192,16 +268,21 @@ cargo run -p bayleaf-player -- path/to/Game.bproject    # the game in its own wi
 cargo run -p bayleaf-cli -- commands                    # every command, as JSON
 ```
 
-File > Export Game in the editor (or `project.export`) writes a project as a game folder: the
-player program under the game's name, and its files in one pack (`game.pack`) beside it, or, in
-native mode, built into the program. Build the player first
-(`cargo build --release -p bayleaf-player` for a smaller, faster game). A player holds only the
-modules it was built with: `cargo xtask players --release` also builds a 2D game's player and a 3D
-game's, and export takes the smallest that holds the project's modules (a 2D game with 3D parts
-gets the full one). In native mode the export builds a player with just the project's modules.
+<details>
+<summary><strong>Exporting a game</strong></summary>
 
-For the web (to put a game on a site, or on a game site as a game played in the browser), build
-the web player once, then choose Web in Export Game:
+File > Export Game in the editor (or `project.export`) writes a project as a game folder: the
+player program under the game's name, with the game's files in one pack (`game.pack`) beside it,
+or built into the program in native mode. Build the player first
+(`cargo build --release -p bayleaf-player` for a smaller, faster game).
+
+A player holds only the modules it was built with. `cargo xtask players --release` also builds a
+2D game's player and a 3D game's, and export picks the smallest one that holds the project's
+modules. In native mode the export builds a player with just the project's modules. A game with
+built-in plugins gets a player of its own, built after asking.
+
+For the web (a game on your site, or on a game site as a game played in the browser), build the
+web player once, then choose Web in Export Game:
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -213,12 +294,19 @@ cargo xtask serve "out/My Game"         # try the exported folder at http://127.
 The exported folder holds `index.html` at its top; zip it as it is to upload it. Browsers do not
 run it opened from a file, so try it through a web server.
 
+</details>
+
+<details>
+<summary><strong>Optional build inputs</strong></summary>
+
 Two optional build inputs come from sibling Craft repositories:
 
 - `CRAFT_FONTS_DIR` (a craft-fonts checkout) embeds the interface faces.
 - `CRAFT_I18N_DIR` (a craft-i18n checkout) embeds the translations.
 
 Without them the editor uses egui's fonts and English.
+
+</details>
 
 ## AI agents
 
@@ -233,20 +321,30 @@ Setup for Claude Code and the editor bridge is in [docs/automation.md](docs/auto
 
 ## Documentation
 
-- [Vision](docs/vision.md): decisions, layers and the milestones done so far
-- [Roadmap](docs/roadmap.md): what the engine still lacks, in the milestones that come next
-- [Automation](docs/automation.md): commands, the CLI, MCP and confinement
-- [Interfaces](docs/interface.md): layouts, styles, parts and interfaces in the world
-- [Graphs](docs/graphs.md): material graphs and visual scripts
-- [Script ABI](docs/script-abi.md): what WebAssembly scripts can call
-- [Branches and versions](docs/releasing.md): how `main`, `develop` and releases work
-- [Rules for contributors and agents](AGENTS.md)
-- [Feature names](docs/feature-names.md) and [asset attribution](ATTRIBUTION.md)
+| Guide | What it covers |
+|---|---|
+| [Vision](docs/vision.md) | Decisions, layers and the milestones done so far |
+| [Roadmap](docs/roadmap.md) | What the engine still lacks, in the milestones that come next |
+| [Changelog](docs/changelog/README.md) | What each release brings |
+| [Automation](docs/automation.md) | Commands, the CLI, MCP and confinement |
+| [Modules](docs/modules.md) | The opt-in parts of the engine and how a project chooses them |
+| [Plugins](docs/plugins.md) | Writing a plugin, and how plugins run in the editor and in games |
+| [Graphs](docs/graphs.md) | Material graphs, visual scripts and the other node graphs |
+| [Script ABI](docs/script-abi.md) | What WebAssembly scripts can call |
+| [Interfaces](docs/interface.md) | Layouts, styles, parts and interfaces in the world |
+| [Animation](docs/animation.md) and [keyframes](docs/keyframe-animation.md) | Animation states, clips and the Keyframes panel |
+| [Version control](docs/version-control.md) | Scene files that merge, the merge driver and mending conflicts |
+| [Art from Blender](docs/blender.md) | Bringing models and animations in |
+| [Branches and versions](docs/releasing.md) | How `main`, `develop` and releases work |
+| [Rules for contributors and agents](AGENTS.md) | How to work in this repository |
+| [Feature names](docs/feature-names.md) and [asset attribution](ATTRIBUTION.md) | Where names and assets come from |
 
 ## Versions
 
-`main` holds released versions, each tagged `vX.Y.Z` by Semantic Versioning. Work happens on
-`develop`. The current version is **0.4.0**. See [docs/releasing.md](docs/releasing.md).
+`main` holds released versions, each tagged `vX.Y.Z` by Semantic Versioning, and work happens on
+`develop`. The current version is **0.6.1**. What each release brings is in the
+[changelog](docs/changelog/README.md), and how releases are made is in
+[docs/releasing.md](docs/releasing.md).
 
 ## License
 
