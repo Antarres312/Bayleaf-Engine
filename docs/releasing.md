@@ -40,6 +40,20 @@ released as a patch version the same way, and then merged into `develop`.
 
 ## History
 
+- `v0.6.0`: game-ready systems and the editor's working tools: save games, cutscenes on a timeline,
+  prefab variants, sound groups and Sound Areas, touch input and on-screen controls; behaviour tree
+  values as text, lists and maps that visual scripts read and set; visual scripts with debugging
+  (breakpoints, stepping, watched objects), type conversions, typed component pins with a script's
+  base, nodes each component gives, calls to another script's functions with their outputs, and
+  drawing in the Scene view with line styles; Inverse Kinematics, Mix on a Plane and Skeleton Bodies;
+  terrain tiles that stream; rendering: Reflection Volumes, Screen Reflections, Flat Mirrors and Scene
+  Reflections; plugins (isolated in a sandbox or built in, with components, systems, commands, graph
+  nodes, importers, editor parts, meshes and colliders, and the editor rebuilding itself with them,
+  also in web games); undo that keeps only what changed, scene files that merge by object with a
+  window to mend conflicts, the node framework with node settings in the Inspector, the Inspector's
+  range bar, gizmos dimmed and dashed behind surfaces, and an export check for files outside the
+  project. Formats: scene 82, project 27, graph 17, import settings 5, plugin manifest 3; older files
+  still open.
 - `v0.5.0`: worlds and the games in them: Terrain (sculpted and painted height maps drawn in chunks with
   distance levels, holes, layer normal maps and heights from a picture) and
   Scatter (painted or spread trees, grass and rocks, instanced, with wind, far cards and collision);

@@ -5,7 +5,8 @@ brought it: the merge into `develop` for work done on a branch, else the commit 
 summary of each release is under History in `docs/releasing.md`; the plans and decisions behind the
 features are in `docs/roadmap.md` and `docs/vision.md`.
 
-- [0.6.0 (candidate)](0.6.0-candidate.md): on `develop`, not released yet.
+- [0.7.0 (candidate)](0.7.0-candidate.md): on `develop`, not released yet.
+- [0.6.0](0.6.0.md): released 2026-12-17.
 - [0.5.0](0.5.0.md): released 2026-12-15.
 - [0.4.0](0.4.0.md): released 2026-12-08.
 
