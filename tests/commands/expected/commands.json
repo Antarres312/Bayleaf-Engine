@@ -673,7 +673,7 @@
     "label": "Export Game…",
     "menu": "File/Export Game…",
     "shortcut": "",
-    "params": "{folder, platform?, mode?, player?}: writes the open project as a game into a new folder named after it inside folder: the player program under the game's name, and its scenes, assets and scripts in one file, game.pack, beside it (visual scripts compiled; Rust sources, build output and saved values left out; in native mode the pack is built into the program). platform is windows, linux, mac or web (default: this computer's); mode is how scripts run: interpreted, compiled or native (default: the project's choice for the platform); player is the program built on another system, or for the web the folder of the web player (default: the one cargo xtask web-player built). For the web the folder holds index.html, the web player and game.pack (the game's files in one file) instead. The game starts with Project Settings' game.startScene (else the main scene) and takes along the scenes game.scenes lists (else every scene). Refused, with the reasons, when project.export.check finds an error; returns {path, program, files, compiled, skipped, bytes} (bytes: the size of the game's folder)",
+    "params": "{folder, platform?, mode?, player?, build?: bool}: writes the open project as a game into a new folder named after it inside folder: the player program under the game's name, and its scenes, assets and scripts in one file, game.pack, beside it (visual scripts compiled; Rust sources, build output and saved values left out; in native mode the pack is built into the program). platform is windows, linux, mac or web (default: this computer's); mode is how scripts run: interpreted, compiled or native (default: the project's choice for the platform); player is the program built on another system, or for the web the folder of the web player (default: the one cargo xtask web-player built). For the web the folder holds index.html, the web player and game.pack (the game's files in one file) instead; plugins run there as in the editor: isolated ones from game.pack, built-in ones compiled into a web player of the game's own, kept per set of plugins, which build: true builds when it is not built yet (many minutes the first time; ask the person first, as project.export.check's webPlayer says whether it is needed and why); NOTICE.txt lists the plugins' licences. The game starts with Project Settings' game.startScene (else the main scene) and takes along the scenes game.scenes lists (else every scene). Refused, with the reasons, when project.export.check finds an error; returns {path, program, files, compiled, skipped, bytes} (bytes: the size of the game's folder), and for the web plugins: {isolated, builtin, player: {folder, built (built by this export), kept (used as it was kept)}}",
     "prompt": "dialog",
     "enabled": false,
     "disabledReason": "open a project first"
@@ -683,7 +683,7 @@
     "label": "Check Export",
     "menu": "",
     "shortcut": "",
-    "params": "{platform?, mode?, player?}: whether the open project can be exported for platform with its scripts run in mode (defaults as for project.export), without writing anything; returns {platform, mode, ready, findings: [{severity: error|warning|note, message, file?}], scripts: [{path, kind, runs, note}], files, startScene, scenes: [{path, included, start}] (every scene of the project; Project Settings game.startScene and game.scenes choose them)}",
+    "params": "{platform?, mode?, player?}: whether the open project can be exported for platform with its scripts run in mode (defaults as for project.export), without writing anything; returns {platform, mode, ready, findings: [{severity: error|warning|note, message, file?}], scripts: [{path, kind, runs, note}], files, startScene, scenes: [{path, included, start}] (every scene of the project; Project Settings game.startScene and game.scenes choose them), and for the web webPlayer: {isolated, builtin, names, built, needed (the web player with the built-in plugins must be built first: project.export with build: true, after asking the person), reasons, set, folder, player, cannotBuild}}",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open a project first"
@@ -3150,9 +3150,102 @@
     "label": "Build Editor with Plugins",
     "menu": "",
     "shortcut": "",
-    "params": "{folder?, build?: bool}: writes the Cargo workspace of an editor with the project's built-in plugins compiled in, kept per set of plugins (in folder, else ~/.bayleaf/editors/<set>), and with build: true builds it (many minutes the first time). Returns {folder, program, set, plugins, built, note}. Restarting in it from the editor is not available yet: start the program it builds yourself",
+    "params": "{folder?, build?: bool}: writes the Cargo workspace of an editor with the project's built-in plugins compiled in, kept per set of plugins (in folder, else ~/.bayleaf/editors/<set>), and with build: true builds it (many minutes the first time). Returns {folder, program, set, plugins, built, note}. project.plugins.rebuild does the same with progress and cancelling, and project.plugins.restart restarts the editor in the build",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open a project first; plugins are added to a project"
+  },
+  {
+    "id": "plugin.parts",
+    "label": "List Plugin Editor Parts",
+    "menu": "",
+    "shortcut": "",
+    "params": "{plugin?}; returns {cards: [{plugin, component, label, refresh, rows}], panels: [{plugin, name, title, refresh, fields, rows}], tools: [{plugin, name, label, icon, hint, command, component, hover, surface, options, rows}], running: {plugin: bool}}: the editor parts the project's plugins that are on add (docs/plugins.md), as their manifests describe them. A card shows a component of the plugin on the selected object; a panel opens from the Window menu (plugin.panel.show gives what it shows); a tool is on the Scene view's tool palette (plugin.tool.apply does what it does). Commands are the plugin's own (plugin id, a dot, the name)",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "plugin.card.show",
+    "label": "Show Plugin Card",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, component}; returns {plugin, component, label, running, failure, rows, error}: the Inspector card of the plugin component (its key) on object id, as the editor draws it: each row with its value (field rows the component's, value and list rows what the card's refresh command answers for {id}, buttons the command and params they run)",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "plugin.panel.show",
+    "label": "Show Plugin Panel",
+    "menu": "",
+    "shortcut": "",
+    "params": "{plugin, panel, fields?: {name: value}}; returns {plugin, panel, title, running, failure, fields, rows, error}: the plugin's panel as the editor draws it with these field values (checked; the missing at their defaults): each row with its value, value and list rows from what its refresh command answers, buttons with the command and params they run",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "plugin.tool.apply",
+    "label": "Use Plugin Tool",
+    "menu": "",
+    "shortcut": "",
+    "params": "{plugin, tool, phase: press|drag|release, ray: {origin: [x, y, z], direction: [x, y, z]}, hit?: {point, object?}, surface?: {point, normal, object?}, options?: {name: value}, selected?: [object id]}; returns {result, hit, surface, draw}: what the tool does with one event of the pointer in the Scene view: its command gets the phase, the ray, what the ray meets (worked out from the ray when hit is not given), for a tool that asks (surface) where it meets the triangles of models, terrains and plugins' meshes with the way they face there (worked out when not given), its options (checked, the missing at their defaults) and the selection, and changes the scene through the usual edits (an undo step; the editor merges a press, its drag and release into one). draw lists the shapes the tool draws in the Scene view until its next event. Not in play mode",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "plugin.tool.hover",
+    "label": "Hover Plugin Tool",
+    "menu": "",
+    "shortcut": "",
+    "params": "{plugin, tool, ray: {origin, direction}, hit?: {point, object?}, surface?: {point, normal, object?}, options?, selected?}; returns {result, hit, surface, draw}: the pointer moving over the Scene view with no button down, for a tool that asks for it (hover): its command may change nothing, and answers what to draw where it would act",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "project.plugins.editorStatus",
+    "label": "Editor Build Status",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; returns {needed (the editor running is not the one the project's built-in plugins need), reasons: [{plugin, name, why (notBuiltIn, notUsed, otherVersion, changed, safeStart), text}], plugins, set, folder, program, built (that editor is built and up to date: only a restart is needed), canBuild, cannotBuild (why not, e.g. no Rust), crashed (its last start did not finish), safeStart, build: {state: idle|building|built|failed|cancelled, done, total, doing, seconds, plugin, name, why, log, program, kept}, restartNeeded, restarts (this program restarts itself), next (what to do next)}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "project.plugins.rebuild",
+    "label": "Rebuild Editor with Plugins",
+    "menu": "",
+    "shortcut": "",
+    "params": "{wait?: bool}: builds the editor the project's built-in plugins need (kept per set of plugins in ~/.bayleaf/editors, or BAYLEAF_EDITORS_DIR; one built before and up to date is used again with no build), on a thread of its own; wait: true returns only when it is done (for the command line). Needs Rust (cargo) and the engine's source; the first build takes many minutes, so ask the person first. Never restarts: returns project.plugins.editorStatus's answer, whose restartNeeded says a restart (project.plugins.restart) is needed for the plugins to run",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; plugins are a project's"
+  },
+  {
+    "id": "project.plugins.rebuildCancel",
+    "label": "Cancel Editor Rebuild",
+    "menu": "",
+    "shortcut": "",
+    "params": "none: stops the editor's rebuild that is running; the editor keeps running as it is",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; plugins are a project's"
+  },
+  {
+    "id": "project.plugins.restart",
+    "label": "Restart in Editor Build",
+    "menu": "",
+    "shortcut": "",
+    "params": "{safe?: bool}: ends the editor (asking about unsaved changes first) and starts the editor build the project needs with the same scene or project open; safe: true starts it without its built-in plugins. Only the editor restarts itself; refused when that build is not built yet (project.plugins.rebuild) or nothing needs a restart",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; plugins are a project's"
+  },
+  {
+    "id": "plugin.geometry",
+    "label": "List Plugin Geometry",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id?}; returns {objects: [{object, name, plugin, component, mesh: {vertices, triangles, min, max, material, color}, collider: {kind: heights|triangles, ...}, problem}]}: the meshes the views draw and the colliders physics uses that plugins made for the scene's objects (or object id's) from their components and files (docs/plugins.md, Geometry), made again first where a component changed; problem says why one was not made",
+    "prompt": "none",
+    "enabled": true
   }
 ]
