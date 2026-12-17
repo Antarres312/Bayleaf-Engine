@@ -1530,7 +1530,7 @@
       "undone": "graph.node.set"
     },
     {
-      "dirty": true,
+      "dirty": false,
       "domain": "material",
       "graph": {
         "comments": [

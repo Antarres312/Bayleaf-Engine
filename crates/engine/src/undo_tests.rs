@@ -225,3 +225,58 @@ fn edit_history_lists_both_ways_and_takes_no_params() {
     assert_eq!(history["redo"][0]["objects"], 1);
     assert!(registry.execute(&mut session, "edit.history", &json!({"steps": 5})).is_err());
 }
+
+/// Undo or redo back to where a file was saved takes away its unsaved mark, and only there: also
+/// after a merged drag went on past the save, after a new edit replaced what was redone, and for a
+/// graph, whose steps share the history with the scene's.
+#[test]
+fn going_back_to_where_a_file_was_saved_leaves_nothing_unsaved() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = fresh_dir("undo-saved-point");
+    let id = create(&registry, &mut session, json!({"name": "Box"}));
+    run(&registry, &mut session, "scene.saveAs", json!({"path": dir.join("s.bscene")}));
+    let undo = |session: &mut Session| run(&registry, session, "edit.undo", Value::Null);
+    let redo = |session: &mut Session| run(&registry, session, "edit.redo", Value::Null);
+
+    create(&registry, &mut session, json!({"name": "Ball"}));
+    create(&registry, &mut session, json!({"name": "Cone"}));
+    undo(&mut session);
+    assert!(session.is_dirty(), "one step past the save is still unsaved");
+    undo(&mut session);
+    assert!(!session.is_dirty(), "back where it was saved");
+    undo(&mut session);
+    assert!(session.is_dirty(), "before the save is unsaved again");
+    redo(&mut session);
+    assert!(!session.is_dirty(), "and redo comes back to the save");
+    redo(&mut session);
+    assert!(session.is_dirty());
+
+    // A drag merges its moves into one step; saved in the middle of it, the rest is unsaved.
+    let moved = |x: f64| json!({"id": id, "component": "transform", "value": {"position": [x, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]}});
+    registry.execute_merging(&mut session, "scene.component.set", &moved(1.0), Some("drag")).unwrap();
+    run(&registry, &mut session, "scene.save", Value::Null);
+    registry.execute_merging(&mut session, "scene.component.set", &moved(2.0), Some("drag")).unwrap();
+    undo(&mut session);
+    redo(&mut session);
+    assert!(session.is_dirty(), "the whole drag went past the save");
+
+    // A new edit after going back replaces what was saved, which no undo reaches any more.
+    undo(&mut session);
+    create(&registry, &mut session, json!({"name": "Other"}));
+    undo(&mut session);
+    assert!(session.is_dirty(), "the saved state was redo, which the new edit dropped");
+
+    // A graph's saved point holds however scene steps go between.
+    run(&registry, &mut session, "graph.new", json!({"domain": "material"}));
+    run(&registry, &mut session, "graph.node.add", json!({"kind": "number"}));
+    run(&registry, &mut session, "graph.save", json!({"path": dir.join("m.bmaterial")}));
+    create(&registry, &mut session, json!({"name": "Between"}));
+    run(&registry, &mut session, "graph.node.add", json!({"kind": "number"}));
+    undo(&mut session);
+    assert!(!session.graph().unwrap().dirty, "the graph is back where it was saved");
+    undo(&mut session);
+    undo(&mut session);
+    assert!(session.graph().unwrap().dirty, "and unsaved before it");
+    std::fs::remove_dir_all(&dir).ok();
+}

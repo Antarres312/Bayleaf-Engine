@@ -446,6 +446,7 @@ fn replace(session: &mut Session, doc: TimelineDoc) {
     end_pose(session);
     session.forget(|s| matches!(s, Snapshot::Timeline(_)));
     session.timeline = Some(doc);
+    session.mark_saved(crate::Doc::Timeline);
 }
 
 fn timeline_new(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -518,6 +519,7 @@ fn timeline_save(session: &mut Session, params: &Value) -> Result<Value, Command
     let doc = doc_mut(session)?;
     doc.path = Some(written.clone());
     doc.dirty = false;
+    session.mark_saved(crate::Doc::Timeline);
     Ok(json!({ "path": written }))
 }
 

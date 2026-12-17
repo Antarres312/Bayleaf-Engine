@@ -788,6 +788,8 @@ fn graph_save(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     if let Some(doc) = session.graph.as_mut() {
         doc.path = Some(path.clone());
         doc.dirty = false;
+        let id = doc.id;
+        session.mark_saved(crate::Doc::Graph(id));
     }
     Ok(json!({ "path": path }))
 }
