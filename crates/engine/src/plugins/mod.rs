@@ -294,6 +294,10 @@ fn load_one(session: &Session, entry: Entry) -> Loaded {
         Mode::Builtin if builtin::safe_start() => {
             Run::Failed("the editor started safely, without its built-in plugins; run it isolated or turn it off, then start the editor as usual".to_owned())
         }
+        // A project file from elsewhere may ask for built in: it runs so only once trusted here.
+        Mode::Builtin if !loaded.entry.trusted => {
+            Run::Failed("built in, it runs without limits, and it was not trusted: trust it (Trust and Build In) or run it isolated".to_owned())
+        }
         Mode::Builtin => match builtin::find(&manifest.id) {
             Some(found) if found.manifest.version == manifest.version => {
                 loaded.parts = parts(&manifest.id, &found.plugin.describe());

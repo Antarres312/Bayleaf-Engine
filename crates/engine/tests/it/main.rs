@@ -106,6 +106,12 @@ fn the_example_plugin_gives_the_same_results_isolated_and_built_in() {
     let isolated = phase(&registry, &mut session, &scene, "isolated");
     let turned = isolated.1["Fast"][1]["turned"].as_f64().unwrap();
     assert!(turned > 50.0, "the system ran each step: {}", isolated.1);
+    // Built again, an isolated plugin is loaded again while the editor runs (looked at once a second).
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let wasm = bayleaf_engine::plugins::wasm_path(&project, "example.spinner");
+    std::fs::write(&wasm, std::fs::read(&wasm).unwrap()).unwrap();
+    bayleaf_engine::plugins::reload_changed(&mut session);
+    assert!(session.console().iter().any(|l| l.text.contains("Reloaded the plugin Spinner")), "{:?}", session.console());
 
     // Built in: the plugin's code in this program, its Spin a type of its own in every scene.
     bayleaf_engine::plugins::builtin::register(example_spinner::bayleaf_plugin()).unwrap();
