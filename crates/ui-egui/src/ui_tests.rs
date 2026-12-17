@@ -8762,6 +8762,31 @@ fn hide_covered_shapes_is_on_unless_turned_off_in_graphics_and_the_views_follow_
 }
 
 #[test]
+fn scene_reflections_are_on_unless_turned_off_in_graphics_and_the_views_follow_them() {
+    use egui_kittest::kittest::NodeT;
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-settings-scene-reflections-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness.get_by_label("Graphics").click();
+    harness.run();
+    let switch = harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Scene Reflections");
+    assert_eq!(switch.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "on in a new project");
+    harness.check_accessibility();
+    // By keyboard: the switch is further down the page than the window shows.
+    switch.focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    let settings = harness.state_mut().dispatch("project.settings", &json!({}), None).unwrap();
+    assert_eq!(settings["settings"]["graphics"]["sceneReflections"], false, "turning them off went through project.settings.set into the file");
+    assert!(!crate::project_settings::current(harness.state_mut()).graphics.scene_reflections, "the views reflect only the sky outside volumes");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn an_accent_colour_of_ones_own_is_chosen_by_keyboard_and_every_theme_draws_with_it() {
     use crate::personalization::{AccentHue, ThemeChoice, ThemeId};
     use egui::accesskit::{Role, Toggled};

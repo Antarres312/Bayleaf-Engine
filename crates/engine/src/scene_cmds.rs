@@ -533,9 +533,14 @@ pub(crate) fn scene_render(session: &mut Session, params: &Value) -> Result<Valu
         bayleaf_render::extract_with(scene, camera, options, &mut posed)
     };
     frame.hide_covered = graphics.hide_covered;
+    frame.scene_reflections = graphics.scene_reflections;
     particles.add_to(&mut frame, scene, &mut assets, crate::draw_paths(session).particles_as_sprites());
     frame.draw_as(mode);
     let mut warnings = assets.warnings;
+    if !graphics.scene_reflections && mode.shows_effects() && frame.items.iter().any(|item| item.sprite.is_none() && item.text.is_none()) {
+        warnings
+            .push("Scene Reflections are off (settings.graphics.sceneReflections): shiny surfaces outside Reflection Volumes reflect only the sky".to_owned());
+    }
     // The interfaces, by the painter the program installed: those in the world into the frame,
     // the screen's over the picture.
     let mut painter = session.interface_painter.take();

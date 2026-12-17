@@ -446,6 +446,13 @@ fn graphics_section(ui: &mut egui::Ui, t: &theme::Tokens, settings: &mut Project
             ui.checkbox(&mut graphics.hide_covered, tl("Hide Covered Shapes"))
                 .on_hover_text(tl("Leave out shapes wholly hidden behind others, so fewer are drawn"));
         });
+    ui.add_space(theme::SECTION_GAP);
+    theme::headed(t, "Reflections")
+        .about(tl("Where no Reflection Volume covers a shiny surface, it reflects one picture of the whole scene, drawn again only when the scene changes. Turned off, it reflects only the sky."))
+        .show(ui, |ui| {
+            ui.checkbox(&mut graphics.scene_reflections, tl("Scene Reflections"))
+                .on_hover_text(tl("Shiny surfaces reflect the shapes around them, not only the sky"));
+        });
 }
 
 /// What files brought into the project start with: each kind's import settings, as a file's own are

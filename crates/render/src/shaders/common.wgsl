@@ -321,6 +321,8 @@ fn bl_octahedral(d: vec3<f32>) -> vec2<f32> {
 // the point meets its box's walls (box projection, as in Bjorke 2004, "Image-Based Lighting", GPU
 // Gems ch. 19), so a reflection lands where the thing it shows stands; it fades out over its
 // blend distance inside the box's sides. The smaller volume of two that overlap is in front.
+// Scene Reflections, the last, drew no sky: where their pictures hold none of the shapes (their
+// alpha), the sky shows through in the ray's own direction, as far off as it is.
 fn bl_reflected(pos: vec3<f32>, dir: vec3<f32>, roughness: f32) -> vec4<f32> {
     let count = min(u32(globals.reflections.x), MAX_REFLECTION_VOLUMES);
     var sum = vec3<f32>(0.0);
@@ -344,9 +346,9 @@ fn bl_reflected(pos: vec3<f32>, dir: vec3<f32>, roughness: f32) -> vec4<f32> {
         let t = max(min(leave.x, min(leave.y, leave.z)), 0.0);
         let look = pos + dir * t - globals.reflection_at[i].xyz;
         let uv = bl_octahedral(look / max(length(look), 1e-6));
-        let seen = textureSampleLevel(reflection_maps, reflection_sampler, uv, i32(globals.reflection_at[i].w), roughness * globals.reflections.y).rgb;
-        sum = sum + seen * globals.reflection_look[i].x * weight * left;
-        left = left * (1.0 - weight);
+        let seen = textureSampleLevel(reflection_maps, reflection_sampler, uv, i32(globals.reflection_at[i].w), roughness * globals.reflections.y);
+        sum = sum + seen.rgb * globals.reflection_look[i].x * weight * left;
+        left = left * (1.0 - weight * clamp(seen.a, 0.0, 1.0));
         if (left <= 0.001) {
             break;
         }

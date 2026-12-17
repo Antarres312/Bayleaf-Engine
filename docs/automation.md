@@ -378,6 +378,28 @@ drawn, after each edit to the scene or to the volume (not while the game plays),
 `scene.render` draws. `everyFrame` draws them every frame, six more pictures of the scene each:
 keep it for volumes where things move, with a low resolution. A scene without volumes draws none.
 
+Scene Reflections stand in where no volume covers a shiny surface, so a scene without any volume
+still reflects its shapes, not only the sky: the renderer adds one volume of its own, a box around
+all of the frame's shapes (not its sprites or text; a little room around them, at least 2 units
+high), at 128 pixels a picture, with the same blurred copies for rough surfaces. It is drawn from a
+point up to 1.5 units above the box's bottom (half its height if lower), clear of the shapes
+standing in the box by up to 1.5 units and, of such points, nearest their middle; it sees only the
+shapes' fronts and leaves the sky out, so where it shows no shape the sky is reflected in the
+ray's own direction. A mirror then shows the floor behind the camera and the shapes around it
+where the picture cannot (as if what it shows lay on the box's sides: right for the floor and far
+walls, near enough for the shapes inside; a shape's side turned away from that point shows what is
+behind it). It is behind every
+placed volume (they cover it where they overlap; with 8 volumes in the frame there is none), and is
+drawn when the scene is first drawn, after each edit and when `render.reflections.capture` without
+an `id` asks: never because the camera moved or the game plays, so it costs six small pictures of
+the scene only then. A scene whose shapes spread far (a large world) gets a blurrier, less well
+placed reflection: place Reflection Volumes there. `settings.graphics.sceneReflections` (true unless
+set; written to the project only when false, project version 27) turns it off for the editor's
+views, `scene.render` and the exported game, which then reflect the sky outside volumes as before;
+`scene.render` says so in its `warnings`. Only the lit views draw it (as Flat Mirrors). A frame
+that drew it again says so in
+`RenderStats.scene_captured`. It works in the web player too, as volumes do.
+
 Screen reflections (a post-processing asset's `reflections`) follow each smooth pixel's reflected
 ray across the drawn picture's depth; where it meets a shape the picture shows, that shape's colour
 takes the place of the reflection (a volume's or the sky's). Each frame keeps the picture's depth
@@ -400,9 +422,16 @@ neighbours of the same surface, so one picture (`scene.render`) is already settl
 carried over from frame to frame. They fade out toward the picture's edges, for what a ray meets near
 where it would have left the picture or near the end of its steps (so where some rays leave the
 picture and their neighbours do not, the reflection fades over many pixels instead of ending in a
-hard line), toward the ray's end (`maxDistance`), for rougher surfaces (none above roughness 0.6)
-and for rays coming back toward the camera; what is off the picture or hidden behind another shape
-is not reflected, and the volume's or the sky's reflection stays there, blended into it. `steps`
+hard line), toward the ray's end (`maxDistance`) and for rougher surfaces (none above roughness
+0.6); what is off the picture or hidden behind another shape is not reflected, and the volume's,
+Scene Reflections' or the sky's reflection stays there, blended into it. A ray found just behind a
+shape counts as meeting it only where it went in through a surface the picture shows: the one it
+shows a pixel or so back along the ray (a side seen nearly edge on, which the ray slipped past), or
+the front the pixel shows, facing the ray, where the picture holds the point the ray went through
+it. Else it went in through a side the picture does not hold (the shape's back, or a side turned
+away from the eye) and misses. So a mirror beside such a side shows the reflection it was drawn
+with there, not a faded, striped copy of the sides the picture shows, and a ray coming back toward
+the camera is as sure as any other: a shape beside a mirror shows in it whole, not faded. `steps`
 (the Quality in the editor) sets how far a ray may go before it gives up: 128 plus three times
 `steps` moves through the copies, more in proportion for pictures taller than 720 pixels, at most
 1024, so the old meaning (fixed steps along the ray) maps onto the new one and old files keep

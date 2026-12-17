@@ -866,6 +866,15 @@ pub(crate) fn nearest_reflections(mut volumes: Vec<ReflectionVolumeItem>, eye: V
     volumes
 }
 
+/// Which drawing of `scene` Scene Reflections should show: changes when the scene is edited or
+/// opened, or every Reflection Volume is asked to draw again.
+fn scene_version(scene: &Scene) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    scene.reflection_captures(crate::reflections::SCENE_ID).hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Ambient light and background for a scene without an environment.
 const DEFAULT_AMBIENT: Vec3 = Vec3::new(0.22, 0.24, 0.28);
 const DEFAULT_CLEAR: Vec4 = Vec4::new(0.035, 0.04, 0.05, 1.0);
@@ -907,6 +916,13 @@ pub struct Frame {
     /// Reflection Volumes: the nearest the camera, up to [`MAX_REFLECTION_VOLUMES`], smallest
     /// first. Shiny surfaces inside their boxes reflect the scene they drew around them.
     pub reflection_volumes: Vec<ReflectionVolumeItem>,
+    /// Scene Reflections (Project Settings > Graphics, on unless turned off): shiny surfaces no
+    /// Reflection Volume covers reflect one picture of the whole scene, drawn around a point among
+    /// its shapes (see [`crate::reflections::ScenePlace`]); off, they reflect the sky.
+    pub scene_reflections: bool,
+    /// Changes whenever that picture must be drawn again: the scene was edited or opened, or
+    /// `render.reflections.capture` asked.
+    pub scene_version: u64,
     /// Flat Mirrors the camera sees, nearest it first, up to [`crate::mirrors::MAX_FLAT_MIRRORS`]:
     /// each draws the scene again, mirrored, for its shapes to reflect.
     pub mirrors: Vec<crate::mirrors::FlatMirrorItem>,
@@ -1695,6 +1711,8 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         sky_image,
         baked_lights,
         reflection_volumes: nearest_reflections(reflection_volumes, camera.position),
+        scene_reflections: true,
+        scene_version: scene_version(scene),
         mirrors,
         clip_plane: None,
         particle_systems: Vec::new(),
@@ -1785,6 +1803,8 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         sky_image: None,
         baked_lights: Vec::new(),
         reflection_volumes: Vec::new(),
+        scene_reflections: false,
+        scene_version: 0,
         mirrors: Vec::new(),
         clip_plane: None,
         particle_systems: Vec::new(),

@@ -37,9 +37,10 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// the one its text draws in and one for each language that needs its own (`settings.text.font`,
 /// `settings.text.fonts`); version 25 the project's plugins, each with its folder, whether it is on,
 /// how it runs in the editor and what it was granted (`plugins`, see `crate::plugins`); version 26
-/// a plugin granted writing the project's files (`writeProjectFiles`).
+/// a plugin granted writing the project's files (`writeProjectFiles`); version 27 Scene Reflections
+/// turned off (`settings.graphics.sceneReflections`, written only when off).
 /// Older files still open; opening one moves its actions and writes the shapes' files it lacks.
-pub(crate) const PROJECT_VERSION: u32 = 26;
+pub(crate) const PROJECT_VERSION: u32 = 27;
 /// The first project version whose projects hold the basic shapes' files.
 const SHAPES_SINCE: u32 = 20;
 /// The modules a list written before they existed gains, as what they hold was always on then:
@@ -209,6 +210,11 @@ pub struct GraphicsSettings {
     /// read in earlier versions.
     #[serde(default = "yes", skip_serializing_if = "is_on")]
     pub hide_covered: bool,
+    /// Scene Reflections: shiny surfaces no Reflection Volume covers reflect one picture of the whole
+    /// scene, drawn again when the scene changes; off, they reflect only the sky. On unless turned
+    /// off; written only when off (project version 27).
+    #[serde(default = "yes", skip_serializing_if = "is_on")]
+    pub scene_reflections: bool,
 }
 
 fn is_on(value: &bool) -> bool {
@@ -312,6 +318,7 @@ impl Default for GraphicsSettings {
             effects: EffectsAllowed::default(),
             multisampling: bayleaf_render::DEFAULT_SAMPLES,
             hide_covered: true,
+            scene_reflections: true,
         }
     }
 }

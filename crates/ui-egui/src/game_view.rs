@@ -187,6 +187,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
         bayleaf_render::extract_with(scene, camera, options, &mut posed)
     };
     frame.hide_covered = graphics.hide_covered;
+    frame.scene_reflections = graphics.scene_reflections;
     if let Some(particles) = editor.session.particles() {
         particles.add_to(&mut frame, scene, &mut assets, particles_as_sprites);
     }

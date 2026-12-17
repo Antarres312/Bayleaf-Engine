@@ -734,7 +734,9 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         frame
     };
     add_particles(&view.preview, editor, &mut frame, &mut assets);
-    frame.hide_covered = crate::project_settings::current(editor).graphics.hide_covered;
+    let graphics = crate::project_settings::current(editor).graphics;
+    frame.hide_covered = graphics.hide_covered;
+    frame.scene_reflections = graphics.scene_reflections;
     frame.highlighted = editor.also_selected.clone();
     // The object a dragged script would go to is outlined too.
     frame.highlighted.extend(view.script_target);
@@ -770,7 +772,8 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         // The selected camera's view, with its own post-processing.
         let effects = bayleaf_render::Effects { camera: editor.selected, ..options.effects };
         let options = FrameOptions { show_grid: false, selected: None, effects, ..options };
-        let preview_frame = bayleaf_render::extract_with(editor.session.scene(), camera, options, &mut assets);
+        let mut preview_frame = bayleaf_render::extract_with(editor.session.scene(), camera, options, &mut assets);
+        preview_frame.scene_reflections = graphics.scene_reflections;
         if let Some((target, texture)) = &gpu_view.preview {
             gpu_view.renderer.render(&gpu.device, &gpu.queue, target, &preview_frame);
             *texture

@@ -10,16 +10,18 @@
 // might meet something, it goes down a level; at the finest level it meets what the picture shows
 // there where it passes through the pixel's small flat piece of surface (its point and normal), or
 // failing that when it lies just behind it (within a thickness that grows with the distance from
-// the eye). The pyramid's first level holds the nearest depth anywhere on each pixel, so a ray is
+// the eye), the piece facing it and the ray gone behind it only in the last pixel or two; a ray
+// found deeper inside went in through a side the picture does not hold, and misses. The pyramid's first level holds the nearest depth anywhere on each pixel, so a ray is
 // never carried past a pixel of a steeply slanting surface it passes through.
 // Rougher surfaces send several rays, spread as their roughness spreads light (GGX), and read the
 // colour they meet from blurred copies of the picture, the blurrier the wider the cone.
 //
 // `fs_resolve` puts what the rays met in place of the reflection the shape was drawn with (a
-// Reflection Volume's or the sky's), as much as the rays were sure of it; rough surfaces average it
-// with their neighbours' of the same surface, and at a shape's outline each shape's part of the
-// pixel changes by its share. Rays that leave the picture, pass behind everything
-// or come back toward the eye keep the shape's own reflection, fading into it smoothly.
+// Reflection Volume's, Scene Reflections' or the sky's), as much as the rays were sure of it; rough
+// surfaces average it with their neighbours' of the same surface, and at a shape's outline each
+// shape's part of the pixel changes by its share. Rays that leave the picture, pass behind
+// everything or go into a shape through a side it does not show keep the shape's own reflection,
+// fading into it smoothly.
 
 struct Reflect {
     // x: how much of what the rays meet replaces the reflection, y: how far a ray goes (world
@@ -243,16 +245,74 @@ fn trace(start: vec3<f32>, r: vec3<f32>, reach: f32) -> vec4<f32> {
         let per_pixel = abs(distance(world_at(next.xy / size, next.z), eye) - ray);
         let thickness = max(max(seen * THICKNESS, THINNEST), per_pixel * 2.0);
         if (ray - seen < thickness) {
-            // A surface turned away from the ray shows its back, which the picture does not hold.
+            // Taken to be inside the shape the pixel shows. It met a side of it the picture shows
+            // only if it went in through a surface the picture shows: the one it shows a pixel or
+            // so back along its way (a side seen nearly edge on, which it slipped past), or the
+            // front the pixel shows, facing it, where the picture holds the point the ray went
+            // through it. A ray that went in elsewhere went in through a side the picture does not
+            // hold (its back, or a side turned away from the eye), so what it meets is not in the
+            // picture: it misses, and the shape keeps its own reflection.
             let met = textureLoad(surface_normal, vec2<i32>(at.xy), 0).xyz;
-            if (dot(met, r) > 0.2) {
+            if (dot(met, met) <= 1e-6) {
                 return miss;
             }
-            return vec4<f32>(uv, distance(world_at(uv, at.z), start), sure_of(t / t_end, f32(i) / f32(steps)));
+            let normal = normalize(met);
+            let facing = -dot(normal, r);
+            let here = world_at(uv, at.z);
+            let piece = world_at((floor(at.xy) + vec2<f32>(0.5)) / size, shown);
+            let behind = -dot(normal, here - piece);
+            // Just behind a front facing it (by about the depth's precision), it went through it.
+            let at_front = facing > 0.0 && behind <= seen * 0.002;
+            let through_front = at_front || facing > 1e-3 && shows_front(here - r * min(max(behind, 0.0) / facing, distance(here, start)), normal, piece, seen);
+            let through = through_front || went_through(s0 + d * max(t - 0.5 / across, 0.0), here) || went_through(s0 + d * max(t - 1.5 / across, 0.0), here);
+            if (!through) {
+                return miss;
+            }
+            return vec4<f32>(uv, distance(here, start), sure_of(t / t_end, f32(i) / f32(steps)));
         }
         t = t_exit + nudge;
     }
     return miss;
+}
+
+// Whether the picture shows `entry` (in the world) on the surface through `piece` across `normal`:
+// the pixel `entry` falls on, or one beside it (the depth is taken at each pixel's middle, so a
+// point near a shape's outline may fall just outside it), holds a surface facing the same way in
+// the same plane (to a little of `seen`, how far the eye is from it).
+fn shows_front(entry: vec3<f32>, normal: vec3<f32>, piece: vec3<f32>, seen: f32) -> bool {
+    let clip = globals.view_proj * vec4<f32>(entry, 1.0);
+    if (clip.w <= 1e-5) {
+        return false;
+    }
+    let size = picture_size();
+    let at = floor(to_picture(clip).xy);
+    let around = array<vec2<f32>, 5>(vec2<f32>(0.0), vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0));
+    for (var k = 0; k < 5; k = k + 1) {
+        let cell = clamp(at + around[k], vec2<f32>(0.0), size - vec2<f32>(1.0));
+        let shown = textureLoad(scene_depth, vec2<i32>(cell), 0).x;
+        let facing = textureLoad(surface_normal, vec2<i32>(cell), 0).xyz;
+        if (shown < 1.0 && dot(facing, facing) > 1e-6 && dot(normalize(facing), normal) >= 0.95
+            && abs(dot(normal, world_at((cell + vec2<f32>(0.5)) / size, shown) - piece)) <= seen * 0.01) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether a ray went through the surface the picture shows at `back` (a point of the ray in the
+// picture's pixels and depth) on its way from there to `here` (in the world): in front of that
+// surface's plane there, behind it here.
+fn went_through(back: vec3<f32>, here: vec3<f32>) -> bool {
+    let size = picture_size();
+    let cell = clamp(floor(back.xy), vec2<f32>(0.0), size - vec2<f32>(1.0));
+    let shown = textureLoad(scene_depth, vec2<i32>(cell), 0).x;
+    let facing = textureLoad(surface_normal, vec2<i32>(cell), 0).xyz;
+    if (shown >= 1.0 || dot(facing, facing) <= 1e-6) {
+        return false;
+    }
+    let normal = normalize(facing);
+    let piece = world_at((cell + vec2<f32>(0.5)) / size, shown);
+    return dot(normal, world_at(back.xy / size, back.z) - piece) >= 0.0 && dot(normal, here - piece) < 0.0;
 }
 
 @fragment
@@ -290,15 +350,17 @@ fn fs_trace(in: FullOut) -> @location(0) vec4<f32> {
                 r = spread;
             }
         }
-        sum = sum + ray_meets(start, r, v, roughness * roughness / sqrt(f32(rays)));
+        sum = sum + ray_meets(start, r, roughness * roughness / sqrt(f32(rays)));
     }
     return sum / f32(rays);
 }
 
-// What a ray from `start` along `r` (leaving a surface seen along `-v`) meets: rgb its colour times
+// What a ray from `start` along `r` meets: rgb its colour times
 // how sure it is, a how sure. Its colour is blurred as wide as its cone (`cone` wide a unit along
-// it; 0 for a mirror's ray) is where it met.
-fn ray_meets(start: vec3<f32>, r: vec3<f32>, v: vec3<f32>, cone: f32) -> vec4<f32> {
+// it; 0 for a mirror's ray) is where it met. A ray coming back toward the eye is as sure as any
+// other: `trace` takes only what it crossed into from the front of a surface the picture shows, so
+// a mirror shows a shape beside it whole rather than faded into its own reflection.
+fn ray_meets(start: vec3<f32>, r: vec3<f32>, cone: f32) -> vec4<f32> {
     let reach = reflect_info.a.y;
     let hit = trace(start, r, reach);
     if (hit.w <= 0.0) {
@@ -307,7 +369,7 @@ fn ray_meets(start: vec3<f32>, r: vec3<f32>, v: vec3<f32>, cone: f32) -> vec4<f3
     let pixels = cone * hit.z / max(distance(start, globals.camera_pos.xyz), 1e-3) * picture_size().y * 0.25;
     let color = textureSampleLevel(scene_color, color_sampler, hit.xy, clamp(log2(max(pixels, 1.0)), 0.0, reflect_info.b.z - 1.0)).rgb;
     let border = min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y));
-    let sure = hit.w * smoothstep(0.0, 0.06, border) * (1.0 - smoothstep(0.75, 1.0, hit.z / reach)) * (1.0 - smoothstep(0.6, 0.95, dot(r, v)));
+    let sure = hit.w * smoothstep(0.0, 0.06, border) * (1.0 - smoothstep(0.75, 1.0, hit.z / reach));
     return vec4<f32>(color * sure, sure);
 }
 
@@ -349,7 +411,7 @@ fn across_pixel(at: vec2<i32>, pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
             point = eye + toward * (dot(pos - eye, n) / facing);
         }
         let start = point + n * (0.005 + distance(point, eye) * 0.002);
-        sum = sum + ray_meets(start, reflect(toward, n), -toward, 0.0);
+        sum = sum + ray_meets(start, reflect(toward, n), 0.0);
     }
     return sum * 0.125;
 }
