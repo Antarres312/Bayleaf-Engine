@@ -56,9 +56,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let field = textureSample(atlas, atlas_sampler, in.uv).a;
     var color = in.color.rgb;
     var alpha = in.color.a * field;
+    // About one screen pixel of the field, so edges are smooth near and far. Worked out before the
+    // branch: a derivative must be taken where every pixel takes the same path, or browsers refuse
+    // the shader.
+    let soft = max(fwidth(field) * 0.75, 1e-4);
     if (in.text.y > 0.5) {
-        // About one screen pixel of the field, so edges are smooth near and far.
-        let soft = max(fwidth(field) * 0.75, 1e-4);
         let fill = smoothstep(0.5 - soft, 0.5 + soft, field);
         let edge = 0.5 - in.text.x;
         let outer = smoothstep(edge - soft, edge + soft, field);
