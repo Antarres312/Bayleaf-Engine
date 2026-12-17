@@ -33,6 +33,7 @@ pub mod language_files;
 pub mod layers;
 mod lighting_cmds;
 mod limbs;
+pub mod merge_cmds;
 mod model_material;
 mod model_objects;
 pub mod modules;
@@ -1061,6 +1062,7 @@ impl CommandRegistry {
         commands.extend(script_debug::commands());
         commands.extend(project_cmds::commands());
         commands.extend(prefab_cmds::commands());
+        commands.extend(merge_cmds::commands());
         commands.extend(code_scripts::commands());
         commands.extend(asset_info::commands());
         commands.extend(uses::commands());
@@ -1288,6 +1290,8 @@ mod cutscene_tests;
 #[cfg(test)]
 mod font_tests;
 
+#[cfg(test)]
+mod merge_tests;
 #[cfg(test)]
 mod prefab_variant_tests;
 

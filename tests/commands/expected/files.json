@@ -13,7 +13,7 @@
       "scene": {
         "format": "bayleaf.scene",
         "objects": [],
-        "version": 81
+        "version": 82
       }
     },
     {
@@ -669,7 +669,7 @@
           "lighting": "scenes/daylight.blight",
           "postProcessing": "post/showcase.bpost"
         },
-        "version": 81
+        "version": 82
       }
     }
   ]
