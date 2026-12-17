@@ -57,6 +57,9 @@ pub struct Manifest {
     /// Its importers for kinds of files (`crate::importers`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub importers: Vec<crate::importers::ImporterDesc>,
+    /// Its editor parts: Inspector cards, panels and Scene view tools ([`crate::ui`]).
+    #[serde(default, skip_serializing_if = "crate::ui::EditorParts::is_empty")]
+    pub ui: crate::ui::EditorParts,
 }
 
 /// How a plugin suggests running in the editor (`"editor"` in its manifest).
@@ -327,6 +330,7 @@ impl Manifest {
         }
         crate::nodes::check_all(&self.nodes)?;
         crate::importers::check_all(&self.importers)?;
+        self.ui.check(&self.components)?;
         for key in &self.reach.components {
             if key.is_empty() || key.contains('.') && !bayleaf_scene::registry::is_plugin_key(key) {
                 return Err(format!("{key:?} is not a component's key"));

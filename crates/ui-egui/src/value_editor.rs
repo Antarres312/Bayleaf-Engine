@@ -291,9 +291,19 @@ const MARK_WIDTH: f32 = 3.0;
 /// before its label, the label bold in the text colour, and the value's control named by `mark`
 /// (which starts with the label) in place of the label alone.
 fn marked_row<R>(ui: &mut egui::Ui, t: &Tokens, label: &str, mark: Option<&str>, body: impl FnOnce(&mut egui::Ui, egui::Id, f32) -> R) -> R {
+    labelled_row(ui, t, crate::i18n::tl(label), mark, body)
+}
+
+/// [`row`] with `label` shown as it is given, not translated: a plugin's own words.
+pub(crate) fn given_row<R>(ui: &mut egui::Ui, t: &Tokens, label: &str, body: impl FnOnce(&mut egui::Ui, egui::Id, f32) -> R) -> R {
+    labelled_row(ui, t, label, None, body)
+}
+
+/// [`marked_row`] with its label as it is to be shown.
+fn labelled_row<R>(ui: &mut egui::Ui, t: &Tokens, label: &str, mark: Option<&str>, body: impl FnOnce(&mut egui::Ui, egui::Id, f32) -> R) -> R {
     let text = match mark {
-        Some(_) => egui::RichText::new(crate::i18n::tl(label)).strong().color(t.text),
-        None => egui::RichText::new(crate::i18n::tl(label)).color(t.text_muted),
+        Some(_) => egui::RichText::new(label).strong().color(t.text),
+        None => egui::RichText::new(label).color(t.text_muted),
     };
     // The bar takes its room from the label column, so the values still line up.
     let bar = |ui: &mut egui::Ui| {
@@ -529,7 +539,7 @@ fn edit_list(ui: &mut egui::Ui, items: &mut Vec<Value>, label: egui::Id, width: 
     outcome
 }
 
-fn choose(ui: &mut egui::Ui, current: &mut String, choices: &[&str], salt: &str, label: egui::Id, width: f32) -> Outcome {
+pub(crate) fn choose(ui: &mut egui::Ui, current: &mut String, choices: &[&str], salt: &str, label: egui::Id, width: f32) -> Outcome {
     let mut changed = false;
     let response = craft_ui::ComboBox::from_id_salt(("choice", salt)).width(width).truncate().selected_text(choice_label(current)).show_ui(ui, |ui| {
         for choice in choices {

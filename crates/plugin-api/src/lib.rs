@@ -19,6 +19,7 @@ pub mod guest;
 pub mod importers;
 pub mod manifest;
 pub mod nodes;
+pub mod ui;
 pub mod wire;
 
 use std::collections::HashMap;

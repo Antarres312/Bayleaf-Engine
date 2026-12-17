@@ -81,5 +81,63 @@
       "description": "A text file of lines, each an object's id and a speed; imported as a JSON map Load Spin Speeds reads.",
       "settings": [{ "name": "scale", "type": "number", "default": 1, "min": -10, "max": 10, "hint": "Each speed is multiplied by this" }]
     }
-  ]
+  ],
+  "ui": {
+    "cards": [
+      {
+        "component": "spin",
+        "refresh": "describe",
+        "rows": [
+          { "row": "field", "field": "speed", "label": "Speed" },
+          { "row": "field", "field": "axis", "label": "Axis" },
+          { "row": "value", "label": "Turns", "from": "turns" },
+          { "row": "button", "label": "Reverse", "command": "reverse", "hint": "Turn the other way at the same speed" },
+          { "row": "help", "text": "Turns count up while the game plays." }
+        ]
+      }
+    ],
+    "panels": [
+      {
+        "name": "spinners",
+        "title": "Spinners",
+        "refresh": "list",
+        "fields": [
+          { "name": "speed", "type": "number", "default": 90, "min": -1440, "max": 1440, "hint": "Degrees a second" }
+        ],
+        "rows": [
+          { "row": "heading", "text": "In this scene" },
+          { "row": "value", "label": "Spinners", "from": "spinners" },
+          { "row": "value", "label": "Turned in all", "from": "turned", "unit": "\u00b0" },
+          { "row": "list", "label": "Objects", "from": "objects", "empty": "No object spins yet: give one a Spin, or use the Give Spin tool." },
+          {
+            "row": "section",
+            "title": "Every spinner",
+            "rows": [
+              { "row": "field", "field": "speed", "label": "Speed" },
+              { "row": "button", "label": "Set Every Speed", "command": "setAll", "hint": "Gives every Spin in the scene this speed" }
+            ]
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "name": "give",
+        "label": "Give Spin",
+        "icon": "spin",
+        "hint": "Click or drag over objects to make them spin; the circle shows the object under the pointer",
+        "command": "give",
+        "hover": true,
+        "options": [
+          { "name": "speed", "type": "number", "default": 90, "min": -1440, "max": 1440, "hint": "Degrees a second" },
+          { "name": "axis", "type": "choice", "choices": ["x", "y", "z"], "default": "y", "hint": "The axis it turns about" }
+        ],
+        "rows": [
+          { "row": "field", "field": "speed", "label": "Speed" },
+          { "row": "field", "field": "axis", "label": "Axis" },
+          { "row": "help", "text": "Objects that spin already take the new speed and axis." }
+        ]
+      }
+    ]
+  }
 }

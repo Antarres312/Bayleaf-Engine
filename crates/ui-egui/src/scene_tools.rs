@@ -3,7 +3,8 @@
 //!
 //! Move, Rotate, Scale and Bounds are always there; tools for what the selected object has join them:
 //! Edit Collider for a Collider or Collider 2D, Paint, Erase and Pick Tile for a Tile Map, Sculpt
-//! Terrain and Paint Terrain for a Terrain, and Paint Scatter for a Scatter.
+//! Terrain and Paint Terrain for a Terrain, and Paint Scatter for a Scatter. The project's plugins
+//! add tools of their own after them ([`crate::plugin_parts`]).
 //! Each tool also has a key while the view has focus, and the Inspector edits the same values by
 //! keyboard. Edit Collider puts grips on the collider's sides (and a polygon's corners); dragging
 //! one changes the collider through `scene.component.set`, as one undo step per drag.
@@ -44,6 +45,8 @@ pub(crate) enum Tool {
     PaintScatter,
     /// Grips on the selected Spline's points and handles move them; clicks choose, add and remove points.
     Spline,
+    /// A plugin's tool, by its place among those offered now ([`crate::plugin_parts::offered_tools`]).
+    Plugin(u16),
 }
 
 impl Tool {
@@ -61,6 +64,8 @@ impl Tool {
             Tool::PaintTerrain => "Paint Terrain",
             Tool::PaintScatter => "Paint Scatter",
             Tool::Spline => "Edit Spline",
+            // A plugin's tool has its own label, as the plugin gives it.
+            Tool::Plugin(_) => "",
         }
     }
 
@@ -82,12 +87,14 @@ impl Tool {
             Tool::Spline => {
                 "Drag a point or a handle to move it (Alt: a handle alone); click a point to choose it, Ctrl+click to add one after it, Alt+click a point to remove it. Keys: [ and ] choose, Insert adds, Backspace removes"
             }
+            Tool::Plugin(_) => "",
         }
     }
 
-    /// The key that picks the tool while the scene view has focus.
-    pub fn key(self) -> egui::Key {
-        match self {
+    /// The key that picks the tool while the scene view has focus; a plugin's tools have none, so
+    /// they never take one of the editor's.
+    pub fn key(self) -> Option<egui::Key> {
+        Some(match self {
             Tool::Handles(tool) => tool.key(),
             Tool::Bounds => egui::Key::T,
             Tool::Collider => egui::Key::C,
@@ -98,7 +105,44 @@ impl Tool {
             Tool::PaintTerrain => egui::Key::P,
             Tool::PaintScatter => egui::Key::K,
             Tool::Spline => egui::Key::N,
-        }
+            Tool::Plugin(_) => return None,
+        })
+    }
+}
+
+/// A picture on the palette: a tool's own, or one of the others a plugin's tool may name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Icon {
+    Tool(Tool),
+    /// A brush's round tip on a stroke.
+    Brush,
+    /// A marker standing on the ground.
+    Place,
+    /// A ring with an arrow round it.
+    Spin,
+}
+
+impl Icon {
+    /// The picture a plugin's tool names (`bayleaf_engine::plugins::editor_parts::ICONS`).
+    pub(crate) fn named(name: &str) -> Option<Icon> {
+        Some(match name {
+            "move" => Icon::Tool(Tool::Handles(gizmo::Tool::Move)),
+            "rotate" => Icon::Tool(Tool::Handles(gizmo::Tool::Rotate)),
+            "scale" => Icon::Tool(Tool::Handles(gizmo::Tool::Scale)),
+            "bounds" => Icon::Tool(Tool::Bounds),
+            "collider" => Icon::Tool(Tool::Collider),
+            "paint" => Icon::Tool(Tool::Paint),
+            "erase" => Icon::Tool(Tool::Erase),
+            "pick" => Icon::Tool(Tool::PickTile),
+            "sculpt" => Icon::Tool(Tool::SculptTerrain),
+            "paintGround" => Icon::Tool(Tool::PaintTerrain),
+            "spline" => Icon::Tool(Tool::Spline),
+            "scatter" => Icon::Tool(Tool::PaintScatter),
+            "brush" => Icon::Brush,
+            "place" => Icon::Place,
+            "spin" => Icon::Spin,
+            _ => return None,
+        })
     }
 }
 
@@ -268,6 +312,8 @@ pub(crate) fn offered(editor: &Editor) -> Vec<Tool> {
             tools.push(Tool::Spline);
         }
     }
+    let plugins = crate::plugin_parts::offered_tools(editor).len().min(usize::from(u16::MAX));
+    tools.extend((0..plugins).map(|i| Tool::Plugin(i as u16)));
     tools
 }
 
@@ -276,7 +322,10 @@ pub(crate) fn offered(editor: &Editor) -> Vec<Tool> {
 pub(crate) fn current(view: &SceneView, editor: &Editor) -> Tool {
     let offered = offered(editor);
     let brush = &editor.tiles.brush;
-    let chosen = if view.collider_edit {
+    let plugin = view.plugin_tool.as_ref().and_then(|chosen| crate::plugin_parts::offered_tools(editor).iter().position(|t| t.is(chosen)));
+    let chosen = if let Some(index) = plugin {
+        Tool::Plugin(index as u16)
+    } else if view.collider_edit {
         Tool::Collider
     } else if view.spline_edit {
         Tool::Spline
@@ -303,6 +352,10 @@ pub(crate) fn current(view: &SceneView, editor: &Editor) -> Tool {
 /// Makes `tool` the one in use. The tile tools look at the map straight on, in the 2D view; the
 /// ground brushes in the 3D view.
 pub(crate) fn choose(view: &mut SceneView, editor: &mut Editor, tool: Tool) {
+    view.plugin_tool = match tool {
+        Tool::Plugin(index) => crate::plugin_parts::offered_tools(editor).get(usize::from(index)).map(|t| (t.plugin.clone(), t.name.clone())),
+        _ => None,
+    };
     let brush = &mut editor.tiles.brush;
     view.collider_edit = tool == Tool::Collider;
     view.spline_edit = tool == Tool::Spline;
@@ -322,7 +375,7 @@ pub(crate) fn choose(view: &mut SceneView, editor: &mut Editor, tool: Tool) {
         Tool::Handles(t) => view.tool = t,
         Tool::Paint => brush.erase = false,
         Tool::Erase => brush.erase = true,
-        Tool::Bounds | Tool::Collider | Tool::PickTile | Tool::SculptTerrain | Tool::PaintTerrain | Tool::PaintScatter | Tool::Spline => {}
+        Tool::Bounds | Tool::Collider | Tool::PickTile | Tool::SculptTerrain | Tool::PaintTerrain | Tool::PaintScatter | Tool::Spline | Tool::Plugin(_) => {}
     }
     if brush.painting {
         view.orbit.flat = true;
@@ -332,7 +385,9 @@ pub(crate) fn choose(view: &mut SceneView, editor: &mut Editor, tool: Tool) {
 /// The keys of the offered tools, while the view has focus.
 pub(crate) fn keys(view: &mut SceneView, editor: &mut Editor, ui: &egui::Ui) {
     for tool in offered(editor) {
-        if ui.input(|i| i.modifiers.is_none() && i.key_pressed(tool.key())) {
+        if let Some(key) = tool.key()
+            && ui.input(|i| i.modifiers.is_none() && i.key_pressed(key))
+        {
             choose(view, editor, tool);
         }
     }
@@ -431,6 +486,7 @@ fn group(tool: Tool) -> u8 {
         Tool::Paint | Tool::Erase | Tool::PickTile => 2,
         Tool::SculptTerrain | Tool::PaintTerrain | Tool::PaintScatter => 3,
         Tool::Spline => 4,
+        Tool::Plugin(_) => 5,
     }
 }
 
@@ -439,6 +495,7 @@ fn group(tool: Tool) -> u8 {
 pub(crate) fn palette(ui: &mut egui::Ui, view: &mut SceneView, editor: &mut Editor, view_rect: Rect) -> Rect {
     let tools = offered(editor);
     let now = current(view, editor);
+    let plugin_tools = crate::plugin_parts::offered_tools(editor);
     let t = theme::tokens(ui);
     let gaps = tools.windows(2).filter(|w| gap_between(w[0], w[1])).count();
     let size = |horizontal: bool| palette_size(tools.len(), gaps, horizontal);
@@ -514,7 +571,18 @@ pub(crate) fn palette(ui: &mut egui::Ui, view: &mut SceneView, editor: &mut Edit
                 }
             }
             last = Some(*tool);
-            if tool_button(ui, *tool, now == *tool).clicked() {
+            let looks = match tool {
+                Tool::Plugin(index) => match plugin_tools.get(usize::from(*index)) {
+                    Some(plugin) => Looks {
+                        label: plugin.label.clone(),
+                        hint: crate::i18n::tf("{hint} (from the plugin {plugin})", &[("hint", &plugin.hint), ("plugin", &plugin.plugin_name)]),
+                        icon: Icon::named(&plugin.icon).unwrap_or(Icon::Brush),
+                    },
+                    None => continue,
+                },
+                tool => Looks { label: tl(tool.label()).to_owned(), hint: tl(tool.hint()).to_owned(), icon: Icon::Tool(*tool) },
+            };
+            if tool_button(ui, *tool, &looks, now == *tool).clicked() {
                 chosen = Some(*tool);
             }
         }
@@ -525,11 +593,19 @@ pub(crate) fn palette(ui: &mut egui::Ui, view: &mut SceneView, editor: &mut Edit
     area
 }
 
+/// How a tool's button looks: its name, its hint and its picture (translated, or as a plugin gives
+/// them).
+struct Looks {
+    label: String,
+    hint: String,
+    icon: Icon,
+}
+
 /// One tool's button: its picture, filled in the accent colour while it is in use.
-fn tool_button(ui: &mut egui::Ui, tool: Tool, on: bool) -> egui::Response {
+fn tool_button(ui: &mut egui::Ui, tool: Tool, looks: &Looks, on: bool) -> egui::Response {
     let t = theme::tokens(ui);
     let (rect, response) = ui.allocate_exact_size(vec2(BUTTON, BUTTON), egui::Sense::click());
-    let label = tl(tool.label());
+    let label = looks.label.as_str();
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
     let fill = if on {
         t.accent
@@ -546,13 +622,15 @@ fn tool_button(ui: &mut egui::Ui, tool: Tool, on: bool) -> egui::Response {
     if response.has_focus() {
         painter.rect_stroke(rect.expand(1.0), theme::RADIUS, Stroke::new(2.0, t.focus), egui::StrokeKind::Outside);
     }
-    draw_icon(painter, tool, rect.shrink(7.0), Stroke::new(1.6, ink));
-    let key = tool.key().name();
-    response.on_hover_text(tf("{tool} ({key}): {hint}", &[("tool", label), ("key", key), ("hint", tl(tool.hint()))]))
+    draw_icon(painter, looks.icon, rect.shrink(7.0), Stroke::new(1.6, ink));
+    match tool.key() {
+        Some(key) => response.on_hover_text(tf("{tool} ({key}): {hint}", &[("tool", label), ("key", key.name()), ("hint", &looks.hint)])),
+        None => response.on_hover_text(tf("{tool}: {hint}", &[("tool", label), ("hint", &looks.hint)])),
+    }
 }
 
-/// The tool's picture, drawn in `r`.
-fn draw_icon(painter: &egui::Painter, tool: Tool, r: Rect, stroke: Stroke) {
+/// The picture, drawn in `r`.
+fn draw_icon(painter: &egui::Painter, icon: Icon, r: Rect, stroke: Stroke) {
     let c = r.center();
     let (w, h) = (r.width() * 0.5, r.height() * 0.5);
     let arrow_head = |tip: Pos2, dir: egui::Vec2| {
@@ -560,7 +638,51 @@ fn draw_icon(painter: &egui::Painter, tool: Tool, r: Rect, stroke: Stroke) {
         painter.line_segment([tip, tip - dir * 3.5 + side * 3.0], stroke);
         painter.line_segment([tip, tip - dir * 3.5 - side * 3.0], stroke);
     };
+    let tool = match icon {
+        Icon::Tool(tool) => tool,
+        Icon::Brush => {
+            // A stroke along the bottom, and the brush's round tip at its end.
+            let stroke_line: Vec<Pos2> = (0..=12)
+                .map(|i| {
+                    let x = i as f32 / 12.0;
+                    pos2(r.left() + x * r.width() * 0.7, r.bottom() - h * 0.25 - (x * std::f32::consts::PI * 1.5).sin() * h * 0.2)
+                })
+                .collect();
+            painter.add(egui::Shape::line(stroke_line, stroke));
+            painter.circle_stroke(pos2(r.right() - w * 0.4, r.top() + h * 0.45), w * 0.4, stroke);
+            return;
+        }
+        Icon::Place => {
+            // A pin standing on a line of ground.
+            let head = pos2(c.x, r.top() + h * 0.45);
+            painter.circle_stroke(head, w * 0.42, stroke);
+            painter.line_segment([pos2(c.x, head.y + w * 0.42), pos2(c.x, r.bottom())], stroke);
+            painter.line_segment([pos2(r.left(), r.bottom()), pos2(r.right(), r.bottom())], Stroke::new(1.0, stroke.color.gamma_multiply(0.6)));
+            return;
+        }
+        Icon::Spin => {
+            // An object in the middle, and an arrow most of the way round it.
+            painter.rect_stroke(
+                Rect::from_center_size(c, vec2(w * 0.7, h * 0.7)),
+                1.0,
+                Stroke::new(1.0, stroke.color.gamma_multiply(0.7)),
+                egui::StrokeKind::Middle,
+            );
+            let points: Vec<Pos2> = (0..=20)
+                .map(|i| {
+                    let a = 0.4 + i as f32 / 20.0 * 4.8;
+                    c + vec2(a.cos() * w, a.sin() * h * 0.45)
+                })
+                .collect();
+            let (end, before) = (points[points.len() - 1], points[points.len() - 2]);
+            painter.add(egui::Shape::line(points, stroke));
+            arrow_head(end, (end - before).normalized());
+            return;
+        }
+    };
     match tool {
+        // A plugin's tool shows the picture it names, never its own.
+        Tool::Plugin(_) => {}
         Tool::Handles(gizmo::Tool::Move) => {
             painter.line_segment([pos2(r.left(), c.y), pos2(r.right(), c.y)], stroke);
             painter.line_segment([pos2(c.x, r.top()), pos2(c.x, r.bottom())], stroke);
@@ -771,6 +893,14 @@ mod tests {
 
     fn grip(shape: &Shape, axis: usize, sign: f32) -> Grip {
         grips(shape).into_iter().find(|g| g.axis == axis && g.sign == sign).unwrap()
+    }
+
+    #[test]
+    fn every_icon_a_plugins_tool_may_name_has_a_picture() {
+        for name in bayleaf_engine::plugins::editor_parts::ICONS {
+            assert!(Icon::named(name).is_some(), "{name}");
+        }
+        assert!(Icon::named("teapot").is_none());
     }
 
     #[test]

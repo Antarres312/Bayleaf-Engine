@@ -195,7 +195,10 @@ fn reaches(registry: &CommandRegistry, session: &mut Session, project: &Path, mo
     run(registry, session, "example.spinner.loadSpeeds", json!({"path": "data/incoming.speeds.json"}));
     assert_eq!(session.scene().component(object(session, "Fast"), SPIN).unwrap()["speed"], 120.0);
     let saved = run(registry, session, "example.spinner.saveSpeeds", json!({"path": "data/saved/speeds.json"}));
-    assert_eq!(saved["saved"], 2);
+    // Every Spin of the scene, also the one the editor parts' tool gave earlier in this run.
+    let spinners = run(registry, session, "example.spinner.count", Value::Null)["spinners"].clone();
+    assert!(spinners.as_u64().is_some_and(|n| n >= 2), "{mode}: {spinners}");
+    assert_eq!(saved["saved"], spinners, "{mode}: it saves every spinner");
     out.insert("saved".to_owned(), serde_json::from_slice(&std::fs::read(project.join("data").join("saved").join("speeds.json")).unwrap()).unwrap());
     // Never outside the project, into hidden folders or over the project file.
     for path in ["../outside.json", "/outside.json", "C:/outside.json", ".build/plugins/x.wasm", "data/.hidden.json", "Spinners.bproject"] {
@@ -227,7 +230,9 @@ fn phase(registry: &CommandRegistry, session: &mut Session, scene: &Path, mode: 
     run(registry, session, "edit.redo", Value::Null);
     // A command reading a project file it was granted.
     run(registry, session, "example.spinner.loadSpeeds", json!({"path": "speeds.json"}));
-    let commands = state(registry, session);
+    let parts = editor_parts(registry, session, mode);
+    let mut commands = state(registry, session);
+    commands["parts"] = parts;
     run(registry, session, "play.start", Value::Null);
     run(registry, session, "play.step", json!({"seconds": 0.05, "steps": 20}));
     let played = state(registry, session);
@@ -236,6 +241,84 @@ fn phase(registry: &CommandRegistry, session: &mut Session, scene: &Path, mode: 
     let project = scene.parent().and_then(Path::parent).unwrap();
     let reached = reaches(registry, session, project, mode);
     (commands, played, reached)
+}
+
+/// The rows of a part, sections' rows among them, in order.
+fn flat_rows(rows: &Value) -> Vec<Value> {
+    rows.as_array().into_iter().flatten().flat_map(|row| std::iter::once(row.clone()).chain(flat_rows(&row["rows"]))).collect()
+}
+
+/// The example's editor parts, through commands only, as an agent reaches them: its card, its
+/// panel and a button of it, and its tool's events. What they gave, to compare between the modes.
+fn editor_parts(registry: &CommandRegistry, session: &mut Session, mode: &str) -> Value {
+    let parts = run(registry, session, "plugin.parts", json!({"plugin": "example.spinner"}));
+    assert_eq!([&parts["cards"], &parts["panels"], &parts["tools"]].map(|p| p.as_array().map_or(0, Vec::len)), [1, 1, 1], "{mode}: {parts}");
+    assert_eq!(parts["tools"][0]["command"], "example.spinner.give");
+
+    // The card of Slow's Spin: its fields' values, and what its refresh command answers.
+    let slow = object(session, "Slow").to_hex();
+    let card = run(registry, session, "plugin.card.show", json!({"id": slow, "component": SPIN}));
+    let rows = flat_rows(&card["rows"]);
+    let field = rows.iter().find(|r| r["field"] == "axis").unwrap();
+    assert_eq!(field["value"], "x", "{mode}: a field row shows the component's value: {card}");
+    assert!(rows.iter().any(|r| r["row"] == "value" && r["value"].is_number()), "{mode}: the refresh answered: {card}");
+    let reverse = rows.iter().find(|r| r["row"] == "button").unwrap();
+    assert_eq!(reverse["params"]["id"], slow, "a card's button runs for its object");
+
+    // The panel, with its own field: its list names the scene's objects, and its button runs with
+    // the field's value.
+    let panel = run(registry, session, "plugin.panel.show", json!({"plugin": "example.spinner", "panel": "spinners", "fields": {"speed": 60}}));
+    let rows = flat_rows(&panel["rows"]);
+    let list = rows.iter().find(|r| r["row"] == "list").unwrap();
+    let mut names: Vec<&str> = list["items"].as_array().unwrap().iter().filter_map(|i| i["name"].as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["Fast", "Slow"], "{mode}: {panel}");
+    let button = rows.iter().find(|r| r["row"] == "button").unwrap();
+    assert_eq!(button["params"]["speed"], 60.0, "the panel's fields go with its buttons");
+    assert!(registry.execute(session, "plugin.panel.show", &json!({"plugin": "example.spinner", "panel": "spinners", "fields": {"speed": "fast"}})).is_err());
+    run(registry, session, button["command"].as_str().unwrap(), button["params"].clone());
+    assert_eq!(session.scene().component(object(session, "Fast"), SPIN).unwrap()["speed"], 60.0, "{mode}: the panel's button ran");
+
+    // The tool: a press with only a ray; the engine finds what it meets.
+    let target = object(session, "Target");
+    let ray = json!({"origin": [5, 0, 10], "direction": [0, 0, -1]});
+    let tool = |phase: &str| json!({"plugin": "example.spinner", "tool": "give", "phase": phase, "ray": ray, "options": {"speed": 120, "axis": "z"}});
+    let hover = run(registry, session, "plugin.tool.hover", json!({"plugin": "example.spinner", "tool": "give", "ray": ray}));
+    assert!(hover["draw"].as_array().is_some_and(|d| !d.is_empty()), "{mode}: hovering draws where the tool would act: {hover}");
+    assert!(session.scene().component(target, SPIN).is_err(), "hovering changes nothing");
+    // Missing every object, it gives nothing.
+    let missed = run(
+        registry,
+        session,
+        "plugin.tool.apply",
+        json!({"plugin": "example.spinner", "tool": "give", "phase": "press", "ray": {"origin": [50, 0, 10], "direction": [0, 0, -1]}}),
+    );
+    assert!(missed["hit"].is_null(), "{missed}");
+    let pressed = run(registry, session, "plugin.tool.apply", tool("press"));
+    assert_eq!(pressed["hit"]["object"], target.to_hex(), "{mode}: {pressed}");
+    assert!((pressed["hit"]["point"][2].as_f64().unwrap() - 0.5).abs() < 1e-3, "it meets the cube's near side: {pressed}");
+    assert_eq!(session.scene().component(target, SPIN).unwrap()["axis"], "z", "{mode}: the tool gave the object a Spin");
+    run(registry, session, "plugin.tool.apply", tool("drag"));
+    run(registry, session, "plugin.tool.apply", tool("release"));
+    // Each event is a step of its own here (the editor merges a gesture's): back past the press.
+    for _ in 0..3 {
+        run(registry, session, "edit.undo", Value::Null);
+    }
+    assert!(session.scene().component(target, SPIN).is_err(), "{mode}: undo takes back what the tool gave");
+    for _ in 0..3 {
+        run(registry, session, "edit.redo", Value::Null);
+    }
+    assert!(session.scene().component(target, SPIN).is_ok());
+    assert!(
+        registry
+            .execute(
+                session,
+                "plugin.tool.apply",
+                &json!({"plugin": "example.spinner", "tool": "give", "phase": "press", "ray": {"origin": [0, 0, 0], "direction": [0, 0, 0]}})
+            )
+            .is_err()
+    );
+    json!({"card": card, "panel": panel, "pressed": pressed["result"], "draw": pressed["draw"]})
 }
 
 /// Design decision 5 (docs/plugins.md): a plugin gives the same results isolated and built in.
@@ -254,6 +337,14 @@ fn the_example_plugin_gives_the_same_results_isolated_and_built_in() {
     assert_eq!(added["running"], true, "{added}");
     let fast = run(&registry, &mut session, "scene.object.create", json!({"name": "Fast", "components": {SPIN: {"speed": 90}}}))["id"].clone();
     run(&registry, &mut session, "scene.object.create", json!({"name": "Slow", "components": {SPIN: {"speed": -45, "axis": "x"}}}));
+    // A cube the tool is pointed at.
+    let cube = json!({"position": [5, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]});
+    run(
+        &registry,
+        &mut session,
+        "scene.object.create",
+        json!({"name": "Target", "components": {"transform": cube, "mesh": {"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}}}),
+    );
     assert!(
         registry.execute(&mut session, "scene.object.create", &json!({"name": "Bad", "components": {SPIN: {"speed": "fast"}}})).is_err(),
         "values are checked against the component's fields"

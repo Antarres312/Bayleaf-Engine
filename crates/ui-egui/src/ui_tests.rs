@@ -10093,3 +10093,140 @@ fn a_plugin_is_turned_on_in_project_settings_and_its_component_is_added_and_edit
     assert!(harness.query_by_label("Spin").is_some(), "its card is titled by its label");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A project with the example plugin added, on and isolated, built to WebAssembly in the plugins'
+/// own build folder; `None` when this computer cannot build it (a failure instead with
+/// `BAYLEAF_PLUGIN_WASM_REQUIRED=1`).
+fn spinner_project(harness: &mut Harness<'static, Editor>, name: &str) -> Option<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir, "start": "empty" }), None).unwrap();
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/spinner");
+    let out = bayleaf_engine::plugins::wasm_path(&dir, "example.spinner");
+    if let Err(why) = bayleaf_engine::plugins::build::build_wasm(&folder, &folder.join("../target"), &out) {
+        assert!(!std::env::var("BAYLEAF_PLUGIN_WASM_REQUIRED").is_ok_and(|v| v == "1"), "the example plugin did not build: {why}");
+        eprintln!("skipped: the example plugin does not build to WebAssembly here: {why}");
+        return None;
+    }
+    let added = harness.state_mut().dispatch("project.plugin.add", &json!({ "path": folder, "on": true }), None).unwrap();
+    assert_eq!(added["running"], true, "{added}");
+    harness.run_steps(2);
+    Some(dir)
+}
+
+#[test]
+fn a_plugins_card_and_panel_are_drawn_from_what_it_describes_and_change_the_scene_through_its_commands() {
+    let mut harness = harness();
+    let Some(dir) = spinner_project(&mut harness, "plugin-parts") else { return };
+    let spin =
+        |harness: &Harness<'static, Editor>, name: &str| harness.state().session.scene().component(named(harness, name), "example.spinner.spin").unwrap();
+    let editor = harness.state_mut();
+    editor.dispatch("scene.object.create", &json!({ "name": "Fast", "components": { "example.spinner.spin": { "speed": 90 } } }), None).unwrap();
+    editor.dispatch("scene.object.create", &json!({ "name": "Slow", "components": { "example.spinner.spin": { "speed": -45, "axis": "x" } } }), None).unwrap();
+    harness.run();
+    let fast = named(&harness, "Fast");
+    let editor = harness.state_mut();
+    editor.select_only(Some(fast));
+    editor.show_panel(crate::Panel::Inspector);
+    harness.run_steps(3);
+
+    // The card: the plugin's rows in place of the field list, a value read from its command.
+    assert!(harness.query_by_label("Turns: 0").is_some(), "a value row is named by its label and value");
+    assert!(harness.query_by_label("Turns count up while the game plays.").is_some(), "its help, as the plugin gives it");
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Reverse").click();
+    harness.run_steps(2);
+    assert_eq!(spin(&harness, "Fast")["speed"], -90.0, "the button ran the plugin's command");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(spin(&harness, "Fast")["speed"], 90.0, "as one undo step");
+    harness
+        .query_all(egui_kittest::kittest::By::new().predicate(|n| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some("Axis")))
+        .next()
+        .unwrap()
+        .click();
+    harness.run();
+    // The choice in the open list, not the Position, Rotation or Scale field named Z.
+    harness
+        .query_all(egui_kittest::kittest::By::new().predicate(|n| n.role() != egui::accesskit::Role::SpinButton && n.label().as_deref() == Some("Z")))
+        .next()
+        .unwrap()
+        .click();
+    harness.run_steps(2);
+    assert_eq!(spin(&harness, "Fast")["axis"], "z", "a field row edits the component's field");
+    harness.check_accessibility();
+
+    // The panel: opened from the Window menu, by the title its plugin gives it.
+    harness.get_by_label("Window").click();
+    harness.run();
+    harness.get_by_label("Spinners").click();
+    harness.run_steps(3);
+    assert!(crate::dock::is_open(&harness.state().dock, crate::Panel::Plugin(bayleaf_engine::plugins::editor_parts::panel_key("example.spinner", "spinners"))));
+    assert!(harness.query_by_label("Spinners: 2").is_some(), "its values come from the plugin's refresh command");
+    // A list item that names an object selects it.
+    harness.get_by_label_contains("Slow: -45 degrees").click();
+    harness.run_steps(2);
+    let slow = named(&harness, "Slow");
+    assert_eq!(harness.state().selected, Some(slow), "the list selected the object it names");
+    // The panel's own field goes to its button's command.
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Set Every Speed").click();
+    harness.run_steps(2);
+    assert_eq!((spin(&harness, "Fast")["speed"].as_f64(), spin(&harness, "Slow")["speed"].as_f64()), (Some(90.0), Some(90.0)));
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("Slow: 90 degrees").is_some(), "the panel shows the change");
+    harness.check_accessibility();
+    if std::env::var_os("BAYLEAF_REVIEW_DIR").is_some() {
+        keep_for_review(&picture(&mut harness), "plugin-card-and-panel");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn with_a_gpu_a_plugins_tool_is_on_the_palette_and_gives_spin_where_it_is_pressed_or_by_keyboard() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let Some(dir) = spinner_project(&mut harness, "plugin-tool") else { return };
+    let editor = harness.state_mut();
+    let cube = json!({ "model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5 });
+    let made = editor
+        .dispatch(
+            "scene.object.create",
+            &json!({ "name": "Target", "components": { "mesh": cube, "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [2, 2, 2] } } }),
+            None,
+        )
+        .unwrap();
+    let target = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.select_only(None);
+    editor.scene_view.orbit.flat = true;
+    editor.scene_view.orbit.frame(bayleaf_core::math::DVec3::ZERO, 3.0);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Give Spin").click();
+    harness.run_steps(2);
+    assert!(crate::plugin_parts::tool_in_use(&harness.state().scene_view, harness.state()).is_some(), "the palette's button picks it");
+    assert!(harness.query_by_label("Objects that spin already take the new speed and axis.").is_some(), "its options are shown beside the palette");
+    if std::env::var_os("BAYLEAF_REVIEW_DIR").is_some() {
+        keep_for_review(&picture(&mut harness), "plugin-tool");
+    }
+    harness.check_accessibility();
+
+    // Pressed on the cube: it gets the plugin's component, as one undo step.
+    let view = harness.get_by_label("Scene view").rect();
+    harness.hover_at(view.center());
+    harness.run();
+    harness.drag_at(view.center());
+    harness.run();
+    harness.drop_at(view.center());
+    harness.run_steps(2);
+    let has_spin = |harness: &Harness<'static, Editor>| harness.state().session.scene().has_component(target, "example.spinner.spin");
+    assert!(has_spin(&harness), "the press gave the object under the pointer the spin: {}", harness.state().status);
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert!(!has_spin(&harness), "press and release are one undo step");
+
+    // By keyboard: Enter on the focused view uses the tool in its middle, and says so.
+    harness.get_by_label("Scene view").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(has_spin(&harness), "Enter used the tool: {}", harness.state().status);
+    assert!(harness.query_by_label_contains("Give Spin used in the middle of the view").is_some(), "the use is announced");
+    std::fs::remove_dir_all(&dir).ok();
+}
