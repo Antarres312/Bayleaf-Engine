@@ -168,7 +168,7 @@ fn machine_summary(machine: Machine, skeleton: &Skeleton, clips: &Clips) -> Stri
 fn rewrite(path: &Path, skeleton: &Skeleton, clips: &Clips) -> (String, String) {
     let refused = ("refused\n".to_owned(), "refused\n".to_owned());
     let Ok(text) = std::fs::read_to_string(path) else { return refused };
-    let Ok(graph) = Graph::from_json(&text, &CATALOG) else { return refused };
+    let Ok(graph) = Graph::from_json(&text, crate::states::catalog()) else { return refused };
     let summary = match compile(&graph) {
         Ok(machine) => machine_summary(machine, skeleton, clips),
         Err(problems) => {

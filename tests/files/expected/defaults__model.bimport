@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.import",
-  "version": 4,
+  "version": 5,
   "model": {
     "scale": 1.0,
     "upAxis": "y"

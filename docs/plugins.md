@@ -110,11 +110,12 @@ the engine's own modules, need a framework for adding nodes:
 Built in 0.6.0 (`docs/graphs.md`, "Node kinds as data"): `bayleaf_graph::register` takes a `KindSet`
 (domain, owning module, kinds as `NodeDef` data, and the domain's compile hook, type-erased so each
 domain gives its own); `registered` builds the catalog with every set, and the engine registers its
-modules' sets at start. The Splines module's nodes are the first to come this way. Only visual
-scripts have a compile hook for added kinds yet (`bayleaf_script::visual::KindStep`: a value or an
-action written as WebAssembly text through `KindCompiler`); materials, animation states and behaviour
-trees still compile only their own kinds, so a set for them is refused until they have one. The
-plugin API will wrap `register`, with a plugin's id as the owner.
+modules' sets at start. The Splines module's nodes are the first to come this way. Every domain has
+a compile hook for added kinds: visual scripts (`bayleaf_script::visual::KindStep`, WebAssembly
+text), materials (`bayleaf_render::material::KindStep`, WGSL expressions), animation states
+(`bayleaf_animation::states::KindStep`, motions and conditions) and behaviour trees
+(`bayleaf_behaviour::KindStep`, tasks and values), each through its domain's `KindCompiler`.
+Plugins' kinds come through the plugin API (see "Making a plugin"), with the plugin's id as owner.
 
 ## Making a plugin
 
@@ -130,7 +131,7 @@ The crate is a plain library depending on `bayleaf-plugin-api`, by path to the e
 
 ```json
 {
-  "format": "bayleaf.plugin", "manifest": 1,
+  "format": "bayleaf.plugin", "manifest": 2,
   "id": "example.spinner", "name": "Spinner", "version": "0.1.0",
   "api": ["0.1"], "needs": [], "editor": "wasm",
   "reach": { "projectFiles": true, "components": [] },
@@ -151,13 +152,65 @@ The crate is a plain library depending on `bayleaf-plugin-api`, by path to the e
 - `needs` names modules (`docs/modules.md`) that must be on; `editor` is `wasm` or `builtin`, the
   way it suggests running in the editor.
 - `reach` is what it asks to reach when isolated beyond its own components: `projectFiles`
-  (reading the project's files), `components` (other modules' components by key, read and
-  changed). `network` is accepted but nothing reaches the network yet.
+  (reading the project's files), `writeProjectFiles` (writing them), `components` (other modules'
+  components by key, read and changed). `network` is accepted but cannot be granted yet.
+- Manifest version 2 added `nodes`, `importers` and `writeProjectFiles`; version 1 manifests still
+  read.
 - Each component's `fields` describe its values: `type` is `number`, `whole`, `bool`, `text`,
   `choice` (with `choices`), `vector` (three numbers), `color` (four, 0 to 1), `object` (an
   object's id) or `file` (a path in the project); `min` and `max` clamp numbers. The editor shows,
   checks, saves and undoes the component from these alone, so its values must match the crate's
   type field by field.
+
+**Graph nodes.** The manifest's `nodes` describe the plugin's node kinds as data, so graphs open,
+keep and edit them without its code: each has a `domain` (`material`, `script`, `animation`,
+`behaviour`), a `name` (its kind in graph files is the plugin's id, a dot and the name:
+`example.spinner.pulse`), `label`, `category`, `description`, `inputs` and `outputs` (`name`,
+`label`, `type`, an input's `default`), `settings` (`name`, `label`, `type`: `number`, `color`,
+`vector`, `text`, `name` or `choice`; `default`, `min` and `max`, `unit`, `choices`, `files`),
+`search` words and a `version`. How each compiles is the plugin's code: `.node("pulse",
+Compile::material().value("value", "..."))`. A compile step is the domain's own code with places
+for the node's inputs and settings, which the engine fills in when it compiles a graph:
+
+- materials: a WGSL expression for each output, `{in:pin}` (`{in:pin.x}` for one part of a vector),
+  `{setting:name}` and `{time}`; one expression, without statements, braces or comments;
+- visual scripts: WebAssembly text for each output (a vector's as three pieces) and, for an action
+  (a `run` flow input and a `then` flow output), its instructions; `{in:pin}` (a vector by its
+  parts), `{setting:name}` (a choice as its place in the list); instructions only, no declarations;
+- animation states: the motion (`{"clip", "speed", "looping"}`, `{"mix": [[motion, at]], "by"}`,
+  `{"layer": {...}}` or `"{in:pin}"`) or condition (`{"compare": [amount, test, amount]}`, `and`,
+  `or`, `not`, `true`, `"{in:pin}"`; an amount is a number, `seconds`, `runs`, `{in:pin}` or
+  `{setting:name}`) it gives;
+- behaviour trees: a task (`wait`, `moveTo`, `lookAt`, `setValue`, `sendEvent`) for a kind with a
+  `parent` input, or a value (`distance`, `compare`, `and`, `or`, `not`, `positionOf`,
+  `thisObject`, nested as needed) for one with outputs named as the value gives them.
+
+The engine checks each step against its kind when the plugin loads (every output given, places
+naming its inputs and settings, code that stays inside the node) and refuses a plugin whose steps do
+not fit. Steps are data the plugin's code gives when loaded, not code run while a graph compiles: a
+plugin's nodes compile the same isolated and built in, without the sandbox in the middle of a
+compile. Every plugin the project lists registers its kinds, on or not, so graphs with them open;
+the kinds of one that does not run are kept, reported and listed as off, and not added (as a
+module's). A kind's version is kept on its nodes and newer ones are refused; plugin kinds have no
+upgrade step yet. A graph holding kinds of a plugin the project does not list does not open.
+
+**Importers.** The manifest's `importers` describe the plugin's importers: `name`, `label`,
+`extensions` (lower case, without the dot), `description` and `settings` (fields, as a
+component's). The code gives each with `.importer("spins", import_spins)`, a
+`fn(&mut Ctx, &Import) -> Result<Value, String>`. `asset.import` (and dropping files on the editor or
+the Project panel) brings a file of such an extension in: it is copied in as other files are, its
+import settings are kept beside it (`<file>.bimport`, in its `plugin` section with the files the
+import made), and the importer reads it (`Import::source`, always readable to it) and writes what it
+makes with `Ctx::write_file`. `asset.importSettings.get` and `.set` read and change the settings,
+checked against the importer's fields; setting them imports the file again.
+
+**Writing files.** `reach.writeProjectFiles` asks to write the project's files; once granted
+(`grant: {writeProjectFiles: true}`), `Ctx::write_file(path, bytes)` writes one, from the project
+folder, making its folders, for importers, commands and systems alike. Every write is checked as a
+command's are (inside the project, and inside the write roots of an agent's request), never into a
+hidden file or folder or over the project file, and is logged. Written files are not undone with
+the scene's edits. The network cannot be granted yet: no part of the engine passes plugins a way to
+it, and `project.plugin.set` refuses it, saying so.
 
 **The code.** Each component is a `serde` type with `Default` that implements
 `bayleaf_plugin_api::Component` (`const NAME: &str = "spin"`). A system is a `fn(&mut Ctx)` run each
@@ -188,8 +241,8 @@ builds it with `build: true`. The editor does not yet build itself and restart i
 program it builds (`bayleaf --safe-start` leaves its built-in plugins out). Exporting a game with
 plugins needs native mode, which builds them into its player; web games cannot have plugins yet.
 
-**Not yet** (later parts of M17): graph nodes, importers, editor parts, the network, writing project
-files, an exported game's notice of its plugins' licences, and the editor rebuilding and restarting
+**Not yet** (later parts of M17): editor parts, the network, an upgrade step for plugin node kinds,
+the Inspector's editor for a plugin import's settings (the commands set them), an exported game's notice of its plugins' licences, and the editor rebuilding and restarting
 itself. What Terrain needs before it can move onto the API: its brushes and Scene view tools (editor
 parts), its height maps as files a plugin writes, drawing (the render extract has no hook for a
 plugin's meshes), colliders for physics, and its graph nodes.

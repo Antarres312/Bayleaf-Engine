@@ -1,6 +1,7 @@
 //! Plugins run isolated: their WebAssembly in a sandbox of its own (wasmi, metered with fuel and
 //! held to a memory limit), reached only through the calls of `bayleaf_plugin_api::guest`. The only
-//! way out is reading project files, which [`Files`] allows as far as the person granted.
+//! ways out are reading and writing project files, which [`Files`] allows as far as the person
+//! granted.
 
 use std::path::{Path, PathBuf};
 
@@ -17,37 +18,77 @@ const FUEL_PER_CALL: u64 = 4_000_000_000;
 /// Largest answer, description or file read a call may carry.
 const MAX_BYTES: usize = 64 << 20;
 
-/// How an isolated plugin may reach the project's files.
+/// How a plugin may reach the project's files, isolated or built in.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Files {
-    /// Whether the person granted the project's files.
+    /// Whether the person granted reading the project's files.
     pub granted: bool,
+    /// Whether the person granted writing them.
+    pub write: bool,
     /// The project folder.
     pub project: Option<PathBuf>,
-    /// The folders an automation request may read, while one runs.
+    /// The folders an automation request may read and write, while one runs (what
+    /// `Session::allowed` checks).
     pub confinement: Option<Confinement>,
+    /// A file it may read whatever it was granted: the file its importer is importing.
+    pub source: Option<String>,
 }
 
+/// Extensions of files a plugin may not write: the project's own file.
+const UNWRITABLE: [&str; 1] = ["bproject"];
+
 impl Files {
-    /// Reads the project file `path` (from the project folder, `/` between folders) when granted.
-    pub fn read(&self, path: &str) -> Result<Vec<u8>, String> {
-        if !self.granted {
-            return Err("the plugin was not granted the project's files (Project Settings > Modules)".to_owned());
-        }
+    /// The full path of the project file `path` (from the project folder, `/` between folders),
+    /// checked for `access` as the session checks a command's paths.
+    fn full(&self, path: &str, access: Access) -> Result<PathBuf, String> {
         let project = self.project.as_deref().ok_or("there is no project open")?;
         if path.is_empty() || path.starts_with('/') || path.contains('\\') || path.contains(':') || path.split('/').any(|p| p == ".." || p == ".") {
             return Err(format!("{path:?} is not a path inside the project (from its folder, / between folders)"));
         }
         let full = path.split('/').fold(project.to_path_buf(), |at, part| at.join(part));
-        let full = match &self.confinement {
-            Some(confinement) => confinement.check(&full, Access::Read)?,
-            None => full,
-        };
+        match &self.confinement {
+            Some(confinement) => confinement.check(&full, access),
+            None => Ok(full),
+        }
+    }
+
+    /// Reads the project file `path` (from the project folder, `/` between folders) when granted.
+    pub fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        if !self.granted && self.source.as_deref() != Some(path) {
+            return Err("the plugin was not granted the project's files (Project Settings > Modules)".to_owned());
+        }
+        let full = self.full(path, Access::Read)?;
         let size = std::fs::metadata(&full).map_err(|e| format!("cannot read {path}: {e}"))?.len();
         if size > MAX_BYTES as u64 {
             return Err(format!("{path} is larger than {} MB", MAX_BYTES >> 20));
         }
         std::fs::read(&full).map_err(|e| format!("cannot read {path}: {e}"))
+    }
+
+    /// Writes `bytes` as the project file `path` (from the project folder, `/` between folders),
+    /// making its folders, when granted. Never a hidden file or folder (the project's builds) or
+    /// the project file.
+    pub fn write(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        if !self.write {
+            return Err("the plugin was not granted writing the project's files (Project Settings > Modules)".to_owned());
+        }
+        if path.split('/').any(|p| p.starts_with('.')) {
+            return Err(format!("{path}: plugins do not write hidden files or folders"));
+        }
+        if path.rsplit_once('.').is_some_and(|(_, e)| UNWRITABLE.iter().any(|u| e.eq_ignore_ascii_case(u))) {
+            return Err(format!("{path}: plugins do not write the project file"));
+        }
+        if bytes.len() > MAX_BYTES {
+            return Err(format!("{path}: a plugin writes at most {} MB at once", MAX_BYTES >> 20));
+        }
+        let full = self.full(path, Access::Write)?;
+        if full.is_dir() {
+            return Err(format!("{path} is a folder"));
+        }
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("cannot make the folder of {path}: {e}"))?;
+        }
+        std::fs::write(&full, bytes).map_err(|e| format!("cannot write {path}: {e}"))
     }
 }
 
@@ -118,6 +159,32 @@ impl Instance {
                 let pending = std::mem::take(&mut caller.data_mut().pending);
                 let memory = memory_of(&caller).ok_or_else(|| wasmi::Error::new("the plugin has no memory"))?;
                 memory.write(&mut caller, into as u32 as usize, &pending).map_err(|_| wasmi::Error::new("the plugin gave room outside its memory"))
+            })
+            .map_err(|e| e.to_string())?;
+        linker
+            .func_wrap("bayleaf_plugin", "write_file", |mut caller: Caller<'_, State>, at: i32, len: i32, from: i32, count: i32| -> i64 {
+                let result = (|| -> Result<(), String> {
+                    let memory = memory_of(&caller).ok_or("no memory")?;
+                    let mut path = vec![0; usize::try_from(len).unwrap_or(0).min(4096)];
+                    memory.read(&caller, at as u32 as usize, &mut path).map_err(|_| "the path is outside its memory")?;
+                    let path = String::from_utf8(path).map_err(|_| "the path is not UTF-8")?;
+                    let count = usize::try_from(count).unwrap_or(0);
+                    if count > MAX_BYTES {
+                        return Err(format!("{path}: a plugin writes at most {} MB at once", MAX_BYTES >> 20));
+                    }
+                    let mut bytes = vec![0; count];
+                    memory.read(&caller, from as u32 as usize, &mut bytes).map_err(|_| "the bytes are outside its memory")?;
+                    caller.data().files.write(&path, &bytes)
+                })();
+                match result {
+                    Ok(()) => 0,
+                    Err(why) => {
+                        let why = why.into_bytes();
+                        let len = why.len() as i64;
+                        caller.data_mut().pending = why;
+                        -len.max(1)
+                    }
+                }
             })
             .map_err(|e| e.to_string())?;
         // What else it imports (the WebAssembly bindings a dependency brings, say) it may not use:
@@ -215,7 +282,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bayleaf-plugin-files-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("data")).unwrap();
         std::fs::write(dir.join("data").join("a.json"), b"{}").unwrap();
-        let mut files = Files { granted: false, project: Some(dir.clone()), confinement: None };
+        let mut files = Files { granted: false, project: Some(dir.clone()), ..Files::default() };
         assert!(files.read("data/a.json").is_err_and(|e| e.contains("not granted")));
         files.granted = true;
         assert_eq!(files.read("data/a.json").unwrap(), b"{}");
@@ -226,6 +293,34 @@ mod tests {
         std::fs::create_dir_all(&elsewhere).unwrap();
         files.confinement = Some(crate::confine::Confinement::new(std::slice::from_ref(&elsewhere), std::slice::from_ref(&elsewhere)).unwrap());
         assert!(files.read("data/a.json").is_err(), "outside the folders an automation request may read");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&elsewhere).ok();
+    }
+
+    #[test]
+    fn files_are_written_only_when_granted_inside_the_project_and_the_folders_an_agent_may_write() {
+        let dir = std::env::temp_dir().join(format!("bayleaf-plugin-writes-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut files = Files { project: Some(dir.clone()), ..Files::default() };
+        assert!(files.write("made/a.json", b"{}").is_err_and(|e| e.contains("not granted")));
+        files.write = true;
+        files.write("made/a.json", b"{}").unwrap();
+        assert_eq!(std::fs::read(dir.join("made").join("a.json")).unwrap(), b"{}", "its folders are made");
+        assert!(files.read("made/a.json").is_err(), "writing is not reading");
+        for refused in ["../a.json", "/etc/a", "C:/a", "made\\a.json", ".build/plugins/x.wasm", "made/.hidden", "Game.bproject", "made", ""] {
+            assert!(files.write(refused, b"x").is_err(), "{refused}");
+        }
+        assert!(!dir.parent().unwrap().join("a.json").exists());
+        // An agent's request writes only inside its write roots, whatever the plugin was granted.
+        let elsewhere = std::env::temp_dir().join(format!("bayleaf-plugin-writes-root-{}", std::process::id()));
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        files.confinement = Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&elsewhere)).unwrap());
+        assert!(files.write("made/b.json", b"{}").is_err(), "outside the folders an automation request may write");
+        assert!(!dir.join("made").join("b.json").exists());
+        // The file an importer imports it reads, granted or not; no other.
+        files.source = Some("made/a.json".to_owned());
+        assert_eq!(files.read("made/a.json").unwrap(), b"{}");
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&elsewhere).ok();
     }

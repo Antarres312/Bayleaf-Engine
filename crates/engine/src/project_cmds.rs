@@ -36,9 +36,10 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// per language (`settings.text.files`, see `crate::language_files`); version 24 the game's fonts:
 /// the one its text draws in and one for each language that needs its own (`settings.text.font`,
 /// `settings.text.fonts`); version 25 the project's plugins, each with its folder, whether it is on,
-/// how it runs in the editor and what it was granted (`plugins`, see `crate::plugins`).
+/// how it runs in the editor and what it was granted (`plugins`, see `crate::plugins`); version 26
+/// a plugin granted writing the project's files (`writeProjectFiles`).
 /// Older files still open; opening one moves its actions and writes the shapes' files it lacks.
-pub(crate) const PROJECT_VERSION: u32 = 25;
+pub(crate) const PROJECT_VERSION: u32 = 26;
 /// The first project version whose projects hold the basic shapes' files.
 const SHAPES_SINCE: u32 = 20;
 /// The modules a list written before they existed gains, as what they hold was always on then:

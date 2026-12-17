@@ -98,6 +98,7 @@ fn write_image(session: &Session, at: (&Path, &str), image: &Image, what: &str, 
             image: Some(import::ImageImport { color_space: import::ColorSpace::Data, ..Default::default() }),
             sound: None,
             font: None,
+            plugin: None,
         };
         let settings_path = session.allowed(&import::settings_path(&path), Access::Write)?;
         std::fs::write(&settings_path, settings.to_text())

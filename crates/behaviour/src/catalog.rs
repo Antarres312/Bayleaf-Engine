@@ -78,6 +78,12 @@ const fn map_node(kind: &'static str, label: &'static str, description: &'static
 const INDEX: PinDef = PinDef::with("index", "Index", PinType::Int, PinDefault::Int(0));
 const KEY: PinDef = PinDef::with("key", "Key", PinType::Text, PinDefault::Text(""));
 
+/// The node kinds of behaviour trees: [`CATALOG`] with those the engine's modules and a project's
+/// plugins registered (`bayleaf_graph::register`), as editors, commands and the compiler use them.
+pub fn registered() -> &'static Catalog {
+    bayleaf_graph::registered(&CATALOG)
+}
+
 /// The node kinds of behaviour trees.
 pub const CATALOG: Catalog = Catalog {
     domain: "behaviour",

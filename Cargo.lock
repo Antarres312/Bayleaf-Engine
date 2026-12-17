@@ -749,6 +749,7 @@ version = "0.1.0"
 dependencies = [
  "bayleaf-core",
  "bayleaf-ecs",
+ "bayleaf-graph",
  "bayleaf-scene",
  "serde",
  "serde_json",

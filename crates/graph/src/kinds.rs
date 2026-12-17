@@ -45,11 +45,13 @@ impl KindSet {
 #[derive(Default)]
 struct Registry {
     sets: Vec<KindSet>,
-    /// Each domain's catalog as last built, with how many sets it was built from.
+    /// Counts every change of the sets, so a catalog is built again after one.
+    changes: usize,
+    /// Each domain's catalog as last built, with the count of changes it was built at.
     built: Vec<(&'static str, usize, &'static Catalog)>,
 }
 
-static REGISTRY: Mutex<Registry> = Mutex::new(Registry { sets: Vec::new(), built: Vec::new() });
+static REGISTRY: Mutex<Registry> = Mutex::new(Registry { sets: Vec::new(), changes: 0, built: Vec::new() });
 
 fn registry() -> std::sync::MutexGuard<'static, Registry> {
     REGISTRY.lock().unwrap_or_else(PoisonError::into_inner)
@@ -59,6 +61,17 @@ fn registry() -> std::sync::MutexGuard<'static, Registry> {
 /// a kind is not well described ([`check_def`]) or its id is taken (by the domain's own kinds or
 /// another set). Registering the same set again changes nothing.
 pub fn register(base: &Catalog, set: KindSet) -> Result<(), String> {
+    add(base, set, false)
+}
+
+/// Registers `set` in place of every set its owner registered into its domain before: a plugin
+/// read again, whose kinds or compile step may have changed. Its kinds may then take the ids its
+/// owner's earlier sets had; checked as [`register`] checks.
+pub fn replace(base: &Catalog, set: KindSet) -> Result<(), String> {
+    add(base, set, true)
+}
+
+fn add(base: &Catalog, set: KindSet, replacing: bool) -> Result<(), String> {
     if set.domain != base.domain {
         return Err(format!("{} adds kinds to {} graphs, not {} graphs", set.owner, set.domain, base.domain));
     }
@@ -69,21 +82,46 @@ pub fn register(base: &Catalog, set: KindSet) -> Result<(), String> {
         if let Some(problem) = check_def(def).into_iter().next() {
             return Err(format!("{} cannot add {}: {problem}", set.owner, def.kind));
         }
+        // A plugin's kinds start with its id (`author.plugin.`); a module's have no dots.
+        let own = match set.owner.contains('.') {
+            true => def.kind.strip_prefix(set.owner).is_some_and(|rest| rest.starts_with('.') && !rest[1..].contains('.')),
+            false => !def.kind.contains('.'),
+        };
+        if !own {
+            return Err(format!("{} cannot add {}: a plugin's node kinds are its id, a dot and a name; a module's have no dots", set.owner, def.kind));
+        }
     }
     let mut registry = registry();
-    if registry.sets.iter().any(|s| s.domain == set.domain && s.owner == set.owner && std::ptr::eq(s.kinds, set.kinds)) {
+    let same = |s: &KindSet| s.domain == set.domain && s.owner == set.owner;
+    if registry.sets.iter().any(|s| same(s) && std::ptr::eq(s.kinds, set.kinds) && same_step(s, &set)) {
         return Ok(());
     }
     for (index, def) in set.kinds.iter().enumerate() {
         let taken = base.nodes.iter().any(|k| k.kind == def.kind)
             || set.kinds[..index].iter().any(|k| k.kind == def.kind)
-            || registry.sets.iter().filter(|s| s.domain == set.domain).flat_map(|s| s.kinds).any(|k| k.kind == def.kind);
+            || registry.sets.iter().filter(|s| s.domain == set.domain && !(replacing && same(s))).flat_map(|s| s.kinds).any(|k| k.kind == def.kind);
         if taken {
             return Err(format!("{} cannot add {}: {} graphs already have a node kind of that id", set.owner, def.kind, set.domain));
         }
     }
-    registry.sets.push(set);
+    match registry.sets.iter().position(same).filter(|_| replacing) {
+        Some(at) => {
+            registry.sets[at] = set;
+            registry.sets.retain(|s| !same(s) || std::ptr::eq(s.kinds, set.kinds));
+        }
+        None => registry.sets.push(set),
+    }
+    registry.changes += 1;
     Ok(())
+}
+
+/// Whether two sets have the same compile step (the same value, or none).
+fn same_step(a: &KindSet, b: &KindSet) -> bool {
+    match (a.compile, b.compile) {
+        (None, None) => true,
+        (Some(a), Some(b)) => std::ptr::addr_eq(a as *const (dyn Any + Send + Sync), b as *const (dyn Any + Send + Sync)),
+        _ => false,
+    }
 }
 
 /// The sets registered so far, in the order they came.
@@ -99,16 +137,17 @@ pub fn registered(base: &'static Catalog) -> &'static Catalog {
     if added.is_empty() {
         return base;
     }
-    if let Some((_, _, catalog)) = registry.built.iter().find(|(domain, count, _)| *domain == base.domain && *count == added.len()) {
+    let changes = registry.changes;
+    if let Some((_, _, catalog)) = registry.built.iter().find(|(domain, at, _)| *domain == base.domain && *at == changes) {
         return catalog;
     }
     let mut nodes = base.nodes.to_vec();
     nodes.extend(added.iter().flat_map(|s| s.kinds.iter().copied()));
-    // Built once per change of the sets, which happens a few times while the program starts.
+    // Built once per change of the sets, which happens a few times while the program starts and
+    // when a project's plugins are read.
     let catalog: &'static Catalog = Box::leak(Box::new(Catalog { nodes: Cow::Owned(nodes), added: Cow::Owned(added), ..base.clone() }));
-    let count = catalog.added.len();
     registry.built.retain(|(domain, ..)| *domain != base.domain);
-    registry.built.push((base.domain, count, catalog));
+    registry.built.push((base.domain, changes, catalog));
     catalog
 }
 
@@ -118,8 +157,9 @@ pub fn registered(base: &'static Catalog) -> &'static Catalog {
 /// from 1.
 pub fn check_def(def: &NodeDef) -> Vec<String> {
     let mut problems = Vec::new();
-    if def.kind.is_empty() || def.kind.len() > 64 || !def.kind.chars().all(|c| c.is_ascii_alphanumeric()) {
-        problems.push("its id must be 1 to 64 letters and digits".to_owned());
+    // A plugin's kinds are its id, a dot and a name: parts of letters and digits between dots.
+    if def.kind.is_empty() || def.kind.len() > 64 || !def.kind.split('.').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric())) {
+        problems.push("its id must be 1 to 64 letters and digits (a plugin's: its id, a dot, and letters and digits)".to_owned());
     }
     if def.label.is_empty() || def.category.is_empty() {
         problems.push("it needs a label and a category".to_owned());

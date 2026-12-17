@@ -51,8 +51,11 @@ runs the kind's upgrade on older nodes, and a node newer than the engine knows i
 compile step stays code, per domain.
 
 A domain's catalog is its own kinds plus those modules register into it while the engine starts
-(`bayleaf_graph::register` with a `KindSet`: the domain, the owning module, the kinds and, for
-visual scripts, a `KindStep` that compiles them; `registered` gives the catalog with them). The
+(`bayleaf_graph::register` with a `KindSet`: the domain, the owning module, the kinds and the
+domain's `KindStep` that compiles them; `registered` gives the catalog with them). Plugins register
+theirs while a project's plugins load (`bayleaf_plugin_api::nodes::register`, through
+`bayleaf_graph::replace`, so a plugin read again brings its kinds as they are now), named after the
+plugin (`example.spinner.pulse`, `docs/plugins.md`). The
 Splines module's Point on Spline and Spline Length come this way. A kind's id may not clash with
 the domain's or another module's. When the project turns a module off, its kinds are not offered,
 `graph.node.add` refuses them, and nodes of them already in a graph are kept and reported as

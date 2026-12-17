@@ -7,7 +7,11 @@ use std::sync::Arc;
 use bayleaf_graph::{Graph, Node, PinDefault, PinType, Problem, Shape, VariableType};
 use serde_json::Value;
 
-use crate::catalog::{CASES, CATALOG, FIND, LIST_KINDS, MAP_KINDS, STOPS, TESTS, TEXT_TESTS, VALUE_KINDS, VALUE_TYPES, item_of};
+use crate::catalog::{CASES, FIND, LIST_KINDS, MAP_KINDS, STOPS, TESTS, TEXT_TESTS, VALUE_KINDS, VALUE_TYPES, item_of, registered};
+
+mod registered;
+
+pub use registered::{DataStep, KindCompiler, KindStep, TaskStep};
 
 /// Most tree values a tree declares.
 pub const MAX_VALUES: usize = 256;
@@ -584,7 +588,7 @@ impl Tree {
 
 /// Whether `kind` is a node of the tree (it has a Parent input), not a data node.
 fn is_tree_node(kind: &str) -> bool {
-    CATALOG.get(kind).is_some_and(|d| d.inputs.iter().any(|p| p.ty == PinType::Behaviour))
+    registered().get(kind).is_some_and(|d| d.inputs.iter().any(|p| p.ty == PinType::Behaviour))
 }
 
 struct Compiler<'g> {
@@ -710,11 +714,11 @@ impl Compiler<'_> {
         let index = self.tree.nodes.len();
         self.placed.insert(node.id, index);
         self.tree.nodes.push(TreeNode { id: node.id, kind: Kind::Sequence, children: Vec::new() });
-        let pin = if CATALOG.get(&node.kind).is_some_and(|d| d.output("child").is_some()) { "child" } else { "children" };
+        let pin = if registered().get(&node.kind).is_some_and(|d| d.output("child").is_some()) { "child" } else { "children" };
         let children = self.children(node, pin);
         let single = pin == "child";
         if single && children.len() != 1 {
-            let label = CATALOG.get(&node.kind).map_or("this node", |d| d.label);
+            let label = registered().get(&node.kind).map_or("this node", |d| d.label);
             self.problems.push(Problem::on(node.id, format!("{label} takes one child: link one node into its Child")));
         }
         let flow = matches!(node.kind.as_str(), "sequence" | "selector" | "parallel" | "random" | "weighted");
@@ -805,13 +809,20 @@ impl Compiler<'_> {
             "mapSet" => Kind::MapSet { name: text(node, "name"), key: self.input(node, "key"), value: self.input(node, "value") },
             "mapRemove" => Kind::MapRemove { name: text(node, "name"), key: self.input(node, "key") },
             "mapClear" => Kind::MapClear(text(node, "name")),
-            // A Sequence, or a kind this tree does not know (the model refuses those).
-            _ => Kind::Sequence,
+            other => match registered::task(self, id, other) {
+                Some(Ok(kind)) => kind,
+                Some(Err(problem)) => {
+                    self.problems.push(problem);
+                    Kind::Sequence
+                }
+                // A Sequence, or a kind this tree does not know (the model refuses those).
+                None => Kind::Sequence,
+            },
         }
     }
 
     fn setting_number(&self, node: &Node, name: &str) -> f32 {
-        let default = CATALOG.get(&node.kind).and_then(|d| d.setting(name)).map_or(0.0, |s| match s.kind {
+        let default = registered().get(&node.kind).and_then(|d| d.setting(name)).map_or(0.0, |s| match s.kind {
             bayleaf_graph::SettingKind::Float(v) => v,
             _ => 0.0,
         });
@@ -854,11 +865,11 @@ impl Compiler<'_> {
         if let Some(link) = self.graph.link_into(node.id, pin) {
             let Some(from) = self.graph.node(link.from.node) else { return Expr::Unset };
             let Some(index) = self.data(from) else { return Expr::Unset };
-            let def = CATALOG.def_of(from);
+            let def = registered().def_of(from);
             let out = def.and_then(|d| d.outputs.iter().find(|p| p.name == link.from.pin)).map_or("value", |p| p.name);
             return Expr::Out { node: index, pin: out };
         }
-        let Some(def) = CATALOG.def_of(node) else { return Expr::Unset };
+        let Some(def) = registered().def_of(node) else { return Expr::Unset };
         let Some(pin_def) = def.input(pin) else { return Expr::Unset };
         let stored = node.values.get(pin);
         let val = match (pin_def.ty, stored, pin_def.default) {
@@ -938,7 +949,14 @@ impl Compiler<'_> {
                 let (keep_object, keep_place) = self.keeps(node);
                 Data::Hearing { spec: HearingSpec { range, listen: text(node, "listen") }, keep_object, keep_place }
             }
-            _ => Data::ThisObject,
+            other => match registered::data(self, node.id, other) {
+                Some(Ok(data)) => data,
+                Some(Err(problem)) => {
+                    self.problems.push(problem);
+                    Data::ThisObject
+                }
+                None => Data::ThisObject,
+            },
         };
         if let Some(slot) = self.tree.data.get_mut(index) {
             slot.data = data;
@@ -987,7 +1005,7 @@ impl Compiler<'_> {
 fn text(node: &Node, name: &str) -> String {
     match node.values.get(name).and_then(Value::as_str) {
         Some(t) => t.to_owned(),
-        None => CATALOG
+        None => registered()
             .get(&node.kind)
             .and_then(|d| d.setting(name))
             .map(|s| match s.kind {
