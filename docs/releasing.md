@@ -40,6 +40,8 @@ released as a patch version the same way, and then merged into `develop`.
 
 ## History
 
+- `v0.6.1`: the README describes 0.6.0: what is new, the features of 0.5 and 0.6 by area, and the
+  guides. No change to the engine or its formats.
 - `v0.6.0`: game-ready systems and the editor's working tools: save games, cutscenes on a timeline,
   prefab variants, sound groups and Sound Areas, touch input and on-screen controls; behaviour tree
   values as text, lists and maps that visual scripts read and set; visual scripts with debugging

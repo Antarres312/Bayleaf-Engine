@@ -5,7 +5,7 @@
 <h1 align="center">Bayleaf Engine</h1>
 
 <p align="center">
-  <a href="docs/changelog/0.6.0.md"><img alt="Version 0.6.0" src="https://img.shields.io/badge/version-0.6.0-3f8f4f?style=flat-square"></a>
+  <a href="docs/changelog/0.6.0.md"><img alt="Version 0.6.1" src="https://img.shields.io/badge/version-0.6.1-3f8f4f?style=flat-square"></a>
   <a href="docs/vision.md"><img alt="Status: pre-alpha" src="https://img.shields.io/badge/status-pre--alpha-c98a2b?style=flat-square"></a>
   <img alt="Rust 1.95 or newer" src="https://img.shields.io/badge/rust-1.95%2B-b7410e?style=flat-square&logo=rust&logoColor=white">
   <img alt="Windows, Linux, macOS and the web" src="https://img.shields.io/badge/runs%20on-Windows%20%C2%B7%20Linux%20%C2%B7%20macOS%20%C2%B7%20web-5a6f7d?style=flat-square">
@@ -342,7 +342,7 @@ Setup for Claude Code and the editor bridge is in [docs/automation.md](docs/auto
 ## Versions
 
 `main` holds released versions, each tagged `vX.Y.Z` by Semantic Versioning, and work happens on
-`develop`. The current version is **0.6.0**. What each release brings is in the
+`develop`. The current version is **0.6.1**. What each release brings is in the
 [changelog](docs/changelog/README.md), and how releases are made is in
 [docs/releasing.md](docs/releasing.md).
 
