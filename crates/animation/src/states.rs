@@ -9,6 +9,16 @@ use crate::motion::{Motion, Number, Parameter};
 
 use std::collections::BTreeMap;
 
+mod registered;
+
+pub use registered::{ConditionStep, KindCompiler, KindStep, MotionStep};
+
+/// The node kinds of animation states: [`CATALOG`] with those the engine's modules and a project's
+/// plugins registered (`bayleaf_graph::register`), as editors, commands and the compiler use them.
+pub fn catalog() -> &'static Catalog {
+    bayleaf_graph::registered(&CATALOG)
+}
+
 const fn pin(name: &'static str, label: &'static str, ty: PinType) -> PinDef {
     PinDef::new(name, label, ty)
 }
@@ -407,7 +417,7 @@ impl Compiler<'_> {
     }
 
     fn label(&self, node: u32) -> &'static str {
-        CATALOG.get(self.kind(node)).map_or("Node", |d| d.label)
+        catalog().get(self.kind(node)).map_or("Node", |d| d.label)
     }
 
     /// The node and output linked into `node`'s input `pin`.
@@ -491,10 +501,17 @@ impl Compiler<'_> {
                 let weight = self.number_into(node, "weight", 1.0);
                 Motion::Layer { base: Box::new(base), top: Box::new(top), joint, weight }
             }
-            _ => {
-                self.problems.push(Problem::on(node, format!("{} gives no motion", self.label(node))));
-                Motion::Rest
-            }
+            kind => match registered::motion(self, node, &kind.to_owned(), depth) {
+                Some(Ok(motion)) => motion,
+                Some(Err(problem)) => {
+                    self.problems.push(problem);
+                    Motion::Rest
+                }
+                None => {
+                    self.problems.push(Problem::on(node, format!("{} gives no motion", self.label(node))));
+                    Motion::Rest
+                }
+            },
         }
     }
 
@@ -558,10 +575,17 @@ impl Compiler<'_> {
             "and" => Condition::And(Box::new(self.condition_into(node, "a", true, depth)), Box::new(self.condition_into(node, "b", true, depth))),
             "or" => Condition::Or(Box::new(self.condition_into(node, "a", false, depth)), Box::new(self.condition_into(node, "b", false, depth))),
             "not" => Condition::Not(Box::new(self.condition_into(node, "in", false, depth))),
-            _ => {
-                self.problems.push(Problem::on(node, format!("{} gives no condition", self.label(node))));
-                Condition::Value(false)
-            }
+            kind => match registered::condition(self, node, &kind.to_owned(), depth) {
+                Some(Ok(condition)) => condition,
+                Some(Err(problem)) => {
+                    self.problems.push(problem);
+                    Condition::Value(false)
+                }
+                None => {
+                    self.problems.push(Problem::on(node, format!("{} gives no condition", self.label(node))));
+                    Condition::Value(false)
+                }
+            },
         }
     }
 }

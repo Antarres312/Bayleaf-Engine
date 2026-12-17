@@ -15,6 +15,10 @@ use bayleaf_graph::{Catalog, Graph, NodeDef, PinDef, PinDefault, PinType, Proble
 
 use PinType::{Any, Color, Float, Vec3};
 
+mod registered;
+
+pub use registered::{Expr, KindCompiler, KindStep, ValueStep};
+
 const fn pin(name: &'static str, label: &'static str, ty: PinType) -> PinDef {
     PinDef::new(name, label, ty)
 }
@@ -403,6 +407,12 @@ pub const CATALOG: Catalog = Catalog {
     ]),
 };
 
+/// The node kinds of material graphs: [`CATALOG`] with those the engine's modules and a project's
+/// plugins registered (`bayleaf_graph::register`), as editors, commands and the compiler use them.
+pub fn catalog() -> &'static Catalog {
+    bayleaf_graph::registered(&CATALOG)
+}
+
 /// Most images one material may use.
 pub const MAX_TEXTURES: usize = 4;
 
@@ -487,7 +497,7 @@ struct Compiler<'g> {
 
 /// Compiles a material graph. Problems name the node they are on.
 pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
-    if let Err(e) = graph.check(&CATALOG) {
+    if let Err(e) = graph.check(catalog()) {
         return Err(vec![Problem::graph(e.to_string())]);
     }
     let outputs: Vec<&bayleaf_graph::Node> = graph.nodes.iter().filter(|n| n.kind == "output" || n.kind == "customLighting").collect();
@@ -609,7 +619,7 @@ impl Compiler<'_> {
     /// The code and type of an input: its link, its stored value, or its default.
     fn input(&mut self, node: u32, pin: &str) -> Result<Code, Problem> {
         let graph = self.graph;
-        let (_, def) = graph.node_def(&CATALOG, node).map_err(|e| problem(node, &e.to_string()))?;
+        let (_, def) = graph.node_def(catalog(), node).map_err(|e| problem(node, &e.to_string()))?;
         let pin_def = def.input(pin).ok_or_else(|| problem(node, &format!("{} has no input {pin}", def.label)))?;
         if let Some(link) = self.graph.link_into(node, pin) {
             let (from, from_pin) = (link.from.node, link.from.pin.clone());
@@ -721,7 +731,7 @@ impl Compiler<'_> {
 
     fn output(&mut self, node: u32, pin: &str) -> Result<Code, Problem> {
         let graph = self.graph;
-        let (n, def) = graph.node_def(&CATALOG, node).map_err(|e| problem(node, &e.to_string()))?;
+        let (n, def) = graph.node_def(catalog(), node).map_err(|e| problem(node, &e.to_string()))?;
         let pin_def = def.output(pin).ok_or_else(|| problem(node, &format!("{} has no output {pin}", def.label)))?;
         if let Some(done) = self.done.get(&(node, pin_def.name)) {
             return Ok(done.clone());
@@ -903,7 +913,10 @@ impl Compiler<'_> {
                 let span = format!("select({from_high} - {from_low}, 1e-6, abs({from_high} - {from_low}) < 1e-6)");
                 (format!("({to_low} + ({v} - {from_low}) / {span} * ({to_high} - {to_low}))"), ty)
             }
-            other => return Err(problem(node, &format!("{other} nodes do not belong in a material"))),
+            other => match registered::value(self, node, other, pin) {
+                Some(code) => code?,
+                None => return Err(problem(node, &format!("{other} nodes do not belong in a material"))),
+            },
         };
         let variable = name(pin_def.name);
         self.lines.push(format!("let {variable} = {code};"));
@@ -1096,7 +1109,7 @@ impl MaterialLibrary {
         }
         let result = bayleaf_core::files::read_to_string(path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))
-            .and_then(|text| Graph::from_json(&text, &CATALOG).map_err(|e| format!("{}: {e}", path.display())))
+            .and_then(|text| Graph::from_json(&text, catalog()).map_err(|e| format!("{}: {e}", path.display())))
             .and_then(|graph| compile(&graph).map(Arc::new).map_err(|p| format!("{}: {}", path.display(), summary(&p))));
         self.entries.insert(key, Entry { modified, result: result.clone() });
         result
