@@ -230,6 +230,17 @@ impl Snapshot {
         }
     }
 
+    /// The document the step changes; a Terrain's height maps are saved with the scene.
+    fn doc(&self) -> Doc {
+        match self {
+            Self::Scene(_) => Doc::Scene,
+            Self::Graph(id, _) => Doc::Graph(*id),
+            Self::Timeline(_) => Doc::Timeline,
+            #[cfg(feature = "terrain")]
+            Self::Terrain(_) => Doc::Scene,
+        }
+    }
+
     /// What kind of document the step restores, as `edit.history` names it.
     fn kind(&self) -> &'static str {
         match self {
@@ -266,6 +277,21 @@ struct HistoryStep {
     command: String,
     before: Snapshot,
     merge_key: Option<String>,
+    /// Given anew each time the step is made or changes (a merged edit), never reused: a document
+    /// is as it was saved when the newest of its steps still applied is the one it was saved at.
+    serial: u64,
+}
+
+/// A document the undo history changes, for knowing when undo or redo takes it back to the
+/// state it was saved in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Doc {
+    /// The scene, or the prefab open on its own.
+    Scene,
+    /// A graph, by its id among the open graphs.
+    Graph(u64),
+    /// The open timeline.
+    Timeline,
 }
 
 /// Which document a command changes, and so what its undo step restores.
@@ -293,6 +319,14 @@ pub struct Session {
     dirty: bool,
     undo: Vec<HistoryStep>,
     redo: Vec<HistoryStep>,
+    /// The last serial an undo step was given.
+    serials: u64,
+    /// For each document, the serial of the newest step that applied when it was last saved or
+    /// opened; one missing counts as 0, before any step.
+    saved: std::collections::HashMap<Doc, u64>,
+    /// For each document, the serial of the newest of its steps no longer in the history that
+    /// still applies (trimmed for the budget), or a fresh serial when its steps were dropped.
+    floors: std::collections::HashMap<Doc, u64>,
     play: Option<play::Play>,
     /// What the Scene view last drew of navigation, kept until the baked files change.
     #[cfg(feature = "navigation")]
@@ -805,13 +839,81 @@ impl Session {
             problems.push(message);
         }
         self.forget(|s| matches!(s, Snapshot::Scene(_)));
+        if !self.dirty {
+            self.mark_saved(Doc::Scene);
+        }
         problems
     }
 
     /// Drops the undo and redo steps `which` selects.
     fn forget(&mut self, which: impl Fn(&Snapshot) -> bool) {
+        let gone: Vec<Doc> = self.undo.iter().chain(&self.redo).filter(|s| which(&s.before)).map(|s| s.before.doc()).collect();
         self.undo.retain(|s| !which(&s.before));
         self.redo.retain(|s| !which(&s.before));
+        // What those steps did can no longer be taken back, so no undo reaches a saved state
+        // before them.
+        for doc in gone {
+            let fresh = self.fresh_serial();
+            self.floors.insert(doc, fresh);
+        }
+    }
+
+    /// A serial no undo step had before.
+    fn fresh_serial(&mut self) -> u64 {
+        self.serials += 1;
+        self.serials
+    }
+
+    /// Where `doc` stands in the history: the serial of the newest of its steps that applies
+    /// (also those of the scene underneath an open prefab, for graphs and timelines).
+    fn position(&self, doc: Doc) -> u64 {
+        let underneath = self.prefab_edits.iter().rev().filter(|_| doc != Doc::Scene).flat_map(|e| e.undo_steps().iter().rev());
+        self.undo
+            .iter()
+            .rev()
+            .chain(underneath)
+            .find(|s| s.before.doc() == doc)
+            .map(|s| s.serial)
+            .unwrap_or_else(|| self.floors.get(&doc).copied().unwrap_or(0))
+    }
+
+    /// `doc` was saved (or opened from its file) as it now is.
+    pub(crate) fn mark_saved(&mut self, doc: Doc) {
+        self.saved.insert(doc, self.position(doc));
+    }
+
+    /// After undo or redo of a step of `doc`: it has no unsaved changes when it is back where it
+    /// was saved.
+    fn settle(&mut self, doc: Doc) {
+        if self.saved.get(&doc).copied().unwrap_or(0) != self.position(doc) {
+            return;
+        }
+        match doc {
+            Doc::Scene => self.dirty = false,
+            Doc::Graph(id) => {
+                if let Some(graph) = self.graph.as_mut().filter(|g| g.id == id) {
+                    graph.dirty = false;
+                }
+            }
+            Doc::Timeline => {
+                if let Some(timeline) = self.timeline.as_mut() {
+                    timeline.dirty = false;
+                }
+            }
+        }
+    }
+
+    /// The scene's saved point and floor, swapped with those of a prefab opened or closed on its
+    /// own (`prefab.open`, `prefab.close`): its undo steps go with it.
+    pub(crate) fn swap_scene_points(&mut self, points: (Option<u64>, Option<u64>)) -> (Option<u64>, Option<u64>) {
+        let old = (self.saved.remove(&Doc::Scene), self.floors.remove(&Doc::Scene));
+        if let Some(saved) = points.0 {
+            self.saved.insert(Doc::Scene, saved);
+        }
+        if let Some(floor) = points.1 {
+            self.floors.insert(Doc::Scene, floor);
+        }
+        old
     }
 
     /// Drops the oldest undo steps beyond [`MAX_UNDO_STEPS`] or [`UNDO_BUDGET_BYTES`]. The newest
@@ -823,7 +925,10 @@ impl Session {
             total -= self.undo[drop].before.len();
             drop += 1;
         }
-        self.undo.drain(..drop);
+        // The dropped steps stay done: each document's newest of them is where undo stops.
+        for step in self.undo.drain(..drop) {
+            self.floors.insert(step.before.doc(), step.serial);
+        }
     }
 
     /// Bytes the undo and redo steps keep.
@@ -860,15 +965,24 @@ impl Session {
             self.follow_scene();
             return;
         };
+        let serial = self.fresh_serial();
         match self.undo.last_mut() {
-            Some(HistoryStep { before: Snapshot::Scene(step), .. }) if merges => add_changes(step, changes),
+            Some(HistoryStep { before: Snapshot::Scene(step), serial: at, .. }) if merges => {
+                add_changes(step, changes);
+                *at = serial;
+            }
             // Merged into a step of another document: it goes back with the scene step before.
             _ if merges => {
-                if let Some(Snapshot::Scene(step)) = self.undo.iter_mut().rev().map(|s| &mut s.before).find(|b| matches!(b, Snapshot::Scene(_))) {
+                if let Some(HistoryStep { before: Snapshot::Scene(step), serial: at, .. }) =
+                    self.undo.iter_mut().rev().find(|s| matches!(s.before, Snapshot::Scene(_)))
+                {
                     add_changes(step, changes);
+                    *at = serial;
                 }
             }
-            _ => self.undo.push(HistoryStep { command: id.to_owned(), before: Snapshot::Scene(vec![changes]), merge_key: merge_key.map(str::to_owned) }),
+            _ => {
+                self.undo.push(HistoryStep { command: id.to_owned(), before: Snapshot::Scene(vec![changes]), merge_key: merge_key.map(str::to_owned), serial })
+            }
         }
         self.trim_history();
         self.follow_scene();
@@ -1212,8 +1326,15 @@ impl CommandRegistry {
                 if spec.mutates == Mutates::Scene {
                     session.record_scene_step(id, merges, merge_key);
                 } else if !merges {
-                    session.undo.push(HistoryStep { command: id.to_owned(), before, merge_key: merge_key.map(str::to_owned) });
+                    let serial = session.fresh_serial();
+                    session.undo.push(HistoryStep { command: id.to_owned(), before, merge_key: merge_key.map(str::to_owned), serial });
                     session.trim_history();
+                } else {
+                    // The step it merged into now ends somewhere else.
+                    let serial = session.fresh_serial();
+                    if let Some(step) = session.undo.last_mut() {
+                        step.serial = serial;
+                    }
                 }
                 match spec.mutates {
                     Mutates::Graph => {

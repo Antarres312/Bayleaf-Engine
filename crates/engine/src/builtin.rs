@@ -67,7 +67,9 @@ fn undo(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     let step = session.undo.pop().ok_or_else(|| CommandError::Said(crate::msg!("nothing to undo")))?;
     let command = step.command.clone();
     let current = restore(session, step.before)?;
-    session.redo.push(HistoryStep { command: step.command, before: current, merge_key: None });
+    let doc = current.doc();
+    session.redo.push(HistoryStep { command: step.command, before: current, merge_key: None, serial: step.serial });
+    session.settle(doc);
     Ok(json!({ "undone": command }))
 }
 
@@ -75,7 +77,9 @@ fn redo(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     let step = session.redo.pop().ok_or_else(|| CommandError::Said(crate::msg!("nothing to redo")))?;
     let command = step.command.clone();
     let current = restore(session, step.before)?;
-    session.undo.push(HistoryStep { command: step.command, before: current, merge_key: None });
+    let doc = current.doc();
+    session.undo.push(HistoryStep { command: step.command, before: current, merge_key: None, serial: step.serial });
+    session.settle(doc);
     Ok(json!({ "redone": command }))
 }
 
