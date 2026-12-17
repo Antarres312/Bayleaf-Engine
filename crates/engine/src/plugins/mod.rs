@@ -17,6 +17,7 @@
 pub mod build;
 pub mod builtin;
 mod cmds;
+pub mod editor_parts;
 pub(crate) mod wasm;
 
 #[cfg(test)]
@@ -35,7 +36,14 @@ use serde_json::{Value, json};
 use crate::{CommandError, CommandSpec, Level, Mutates, Prompt, Session};
 
 pub use cmds::RESTART_MISSING;
-pub(crate) use cmds::{builtin_sources, commands};
+pub(crate) use cmds::builtin_sources;
+
+/// The plugin commands: the project's plugins, and their editor parts.
+pub(crate) fn commands() -> Vec<CommandSpec> {
+    let mut all = cmds::commands();
+    all.extend(editor_parts::commands());
+    all
+}
 
 /// Where a project's plugins' WebAssembly is built, inside the project folder.
 pub const BUILD_FOLDER: &str = ".build/plugins";
@@ -166,6 +174,8 @@ pub struct Plugins {
     current: Option<String>,
     /// The licence checks made when plugins were turned on, by plugin id.
     pub(crate) licences: std::collections::BTreeMap<String, build::Licence>,
+    /// What a plugin's Scene view tool drew with its last event.
+    pub(crate) tool_drawing: Option<editor_parts::ToolDrawing>,
 }
 
 impl Plugins {
@@ -225,7 +235,7 @@ pub fn matches(manifest: &Manifest, described: &Value) -> Result<(), String> {
             return Err(format!("{name:?} is not a name for a system or command (a lowercase letter, then letters and digits)"));
         }
     }
-    Ok(())
+    editor_parts::check_commands(manifest, described)
 }
 
 /// The parts the code described as `described` adds.
@@ -708,6 +718,11 @@ pub(crate) fn step(session: &mut Session, dt: f32) {
     }
 }
 
+/// The command `name` of the open project's running plugin `plugin`, with the plugin's place.
+pub(crate) fn command_named(session: &Session, plugin: &str, name: &str) -> Option<(usize, CommandPart)> {
+    command_of(session, &format!("{plugin}.{name}"))
+}
+
 /// The plugin command `id` of the open project, with the plugin that adds it.
 fn command_of(session: &Session, id: &str) -> Option<(usize, CommandPart)> {
     session.plugins.loaded.iter().enumerate().find_map(|(i, p)| p.parts.commands.iter().find(|c| c.id == id).filter(|_| p.running()).map(|c| (i, c.clone())))
@@ -782,6 +797,13 @@ pub(crate) fn command_infos(session: &Session) -> Vec<crate::CommandInfo> {
 fn run_current(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let id = session.plugins.current.take().ok_or_else(|| CommandError::Failed("no plugin command was asked for".to_owned()))?;
     let (index, command) = command_of(session, &id).ok_or_else(|| CommandError::Unknown(id.clone()))?;
+    call_command(session, index, &command, params, command.changes)
+}
+
+/// Runs the command `command` of the plugin at `index` with `params`, on a copy of the objects in
+/// both ways of running, and applies its changes through the scene's edits; a change is refused
+/// unless `may_change`.
+pub(crate) fn call_command(session: &mut Session, index: usize, command: &CommandPart, params: &Value, may_change: bool) -> Result<Value, CommandError> {
     let input = json!({
         "call": "command", "name": command.name, "params": if params.is_null() { json!({}) } else { params.clone() },
         "delta": 0.0, "time": session.play_time(),
@@ -813,8 +835,9 @@ fn run_current(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     if let Some(why) = guest::failure(&answer) {
         return Err(CommandError::Failed(why));
     }
-    if !command.changes && answer["changes"].as_array().is_some_and(|c| !c.is_empty()) {
-        return Err(CommandError::Failed(format!("{} changed the scene, but the plugin says it does not change it", command.label)));
+    if !may_change && answer["changes"].as_array().is_some_and(|c| !c.is_empty()) {
+        let why = if command.changes { "it may change nothing here (a refresh, or a tool's pointer moving without a button down)" } else { "the plugin says it does not change it" };
+        return Err(CommandError::Failed(format!("{} changed the scene, but {why}", command.label)));
     }
     apply(session, index, answer["changes"].as_array().map_or(&[][..], Vec::as_slice))
         .map_err(|why| CommandError::Failed(format!("{}: {why}", command.label)))?;

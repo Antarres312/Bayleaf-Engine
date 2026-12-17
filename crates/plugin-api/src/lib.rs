@@ -17,6 +17,7 @@
 
 pub mod guest;
 pub mod manifest;
+pub mod ui;
 pub mod wire;
 
 use std::collections::HashMap;

@@ -51,6 +51,9 @@ pub struct Manifest {
     /// Its components.
     #[serde(default)]
     pub components: Vec<ComponentDesc>,
+    /// Its editor parts: Inspector cards, panels and Scene view tools ([`crate::ui`]).
+    #[serde(default, skip_serializing_if = "crate::ui::EditorParts::is_empty")]
+    pub ui: crate::ui::EditorParts,
 }
 
 /// How a plugin suggests running in the editor (`"editor"` in its manifest).
@@ -313,6 +316,7 @@ impl Manifest {
             }
             check_fields(component)?;
         }
+        self.ui.check(&self.components)?;
         for key in &self.reach.components {
             if key.is_empty() || key.contains('.') && !bayleaf_scene::registry::is_plugin_key(key) {
                 return Err(format!("{key:?} is not a component's key"));
@@ -349,7 +353,7 @@ pub fn check_id(id: &str) -> Result<(), String> {
     }
 }
 
-fn check_fields(component: &ComponentDesc) -> Result<(), String> {
+pub(crate) fn check_fields(component: &ComponentDesc) -> Result<(), String> {
     if component.fields.len() > MAX_FIELDS {
         return Err(format!("a component has at most {MAX_FIELDS} fields"));
     }

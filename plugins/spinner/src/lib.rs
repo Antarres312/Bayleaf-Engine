@@ -1,7 +1,12 @@
 //! An example plugin (`docs/plugins.md`): the Spin component turns its object about an axis while
 //! the game plays, and counts how far it turned. Its commands set the speed of objects, read speeds
 //! from a project file (when the person grants the project's files), and count the spinners.
+//!
+//! Its editor parts (`"ui"` in `plugin.json`): a card for Spin with its turns and a Reverse button,
+//! a Spinners panel listing the scene's spinners with a button that sets every speed, and a Give
+//! Spin tool that gives the objects the pointer clicks or drags over a Spin.
 
+use bayleaf_plugin_api::ui::{Draw, Phase, ToolEvent};
 use bayleaf_plugin_api::{Component, Ctx, Object, Plugin, Value, json};
 use serde::{Deserialize, Serialize};
 
@@ -87,6 +92,74 @@ fn count(ctx: &mut Ctx<'_>, _: &Value) -> Result<Value, String> {
     Ok(json!({ "spinners": objects.len(), "turned": turned }))
 }
 
+/// The object a command's `id` names.
+fn id(params: &Value) -> Result<Object, String> {
+    params["id"].as_str().and_then(|h| Object::parse_hex(h).ok()).ok_or_else(|| "give id: the object".to_owned())
+}
+
+/// `{id}`: what the Spin card shows besides its fields: how many turns it made.
+fn describe(ctx: &mut Ctx<'_>, params: &Value) -> Result<Value, String> {
+    let spin = ctx.get::<Spin>(id(params)?).ok_or("the object has no Spin")?;
+    Ok(json!({ "turns": (spin.turned / 360.0 * 100.0).round() / 100.0 }))
+}
+
+/// `{id}`: turns the other way at the same speed.
+fn reverse(ctx: &mut Ctx<'_>, params: &Value) -> Result<Value, String> {
+    let spin = ctx.get_mut::<Spin>(id(params)?).ok_or("the object has no Spin")?;
+    spin.speed = -spin.speed;
+    Ok(json!({ "speed": spin.speed }))
+}
+
+/// What the Spinners panel shows: how many spin, how far in all, and each with its speed.
+fn list(ctx: &mut Ctx<'_>, _: &Value) -> Result<Value, String> {
+    let objects = ctx.objects::<Spin>();
+    let mut items = Vec::new();
+    let mut turned = 0.0;
+    for object in &objects {
+        if let Some(spin) = ctx.get::<Spin>(*object) {
+            turned += spin.turned;
+            items.push(json!({ "object": object.to_hex(), "text": format!("{} degrees a second about {}", spin.speed, spin.axis.to_uppercase()) }));
+        }
+    }
+    Ok(json!({ "spinners": objects.len(), "turned": turned.round(), "objects": items }))
+}
+
+/// `{speed}`: gives every Spin this speed.
+fn set_all(ctx: &mut Ctx<'_>, params: &Value) -> Result<Value, String> {
+    let speed = speed_of(&params["speed"])?;
+    let mut changed = 0;
+    ctx.each::<Spin>(|_, spin| {
+        spin.speed = speed;
+        changed += 1;
+    });
+    Ok(json!({ "changed": changed }))
+}
+
+/// The Give Spin tool: a press or a drag over an object gives it a Spin at the tool's speed and
+/// axis (or sets those of the Spin it has); hovering draws a circle on the object under the pointer.
+fn give(ctx: &mut Ctx<'_>, params: &Value) -> Result<Value, String> {
+    let event = ToolEvent::of(params)?;
+    let Some(hit) = event.hit else { return Ok(json!({ "draw": [] })) };
+    let speed = speed_of(event.options.get("speed").unwrap_or(&json!(90.0)))?;
+    let axis = event.options.get("axis").and_then(Value::as_str).unwrap_or("y").to_owned();
+    let mut given = false;
+    if matches!(event.phase, Phase::Press | Phase::Drag)
+        && let Some(object) = hit.object
+    {
+        given = match ctx.get_mut::<Spin>(object) {
+            Some(spin) => {
+                spin.speed = speed;
+                spin.axis.clone_from(&axis);
+                true
+            }
+            None => ctx.add(object, Spin { speed, axis, turned: 0.0 }),
+        };
+    }
+    let color = if hit.object.is_some() { [1.0, 0.75, 0.2, 1.0] } else { [0.6, 0.6, 0.6, 1.0] };
+    let draw = Draw::new().wire_circle(hit.point, [0.0, 1.0, 0.0], 0.6, color).point(hit.point, 6.0, color);
+    Ok(json!({ "given": given, "draw": draw.done() }))
+}
+
 pub fn plugin() -> Plugin {
     Plugin::new("example.spinner")
         .component::<Spin>()
@@ -100,6 +173,11 @@ pub fn plugin() -> Plugin {
             load_speeds,
         )
         .command("count", "Count Spinners", "none; returns {spinners, turned}", false, count)
+        .command("describe", "Describe Spin", "{id}; returns {turns}: how many turns the object's Spin made", false, describe)
+        .command("reverse", "Reverse Spin", "{id}: the object's Spin turns the other way", true, reverse)
+        .command("list", "List Spinners", "none; returns {spinners, turned, objects: [{object, text}]}", false, list)
+        .command("setAll", "Set Every Spin Speed", "{speed}: every Spin of the scene turns at this speed", true, set_all)
+        .command("give", "Give Spin", "a Scene view tool's event (bayleaf_plugin_api::ui::ToolEvent): gives the object under the pointer a Spin with the tool's speed and axis", true, give)
 }
 
 bayleaf_plugin_api::export!(plugin);
