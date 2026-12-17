@@ -14,8 +14,9 @@ use serde::{Deserialize, Serialize};
 pub const SETTINGS_EXTENSION: &str = "bimport";
 pub const FORMAT: &str = "bayleaf.import";
 /// Version 2 added an image's sharp pixels (`image.sharp`); version 3 a model placed as objects
-/// (`model.objects`); version 4 a font's atlas (`font`).
-pub const VERSION: u32 = 4;
+/// (`model.objects`); version 4 a font's atlas (`font`); version 5 a file a plugin imports
+/// (`plugin`).
+pub const VERSION: u32 = 5;
 /// Largest settings file read, in bytes.
 const MAX_SETTINGS_BYTES: u64 = 64 << 10;
 
@@ -36,7 +37,27 @@ pub struct ImportSettings {
     /// For a font (`.ttf`, `.otf`; version 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font: Option<FontImport>,
+    /// For a file a plugin's importer brings in (version 5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<PluginImport>,
 }
+
+/// How a plugin's importer reads a file, and what it made of it last.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginImport {
+    /// The importer: its plugin's id, a dot, and its name.
+    pub importer: String,
+    /// Its settings, as the importer's manifest describes them.
+    #[serde(default)]
+    pub settings: serde_json::Value,
+    /// The project files its last import wrote, from the project folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub made: Vec<String>,
+}
+
+/// Most files one plugin import is recorded as making.
+pub const MAX_MADE: usize = 256;
 
 /// How a font's atlas is baked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,13 +249,22 @@ impl ImportDefaults {
             image: (kind == Imported::Image).then(|| self.image.clone()),
             sound: (kind == Imported::Sound).then(|| self.sound.clone()),
             font: (kind == Imported::Font).then(|| self.font.clone()),
+            plugin: None,
         })
     }
 
     /// Checks every value, as a file's own settings are checked.
     pub fn validate(&self) -> Result<(), String> {
-        ImportSettings { format: FORMAT.to_owned(), version: VERSION, model: Some(self.model.clone()), image: None, sound: None, font: Some(self.font.clone()) }
-            .validate()
+        ImportSettings {
+            format: FORMAT.to_owned(),
+            version: VERSION,
+            model: Some(self.model.clone()),
+            image: None,
+            sound: None,
+            font: Some(self.font.clone()),
+            plugin: None,
+        }
+        .validate()
     }
 }
 
@@ -299,6 +329,18 @@ impl ImportSettings {
         }
         if let Some(font) = &self.font {
             font.validate()?;
+        }
+        if let Some(plugin) = &self.plugin {
+            let id = plugin.importer.len() <= 200 && plugin.importer.contains('.') && plugin.importer.chars().all(|c| c.is_ascii_alphanumeric() || c == '.');
+            if !id {
+                return Err(format!("{:?} does not name a plugin's importer", plugin.importer));
+            }
+            if !(plugin.settings.is_object() || plugin.settings.is_null()) {
+                return Err("a plugin import's settings are a map".to_owned());
+            }
+            if plugin.made.len() > MAX_MADE || plugin.made.iter().any(|m| m.is_empty() || m.len() > 1024) {
+                return Err(format!("a plugin import makes 1 to {MAX_MADE} files, each named by its path"));
+            }
         }
         Ok(())
     }

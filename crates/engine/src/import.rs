@@ -2,7 +2,8 @@
 //! (a drop from the system, or an agent) into a folder of the project, checking first that each
 //! can be read, so nothing half-imported stays behind. Models and images get import settings beside
 //! them, starting with the project's import defaults (`asset.importSettings.get`/`.set`,
-//! `.applyDefaults`). `scene.file.place` puts a model or sound in the scene
+//! `.applyDefaults`). A file of a kind a plugin of the project imports goes through its importer
+//! (`crate::plugins::importers`). `scene.file.place` puts a model or sound in the scene
 //! as an object, and `scene.image.apply` makes an image an object's look.
 
 use std::path::{Path, PathBuf};
@@ -121,21 +122,21 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "asset.import",
             "Import Files",
-            "{files: [path], folder?}: copies models (.glb, .gltf, .obj or .fbx with the files it names), images (.png, .jpg), sounds and fonts (.ttf, .otf) into a folder of the project (relative to the project folder; the project folder when left out), each read first, so a file that cannot be read says why and nothing is copied. A name already taken gets a number. Models, images, sounds and fonts get import settings beside them. A file already in the project stays where it is. Returns {imported: [{path, kind, source}]}, paths relative to the project folder",
+            "{files: [path], folder?}: copies models (.glb, .gltf, .obj or .fbx with the files it names), images (.png, .jpg), sounds and fonts (.ttf, .otf) into a folder of the project (relative to the project folder; the project folder when left out), each read first, so a file that cannot be read says why and nothing is copied. A file of a kind a plugin of the project imports (project.plugins.list: importers) is copied in and imported by it, which writes what it makes of it as project files. A name already taken gets a number. Models, images, sounds, fonts and plugin-imported files get import settings beside them. A file already in the project stays where it is. Returns {imported: [{path, kind, source, importer?, made?}]}, paths relative to the project folder; kind is \"plugin\" for a plugin's import, made the files it wrote",
             Mutates::No,
             asset_import,
         ),
         spec(
             "asset.importSettings.get",
             "Import Settings",
-            "{path}: how a model, image, sound or font of the project is read: {settings: {model?: {scale, upAxis: \"y\" | \"z\", objects?}, image?: {mipmaps, colorSpace, compression, sharp}, sound?: {stream}, font?: {ranges: [\"digits\" | \"latin\" | \"latinExtended\" | \"greek\" | \"cyrillic\"], text?, atlasSize: 256 | 512 | 1024 | 2048 | 4096, atlas: \"distance\" | \"coverage\"}}, saved}; saved is false while it has only the defaults",
+            "{path}: how a model, image, sound or font of the project is read: {settings: {model?: {scale, upAxis: \"y\" | \"z\", objects?}, image?: {mipmaps, colorSpace, compression, sharp}, sound?: {stream}, font?: {ranges: [\"digits\" | \"latin\" | \"latinExtended\" | \"greek\" | \"cyrillic\"], text?, atlasSize: 256 | 512 | 1024 | 2048 | 4096, atlas: \"distance\" | \"coverage\"}, plugin?: {importer, settings, made}}, saved}; saved is false while it has only the defaults. A file a plugin imports has plugin: its importer, its settings (the fields the importer's manifest describes) and the files its last import made",
             Mutates::No,
             import_settings_get,
         ),
         spec(
             "asset.importSettings.set",
             "Set Import Settings",
-            "{path, settings: {model?: {scale, upAxis, objects?}, image?: {mipmaps, colorSpace, compression, sharp?}, sound?: {stream}, font?: {ranges?, text?, atlasSize?, atlas?}}}: saves how a model, image, sound or font is read, beside it; scenes using it read it again (a font's atlas is baked again when next drawn, or now with asset.font.rebuild). Returns {path} of the settings file",
+            "{path, settings: {model?: {scale, upAxis, objects?}, image?: {mipmaps, colorSpace, compression, sharp?}, sound?: {stream}, font?: {ranges?, text?, atlasSize?, atlas?}, plugin?: {settings}}}: saves how a model, image, sound or font is read, beside it; scenes using it read it again (a font's atlas is baked again when next drawn, or now with asset.font.rebuild). A file a plugin imports takes plugin.settings (fields left out keep theirs) and is imported again with them. Returns {path} of the settings file, and for a plugin's import {path, made}",
             Mutates::No,
             import_settings_set,
         ),
@@ -211,9 +212,12 @@ struct ImportParams {
 /// One file to bring in, once checked: where from, the files beside it it needs, and its kind.
 struct Planned {
     source: PathBuf,
-    kind: Kind,
+    /// The engine's own kind, or `None` for a plugin's import.
+    kind: Option<Kind>,
     /// For a model: the files it names, relative to its folder.
     beside: Vec<PathBuf>,
+    /// The plugin's importer that brings it in.
+    importer: Option<crate::plugins::importers::Found>,
 }
 
 fn asset_import(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -236,16 +240,22 @@ fn asset_import(session: &mut Session, params: &Value) -> Result<Value, CommandE
         if !source.is_file() {
             return Err(CommandError::BadParams(format!("{} is not a file", source.display())));
         }
-        let kind = Kind::of(&source).ok_or_else(|| CommandError::Failed(not_importable(&source)))?;
+        let Some(kind) = Kind::of(&source) else {
+            // A plugin of the project may import it: its importer reads it once it is copied in.
+            let importer = crate::plugins::importers::find(session, &source)?.ok_or_else(|| CommandError::Failed(not_importable(&source)))?;
+            planned.push(Planned { source, kind: None, beside: Vec::new(), importer: Some(importer) });
+            continue;
+        };
         check_readable(&source, kind).map_err(CommandError::Failed)?;
         let beside = if kind == Kind::Model { bayleaf_render::assets::model_files(&source).map_err(CommandError::Failed)? } else { Vec::new() };
         let source_folder = source.parent().unwrap_or(Path::new("."));
         for extra in &beside {
             session.allowed(&source_folder.join(extra), Access::Read)?;
         }
-        planned.push(Planned { source, kind, beside });
+        planned.push(Planned { source, kind: Some(kind), beside, importer: None });
     }
     let mut created: Vec<PathBuf> = Vec::new();
+    let mut written: Vec<String> = Vec::new();
     let mut imported = Vec::new();
     let result = (|| -> Result<(), CommandError> {
         for plan in &planned {
@@ -255,7 +265,27 @@ fn asset_import(session: &mut Session, params: &Value) -> Result<Value, CommandE
             } else {
                 copy_in(session, plan, &folder, &mut created)?
             };
-            let mut entry = json!({ "path": relative(session, &path), "kind": plan.kind.word(), "source": plan.source });
+            if let Some(found) = &plan.importer {
+                // What the plugin made goes with it if a later file fails.
+                let mut made = Vec::new();
+                let had_settings = settings_path(&path).is_file();
+                // A file already in the project keeps the settings it has.
+                let (settings, _, _) = crate::plugins::importers::settings_of(found, &path)?;
+                let done = crate::plugins::importers::import(session, found, &path, &settings, &mut made);
+                if !had_settings {
+                    created.push(settings_path(&path));
+                }
+                // The files it wrote may have been there before (the plugin chose where): they
+                // are never taken away, only named if the import fails.
+                written.extend(made);
+                let done = done?;
+                imported.push(
+                    json!({ "path": relative(session, &path), "kind": "plugin", "source": plan.source, "importer": done["importer"], "made": done["made"] }),
+                );
+                continue;
+            }
+            let kind = plan.kind.unwrap_or(Kind::Model);
+            let mut entry = json!({ "path": relative(session, &path), "kind": kind.word(), "source": plan.source });
             // It starts with the project's import defaults.
             if let Some((settings, note)) = project_defaults_for(session, &path)
                 && !settings_path(&path).exists()
@@ -279,6 +309,9 @@ fn asset_import(session: &mut Session, params: &Value) -> Result<Value, CommandE
             } else {
                 let _ = std::fs::remove_file(path);
             }
+        }
+        if !written.is_empty() {
+            return Err(CommandError::Failed(format!("{problem} (a plugin's importer had written {}, which stay)", written.join(", "))));
         }
         return Err(problem);
     }
@@ -340,8 +373,24 @@ fn settings_target(session: &Session, path: &Path, access: Access) -> Result<Pat
     Ok(file)
 }
 
+/// A file of the project a plugin imports, checked for reading (or writing its settings), with
+/// its importer; `None` for a file of the engine's own kinds.
+fn plugin_target(session: &Session, path: &Path, access: Access) -> Result<Option<(PathBuf, crate::plugins::importers::Found)>, CommandError> {
+    let file = session.allowed(&session.script_dir().join(path), Access::Read)?;
+    if !file.is_file() || ImportSettings::defaults_for(&file).is_some() {
+        return Ok(None);
+    }
+    let Some(found) = crate::plugins::importers::find(session, &file)? else { return Ok(None) };
+    session.allowed(&settings_path(&file), access)?;
+    Ok(Some((file, found)))
+}
+
 fn import_settings_get(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: PathParams = parse(params)?;
+    if let Some((file, found)) = plugin_target(session, &p.path, Access::Read)? {
+        let (settings, made, saved) = crate::plugins::importers::settings_of(&found, &file)?;
+        return Ok(json!({ "settings": { "plugin": { "importer": found.id, "settings": settings, "made": made } }, "saved": saved }));
+    }
     let file = settings_target(session, &p.path, Access::Read)?;
     let settings = ImportSettings::read_for(&file).map_err(CommandError::Failed)?;
     Ok(json!({ "settings": settings, "saved": settings_path(&file).is_file() }))
@@ -356,6 +405,22 @@ struct SetParams {
 
 fn import_settings_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: SetParams = parse(params)?;
+    if let Some((file, found)) = plugin_target(session, &p.path, Access::Write)? {
+        let given = p.settings.as_object().ok_or_else(|| CommandError::BadParams("settings must be an object".to_owned()))?;
+        if let Some(other) = given.keys().find(|k| *k != "plugin") {
+            return Err(CommandError::BadParams(format!("{} is imported by a plugin: it has no {other:?} import settings", file.display())));
+        }
+        let (mut settings, mut made, _) = crate::plugins::importers::settings_of(&found, &file)?;
+        if let Some(plugin) = given.get("plugin") {
+            let plugin = plugin.as_object().ok_or_else(|| CommandError::BadParams("plugin must be an object".to_owned()))?;
+            if let Some(other) = plugin.keys().find(|k| *k != "settings") {
+                return Err(CommandError::BadParams(format!("plugin import settings take only settings, not {other:?}")));
+            }
+            merge(&mut settings, plugin.get("settings").unwrap_or(&json!({})))?;
+        }
+        let done = crate::plugins::importers::import(session, &found, &file, &settings, &mut made)?;
+        return Ok(json!({ "path": settings_path(&file), "made": done["made"] }));
+    }
     let file = settings_target(session, &p.path, Access::Write)?;
     let mut settings = ImportSettings::defaults_for(&file).ok_or_else(|| CommandError::Said(crate::msg!("no import settings for this file")))?;
     let given = p.settings.as_object().ok_or_else(|| CommandError::BadParams("settings must be an object".to_owned()))?;
@@ -496,6 +561,7 @@ fn apply_defaults(session: &mut Session, params: &Value) -> Result<Value, Comman
             image: defaults.image.clone().or(current.image.clone()),
             sound: defaults.sound.clone().or(current.sound.clone()),
             font: defaults.font.clone().or(current.font.clone()),
+            plugin: current.plugin.clone(),
             ..defaults
         };
         let path = settings_path(&file);

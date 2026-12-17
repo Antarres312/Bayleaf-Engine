@@ -17,6 +17,8 @@
 pub mod build;
 pub mod builtin;
 mod cmds;
+pub mod importers;
+pub mod nodes;
 pub(crate) mod wasm;
 
 #[cfg(test)]
@@ -90,6 +92,9 @@ pub struct Entry {
 pub struct Parts {
     pub systems: Vec<String>,
     pub commands: Vec<CommandPart>,
+    /// Its node kinds' names, each with how it compiles (`Compile::to_json`).
+    pub nodes: Vec<(String, Value)>,
+    pub importers: Vec<String>,
 }
 
 /// One of a plugin's commands.
@@ -225,7 +230,12 @@ pub fn matches(manifest: &Manifest, described: &Value) -> Result<(), String> {
             return Err(format!("{name:?} is not a name for a system or command (a lowercase letter, then letters and digits)"));
         }
     }
-    Ok(())
+    let mut importers: Vec<String> = manifest.importers.iter().map(|i| i.name.clone()).collect();
+    importers.sort();
+    if names(&described["importers"]) != importers {
+        return Err(format!("its code imports with {:?}, its manifest describes the importers {:?}", names(&described["importers"]), importers));
+    }
+    nodes::matches(manifest, described)
 }
 
 /// The parts the code described as `described` adds.
@@ -245,6 +255,8 @@ fn parts(id: &str, described: &Value) -> Parts {
                 changes: c["changes"].as_bool().unwrap_or(true),
             })
             .collect(),
+        nodes: described["nodes"].as_array().into_iter().flatten().map(|n| (text(&n["name"]), n["compile"].clone())).collect(),
+        importers: described["importers"].as_array().into_iter().flatten().map(text).collect(),
     }
 }
 
@@ -259,7 +271,13 @@ pub(crate) fn entries(project: Option<&Path>) -> Vec<Entry> {
 
 /// What an isolated plugin of `session`'s project may reach of the files.
 fn files(session: &Session, entry: &Entry) -> wasm::Files {
-    wasm::Files { granted: entry.granted.project_files, project: session.project_dir().map(Path::to_path_buf), confinement: session.confinement.clone() }
+    wasm::Files {
+        granted: entry.granted.project_files,
+        write: entry.granted.write_project_files,
+        project: session.project_dir().map(Path::to_path_buf),
+        confinement: session.confinement.clone(),
+        source: None,
+    }
 }
 
 /// Reads one plugin: its manifest, and its code as the project asks it to run.
@@ -362,6 +380,7 @@ pub(crate) fn load(session: &mut Session) {
     session.plugins.loaded = loaded;
     session.plugins.read_for = Some(project);
     session.plugins.checked = Some(bayleaf_core::time::Instant::now());
+    nodes::register(session);
 }
 
 /// Reads the plugins when the project changed since they were read.
@@ -395,6 +414,7 @@ pub fn reload_changed(session: &mut Session) {
             changed.push(i);
         }
     }
+    let any = !changed.is_empty();
     for i in changed {
         let entry = session.plugins.loaded[i].entry.clone();
         let reloaded = load_one(session, entry);
@@ -405,6 +425,9 @@ pub fn reload_changed(session: &mut Session) {
         let level = if reloaded.failure().is_some() { Level::Error } else { Level::Info };
         session.plugins.loaded[i] = reloaded;
         session.say(level, said);
+    }
+    if any {
+        nodes::register(session);
     }
 }
 
@@ -559,6 +582,10 @@ impl Host for NativeHost<'_> {
         self.files.read(path)
     }
 
+    fn write_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        self.files.write(path, bytes)
+    }
+
     fn other(&self, world: &World, entity: Entity, key: &str) -> Option<Value> {
         if !self.granted.components.iter().any(|k| k == key) {
             return None;
@@ -651,6 +678,7 @@ fn stop(session: &mut Session, index: usize, why: String) {
     let name = session.plugins.loaded[index].name().to_owned();
     session.say(Level::Error, crate::msg!("The plugin {name} stopped: {why}", name = name, why = why));
     session.plugins.loaded[index].run = Run::Failed(why);
+    nodes::register(session);
 }
 
 /// Runs every running plugin's systems once, `dt` seconds after the last step of play.
@@ -777,6 +805,36 @@ pub(crate) fn command_infos(session: &Session) -> Vec<crate::CommandInfo> {
         .collect()
 }
 
+/// Runs a call (`bayleaf_plugin_api::guest`) of the plugin at `index`, built in or isolated, with
+/// the project's files as the person granted them (and the file `source` readable, for an
+/// importer); answers what it gave back, or why it failed. Logs the files it wrote.
+fn call(session: &mut Session, index: usize, input: &Value, source: Option<String>) -> Result<Value, String> {
+    let plain = files(session, &session.plugins.loaded[index].entry);
+    let files = wasm::Files { source, ..plain.clone() };
+    let answer = match &mut session.plugins.loaded[index].run {
+        Run::Builtin(found) => {
+            let plugin = &found.plugin;
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                guest::call_with(plugin, input, &mut |path| files.read(path), &mut |path, bytes| files.write(path, bytes))
+            }))
+            .map_err(|_| "it panicked".to_owned())
+        }
+        Run::Isolated(instance) => {
+            instance.set_files(files);
+            let answer = instance.call(input);
+            // What an importer may read stays with that import.
+            instance.set_files(plain);
+            answer
+        }
+        _ => Err("it does not run".to_owned()),
+    }?;
+    let name = session.plugins.loaded[index].name().to_owned();
+    for path in answer["written"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        session.log(Level::Info, format!("[{name}] wrote {path}"));
+    }
+    Ok(answer)
+}
+
 /// Runs the plugin command [`spec`] was asked for: on a copy of the objects, in both ways of
 /// running, whose changes then go through the scene's edits.
 fn run_current(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -788,19 +846,7 @@ fn run_current(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         "granted": session.plugins.loaded[index].entry.granted.components,
         "objects": sent(session, &session.plugins.loaded[index], true),
     });
-    let files = files(session, &session.plugins.loaded[index].entry);
-    let answer = match &mut session.plugins.loaded[index].run {
-        Run::Builtin(found) => {
-            let plugin = &found.plugin;
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| guest::call(plugin, &input, &mut |path| files.read(path))))
-                .map_err(|_| "it panicked".to_owned())
-        }
-        Run::Isolated(instance) => {
-            instance.set_files(files);
-            instance.call(&input)
-        }
-        _ => Err("it does not run".to_owned()),
-    };
+    let answer = call(session, index, &input, None);
     let name = session.plugins.loaded[index].name().to_owned();
     let answer = match answer {
         Ok(answer) => answer,

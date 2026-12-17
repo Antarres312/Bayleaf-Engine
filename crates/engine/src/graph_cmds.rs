@@ -100,6 +100,12 @@ pub fn graph_problems(session: &Session, graph: &Graph) -> Vec<Problem> {
             let label = catalog.get(&node.kind).map_or(node.kind.as_str(), |d| d.label);
             out.push(Problem::on(node.id, crate::modules::off_message(label, module)));
         }
+        // A plugin's node whose plugin does not run here: kept, reported (its compile says so too).
+        if let Some(why) = crate::plugins::nodes::node_off(session, catalog, &node.kind)
+            && !out.iter().any(|p| p.node == Some(node.id) && p.message == why)
+        {
+            out.push(Problem::on(node.id, why));
+        }
     }
     out
 }
@@ -127,7 +133,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "graph.catalog",
             "Graph Node Kinds",
-            "{domain: \"material\" | \"script\" | \"animation\" | \"behaviour\"}: every node kind of the domain, the modules' registered ones too: {kind, label, category, description, inputs, outputs, settings, version, search?, module?, off?}; each setting is {name, label, kind: its type and default ({float}, {color}, {vec3}, {text}, {name}, {choice: [...]}, \"names\", {points}), range?: [low, high], unit?, files?: the extensions of the project files it names}; module is the module that added the kind, off that module when the project turned it off (its nodes are kept and reported, and not added)",
+            "{domain: \"material\" | \"script\" | \"animation\" | \"behaviour\"}: every node kind of the domain, the modules' and the project's plugins' registered ones too: {kind, label, category, description, inputs, outputs, settings, version, search?, module?, plugin?, off?}; each setting is {name, label, kind: its type and default ({float}, {color}, {vec3}, {text}, {name}, {choice: [...]}, \"names\", {points}), range?: [low, high], unit?, files?: the extensions of the project files it names}; module is the module that added the kind, plugin the plugin (its kind is the plugin's id, a dot and a name), off that module or plugin when it does not run in the project (its nodes are kept and reported, and not added)",
             Mutates::No,
             graph_catalog,
         ),
@@ -796,6 +802,7 @@ fn graph_catalog(session: &mut Session, params: &Value) -> Result<Value, Command
             node["off"] = json!(module.id);
         }
     }
+    crate::plugins::nodes::describe(session, catalog, &mut out);
     Ok(out)
 }
 
@@ -981,6 +988,11 @@ fn node_add(session: &mut Session, params: &Value) -> Result<Value, CommandError
         && let Some(module) = crate::modules::node_off_in(session, catalog, &p.kind)
     {
         return Err(CommandError::Failed(crate::modules::off_message(&format!("The node {}", p.kind), module)));
+    }
+    if let Some(catalog) = session.graph.as_ref().and_then(|g| catalog_for_domain(&g.graph.domain))
+        && let Some(why) = crate::plugins::nodes::node_off(session, catalog, &p.kind)
+    {
+        return Err(CommandError::Failed(why));
     }
     let (graph, catalog) = open(session)?;
     let mut trial = graph.clone();

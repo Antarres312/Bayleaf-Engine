@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 /// What a manifest's `format` says.
 pub const FORMAT: &str = "bayleaf.plugin";
 /// The manifest's own format version.
-pub const MANIFEST_VERSION: u32 = 1;
+pub const MANIFEST_VERSION: u32 = 2;
 /// Most components, fields of a component and choices of a field a manifest may list.
 const MAX_COMPONENTS: usize = 64;
 const MAX_FIELDS: usize = 64;
@@ -51,6 +51,12 @@ pub struct Manifest {
     /// Its components.
     #[serde(default)]
     pub components: Vec<ComponentDesc>,
+    /// Its graph node kinds (`crate::nodes`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<crate::nodes::NodeDesc>,
+    /// Its importers for kinds of files (`crate::importers`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub importers: Vec<crate::importers::ImporterDesc>,
 }
 
 /// How a plugin suggests running in the editor (`"editor"` in its manifest).
@@ -72,6 +78,9 @@ pub struct Reach {
     /// Reading the project's files.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub project_files: bool,
+    /// Writing the project's files (an importer's output, a command's).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub write_project_files: bool,
     /// The network.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub network: bool,
@@ -83,12 +92,15 @@ pub struct Reach {
 impl Reach {
     /// Whether this asks for nothing.
     pub fn is_empty(&self) -> bool {
-        !self.project_files && !self.network && self.components.is_empty()
+        !self.project_files && !self.write_project_files && !self.network && self.components.is_empty()
     }
 
     /// Whether everything `self` holds, `asked` asks for.
     pub fn within(&self, asked: &Reach) -> bool {
-        (!self.project_files || asked.project_files) && (!self.network || asked.network) && self.components.iter().all(|c| asked.components.contains(c))
+        (!self.project_files || asked.project_files)
+            && (!self.write_project_files || asked.write_project_files)
+            && (!self.network || asked.network)
+            && self.components.iter().all(|c| asked.components.contains(c))
     }
 }
 
@@ -313,6 +325,8 @@ impl Manifest {
             }
             check_fields(component)?;
         }
+        crate::nodes::check_all(&self.nodes)?;
+        crate::importers::check_all(&self.importers)?;
         for key in &self.reach.components {
             if key.is_empty() || key.contains('.') && !bayleaf_scene::registry::is_plugin_key(key) {
                 return Err(format!("{key:?} is not a component's key"));
@@ -332,6 +346,17 @@ impl Manifest {
         self.components.iter().find(|c| c.name == name)
     }
 
+    /// Its node kind `kind` (the plugin's id, a dot and its name).
+    pub fn node(&self, kind: &str) -> Option<&crate::nodes::NodeDesc> {
+        let name = kind.strip_prefix(&self.id)?.strip_prefix('.')?;
+        self.nodes.iter().find(|n| n.name == name)
+    }
+
+    /// Its importer for files with the extension `extension`.
+    pub fn importer_for(&self, extension: &str) -> Option<&crate::importers::ImporterDesc> {
+        self.importers.iter().find(|i| i.takes(extension))
+    }
+
     /// Whether this plugin works with the API version `version`.
     pub fn takes_api(&self, version: &str) -> bool {
         self.api.iter().any(|api| takes(api, version))
@@ -349,7 +374,7 @@ pub fn check_id(id: &str) -> Result<(), String> {
     }
 }
 
-fn check_fields(component: &ComponentDesc) -> Result<(), String> {
+pub(crate) fn check_fields(component: &ComponentDesc) -> Result<(), String> {
     if component.fields.len() > MAX_FIELDS {
         return Err(format!("a component has at most {MAX_FIELDS} fields"));
     }

@@ -1148,7 +1148,7 @@
     "label": "Graph Node Kinds",
     "menu": "",
     "shortcut": "",
-    "params": "{domain: \"material\" | \"script\" | \"animation\" | \"behaviour\"}: every node kind of the domain, the modules' registered ones too: {kind, label, category, description, inputs, outputs, settings, version, search?, module?, off?}; each setting is {name, label, kind: its type and default ({float}, {color}, {vec3}, {text}, {name}, {choice: [...]}, \"names\", {points}), range?: [low, high], unit?, files?: the extensions of the project files it names}; module is the module that added the kind, off that module when the project turned it off (its nodes are kept and reported, and not added)",
+    "params": "{domain: \"material\" | \"script\" | \"animation\" | \"behaviour\"}: every node kind of the domain, the modules' and the project's plugins' registered ones too: {kind, label, category, description, inputs, outputs, settings, version, search?, module?, plugin?, off?}; each setting is {name, label, kind: its type and default ({float}, {color}, {vec3}, {text}, {name}, {choice: [...]}, \"names\", {points}), range?: [low, high], unit?, files?: the extensions of the project files it names}; module is the module that added the kind, plugin the plugin (its kind is the plugin's id, a dot and a name), off that module or plugin when it does not run in the project (its nodes are kept and reported, and not added)",
     "prompt": "none",
     "enabled": true
   },
@@ -1965,7 +1965,7 @@
     "label": "Import Files",
     "menu": "",
     "shortcut": "",
-    "params": "{files: [path], folder?}: copies models (.glb, .gltf, .obj or .fbx with the files it names), images (.png, .jpg), sounds and fonts (.ttf, .otf) into a folder of the project (relative to the project folder; the project folder when left out), each read first, so a file that cannot be read says why and nothing is copied. A name already taken gets a number. Models, images, sounds and fonts get import settings beside them. A file already in the project stays where it is. Returns {imported: [{path, kind, source}]}, paths relative to the project folder",
+    "params": "{files: [path], folder?}: copies models (.glb, .gltf, .obj or .fbx with the files it names), images (.png, .jpg), sounds and fonts (.ttf, .otf) into a folder of the project (relative to the project folder; the project folder when left out), each read first, so a file that cannot be read says why and nothing is copied. A file of a kind a plugin of the project imports (project.plugins.list: importers) is copied in and imported by it, which writes what it makes of it as project files. A name already taken gets a number. Models, images, sounds, fonts and plugin-imported files get import settings beside them. A file already in the project stays where it is. Returns {imported: [{path, kind, source, importer?, made?}]}, paths relative to the project folder; kind is \"plugin\" for a plugin's import, made the files it wrote",
     "prompt": "none",
     "enabled": true
   },
@@ -1974,7 +1974,7 @@
     "label": "Import Settings",
     "menu": "",
     "shortcut": "",
-    "params": "{path}: how a model, image, sound or font of the project is read: {settings: {model?: {scale, upAxis: \"y\" | \"z\", objects?}, image?: {mipmaps, colorSpace, compression, sharp}, sound?: {stream}, font?: {ranges: [\"digits\" | \"latin\" | \"latinExtended\" | \"greek\" | \"cyrillic\"], text?, atlasSize: 256 | 512 | 1024 | 2048 | 4096, atlas: \"distance\" | \"coverage\"}}, saved}; saved is false while it has only the defaults",
+    "params": "{path}: how a model, image, sound or font of the project is read: {settings: {model?: {scale, upAxis: \"y\" | \"z\", objects?}, image?: {mipmaps, colorSpace, compression, sharp}, sound?: {stream}, font?: {ranges: [\"digits\" | \"latin\" | \"latinExtended\" | \"greek\" | \"cyrillic\"], text?, atlasSize: 256 | 512 | 1024 | 2048 | 4096, atlas: \"distance\" | \"coverage\"}, plugin?: {importer, settings, made}}, saved}; saved is false while it has only the defaults. A file a plugin imports has plugin: its importer, its settings (the fields the importer's manifest describes) and the files its last import made",
     "prompt": "none",
     "enabled": true
   },
@@ -1983,7 +1983,7 @@
     "label": "Set Import Settings",
     "menu": "",
     "shortcut": "",
-    "params": "{path, settings: {model?: {scale, upAxis, objects?}, image?: {mipmaps, colorSpace, compression, sharp?}, sound?: {stream}, font?: {ranges?, text?, atlasSize?, atlas?}}}: saves how a model, image, sound or font is read, beside it; scenes using it read it again (a font's atlas is baked again when next drawn, or now with asset.font.rebuild). Returns {path} of the settings file",
+    "params": "{path, settings: {model?: {scale, upAxis, objects?}, image?: {mipmaps, colorSpace, compression, sharp?}, sound?: {stream}, font?: {ranges?, text?, atlasSize?, atlas?}, plugin?: {settings}}}: saves how a model, image, sound or font is read, beside it; scenes using it read it again (a font's atlas is baked again when next drawn, or now with asset.font.rebuild). A file a plugin imports takes plugin.settings (fields left out keep theirs) and is imported again with them. Returns {path} of the settings file, and for a plugin's import {path, made}",
     "prompt": "none",
     "enabled": true
   },
@@ -3101,7 +3101,7 @@
     "label": "Project Plugins",
     "menu": "",
     "shortcut": "",
-    "params": "none; returns {api, safeStart, plugins: [{id, name, version, description, author, path, on, mode (isolated or builtin), suggested, running, failure, needs, asks (what it asks to reach: projectFiles, network, components), granted, trusted, built (its WebAssembly is built), builtIn (this program has it compiled in), components: [{key, label, menu, description, fields}], systems, commands}], problems, editor: {available, note}}: the open project's plugins (docs/plugins.md), whether each runs and why not, and what the scene keeps of plugins that do not run",
+    "params": "none; returns {api, safeStart, plugins: [{id, name, version, description, author, path, on, mode (isolated or builtin), suggested, running, failure, needs, asks (what it asks to reach: projectFiles, writeProjectFiles, network, components), granted, trusted, built (its WebAssembly is built), builtIn (this program has it compiled in), components: [{key, label, menu, description, fields}], systems, commands, nodes: [{kind, domain, label}], importers: [{id, label, extensions, settings}]}], problems, editor: {available, note}}: the open project's plugins (docs/plugins.md), whether each runs and why not, and what the scene keeps of plugins that do not run",
     "prompt": "none",
     "enabled": true
   },
@@ -3110,7 +3110,7 @@
     "label": "Add Plugin",
     "menu": "",
     "shortcut": "",
-    "params": "{path, on?: bool, mode?: isolated|builtin, grant?: {projectFiles?, components?}, trust?: bool}: adds the plugin whose folder (with plugin.json and its crate) is path to the project, off unless on is given; the other params are project.plugin.set's",
+    "params": "{path, on?: bool, mode?: isolated|builtin, grant?: {projectFiles?, writeProjectFiles?, components?}, trust?: bool}: adds the plugin whose folder (with plugin.json and its crate) is path to the project, off unless on is given; the other params are project.plugin.set's",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open a project first; plugins are added to a project"
@@ -3130,7 +3130,7 @@
     "label": "Change Plugin",
     "menu": "",
     "shortcut": "",
-    "params": "{id, on?: bool, mode?: isolated|builtin, grant?: {projectFiles?: bool, components?: [key]}, trust?: bool}: turns the plugin on or off for the project, chooses how it runs in the editor (isolated: WebAssembly in a sandbox; builtin: compiled into the editor, with every right the editor has, which needs trust: true and licences on the list games may ship), and grants what it asks to reach (never more than its manifest asks). Returns the plugin as project.plugins lists it",
+    "params": "{id, on?: bool, mode?: isolated|builtin, grant?: {projectFiles?: bool, writeProjectFiles?: bool, network?: bool, components?: [key]}, trust?: bool}: turns the plugin on or off for the project, chooses how it runs in the editor (isolated: WebAssembly in a sandbox; builtin: compiled into the editor, with every right the editor has, which needs trust: true and licences on the list games may ship), and grants what it asks to reach (never more than its manifest asks; the network is refused, as plugins cannot reach it yet). Returns the plugin as project.plugins lists it",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open a project first; plugins are added to a project"

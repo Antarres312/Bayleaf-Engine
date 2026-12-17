@@ -399,7 +399,7 @@ struct Compiler<'a> {
     parameters: BTreeMap<String, ParameterKind>,
 }
 
-impl Compiler<'_> {
+impl<'a> Compiler<'a> {
     fn text(&self, node: u32, name: &str, default: &str) -> String {
         self.graph.value(node, name).and_then(|v| v.as_str()).unwrap_or(default).to_owned()
     }
@@ -412,7 +412,7 @@ impl Compiler<'_> {
         self.graph.value(node, name).and_then(serde_json::Value::as_bool).unwrap_or(default)
     }
 
-    fn kind(&self, node: u32) -> &str {
+    fn kind(&self, node: u32) -> &'a str {
         self.graph.node(node).map_or("", |n| n.kind.as_str())
     }
 
@@ -501,7 +501,7 @@ impl Compiler<'_> {
                 let weight = self.number_into(node, "weight", 1.0);
                 Motion::Layer { base: Box::new(base), top: Box::new(top), joint, weight }
             }
-            kind => match registered::motion(self, node, &kind.to_owned(), depth) {
+            kind => match registered::motion(self, node, kind, depth) {
                 Some(Ok(motion)) => motion,
                 Some(Err(problem)) => {
                     self.problems.push(problem);
@@ -575,7 +575,7 @@ impl Compiler<'_> {
             "and" => Condition::And(Box::new(self.condition_into(node, "a", true, depth)), Box::new(self.condition_into(node, "b", true, depth))),
             "or" => Condition::Or(Box::new(self.condition_into(node, "a", false, depth)), Box::new(self.condition_into(node, "b", false, depth))),
             "not" => Condition::Not(Box::new(self.condition_into(node, "in", false, depth))),
-            kind => match registered::condition(self, node, &kind.to_owned(), depth) {
+            kind => match registered::condition(self, node, kind, depth) {
                 Some(Ok(condition)) => condition,
                 Some(Err(problem)) => {
                     self.problems.push(problem);

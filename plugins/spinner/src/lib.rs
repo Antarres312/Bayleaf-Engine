@@ -1,8 +1,11 @@
 //! An example plugin (`docs/plugins.md`): the Spin component turns its object about an axis while
 //! the game plays, and counts how far it turned. Its commands set the speed of objects, read speeds
-//! from a project file (when the person grants the project's files), and count the spinners.
+//! from a project file and write them to one (when the person grants reading and writing the
+//! project's files), and count the spinners. It adds graph nodes to materials, visual scripts,
+//! animation states and behaviour trees, and imports `.spins` files (lines of an object's id and a
+//! speed) as the JSON map Load Spin Speeds reads.
 
-use bayleaf_plugin_api::{Component, Ctx, Object, Plugin, Value, json};
+use bayleaf_plugin_api::{Compile, Component, Ctx, Import, Object, Plugin, Value, json};
 use serde::{Deserialize, Serialize};
 
 /// Turns its object `speed` degrees a second about `axis`.
@@ -80,6 +83,48 @@ fn load_speeds(ctx: &mut Ctx<'_>, params: &Value) -> Result<Value, String> {
     Ok(json!({ "changed": changed }))
 }
 
+/// `{path}`: writes the speeds of every Spin to a JSON file of the project, a map of objects' ids
+/// to speeds, as Load Spin Speeds reads (needs writing the project's files).
+fn save_speeds(ctx: &mut Ctx<'_>, params: &Value) -> Result<Value, String> {
+    let path = params["path"].as_str().ok_or("give path: a JSON file of the project")?;
+    let mut speeds = bayleaf_plugin_api::serde_json::Map::new();
+    for object in ctx.objects::<Spin>() {
+        if let Some(spin) = ctx.get::<Spin>(object) {
+            speeds.insert(object.to_hex(), json!(spin.speed));
+        }
+    }
+    let count = speeds.len();
+    let text = bayleaf_plugin_api::serde_json::to_string_pretty(&Value::Object(speeds)).map_err(|e| e.to_string())?;
+    ctx.write_file(path, text.as_bytes())?;
+    Ok(json!({ "saved": count, "path": path }))
+}
+
+/// Imports a `.spins` file: each line an object's id and a speed (`#` starts a comment), written
+/// beside it as `<name>.speeds.json`, each speed times the import's scale.
+fn import_spins(ctx: &mut Ctx<'_>, import: &Import) -> Result<Value, String> {
+    let bytes = ctx.read_file(&import.source)?;
+    let text = String::from_utf8(bytes).map_err(|_| format!("{} is not text", import.source))?;
+    let scale = import.settings["scale"].as_f64().unwrap_or(1.0);
+    let mut speeds = bayleaf_plugin_api::serde_json::Map::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let (Some(id), Some(speed), None) = (parts.next(), parts.next(), parts.next()) else {
+            return Err(format!("{} line {}: give an object's id and a speed", import.source, n + 1));
+        };
+        let object = Object::parse_hex(id).map_err(|_| format!("{} line {}: {id} is not an object's id", import.source, n + 1))?;
+        let speed: f64 = speed.parse().map_err(|_| format!("{} line {}: {speed} is not a number", import.source, n + 1))?;
+        speeds.insert(object.to_hex(), json!(speed_of(&json!(speed * scale))?));
+    }
+    let out = import.beside(&format!("{}.speeds.json", import.stem()));
+    let text = bayleaf_plugin_api::serde_json::to_string_pretty(&Value::Object(speeds.clone())).map_err(|e| e.to_string())?;
+    ctx.write_file(&out, text.as_bytes())?;
+    Ok(json!({ "speeds": speeds.len() }))
+}
+
 /// How many objects spin, and how far they turned in all.
 fn count(ctx: &mut Ctx<'_>, _: &Value) -> Result<Value, String> {
     let objects = ctx.objects::<Spin>();
@@ -99,7 +144,25 @@ pub fn plugin() -> Plugin {
             true,
             load_speeds,
         )
+        .command(
+            "saveSpeeds",
+            "Save Spin Speeds",
+            "{path}: writes every Spin's speed to a JSON file of the project, a map of objects' ids to speeds (needs writing the project's files)",
+            false,
+            save_speeds,
+        )
         .command("count", "Count Spinners", "none; returns {spinners, turned}", false, count)
+        .node("pulse", Compile::material().value("value", "mix({setting:low}, {setting:high}, 0.5 + 0.5 * sin({time} * {in:rate} * 6.2831853))"))
+        .node("degrees", Compile::script().value("degrees", "(f32.mul {in:turns} (f32.const 360))"))
+        .node("hush", Compile::script().action("(drop (call $sound_stop {in:target}))"))
+        .node("spinClip", Compile::animation().motion(json!({ "clip": "{setting:clip}", "speed": "{setting:rate}", "looping": true })))
+        .node("spunFor", Compile::animation().condition(json!({ "compare": ["seconds", "At Least", "{setting:seconds}"] })))
+        .node("dizzy", Compile::behaviour().task(json!({ "wait": { "seconds": "{setting:seconds}", "random": "{in:extra}" } })))
+        .node(
+            "near",
+            Compile::behaviour().data(json!({ "compare": [{ "distance": ["{in:object}", { "thisObject": "object" }] }, "Less", "{setting:within}"] })),
+        )
+        .importer("spins", import_spins)
 }
 
 bayleaf_plugin_api::export!(plugin);

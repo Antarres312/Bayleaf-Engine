@@ -6,8 +6,8 @@
 //! on a copy the same way in both modes and their changes go through the engine's own edits.
 //!
 //! What a call is, as a value:
-//! `{call: "system" | "command", name, params, delta, time, granted: [key], objects: [{id, components: {key: value}}]}`.
-//! What it answers: `{ok, result, error, changes: [{id, component, value (null when taken away)}], log: [text]}`.
+//! `{call: "system" | "command" | "import", name, params, import: {source, folder, settings}, delta, time, granted: [key], objects: [{id, components: {key: value}}]}`.
+//! What it answers: `{ok, result, error, changes: [{id, component, value (null when taken away)}], log: [text], written: [path]}`.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use bayleaf_ecs::{Entity, World};
 use serde_json::{Map, Value, json};
 
-use crate::{Ctx, Host, Object, Plugin, Transform, wire};
+use crate::{Ctx, Host, Import, Object, Plugin, Transform, wire};
 
 /// The key of the transform in a call's components.
 pub const TRANSFORM: &str = "transform";
@@ -24,14 +24,27 @@ pub const TRANSFORM: &str = "transform";
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Others(BTreeMap<String, Value>);
 
+/// Reads a project file for a call: the path from the project folder, the bytes or why not.
+pub type ReadFn<'a> = &'a mut dyn FnMut(&str) -> Result<Vec<u8>, String>;
+/// Writes a project file for a call: the path from the project folder and the bytes, or why not.
+pub type WriteFn<'a> = &'a mut dyn FnMut(&str, &[u8]) -> Result<(), String>;
+
+/// Why a call without a way to write files cannot.
+const NO_WRITES: &str = "this call cannot write files";
+
 struct GuestHost<'a> {
     granted: &'a [String],
-    read: &'a mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+    read: ReadFn<'a>,
+    write: WriteFn<'a>,
 }
 
 impl Host for GuestHost<'_> {
     fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String> {
         (self.read)(path)
+    }
+
+    fn write_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        (self.write)(path, bytes)
     }
 
     fn other(&self, world: &World, entity: Entity, key: &str) -> Option<Value> {
@@ -55,15 +68,22 @@ struct Sent {
     components: Map<String, Value>,
 }
 
-/// Runs the call `input` describes on `plugin` and answers what it did (see the module).
-pub fn call(plugin: &Plugin, input: &Value, read: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>) -> Value {
-    match run(plugin, input, read) {
+/// Runs the call `input` describes on `plugin` and answers what it did (see the module); it cannot
+/// write files.
+pub fn call(plugin: &Plugin, input: &Value, read: ReadFn<'_>) -> Value {
+    call_with(plugin, input, read, &mut |_, _| Err(NO_WRITES.to_owned()))
+}
+
+/// Runs the call `input` describes on `plugin`, reading and writing project files with `read` and
+/// `write`, and answers what it did (see the module).
+pub fn call_with(plugin: &Plugin, input: &Value, read: ReadFn<'_>, write: WriteFn<'_>) -> Value {
+    match run(plugin, input, read, write) {
         Ok(answer) => answer,
-        Err(error) => json!({"ok": false, "error": error, "changes": [], "log": []}),
+        Err(error) => json!({"ok": false, "error": error, "changes": [], "log": [], "written": []}),
     }
 }
 
-fn run(plugin: &Plugin, input: &Value, read: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Value, String> {
+fn run(plugin: &Plugin, input: &Value, read: ReadFn<'_>, write: WriteFn<'_>) -> Result<Value, String> {
     let granted: Vec<String> = input["granted"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     let mut world = World::new();
     let mut sent = Vec::new();
@@ -90,7 +110,7 @@ fn run(plugin: &Plugin, input: &Value, read: &mut dyn FnMut(&str) -> Result<Vec<
     }
     let name = input["name"].as_str().unwrap_or_default();
     let (delta, time) = (input["delta"].as_f64().unwrap_or(0.0), input["time"].as_f64().unwrap_or(0.0));
-    let mut host = GuestHost { granted: &granted, read };
+    let mut host = GuestHost { granted: &granted, read, write };
     let mut ctx = Ctx::new(&mut world, &mut host, delta, time);
     let result = match input["call"].as_str() {
         Some("system") => {
@@ -102,13 +122,18 @@ fn run(plugin: &Plugin, input: &Value, read: &mut dyn FnMut(&str) -> Result<Vec<
             let command = plugin.commands().iter().find(|c| c.name == name).ok_or_else(|| format!("the plugin has no command {name:?}"))?;
             (command.run)(&mut ctx, &input["params"])
         }
-        _ => return Err("the call names no system or command".to_owned()),
+        Some("import") => {
+            let importer = plugin.importers().iter().find(|i| i.name == name).ok_or_else(|| format!("the plugin has no importer {name:?}"))?;
+            let import: Import = serde_json::from_value(input["import"].clone()).map_err(|e| format!("the import does not read: {e}"))?;
+            (importer.run)(&mut ctx, &import)
+        }
+        _ => return Err("the call names no system, command or import".to_owned()),
     };
     let done = ctx.finish();
     let changes = changes(plugin, &world, &sent);
     Ok(match result {
-        Ok(result) => json!({"ok": true, "result": result, "changes": changes, "log": done.log}),
-        Err(error) => json!({"ok": false, "error": error, "changes": [], "log": done.log}),
+        Ok(result) => json!({"ok": true, "result": result, "changes": changes, "log": done.log, "written": done.written}),
+        Err(error) => json!({"ok": false, "error": error, "changes": [], "log": done.log, "written": done.written}),
     })
 }
 
@@ -172,15 +197,21 @@ pub fn describe(plugin: &Plugin) -> i64 {
 }
 
 /// Runs the call the engine wrote in the buffer (`len` bytes of it), reading files with `read`,
-/// and answers (packed as [`answer`] does).
+/// and answers (packed as [`answer`] does); it cannot write files.
 pub fn call_buffer(plugin: &Plugin, len: i32, read: fn(&str) -> Result<Vec<u8>, String>) -> i64 {
+    call_buffer_with(plugin, len, read, |_, _| Err(NO_WRITES.to_owned()))
+}
+
+/// Runs the call the engine wrote in the buffer (`len` bytes of it), reading and writing files
+/// with `read` and `write`, and answers (packed as [`answer`] does).
+pub fn call_buffer_with(plugin: &Plugin, len: i32, read: fn(&str) -> Result<Vec<u8>, String>, write: fn(&str, &[u8]) -> Result<(), String>) -> i64 {
     let bytes = {
         let input = INPUT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         input.get(..usize::try_from(len).unwrap_or(0)).map(<[u8]>::to_vec).unwrap_or_default()
     };
     let out = match wire::decode(&bytes) {
-        Ok(input) => call(plugin, &input, &mut |path| read(path)),
-        Err(error) => json!({"ok": false, "error": format!("the call does not read: {error}"), "changes": [], "log": []}),
+        Ok(input) => call_with(plugin, &input, &mut |path| read(path), &mut |path, bytes| write(path, bytes)),
+        Err(error) => json!({"ok": false, "error": format!("the call does not read: {error}"), "changes": [], "log": [], "written": []}),
     };
     answer(wire::encode(&out))
 }
