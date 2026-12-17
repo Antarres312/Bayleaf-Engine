@@ -16,7 +16,10 @@ so module-level state belongs to that one script slot. Any language that compile
 | `bayleaf_start` | `() -> ()` | no | once, after every script loaded with it ran `bayleaf_init`: when play mode starts, or after a hot reload |
 | `bayleaf_update` | `(dt: f32) -> ()` | no | every simulation step; `dt` is in seconds |
 | `bayleaf_message` | `(value: f32) -> ()` | no | for each message sent to this object or to every object, after the step; `message_name` or `message_is` tell which |
-| `bayleaf_describe` | `() -> i64` | no | when the editor or play mode loads the module; returns `(ptr << 32) \| len` of UTF-8 JSON `{"properties": [["speed", 90.0], ["label", "Hi", "text"], ...], "menu": "Light/Flicker"}`: the properties the editor shows, each a name (1 to 64 bytes, no `:`), a default and a type (`number` when left out; `whole`, `bool`, `vector`, `color`, `text` or `object`; the default is a number, a whole number, `true`/`false`, three numbers (a colour from 0 to 1), text, or `""` for an object). A type `list:<type>`, `map:<type>` (text keys) or `map:<key type>:<type>` makes the property a list or map of that type, its default an array or an object of such values (at most 1,024; a map's keys always written as text: `3`, `true`, `1,2,3`, an object's name); it fills the list or map of that name that the `list_*` and `map_*` functions keep, with what the object sets in the scene (saved as `{"list": [...]}` or `{"map": {...}}`) or else the default. `"variables"` lists, the same way, the lists and maps a visual script's variables start with. And optionally where Add Component lists the script (1 to 4 names of up to 64 characters separated by `/`; without it, under Scripts), and `"alone": true` for a script that runs by itself when updates run on several threads (see *Updates on several threads*); at most 64 KiB |
+| `bayleaf_call` | `(function: i32) -> i32` | no | when another script calls one of this script's functions through its component (see *Calling another script's function*): `function` is its place in the description's `functions`; returns `1` when the script ran it, `0` when it does not answer it |
+| `bayleaf_draw` | `() -> ()` | no | each time the Scene view draws, when `bayleaf_describe` says `"draw": true`: in the editor outside play too (see *Drawing*) |
+| `bayleaf_draw_selected` | `() -> ()` | no | as `bayleaf_draw`, only while the object is selected, when `bayleaf_describe` says `"drawSelected": true` |
+| `bayleaf_describe` | `() -> i64` | no | when the editor or play mode loads the module; returns `(ptr << 32) \| len` of UTF-8 JSON `{"properties": [["speed", 90.0], ["label", "Hi", "text"], ...], "menu": "Light/Flicker"}`: the properties the editor shows, each a name (1 to 64 bytes, no `:`), a default and a type (`number` when left out; `whole`, `bool`, `vector`, `color`, `text` or `object`; the default is a number, a whole number, `true`/`false`, three numbers (a colour from 0 to 1), text, or `""` for an object). A type `list:<type>`, `map:<type>` (text keys) or `map:<key type>:<type>` makes the property a list or map of that type, its default an array or an object of such values (at most 1,024; a map's keys always written as text: `3`, `true`, `1,2,3`, an object's name); it fills the list or map of that name that the `list_*` and `map_*` functions keep, with what the object sets in the scene (saved as `{"list": [...]}` or `{"map": {...}}`) or else the default. `"variables"` lists, the same way, the lists and maps a visual script's variables start with. And optionally where Add Component lists the script (1 to 4 names of up to 64 characters separated by `/`; without it, under Scripts), and `"alone": true` for a script that runs by itself when updates run on several threads (see *Updates on several threads*); `"draw": true` and `"drawSelected": true` for a script with the drawing events (see *Drawing*); at most 64 KiB |
 
 ### How properties show in the Inspector
 
@@ -26,7 +29,7 @@ object with exactly one of these keys:
 
 | Item | Options |
 |---|---|
-| `{"property": "speed"}` | `label`, `hint` (said on hover and to screen readers), `range: [low, high]` (numbers), `slider: true` (needs a range), `readOnly: true`, `choices: ["Walk", "Run"]` (a whole number by place, 0 first, or a text), or `choicesFrom: "data/difficulty.benum"` (an enum of the project, whose names are the choices; not with `choices`; of an enum of flags, a whole number holds the sum of the names' bits, 1 for the first, 2, 4 and on, and a text their names joined by `, `) |
+| `{"property": "speed"}` | `label`, `hint` (said on hover and to screen readers), `range: [low, high]` (numbers; the field shows a bar filled to where the value sits in it), `slider: true` (needs a range), `overridable: true` (needs a range: dragging and the slider keep to it, but a value typed in may go past it, and the field says so), `readOnly: true`, `choices: ["Walk", "Run"]` (a whole number by place, 0 first, or a text), or `choicesFrom: "data/difficulty.benum"` (an enum of the project, whose names are the choices; not with `choices`; of an enum of flags, a whole number holds the sum of the names' bits, 1 for the first, 2, 4 and on, and a text their names joined by `, `) |
 | `{"group": "Movement", "items": [...]}` | `closed: true` starts it folded; groups nest 4 deep |
 | `{"button": "Jump now", "message": "jump"}` | `hint`; while the game plays it sends the object's scripts the message (value 0), as `play.message` does |
 | `{"note": "Keep it low"}` | `warning: true` marks it as a warning |
@@ -36,6 +39,7 @@ placed at most once; those the layout does not place follow it, one row each. Ea
 property, labels and names have 1 to 64 characters, hints and notes up to 512, a layout up to 256
 items. A layout that breaks these rules stops the module loading, with the reason. In Rust,
 `Script::INSPECTOR` lists `Layout` items (`Layout::property("speed").slider(0.0, 20.0)`,
+`Layout::property("health").range(0.0, 100.0).overridable()`,
 `Layout::foldout`, `Layout::button`, `Layout::warning`, `.when("mode", Is::Whole(1))`); visual
 scripts set each property's options in their panel.
 
@@ -82,6 +86,9 @@ scripts set each property's options in their panel.
 | `animation_flag` | `(handle: i32, name_ptr: i32, name_len: i32, value: i32) -> i32` | sets a true/false parameter (not 0 is true). Rust: `Object::set_animation_flag` |
 | `animation_trigger` | `(handle: i32, name_ptr: i32, name_len: i32) -> i32` | sets a trigger, used up by the first transition it lets through. Rust: `Object::trigger_animation` |
 | `animation_state` | `(handle: i32, out: i32, cap: i32) -> i32` | copies at most `cap` bytes of the name of the animation state the object is in (as of the last step) to `out` and returns its whole length; `-1` when it runs no animation states. Rust: `Object::animation_state` |
+| `limb_weight` | `(handle: i32, joint_ptr: i32, joint_len: i32, weight: f32) -> i32` | sets how much the limb of the object's Inverse Kinematics that ends at the named joint reaches (0 as animated, 1 all the way; else an error) after the step; a limb it lacks is reported in the console; `1` when asked, `0` when the call already asked too much. Rust: `Object::set_limb_weight` |
+| `limb_target` | `(handle: i32, joint_ptr: i32, joint_len: i32, target: i32) -> i32` | sets the object (a handle, `0` for none) that limb reaches for, after the step; a handle that names no object is an error; as `limb_weight`. Rust: `Object::set_limb_target` |
+| `limp_set` | `(handle: i32, limp: i32) -> i32` | turns the object's Skeleton Bodies limp (not 0) or back to following its animation, after the step; an object without them is reported in the console; as `limb_weight`. Rust: `Object::set_limp` |
 | `joint_transform` | `(handle: i32, name_ptr: i32, name_len: i32, out: i32) -> i32` | writes 9 `f32` at `out`: where the named joint of the object's model is in the world (position xyz, rotation xyz in degrees, scale xyz) as the last step posed it; `1` when found, else `0` (and zeros). Rust: `Object::joint` |
 | `tree_number` | `(handle: i32, name_ptr: i32, name_len: i32) -> f64` | the value so named (up to 256 bytes) of the object's behaviour tree as the last step left it (while the object's own tree calls the script with Run Function, as the tree holds it now): a number, a whole number, or true or false as `1` or `0`; `0` when it has no such value. Rust: `Object::tree_number` |
 | `tree_vector` | `(handle: i32, name_ptr: i32, name_len: i32, out: i32) -> i32` | writes the tree's vector value so named as 3 `f32` at `out`; `1` when it has one, else `0` (and zeros). Rust: `Object::tree_vector` |
@@ -89,7 +96,23 @@ scripts set each property's options in their panel.
 | `tree_set_number` | `(handle: i32, name_ptr: i32, name_len: i32, value: f64) -> i32` | sets a number, whole number (rounded) or true-or-false (not `0`) value of the object's tree after the step; a value the tree does not have, or of another type, is an error in the console. `1` when asked. A value that is not finite faults. Rust: `Object::set_tree_number` |
 | `tree_set_vector` | `(handle: i32, name_ptr: i32, name_len: i32, x: f32, y: f32, z: f32) -> i32` | sets a vector value of the object's tree after the step. Rust: `Object::set_tree_vector` |
 | `tree_set_object` | `(handle: i32, name_ptr: i32, name_len: i32, target: i32) -> i32` | sets an object value of the object's tree to the object with handle `target` (`0`: none) after the step. Rust: `Object::set_tree_object` |
-| `tree_finish` | `(handle: i32, succeeded: i32) -> i32` | finishes the Run Function task the object's tree waits on (Finishes: When the Script Says) as succeeded (not `0`) or failed, after the step; nothing when none waits. While the object's own tree calls the script with Run Function, this and the `tree_set_*` calls count at once: the tree goes on with them in the same tick. Rust: `Object::finish_tree_task` |
+| `tree_text` | `(handle: i32, name_ptr: i32, name_len: i32, out: i32, cap: i32) -> i32` | writes up to `cap` bytes of the tree's text value so named at `out` (a file value gives its path in the project, empty for none); its whole length in bytes, `-1` when the tree has no such text or file value. Rust: `Object::tree_text` |
+| `tree_set_text` | `(handle: i32, name_ptr: i32, name_len: i32, text_ptr: i32, text_len: i32) -> i32` | sets a text or file value of the object's tree after the step (at most 1024 bytes; a longer text faults). A file value takes only a path of its kind of file (a prefab value one ending `.bprefab`), or empty for none; another is an error in the console. Rust: `Object::set_tree_text` |
+| `tree_list_len` | `(handle: i32, name_ptr: i32, name_len: i32) -> i32` | how many items the tree's list value so named holds; `-1` when the tree has no such list. Rust: `Object::tree_list` |
+| `tree_list_get` | `(handle: i32, name_ptr: i32, name_len: i32, index: i32, out: i32) -> i32` | writes the item at `index` (from 0) of the tree's list value so named at `out`, as 16 bytes as `event_send` lists values (a number list's items are numbers, a whole number list's whole numbers, and so on; a text or file item gives its length, its bytes come from `tree_list_text`; an object item its handle, `0` for none); `1` when there is one, `0` past the end |
+| `tree_list_text` | `(handle: i32, name_ptr: i32, name_len: i32, index: i32, out: i32, cap: i32) -> i32` | the bytes of the text item at `index`, up to `cap` of them at `out`; its length, `0` for none |
+| `tree_list_put` | `(handle: i32, name_ptr: i32, name_len: i32, op: i32, index: i32, value_ptr: i32) -> i32` | changes the tree's list value so named after the step with the value at `value_ptr` (16 bytes, as `event_send` lists values; not a list or map): `op` `0` adds it at the end, `1` inserts it at `index`, `2` puts it in place of the item at `index`; another `op` faults. The item is kept as the list's type holds it (a number rounds in a whole number list); an item of another kind, an index past the end, a full list (1,024 items) or a value that is not a list is an error in the console. `1` when asked, `0` for a negative index. Rust: `Object::tree_list_add`, `tree_list_insert`, `tree_list_set` |
+| `tree_list_remove` | `(handle: i32, name_ptr: i32, name_len: i32, index: i32) -> i32` | takes the item at `index` out of the tree's list value after the step, the items after it moving back; past the end is an error in the console. `1` when asked, `0` for a negative index. Rust: `Object::tree_list_remove` |
+| `tree_list_clear` | `(handle: i32, name_ptr: i32, name_len: i32) -> i32` | takes every item out of the tree's list value after the step. Rust: `Object::tree_list_clear` |
+| `tree_map_count` | `(handle: i32, name_ptr: i32, name_len: i32) -> i32` | how many keys the tree's map value so named holds (a tree's maps have text keys); `-1` when the tree has no such map. Rust: `Object::tree_map` |
+| `tree_map_key` | `(handle: i32, name_ptr: i32, name_len: i32, index: i32, out: i32, cap: i32) -> i32` | writes up to `cap` bytes of the key at `index` (from 0, in the keys' order: by their bytes) at `out`; its whole length, `-1` past the last |
+| `tree_map_get`, `tree_map_text` | `(handle, name_ptr, name_len, index, out: i32) -> i32`, `(…, out, cap: i32) -> i32` | as `tree_list_get` and `tree_list_text`, for the value under the key at `index` |
+| `tree_map_put` | `(handle: i32, name_ptr: i32, name_len: i32, key_ptr: i32, key_len: i32, value_ptr: i32) -> i32` | keeps the value at `value_ptr` (16 bytes, as `event_send` lists values; not a list or map) under the key (text, at most 1024 bytes; a longer one faults) in the tree's map value so named after the step, in place of what it held there. The value is kept as the map's type holds it; a value of another kind, a full map (1,024 keys) or a value that is not a map is an error in the console. `1` when asked. Rust: `Object::tree_map_set` |
+| `tree_map_remove` | `(handle: i32, name_ptr: i32, name_len: i32, key_ptr: i32, key_len: i32) -> i32` | takes the key and its value out of the tree's map value after the step; a key it does not hold is an error in the console. Rust: `Object::tree_map_remove` |
+| `tree_map_clear` | `(handle: i32, name_ptr: i32, name_len: i32) -> i32` | takes every key out of the tree's map value after the step. Rust: `Object::tree_map_clear` |
+| `tree_load` | `(handle: i32, name_ptr: i32, name_len: i32, into_ptr: i32, into_len: i32, map: i32) -> i32` | for visual scripts: makes the list (`map` `0`) or map (not `0`) this script keeps under the name at `into_ptr` (see `list_put`) a copy of the tree's list or map value so named; how many items or keys it copied, or `-1` (and an empty one) when the tree has no such list or map |
+| `tree_store` | `(handle: i32, name_ptr: i32, name_len: i32, from_ptr: i32, from_len: i32, map: i32) -> i32` | for visual scripts: sets the tree's list or map value so named, after the step, to a copy of the list (`map` `0`) or map this script keeps under the name at `from_ptr`, as `tree_set_*` sets a value; a map with keys that are not text faults. `1` when asked |
+| `tree_finish` | `(handle: i32, succeeded: i32) -> i32` | finishes the Run Function task the object's tree waits on (Finishes: When the Script Says) as succeeded (not `0`) or failed, after the step; nothing when none waits. While the object's own tree calls the script with Run Function, this, the `tree_set_*`, `tree_list_*`, `tree_map_*` and `tree_store` changes count at once: the tree goes on with them in the same tick. Rust: `Object::finish_tree_task` |
 | `ui_set_text` | `(handle: i32, name_ptr: i32, name_len: i32, text_ptr: i32, text_len: i32) -> i32` | sets the text of the element named so (up to 64 bytes) in the object's Interface after the step, up to 4096 bytes; `1` when asked, `0` when this call already asked 64 times; a name no element has changes nothing. Rust: `Object::set_interface_text` |
 | `ui_set_value` | `(handle: i32, name_ptr: i32, name_len: i32, value: f64) -> i32` | sets an element's value after the step: a toggle's state (0 or 1), a slider's number, a progress bar's fill (0 to 1); a value that is not finite is a fault; as `ui_set_text`; Rust: `Object::set_interface_value` |
 | `ui_value` | `(handle: i32, name_ptr: i32, name_len: i32) -> f64` | the value of the element named so in the object's Interface as it shows (a toggle's 0 or 1, a slider's number, a progress bar's fill, a bound game value, a list's scroll); NaN when it has no such element. Rust: `Object::interface_value` |
@@ -101,6 +124,11 @@ scripts set each property's options in their panel.
 | `sound_stop` | `(handle: i32) -> i32` | stops the sounds the object plays, after the step; `1` or `0` as above |
 | `timeline_play` | `(handle: i32) -> i32` | plays the object's Keyframe Animation (its `.btimeline` file, on the parts of the prefab it is the root of) from its start, after the step; `1` or `0` as above. Rust: `Object::play_keyframes` |
 | `timeline_stop` | `(handle: i32) -> i32` | stops the object's Keyframe Animation where it is, after the step; `1` or `0` as above. Rust: `Object::stop_keyframes` |
+| `cutscene_play` | `(handle: i32) -> i32` | plays the cutscene of the object's Cutscene Player from its start, after the step; the object's scripts hear `cutsceneStarted`. `1` or `0` as above. Rust: `Object::play_cutscene` |
+| `cutscene_stop` | `(handle: i32) -> i32` | stops it where it is, after the step: the scene's own camera shows again and the sounds it started stop; no `cutsceneFinished`. Rust: `Object::stop_cutscene` |
+| `cutscene_pause` | `(handle: i32, paused: i32) -> i32` | pauses it where it is (not `0`), keeping its camera, or goes on with it (`0`), after the step. Rust: `Object::pause_cutscene` |
+| `cutscene_seek` | `(handle: i32, seconds: f32) -> i32` | moves it to `seconds` from its start (below 0 is 0, past its end its end), after the step; a value that is not finite faults. Going forward sends the messages and calls of its event tracks it passes, in order, and plays none of its sounds; going back sends nothing. Rust: `Object::seek_cutscene` |
+| `cutscene_playing` | `(handle: i32) -> i32` | `1` while its cutscene plays, as of the last step; `0` once stopped, paused or at its end (also while it holds its last moment). Rust: `Object::cutscene_playing` |
 | `sound_play_at` | `(path_ptr: i32, path_len: i32, x: f32, y: f32, z: f32, volume: f32) -> i32` | plays a sound file (relative to the project folder) once from a world position after the step, at a volume from 0 to 4; `1` or `0` as above |
 | `scene_load` | `(path_ptr: i32, path_len: i32, additive: i32) -> i32` | asks to load a `.bscene` file (relative to the project folder) after the step: in place of the playing scene (every script starts again with the game's state kept; physics starts over), or, when `additive` is not `0`, its objects join the playing scene and their scripts init and start. `1` when asked, `0` when this call already asked 64 times |
 | `scene_unload` | `(path_ptr: i32, path_len: i32) -> i32` | asks to remove, after the step, the objects of the scenes added from that file while playing; `1` or `0` as above |
@@ -150,6 +178,7 @@ scripts set each property's options in their panel.
 | `data_entry_text` | `(file_ptr, file_len, field_ptr, field_len, key_ptr: i32, key_len: i32, out: i32, cap: i32) -> i32` | as `data_text`, for the value under a key of a map field |
 | `character_walk` | `(handle: i32, x: f32, y: f32, z: f32) -> i32` | sets the object's Character walking velocity (world units per second) after the step; it keeps walking until changed. `1` when asked, `0` when this call already asked 64 times |
 | `character_jump` | `(handle: i32, speed: f32) -> i32` | makes the Character jump with an upward speed after the step, if it stands on something |
+| `character_drop_through` | `(handle: i32, seconds: f32) -> i32` | lets the Character 2D drop down through the one-way colliders and one-way tiles it stands on or meets, for `seconds` after the step (at most 5; once inside one it goes on through). As `character_walk` for the result. Rust: `Object::drop_through` |
 | `gravity` | `(out: i32) -> i32` | writes 3 `f32`: the gravity physics uses (the project's Physics setting), in world units per second squared; returns `1`, or `0` with zeros when no physics world runs (physics off, or neither physics module on). Rust: `gravity()` |
 | `character_grounded` | `(handle: i32) -> i32` | `1` while the Character stands on something (as the step began), else `0` |
 | `character_velocity` | `(handle: i32, out: i32) -> i32` | writes 3 `f32`: the velocity the Character carries from step to step (what jumps, gravity and pushes gave it, without its walking), as the step began; returns `1`, or `0` with zeros when the object is not a Character. Rust: `Object::character_velocity` |
@@ -167,6 +196,7 @@ scripts set each property's options in their panel.
 | `raycast_all` | `(in, layers, out, cap: i32) -> i32` | every collider on the `layers` (as `overlap` counts them) a ray meets, or a ball moving along it: reads 8 `f32` at `in` as `sweep` does (origin xyz, direction xyz, radius, max). Gives how many there are and writes up to `cap` hits of 20 bytes at `out`, nearest first, each the handle (`i32`) then the distance, and the hit point xyz (`f32`) where the ray or ball first meets it. Faults as `sweep` does, and for a `cap` below 0 |
 | `layer_of` | `(handle: i32) -> i32` | the layer the object is on as the step began, 0 to 31 (0, Default, for one without a layer); no such object is a fault |
 | `layer_set` | `(handle: i32, layer: i32) -> i32` | puts the object on a layer after the step; `1` when asked, `0` when this call already asked 64 times. Physics meets only the layers Project Settings > Layers says meet. A layer outside 0 to 31, or no such object, is a fault |
+| `sprite_image` | `(handle: i32, ptr: i32, len: i32) -> i32` | shows another image on the object's Sprite after the step, all of it: a PNG or JPEG relative to the project folder (`\` reads as `/`; at most 512 bytes), or empty for none; the scene's file does not change. In a game exported with its sprites' images packed into sheets, an image that was packed shows from its sheet, its Region set to its part of it (the export writes where each image went to `sheets/index.json`); in the editor, and for an image that was not packed, the sprite shows the image itself. `1` when asked, `0` when this call already asked 64 times; an object without a Sprite says so in the console. Another kind of file, or no such object, is a fault. Rust: `Object::set_sprite_image`; visual scripts: Set Sprite Image |
 | `layer_named` | `(ptr, len: i32) -> i32` | the number of the project's layer with this name (letter case aside), or `-1` when it has none. Layers 0, 1 and 2 are always Default, Player and Triggers |
 | `layer_name` | `(layer, out, cap: i32) -> i32` | copies at most `cap` bytes of a layer's name and returns its whole length; `0` for a layer the project has not named |
 | `layer_mask` | `(ptr, len: i32) -> i32` | the bits of the layers named in a comma-separated list, for `overlap` and `raycast_all`; `-1` (every layer) for an empty list. A name the project has not given is a fault that says which |
@@ -184,7 +214,9 @@ scripts set each property's options in their panel.
 A data file (`.bdata`) holds values that scripts and scenes share instead of copying them into
 every object: an enemy type's settings, a weapon's numbers, a level's list of waves. Its shape
 (`.bshape`) declares the fields, each with a name, a type (the property types below, lists and maps
-of them) and a default; the file keeps the values that differ from the defaults. The `data_*`
+of them) and a default, and how the Inspector shows it (a label, a hint, a group, a range, a slider,
+and `overridable` as in a script's layout, shape version 4); the file keeps the values that differ
+from the defaults. The `data_*`
 imports name a data file by its path from the project folder (`data/goblin.bdata`; `\` reads as
 `/`) and a field by its name. Every data file of the project is read when play starts, as it was
 saved; a field the file does not set, or sets to a value that no longer fits it, reads as the
@@ -204,15 +236,157 @@ language (or one of its family) when the project offers it, else the default lan
 | Import | Signature | What it does |
 | --- | --- | --- |
 | `text_get` | `(key_ptr: i32, key_len: i32, out: i32, cap: i32) -> i32` | writes up to `cap` bytes of the key's text in the language the game plays in (else the default language's, else the key itself) and returns its full length. Placeholders (`{name}`) are left as written. A key over 128 bytes is a fault. Rust: `game_text`, `game_text_with` (fills placeholders, as interfaces do) |
+| `text_count` | `(key_ptr: i32, key_len: i32, count: i32, out: i32, cap: i32) -> i32` | as `text_get`, for a counted text: the key of the plural form the language uses for `count` (`apples.one`, `apples.few`, … by our own table of each language's rule; `zero`, `one`, `two`, `few`, `many`, `other`), else the key's `.other`, else the key itself, tried in the language the game plays in and then in the default language, with `{count}` filled in. A key over 128 bytes is a fault. Rust: `game_text_count`; visual scripts: Game Text by Count |
 | `language_get` | `(out: i32, cap: i32) -> i32` | writes up to `cap` bytes of the code of the language the game plays in (`en`, `pt-BR`) and returns its full length. Rust: `language` |
 | `language_at` | `(index: i32, out: i32, cap: i32) -> i32` | the project's language at `index` (0 up, in Project Settings' order), as `language_get` writes it; `-1` past the last. Rust: `languages` |
 | `language_set` | `(ptr: i32, len: i32) -> i32` | plays in that language from now on (game text and interfaces follow at once, and the game keeps the choice for its next plays); `1` when the project offers it (in any letter case), else `0` and nothing changes. A code over 35 bytes is a fault. Rust: `set_language` |
+
+### Sound groups
+
+Every sound plays into one of the project's sound groups (Project Settings > Sound: Master, and
+Music, Effects and Voices in it, and the project's own). A game's settings menu changes their
+volumes: the sounds follow at once, and the game keeps the volumes in the project's
+`saves/sound.json` for its next plays.
+
+| Import | Signature | What it does |
+| --- | --- | --- |
+| `sound_group_volume` | `(ptr: i32, len: i32) -> f32` | the group's volume as the game's settings have it, from 0 to 1; `-1` when the project has no group so named (letter case counts). A name over 128 bytes is a fault. Rust: `group_volume` (`None` for no such group). Visual: Group Volume (0 for no such group) |
+| `sound_group_set_volume` | `(ptr: i32, len: i32, volume: f32) -> i32` | sets the group's volume (clamped to 0 to 1) from now on; `1` when the project has the group, else `0` and nothing changes. A name over 128 bytes, or a volume that is not finite, is a fault. Rust: `set_group_volume`. Visual: Set Group Volume |
+
+### Save games
+
+A save slot keeps the state of the playing game under a name, in the project's
+`saves/slots/<name>.bsave` (an exported game's own folder, beside its saved values). An object with
+a **Saved Object** is kept: its components (all, or those it names; never its Saved Object or its
+scripts), its scripts' properties (all, or those it names; lists and maps are not kept), and how
+fast its body moves. A copy of a prefab placed while playing is kept, and placed again on a load
+with the ids it had, when its top object has a Saved Object that keeps placed copies; an object
+of the scene whose Saved Object says so stays removed once it is. The game's and players' values
+are kept too; saved values (`state_*` scope 2) are not, as they last between plays anyway.
+
+A slot name is 1 to 64 bytes of letters, digits, spaces, `-`, `_` and `.`, starting with a letter
+or digit and not ending in a space or `.`; names such as `CON` that a system keeps for itself are
+refused. Saves, loads and deletes happen after the step, in the order asked. Loading starts the
+slot's scene again (as it was when play started, if it is that scene), gives its objects the state
+kept, and then every script gets the message `gameLoaded` (value 0). The slots a script lists are
+those of the project as the step began, newest first; a slot saved or deleted in a step is listed
+from the next.
+
+| Import | Signature | What it does |
+| --- | --- | --- |
+| `save_slot` | `(name_ptr: i32, name_len: i32, label_ptr: i32, label_len: i32, flags: i32) -> i32` | asks to save the game to the slot after the step, over one of that name, with a label for a list of saves to show; flags bit 0 adds a small picture of the game (160 x 90). `1` when asked; `0` for a name that cannot be a slot's, a label with a control character, or after 64 asks in one call. A name over 64 bytes or a label over 256 is a fault. Rust: `save_game`, `save_game_with_picture` |
+| `load_slot` | `(ptr: i32, len: i32) -> i32` | asks to load the slot after the step; `1` when asked, `0` for a slot not listed (in any letter case). A name over 64 bytes is a fault. Rust: `load_game` |
+| `delete_slot` | `(ptr: i32, len: i32) -> i32` | asks to delete the slot after the step, as `load_slot` asks. Rust: `delete_save` |
+| `list_slots` | `(index: i32, field: i32, out: i32, cap: i32) -> i32` | with `index` below 0, the number of slots. Otherwise writes up to `cap` bytes of a field of the slot at `index` (newest first): `field` 0 its name, 1 its label, 2 when it was saved (RFC 3339 in UTC, `2026-12-15T10:30:00Z`), and returns its full length; `-1` past the last slot. Another field is a fault. Rust: `save_slots` |
 
 Besides number, whole, bool, vector, color, text and object, a property (and a field) may be of
 type `prefab`, `sound`, `material` or `data`: a path from the project folder of a file of that kind
 (`.bprefab`, a sound, `.bmaterial`, `.bdata`), or `""` for none. Scripts read it as text
 (`property_text`); the Inspector chooses it from the project's files of that kind. Rust:
 `Property::Prefab`, `Property::Sound`, `Property::Material`, `Property::Data`.
+
+### Touch
+
+Fingers on the game view (a touch screen, or the web player on a phone) are read as they were when
+the step began, at most 10, in the order they went down, each from -1 to 1 (x right, y up) with a
+number that stays its own while it is down. Each step also tells the gestures they made:
+
+- a **tap** (a finger down and up within 0.3 s, moving at most 12 points), and a **double tap** (a
+  second tap within 0.35 s and 40 points of the first), each in the step it lifts;
+- a **long press** (a finger resting 0.5 s), once, in the step it is reached;
+- a **drag** (one finger moving: how far this step, in the view's units) and a **swipe** (one finger
+  moving 60 points or more within 0.5 s and lifting: its main way);
+- a **pinch** (two fingers: how far apart they are now over the last step, above 1 spreading) and a
+  **two-finger turn** (radians this step, counterclockwise).
+
+Input Map bindings read them too: `touch:Touching`, `touch:Tap`, `touch:DoubleTap`,
+`touch:LongPress`, `touch:SwipeLeft` (`Right`, `Up`, `Down`), `touch:DragX+` (`X-`, `Y+`, `Y-`;
+a drag counts fully at 0.05 of the view in a step, as mouse movement does), `touch:PinchOut`,
+`touch:PinchIn`, `touch:RotateLeft` and `touch:RotateRight`. On-screen controls (interface sticks and
+buttons) are bound by element name: `screen:Jump` reads a button held (or a stick touched),
+`screen:Move/X+` (`X-`, `Y+`, `Y-`) how far a stick leans. Fingers that start on an on-screen
+control drive it, and scripts do not see them. The Input Map's `touch` settings say whether a finger
+also moves the pointer and presses the left mouse button (`mouseFromTouch`, on unless turned off)
+and whether the left mouse button acts as a finger (`touchFromMouse`, off unless turned on, for
+trying touch games with a mouse).
+
+| Import | Signature | What it does |
+| --- | --- | --- |
+| `touch_count` | `() -> i32` | how many fingers are on the game view. Rust: `touch_count()` |
+| `touch_point` | `(index: i32, out: i32) -> i32` | writes 2 `f32` at `out`: where the finger at `index` is (0 the first down), and returns its number; zeros and `0` past the last. Rust: `touches()` |
+| `gesture` | `(kind: i32) -> f32` | this step's gesture value: `0` tap, `1` double tap, `2` long press (each `1` or `0`), `3` swipe (`1` left, `2` right, `3` up, `4` down, `0` none), `4` and `5` drag x and y, `6` pinch (`1` when there is none), `7` turn, `8` dragging (`1` or `0`); another kind reads `0`. Rust: `tapped`, `double_tapped`, `long_pressed`, `swiped`, `drag`, `pinch`, `two_finger_turn` |
+| `gesture_at` | `(out: i32) -> i32` | writes 2 `f32` at `out`: where this step's gesture happened (the finger, or the middle of two), and returns `1`; zeros and `0` when no finger made one. Rust: `gesture_position()` |
+
+### Rebinding
+
+Players may change the bindings of the project's Input Map from the game's own menu, and those of
+an object's own Input Map (its Input Map component): a script on an object with its own map
+rebinds that map, any other the project's, as `action` reads them. What they choose is kept in the
+project's `saves/input.json` (an exported game's own folder; an object's map is kept by its file,
+so every object with that file gets it), read when play starts, and overrides the Input Map's; the
+Input Map's own stay the defaults to go back to. An
+action is named `Jump` (the active map) or `Player/Jump`. While rebinding listens, no action reads
+(they read `0` up to the step after it ends); the next key, mouse button, gamepad button, or stick
+or trigger leaning past half becomes the binding, what was held when it began counts only once it
+is let go, and Esc cancels. Two actions of a map with the same binding is a conflict: allowed, and
+told, for the game to show.
+
+| Import | Signature | What it does |
+| --- | --- | --- |
+| `binding_listen` | `(ptr: i32, len: i32, slot: i32) -> i32` | starts listening for the action's binding at `slot` (0 the first; one past the last adds one). `1` when it listens; `0` for an unknown action, a slot further on, or no Input Map (the object's own, else the project's). Rust: `rebind_action` |
+| `binding_cancel` | `() -> i32` | stops listening; `1` when it was. Rust: `cancel_rebind` |
+| `binding_listening` | `() -> i32` | `1` while listening. Rust: `rebinding` |
+| `binding_reset` | `(ptr: i32, len: i32) -> i32` | gives the action (an empty name: every action) the Input Map's bindings again, and keeps that; `1` when done, `0` for an unknown action. Rust: `reset_bindings` |
+| `binding_get` | `(ptr: i32, len: i32, index: i32, readable: i32, out: i32, cap: i32) -> i32` | with `index` below 0, how many bindings the action has. Otherwise writes up to `cap` bytes of the binding at `index`, as written (`key:Space`) or, with `readable` not `0`, as players read it (`Space`, `Left Mouse Button`, `Gamepad South`, `Double Tap`), and returns its full length; `-1` past the last or for an unknown action. Rust: `bindings`, `binding_names` |
+| `binding_conflicts` | `(ptr: i32, len: i32, out: i32, cap: i32) -> i32` | writes up to `cap` bytes of the actions (`map/action`, separated by `, `) of the same map that share a binding with this one, and returns the full length; `-1` for an unknown action. Rust: `binding_conflicts` |
+
+A name over 129 bytes is a fault for each of them.
+
+### Gamepad vibration
+
+| Import | Signature | What it does |
+| --- | --- | --- |
+| `pad_can_vibrate` | `() -> i32` | `1` when a gamepad is connected and can vibrate here (the editor and the native player on Windows; the web player where the browser offers gamepad vibration; other systems may not). Rust: `pad_can_vibrate()` |
+| `pad_vibrate` | `(strong: f32, weak: f32, seconds: f32) -> i32` | asks the gamepad to vibrate after the step: its strong (low, heavy) and weak (high, light) motors, each 0 to 1, for up to 10 s (each kept in its range); a new vibration replaces the one before, and strengths of 0 stop it. `1` when asked, `-1` when no gamepad can vibrate here (nothing happens), `0` when this call already asked too much. A number that is not finite is a fault. Rust: `vibrate_pad` (`Vibration::Asked`, `NotSupported`, `TooMany`) |
+
+### Drawing
+
+A script draws lines, shapes and labels for one frame, in world space, which the Scene view draws
+over the scene (its view palette's Script Drawings overlay, Shift+D) and, while the game plays, the
+Game view where its Script Drawings toggle is on. They help while building and debugging: a patrol
+route, a sight cone, a trigger's reach. A game never shows them: the player keeps no drawings, on
+the desktop and on the web, and has no switch to show them (they are for the editor's views);
+there drawing calls answer `0` and the drawing events never run.
+
+The drawing events are `bayleaf_draw` and `bayleaf_draw_selected`, called only when
+`bayleaf_describe` says `"draw": true` or `"drawSelected": true`, so scripts without them cost
+nothing per frame. They run in the editor outside play too: the editor loads each script with a
+drawing event only to draw, without its `bayleaf_init` or `bayleaf_start`, again when the scene's
+objects or components change or its module file does. They see the scene as it is, and change
+nothing: a transform they set, properties, messages, events, spawns, writes to the game's state and
+other requests are dropped (`property_set` and the like answer `0`), so nothing records undo or
+marks the scene changed. Draws made in other calls (an update, a message) show for the frame that
+follows, until the next step.
+
+| Import | Signature | What it does |
+| --- | --- | --- |
+| `draw` | `(kind: i32, ax, ay, az, bx, by, bz, size, red, green, blue, alpha: f32) -> i32` | a shape: kind `0` a line from a to b, `1` a ray from a along b, `2` an arrow from a to b, `3` a wire box lined up with the world's axes (a its centre, b its full size), `4` a wire sphere (a its centre, size its radius), `5` a wire circle (a its centre, b its normal, size its radius), `6` a point (a, size pixels across at any distance; `0` the usual size). The kind's low 8 bits are the shape and the bits above them its line style (`kind = shape \| style << 8`, see below; `0`, what modules built before styles give, is the default). Sizes count by their absolute values; the colour is kept between 0 and 1. `1` kept, `0` not (past the limit, or drawings off). Another shape, or a number that is not finite, is a fault |
+| `draw_text` | `(ptr, len: i32, x, y, z, red, green, blue, alpha: f32) -> i32` | a text label at a point, facing the view; at most 256 bytes are kept. As `draw` |
+
+A shape's line style says how its lines show where a surface covers them in the Scene view: `0`
+Dashed When Hidden (the default: solid where seen, fainter and dashed where covered), `1` Solid
+(never dashed; still fainter where covered, so covered and seen differ), `2` Dashed (always dashed,
+fainter where covered). A point is hollow where its style would dash a line. A style number the host
+does not know draws as `0`. Text has no style: it always shows whole, so it stays readable. The style
+was added to the kind, with no new import, so modules built before it run unchanged.
+
+One script of one object keeps at most 1,024 shapes in a step, and again in each drawing; past that
+the calls answer `0`, and the console says so once, naming the object and the script. `scene.drawings`
+gives agents what scripts draw (`docs/automation.md`). Rust: `Script::DRAWS` and `DRAWS_SELECTED`,
+`Script::draw` and `draw_selected`, and the `draw` module (`draw::line`, `ray`, `arrow`, `wire_box`,
+`wire_sphere`, `wire_circle`, `point`, `text`, each with a colour as red, green and blue; the same
+shapes but text through a `draw::Pen` in a `draw::LineStyle`: `draw::styled(LineStyle::Solid).line(...)`).
+Visual scripts: On Draw, On Draw Selected and the Draw nodes, with their Line Style (`docs/graphs.md`).
 
 ### Messages
 
@@ -225,12 +399,88 @@ and `Component::this()` give one, `trigger_event`, `subscribe` and `unsubscribe`
 `event::source()` says where a subscribed event happened, and `Script::EVENTS` declares a Rust
 script's events as visual scripts declare theirs.
 
+A script lets others call its functions by listing them in `bayleaf_describe`: `"functions":
+[{"name": "hurt", "inputs": ["amount:number"], "outputs": ["left:number"], "invoke": true, "tree":
+false}]` (at most 64; a name of 1 to 64 letters, digits or `_`, once; inputs and outputs `name:type`
+as a visual script's function keeps them, at most 16 each, none when left out; `invoke` true and `tree`
+false when left out). With `invoke`, a visual script's Call Function on the script's component
+calls it, and a Rust script's `Component::call`: the host runs it at once through `bayleaf_call`
+and gives back its outputs (see *Calling another script's function*). Only a function whose inputs
+and outputs are each one value (not a list, a map or a component) is called so. With `tree`, a
+behaviour tree's Run Function lists it and calls it with the message `call:` and the name, after
+the step. Visual scripts list their own functions and answer both themselves; a Rust script
+answers what it lists. In the Rust SDK, `Script::FUNCTIONS` lists them (`Function { name, inputs,
+outputs, invoke, tree }`, the values as `Event`'s), `Script::call` runs one another script calls,
+`Script::message` gets a tree's `call:`, and `Script::BASE` names the script it derives from.
+
+### Calling another script's function
+
+A script calls a function another script lists with `invoke` and gets its outputs back in the same
+call: the host runs the called script's `bayleaf_call` (or `bayleaf_call_slot`) at once, nested in
+the caller's call, and copies the values between the two modules' memories. The called script may
+be the caller's own object's or another's, a visual script or a Rust one.
+
+| Import | Signature | What it does |
+|---|---|---|
+| `call_function` | `(handle, script, name_ptr, name_len, args, count, out, wanted: i32) -> i32` | runs the function `name` of the script at place `script` (plus one) on the object with `handle` (a component, as `event_send_to` names one), with the `count` inputs at `args` (16 bytes each, as `event_send` reads them), and writes its outputs to the `wanted` places at `out` (16 bytes each, at most 16). Before the call, the first word of each place says what the caller wants there: a kind (`0` number, `1` whole number, `2` true or false, `3` vector or colour, `4` text, `5` object), the output converted to it as an event's values are (`0`, false, none or empty when the function gave less), or `0xFFFFFFFF` for the output as given (then a kind `0xFFFFFFFF` where it gave none). A place is written as `event_send` reads one, but a text's place holds its byte length in its second word and its bytes come from `call_text`; an object is its handle in this step. The answer below |
+| `call_text` | `(index, out, cap: i32) -> i32` | copies the text output at `index` of the last `call_function` into the caller's memory at `out`, at most `cap` bytes; answers the text's byte length (`0` for an output that is not a text). The texts are kept until the next `call_function`, so the caller copies those it keeps |
+| `call_return` | `(ptr, count: i32) -> i32` | for a script answering `bayleaf_call`: gives back the function's `count` outputs at `ptr` (16 bytes each, as `event_send` reads them; a text is copied at once). `1`; `0` outside such a call |
+
+The answer of `call_function`:
+
+| Answer | Meaning |
+|---|---|
+| `1` | the function ran; the places hold its outputs |
+| `0` | no component: the handle names no object, the place no script, or the script does not run (it stopped, or has not started) |
+| `-1` | the script declares no such function with `invoke`, or did not answer it |
+| `-2` | the script declares it but exports no `bayleaf_call` (a Rust script built before such calls) |
+| `-3` | calls do not run here: in a drawing event (`bayleaf_draw`) |
+
+With any answer but `1` the places hold the zero of each kind asked for. The called script reads
+its inputs as an event's values (`event_number(0)` is the first, `event_text`, `event_object` and the
+others), as if a message had brought them.
+
+Rules:
+
+- The called function sees the objects as the caller's step began, as any script call does, and its
+  own object's transform there. What it changes (transforms, properties, spawns, messages, events
+  and other requests) goes with the caller's call and happens when that ends, in the order it was
+  asked. Its log lines come before the caller's later ones, under its own script.
+- It runs on the caller's instructions ("fuel"), and uses them up.
+- Calls nest up to 16 deep (`MAX_CALL_DEPTH`). A deeper call is a fault.
+- A script that is running further up the chain, the caller itself included, is not called again: a
+  call into it is a fault (a module running many objects runs each object that calls others in an
+  instance of its own, so another object's script of the same file may be called).
+- One call of the host (an update, a message, a start) makes at most 1,024 calls of other scripts'
+  functions, all depths together (an update of all: that many per object). More is a fault.
+- A fault in a called function, or in the call, stops the script whose call the host made, with the
+  chain in its reason: `call_function: Hero/Caller -> Boss/Health.hurt: …`.
+- A module that imports `call_function` runs alone when a step runs on several threads (see
+  *Updates on several threads*). A native script that calls others declares `ALONE`; one that does
+  not stops with a fault when it calls in a stage of several threads.
+- Calls run in play mode and in the exported game. Nothing they do records an undo step.
+
+In the Rust SDK, `Component::call(name, &[EventValue])` gives `Ok(Outputs)` (read with `number(i)`,
+`whole`, `flag`, `vector`, `text`, `object` or `get`) or a `CallError` (`NoComponent`, `NoFunction`,
+`NotCallable`, `NotHere`); `Script::call(name)` answers, reading the inputs with `event::` and giving
+back `Some(vec![CallValue::…])` in the order the function declares its outputs. Visual scripts:
+Call Function with a component linked (`docs/graphs.md`).
+
+A script may derive from another, by name: `"base": "Mover"` in `bayleaf_describe` (1 to 64
+characters, none of them `<`, `:`, `,` or `/`). Its components are then of the base's type too:
+visual scripts link them into pins of that type, and `component_is` (below) says so while the game
+plays, following each script's base through the scripts loaded.
+
+| Import | Signature | What it does |
+|---|---|---|
+| `component_is` | `(handle, script, name_ptr, name_len: i32) -> i32` | `1` when the script at place `script` (plus one) on the object with `handle` is the script named `name` or derives from it (through the `base` each loaded script declares, at most 16 deep); `0` otherwise, and for none |
+
 In a build with physics, contacts arrive as messages to both objects' scripts after the physics
 step: `collision` and `collisionEnd` when colliders start and stop touching, `triggerEnter` and
 `triggerExit` when one of them is a trigger. The value is the other object's handle. In the Rust SDK the names are
 `contact::TRIGGER_ENTER` and the others, and `Object::from_message(value)` gives the other object. When the game ends (`game_end`, or
 the time limit of the scene's Game Rules), every object's scripts get `gameWon` or `gameLost` once,
-with the value 0.
+with the value 0. After a save game is loaded they get `gameLoaded` (Rust: `GAME_LOADED`).
 
 An Interface sends its object's scripts `pressed:<name>` when the player presses one of its buttons
 (value 0), and `changed:<name>` when a toggle, slider or text field changes (the new value; a text
@@ -290,6 +540,22 @@ the same results either way. Within a stage, updates of different objects run at
   the same step, what scripts of other objects set (their transforms, or the game's state), or that
   works on all its objects together.
 
+### Trace points (visual scripts in the editor)
+
+Play mode in the editor and the CLI compiles visual scripts with trace points, for debugging them
+(`docs/graphs.md`). Such a module exports a mutable `i32` global `bayleaf_debug`, `0` at first, and
+calls these imports only while the host has set it to `1` (the host does so for the files watched
+or with breakpoints); otherwise each trace point costs one test of the global. Exported games and the
+player compile without them, and the host does not offer them to a module that does not import them.
+`at, len` is the node's pin name in the module's memory.
+
+| Import | Signature | What it does |
+|---|---|---|
+| `debug_node` | `(node: i32, from: i32) -> ()` | node `node` runs, its flow coming from node `from` (`-1`: an event or function starts there) |
+| `debug_number` | `(node, at, len, part: i32, value: f32) -> ()` | the input pin read `value`: one number (`part` `-1`) or a vector's `x`, `y`, `z` (`0` to `2`) |
+| `debug_whole` | `(node, at, len, kind: i32, value: i32) -> ()` | the input pin read a whole number (`kind` `0`), true or false (`1`) or an object's handle (`2`) |
+| `debug_text` | `(node, at, len: i32, text: i64) -> ()` | the input pin read a text (`text` packs its address and length, as visual scripts keep texts) |
+
 ## Modules that run many objects
 
 A module may run every object of its file in one instance, so a step is one call for all of them
@@ -304,6 +570,8 @@ object a *slot* (0, 1, 2, … in the order the objects load) and calls these ins
 | `bayleaf_init_slot`, `bayleaf_start_slot` | `(slot: i32) -> ()` | as `bayleaf_init` and `bayleaf_start`, for that object |
 | `bayleaf_update_all` | `(dt: f32) -> ()` | every step, once for all the module's objects |
 | `bayleaf_message_slot` | `(slot: i32, value: f32) -> ()` | as `bayleaf_message`, for that object |
+| `bayleaf_call_slot` | `(slot: i32, function: i32) -> i32` | as `bayleaf_call`, for that object |
+| `bayleaf_draw_slot`, `bayleaf_draw_selected_slot` | `(slot: i32) -> ()` | as `bayleaf_draw` and `bayleaf_draw_selected`, for that object |
 
 | Import | Signature | What it does |
 |---|---|---|

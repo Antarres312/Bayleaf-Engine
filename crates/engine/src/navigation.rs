@@ -73,14 +73,34 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             enabled: crate::play::playing,
             run: agent_get,
         },
+        CommandSpec {
+            id: "navigation.overlay",
+            label: "Navigation Overlay",
+            menu: "",
+            shortcut: "",
+            params: "{limit?}: what the Scene view's navigation overlay shows, as numbers: {areas: [{origin, cells, edges}] (each \
+                     Navigation Area's baked walkable cells and edges of its ground, counted; while playing, the ground play \
+                     uses), cut: [{origin, cells, points: [[x, y, z]]}] (per area, the cells Navigation Obstacles that cut \
+                     paths leave out where they are now, and the world centres of the first limit of them, 256 by default, \
+                     at most 4096), paths: [[[x, y, z]]] (while playing, the corners each moving agent has left to go), \
+                     truncated: whether any cut cells were left out of points}",
+            prompt: Prompt::None,
+            mutates: Mutates::No,
+            enabled: crate::always,
+            run: overlay_command,
+        },
     ]
 }
 
 /// What the Scene view draws of navigation: each area's walkable cells and the edges of its
-/// walkable ground, and while playing each agent's way ahead.
+/// walkable ground, the cells Navigation Obstacles that cut paths leave out where they are now
+/// (baking leaves the obstacles out, so the baked ground runs under them), and while playing each
+/// agent's way ahead.
 #[derive(Clone, Debug, Default)]
 pub struct Overlay {
-    pub areas: Vec<OverlayArea>,
+    pub areas: Arc<Vec<OverlayArea>>,
+    /// Per area that obstacles cut, the cut cells (no edges).
+    pub cut: Vec<OverlayArea>,
     /// The corners each moving agent has left to go, from where it is.
     pub paths: Vec<Vec<DVec3>>,
 }
@@ -214,6 +234,41 @@ fn agent_stop(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     Ok(json!({}))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OverlayParams {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// The most cut cells `navigation.overlay` lists by their centres.
+const MAX_OVERLAY_POINTS: usize = 4096;
+
+fn overlay_command(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: OverlayParams = parse(params)?;
+    let limit = p.limit.unwrap_or(256);
+    if limit > MAX_OVERLAY_POINTS {
+        return Err(CommandError::BadParams(format!("limit is at most {MAX_OVERLAY_POINTS}")));
+    }
+    let overlay = overlay(session);
+    let areas: Vec<Value> = overlay.areas.iter().map(|a| json!({ "origin": a.origin.to_array(), "cells": a.cells.len(), "edges": a.edges.len() })).collect();
+    let mut left = limit;
+    let mut truncated = false;
+    let cut: Vec<Value> = overlay
+        .cut
+        .iter()
+        .map(|a| {
+            let shown = a.cells.len().min(left);
+            left -= shown;
+            truncated |= shown < a.cells.len();
+            let points: Vec<[f64; 3]> = a.cells[..shown].iter().map(|c| (a.origin + DVec3::from(c[0] + c[2]) * 0.5).to_array()).collect();
+            json!({ "origin": a.origin.to_array(), "cells": a.cells.len(), "points": points })
+        })
+        .collect();
+    let paths: Vec<Vec<[f64; 3]>> = overlay.paths.iter().map(|p| p.iter().map(|c| c.to_array()).collect()).collect();
+    Ok(json!({ "areas": areas, "cut": cut, "paths": paths, "truncated": truncated }))
+}
+
 fn agent_get(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: GetParams = parse(params)?;
     imp::agents(session, p.id)
@@ -221,6 +276,7 @@ fn agent_get(session: &mut Session, params: &Value) -> Result<Value, CommandErro
 
 #[cfg(feature = "navigation")]
 mod imp {
+    use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
@@ -238,7 +294,11 @@ mod imp {
 
     /// The overlay as last worked out, with what it was worked out from.
     #[derive(Default)]
-    pub(crate) struct OverlayCache(std::sync::Mutex<Option<(String, Arc<Overlay>)>>);
+    pub(crate) struct OverlayCache(std::sync::Mutex<Option<CachedOverlay>>);
+
+    /// What the overlay was worked out from (the baked files or the play), the areas drawn, and
+    /// their grids, which obstacles' cuts are worked out on.
+    type CachedOverlay = (String, Arc<Vec<OverlayArea>>, Arc<Vec<NavGrid>>);
 
     /// Navigation while the game plays: the areas' ground and the agents.
     pub(crate) struct Runtime {
@@ -250,6 +310,8 @@ mod imp {
         obstacles_were: std::collections::HashMap<StableId, DVec3>,
         /// Counts the plays, so the Scene view knows when the ground changed.
         play: u64,
+        /// The project's gravity, which characters' own jumps fall by.
+        gravity: [f32; 3],
     }
 
     static PLAYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -260,7 +322,8 @@ mod imp {
         let scene = session.scene();
         let mut sources = None;
         let (mut grids, mut problems, mut unbaked) = (Vec::new(), Vec::new(), Vec::new());
-        for area in gather::areas(scene) {
+        let gravity = gravity_of(session);
+        for area in areas_to_bake(scene, gravity) {
             let name = scene.name(area.id).unwrap_or("Object").to_owned();
             if !area.area.baked.is_empty() {
                 match read_baked(session, &area.area.baked) {
@@ -287,11 +350,45 @@ mod imp {
         (grids, problems, unbaked)
     }
 
-    /// What baking reads besides the scene: collider models, and the Tile Maps' tile sets when the
-    /// project uses tile maps.
+    /// What baking reads besides the scene: collider models, the Tile Maps' tile sets when the
+    /// project uses tile maps, and what physics builds for the optional modules: Terrains' ground,
+    /// scattered things that collide and bent models that collide.
     fn sources_of(session: &Session) -> gather::Sources {
         let tile_sets = if crate::modules::is_on(session, "tilemap") { crate::tile_cmds::tile_sets(session) } else { Default::default() };
-        gather::Sources { models: crate::play::collider_models(session).0, tile_sets }
+        let (grounds, uprights) = grounds_of(session);
+        gather::Sources { models: crate::play::collider_models(session).0, tile_sets, grounds, uprights, surfaces: bent_of(session) }
+    }
+
+    type Grounds = (HashMap<StableId, Arc<gather::Ground>>, HashMap<StableId, Arc<Vec<gather::Upright>>>);
+
+    /// The Terrains' ground and the scattered things that collide, as physics takes them; none
+    /// without the terrain module.
+    fn grounds_of(session: &Session) -> Grounds {
+        #[cfg(feature = "terrain")]
+        if crate::modules::is_on(session, "terrain") {
+            let grounds = crate::terrain_cmds::heightfields_of(session)
+                .into_iter()
+                .map(|(id, f)| (id, Arc::new(gather::Ground { heights: f.heights, samples: f.samples, size: f.size, holes: f.holes })))
+                .collect();
+            let uprights = crate::terrain_cmds::scatter_colliders_of(session)
+                .into_iter()
+                .map(|(id, things)| (id, Arc::new(things.into_iter().map(|t| gather::Upright { foot: t.foot, radius: t.radius, height: t.height }).collect())))
+                .collect();
+            return (grounds, uprights);
+        }
+        let _ = session;
+        Grounds::default()
+    }
+
+    /// The bent models that collide, as physics takes them; none without the splines module.
+    fn bent_of(session: &Session) -> HashMap<StableId, Arc<bayleaf_render::assets::collision::ColliderMesh>> {
+        #[cfg(feature = "splines")]
+        return crate::spline_bend::surfaces(session).0;
+        #[cfg(not(feature = "splines"))]
+        {
+            let _ = session;
+            HashMap::new()
+        }
     }
 
     fn read_baked(session: &Session, relative: &str) -> Result<NavGrid, String> {
@@ -313,7 +410,15 @@ mod imp {
             ));
         }
         let play = PLAYS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        (Some(Runtime { grids: Arc::new(grids), crowd: Crowd::new(), speeds: Default::default(), obstacles_were: Default::default(), play }), problems)
+        let runtime = Runtime {
+            grids: Arc::new(grids),
+            crowd: Crowd::new(),
+            speeds: Default::default(),
+            obstacles_were: Default::default(),
+            play,
+            gravity: gravity_of(session),
+        };
+        (Some(runtime), problems)
     }
 
     /// Moves the agents on by `dt` seconds and tells the scripts where they are.
@@ -328,6 +433,13 @@ mod imp {
                 && let Some(world) = session.scene.world_matrix(*id)
             {
                 runtime.crowd.moved_to(*id, world.transform_point3(DVec3::ZERO));
+            }
+            runtime.crowd.set_jumps_by_body(*id, how.walks() && jump_pull(&session.scene, *id, runtime.gravity).is_some());
+        }
+        let standing = grounded(session);
+        for (id, how) in &movers {
+            if how.walks() {
+                runtime.crowd.set_on_ground(*id, standing.contains(id));
             }
         }
         // A door that shut (or a link turned off or moved) under an agent on its way: a new way.
@@ -348,7 +460,7 @@ mod imp {
             } else if agent.status == Status::Moving || was_moving || agent.is_crossing() {
                 // Driven while on its way, and once more as it stops; else physics has it.
                 let facing = if how.walks() { facing() } else { None };
-                drive(session, id, how, agent, flat, facing);
+                drive(session, id, how, agent, flat, facing, runtime.gravity);
             }
         }
         tell_scripts(session, &runtime, links);
@@ -413,11 +525,20 @@ mod imp {
     /// Hands the velocity the agent wants to physics: a Character walks at it, a dynamic body takes
     /// it across the ground (keeping its own speed up and down; flat, along Z). Crossing a link, the
     /// body is put where the crossing has it.
-    fn drive(session: &mut Session, id: StableId, how: Mover, agent: &bayleaf_navigation::crowd::Agent, flat: bool, facing: Option<f64>) {
+    fn drive(session: &mut Session, id: StableId, how: Mover, agent: &bayleaf_navigation::crowd::Agent, flat: bool, facing: Option<f64>, gravity: [f32; 3]) {
         #[cfg(any(feature = "physics", feature = "physics2d"))]
         {
             let world = session.scene.world_matrix(id);
+            let pull = jump_pull(&session.scene, id, gravity);
             let Some(physics) = session.play.as_mut().and_then(|p| p.physics.as_mut()) else { return };
+            if let Some((from, to)) = agent.body_jump() {
+                // The character leaps itself: across at the speed that lands it, up when on the ground.
+                if let Some((across, up)) = pull.and_then(|g| bayleaf_navigation::crowd::leap(from, to, g)) {
+                    physics.walk(id, across.as_vec3().to_array());
+                    physics.jump(id, up as f32);
+                }
+                return;
+            }
             if agent.is_crossing() {
                 if let Some(world) = world {
                     let (scale, rotation, _) = world.to_scale_rotation_translation();
@@ -444,7 +565,25 @@ mod imp {
                 let _ = session.scene.set(id, t);
             }
         }
-        let _ = (session, id, how, agent, flat, facing);
+        let _ = (session, id, how, agent, flat, facing, gravity);
+    }
+
+    /// The characters standing on something now.
+    fn grounded(session: &Session) -> Vec<StableId> {
+        #[cfg(any(feature = "physics", feature = "physics2d"))]
+        if let Some(physics) = session.play.as_ref().and_then(|p| p.physics.as_ref()) {
+            return physics.grounded();
+        }
+        let _ = session;
+        Vec::new()
+    }
+
+    /// How hard a Character 2D falls (the project's gravity in the plane times its own scale),
+    /// when it falls at all: such a character makes its own jumps. `None` for any other object.
+    fn jump_pull(scene: &Scene, id: StableId, gravity: [f32; 3]) -> Option<f64> {
+        let body = scene.get::<bayleaf_scene::components::CharacterBody2d>(id)?;
+        let pull = f64::from(bayleaf_core::math::Vec2::new(gravity[0], gravity[1]).length() * body.gravity_scale);
+        (pull.is_finite() && pull > 0.0).then_some(pull)
     }
 
     /// Tells the crowd where the Navigation Obstacles are now and how fast they go.
@@ -632,8 +771,27 @@ mod imp {
         Ok(bayleaf_navigation::find_path_avoiding(&grids, from, to, &links, &obstacles).map(|p| p.iter().map(|w| (w.position, w.link.is_some())).collect()))
     }
 
+    /// The scene's areas, baked with the project's gravity (how long jumps are in the air, and so
+    /// the running speed they need).
+    fn areas_to_bake(scene: &Scene, gravity: [f32; 3]) -> Vec<gather::PlacedArea> {
+        let pull = f64::from(Vec3::from(gravity).length());
+        let mut areas = gather::areas(scene);
+        if pull.is_finite() && pull > 0.0 {
+            for area in &mut areas {
+                area.settings.gravity = pull;
+            }
+        }
+        areas
+    }
+
+    /// The gravity the project's physics uses.
+    fn gravity_of(session: &Session) -> [f32; 3] {
+        crate::project_cmds::settings_of(session).physics.gravity
+    }
+
     pub(super) fn bake(session: &mut Session, only: Option<StableId>) -> Result<Value, CommandError> {
-        let areas: Vec<_> = gather::areas(session.scene()).into_iter().filter(|a| only.is_none_or(|id| id == a.id)).collect();
+        let gravity = gravity_of(session);
+        let areas: Vec<_> = areas_to_bake(session.scene(), gravity).into_iter().filter(|a| only.is_none_or(|id| id == a.id)).collect();
         if areas.is_empty() {
             return Err(CommandError::Said(match only {
                 Some(id) => crate::msg!("object {id} has no Navigation Area", id = id),
@@ -714,27 +872,45 @@ mod imp {
             Some(r) => format!("play {}", r.play),
             None => files_key(session),
         };
-        let areas = {
+        let (areas, grids) = {
             let mut cache = session.navigation_overlay.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             match cache.as_ref() {
-                Some((k, o)) if *k == key => Arc::clone(o),
+                Some((k, areas, grids)) if *k == key => (Arc::clone(areas), Arc::clone(grids)),
                 _ => {
-                    let grids: Vec<NavGrid> = match running {
-                        Some(r) => r.grids.as_ref().clone(),
-                        None => gather::areas(session.scene()).iter().filter_map(|a| read_baked(session, &a.area.baked).ok()).collect(),
+                    let grids: Arc<Vec<NavGrid>> = match running {
+                        Some(r) => Arc::clone(&r.grids),
+                        None => Arc::new(gather::areas(session.scene()).iter().filter_map(|a| read_baked(session, &a.area.baked).ok()).collect()),
                     };
-                    let made = Arc::new(Overlay { areas: grids.iter().map(drawn).collect(), paths: Vec::new() });
-                    *cache = Some((key, Arc::clone(&made)));
-                    made
+                    let areas: Arc<Vec<OverlayArea>> = Arc::new(grids.iter().map(drawn).collect());
+                    *cache = Some((key, Arc::clone(&areas), Arc::clone(&grids)));
+                    (areas, grids)
                 }
             }
         };
-        let Some(running) = running else { return areas };
-        let paths: Vec<Vec<DVec3>> = running.crowd.agents.values().filter(|a| a.status == Status::Moving).map(|a| a.remaining()).collect();
-        if paths.is_empty() {
-            return areas;
-        }
-        Arc::new(Overlay { areas: areas.areas.clone(), paths })
+        // Obstacles move, so what they cut is worked out each time, round where they are now.
+        let obstacles: Vec<bayleaf_navigation::obstacle::Obstacle> = match running {
+            Some(r) => r.crowd.obstacles().to_vec(),
+            None => gather::obstacles(session.scene()).into_iter().map(|(_, o)| o).collect(),
+        };
+        let cut: Vec<OverlayArea> = if obstacles.iter().any(|o| o.cuts) {
+            grids
+                .iter()
+                .filter_map(|grid| {
+                    let mut cells: Vec<usize> = bayleaf_navigation::obstacle::blocked(grid, &obstacles).into_iter().collect();
+                    cells.sort_unstable();
+                    (!cells.is_empty()).then(|| OverlayArea {
+                        origin: grid.origin,
+                        cells: cells.into_iter().map(|c| cell_corners(grid, c)).collect(),
+                        edges: Vec::new(),
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let paths: Vec<Vec<DVec3>> =
+            running.map(|r| r.crowd.agents.values().filter(|a| a.status == Status::Moving).map(|a| a.remaining()).collect()).unwrap_or_default();
+        Arc::new(Overlay { areas, cut, paths })
     }
 
     /// What the overlay of the baked files depends on: each area's file and when it last changed.
@@ -749,26 +925,34 @@ mod imp {
             .collect()
     }
 
+    /// A point of `cell` (`a`, `b` across it, in cells from its middle) for drawing, relative to the
+    /// grid's origin.
+    fn corner(grid: &NavGrid, cell: usize, a: f64, b: f64) -> Vec3 {
+        let centre = grid.position(cell);
+        if grid.side {
+            // Seen from the side: a strip along the top of what it stands on.
+            return (centre + DVec3::new(a, b * 0.5, 0.0) * grid.cell - grid.origin).as_vec3();
+        }
+        let lift = if grid.flat { 0.0 } else { 0.03 };
+        let q = grid.plane(centre) + DVec2::new(a, b) * grid.cell;
+        (grid.world(q, grid.height_of(centre) + lift) - grid.origin).as_vec3()
+    }
+
+    /// A cell's corners, a little in from its edges.
+    fn cell_corners(grid: &NavGrid, cell: usize) -> [Vec3; 4] {
+        let inset = 0.45;
+        [corner(grid, cell, -inset, -inset), corner(grid, cell, inset, -inset), corner(grid, cell, inset, inset), corner(grid, cell, -inset, inset)]
+    }
+
     /// A grid's cells and edges for drawing.
     fn drawn(grid: &NavGrid) -> OverlayArea {
-        let origin = grid.origin;
-        let lift = if grid.flat { 0.0 } else { 0.03 };
-        let corner = |cell: usize, a: f64, b: f64| -> Vec3 {
-            let centre = grid.position(cell);
-            if grid.side {
-                // Seen from the side: a strip along the top of what it stands on.
-                return (centre + DVec3::new(a, b * 0.5, 0.0) * grid.cell - origin).as_vec3();
-            }
-            let q = grid.plane(centre) + DVec2::new(a, b) * grid.cell;
-            (grid.world(q, grid.height_of(centre) + lift) - origin).as_vec3()
-        };
-        let inset = 0.45;
-        let mut out = OverlayArea { origin, ..OverlayArea::default() };
+        let corner = |cell: usize, a: f64, b: f64| corner(grid, cell, a, b);
+        let mut out = OverlayArea { origin: grid.origin, ..OverlayArea::default() };
         // Too many cells to fill each frame are drawn as their edges only.
         let fill = grid.cells.len() <= 120_000;
         for cell in 0..grid.cells.len() {
             if fill {
-                out.cells.push([corner(cell, -inset, -inset), corner(cell, inset, -inset), corner(cell, inset, inset), corner(cell, -inset, inset)]);
+                out.cells.push(cell_corners(grid, cell));
             }
             for (d, (da, db)) in DIRECTIONS.iter().enumerate() {
                 if grid.neighbour(cell, d).is_none() && !(grid.side && *db != 0) {

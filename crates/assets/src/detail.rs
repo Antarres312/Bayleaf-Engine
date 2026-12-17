@@ -59,6 +59,21 @@ pub fn level_for(size: f32, first: f32, count: usize) -> usize {
     level
 }
 
+/// Share of a switch's size over which the level before fades out as the next fades in.
+pub const FADE: f32 = 0.2;
+
+/// How far the switch to the level [`level_for`] gives has come at `size`, from just past 0 where
+/// it starts to 1: `None` when it is done, or for the first level. Over the last [`FADE`] of a
+/// level's sizes the level before still shows where this one does not, so the switch is not seen.
+pub fn fading(size: f32, first: f32, count: usize) -> Option<f32> {
+    let level = level_for(size, first, count);
+    let level = i32::try_from(level).ok().filter(|l| *l > 0)?;
+    // The size below which this level starts.
+    let start = first * 0.5f32.powi(level - 1);
+    let done = (start - size) / (start * FADE);
+    (done < 1.0).then_some(done.max(0.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,5 +100,26 @@ mod tests {
         assert!(levels.windows(2).all(|w| w[0] <= w[1]), "never fuller when smaller: {levels:?}");
         assert_eq!((levels[0], levels[11]), (0, 2), "full when large, the simplest when tiny");
         assert_eq!(level_for(0.0, DEFAULT_SIZE, 1), 0, "a model with one level always draws it");
+    }
+
+    #[test]
+    fn a_switch_fades_in_further_as_the_model_shrinks_and_is_done_before_the_next() {
+        let sizes: Vec<f32> = (0..400).map(|i| 0.6 - i as f32 * 0.0015).collect();
+        let mut last: Option<(usize, f32)> = None;
+        let mut fades = 0;
+        for size in sizes {
+            let level = level_for(size, DEFAULT_SIZE, 3);
+            match (fading(size, DEFAULT_SIZE, 3), last) {
+                (Some(done), Some((before, was))) if before == level => assert!(done >= was && done < 1.0, "further as it shrinks: {was} then {done}"),
+                (Some(done), _) => {
+                    fades += 1;
+                    assert!(level > 0 && done < 0.1, "a fade starts at the switch, not partway: level {level} at {done}");
+                }
+                (None, _) => assert!(level == 0 || last.is_some_and(|(l, _)| l == level), "a level is fully in only after it faded in"),
+            }
+            last = Some((level, fading(size, DEFAULT_SIZE, 3).unwrap_or(1.0)));
+        }
+        assert_eq!(fades, 2, "each switch fades");
+        assert_eq!(fading(0.0, DEFAULT_SIZE, 1), None, "a model with one level never fades");
     }
 }

@@ -8,49 +8,70 @@
 pub mod animation;
 pub mod asset_cmds;
 pub mod asset_info;
-mod bake_cmds;
+pub mod bake_cmds;
 mod behaviour;
 mod builtin;
 pub mod code_scripts;
+pub mod component_types;
 pub mod confine;
+pub mod cutscene_cmds;
+mod cutscene_play;
 mod data_cmds;
+pub mod drawings;
 mod enum_cmds;
 pub mod export;
 pub mod folder_styles;
+pub mod font_cmds;
+mod frame_target;
 pub mod game_text;
 mod graph_cmds;
+pub mod graph_drop;
 pub mod import;
 pub mod input_cmds;
 pub mod interface;
+pub mod language_files;
 pub mod layers;
 mod lighting_cmds;
+mod limbs;
+pub mod merge_cmds;
 mod model_material;
 mod model_objects;
 pub mod modules;
 pub mod native_export;
 pub mod navigation;
+pub mod outside_files;
 pub mod pack;
 pub mod packs;
+mod placing;
 mod play;
 mod play_lighting;
+pub mod plugins;
+mod reflection_cmds;
+pub use placing::view_camera;
 pub mod player;
 pub mod prefab_cmds;
+pub mod prefab_variants;
 pub mod profiler;
 pub mod project_cmds;
+mod save_games;
 pub mod saved;
 mod scene_cmds;
+pub mod script_debug;
 pub mod sequence_cmds;
 pub mod sheets;
 mod sound;
+pub mod sound_groups;
 #[cfg(feature = "splines")]
 mod spline_bend;
 pub mod spline_cmds;
+mod spline_nodes;
 mod spline_play;
 mod stream;
 pub mod terrain_cmds;
 mod tile_cmds;
 pub mod timeline_cmds;
 mod timeline_play;
+pub mod usages;
 pub mod uses;
 pub mod web_export;
 
@@ -121,13 +142,13 @@ pub(crate) use bayleaf_core::msg;
 pub use bayleaf_scene as scene;
 pub use bayleaf_script as script;
 pub use bayleaf_script::NativeScript;
-pub use graph_cmds::{GraphDoc, catalog_for_domain, catalog_for_path, problems};
+pub use graph_cmds::{GraphDoc, catalog_for_domain, catalog_for_path, catalogs, graph_problems, module_kinds, problems, register_kinds};
 pub use scene_cmds::CLIPBOARD_FORMAT;
 
 use std::path::{Path, PathBuf};
 
 use bayleaf_scene::Scene;
-use bayleaf_scene::doc::SceneDoc;
+use bayleaf_scene::changes::Changes;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -156,30 +177,29 @@ impl From<bayleaf_scene::SceneError> for CommandError {
     }
 }
 
-/// What an undo step restores, as compact JSON bytes: a parsed document takes several times more
-/// memory than its text, and big scenes make many steps.
+/// What an undo step restores. A scene step keeps only what its commands changed (see
+/// [`bayleaf_scene::changes`]), so its size follows the edit, not the scene; the others keep their
+/// whole document as compact JSON bytes: a parsed document takes several times more memory than
+/// its text.
 enum Snapshot {
-    Scene(Vec<u8>),
+    /// What the scene's edits changed, oldest first: going back puts the newest back first.
+    Scene(Vec<Changes>),
     /// A graph, by its id among the open graphs.
     Graph(u64, Vec<u8>),
     /// The open timeline.
     Timeline(Vec<u8>),
-    /// A Terrain's height map, by its full path (see [`terrain_cmds`]).
+    /// Terrains' height maps, each by its full path, as they were (see [`terrain_cmds`]): one, or a
+    /// tile and those beside it that a brush reached.
     #[cfg(feature = "terrain")]
-    Terrain(PathBuf, Vec<u8>),
+    Terrain(Vec<(PathBuf, Vec<u8>)>),
 }
 
-/// Undo and redo together keep at most this many bytes of snapshots; the oldest steps go first.
+/// Undo and redo together keep at most this many bytes of steps; the oldest steps go first.
 pub const UNDO_BUDGET_BYTES: usize = 256 << 20;
 /// Most undo steps kept.
 pub const MAX_UNDO_STEPS: usize = 500;
 
 impl Snapshot {
-    fn scene(scene: &Scene) -> Self {
-        // A scene document is plain data, so writing it as JSON does not fail.
-        Self::Scene(serde_json::to_vec(&scene.to_doc()).unwrap_or_default())
-    }
-
     fn graph(id: u64, graph: &bayleaf_graph::Graph) -> Self {
         Self::Graph(id, serde_json::to_vec(graph).unwrap_or_default())
     }
@@ -187,38 +207,50 @@ impl Snapshot {
     /// Whether two snapshots hold the same document.
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Scene(a), Self::Scene(b)) | (Self::Timeline(a), Self::Timeline(b)) => a == b,
+            (Self::Timeline(a), Self::Timeline(b)) => a == b,
             (Self::Graph(x, a), Self::Graph(y, b)) => x == y && a == b,
             #[cfg(feature = "terrain")]
-            (Self::Terrain(x, a), Self::Terrain(y, b)) => x == y && a == b,
+            (Self::Terrain(a), Self::Terrain(b)) => a == b,
             _ => false,
         }
     }
 
     fn len(&self) -> usize {
         match self {
-            Self::Scene(bytes) | Self::Graph(_, bytes) | Self::Timeline(bytes) => bytes.len(),
+            Self::Scene(changes) => changes.iter().map(Changes::bytes).sum(),
+            Self::Graph(_, bytes) | Self::Timeline(bytes) => bytes.len(),
             #[cfg(feature = "terrain")]
-            Self::Terrain(_, bytes) => bytes.len(),
+            Self::Terrain(maps) => maps.iter().map(|(_, bytes)| bytes.len()).sum(),
         }
     }
 
-    fn to_scene(&self) -> Result<Scene, CommandError> {
-        let Self::Scene(bytes) = self else { return Err(CommandError::Said(crate::msg!("this undo step is not a scene"))) };
-        let doc: SceneDoc = serde_json::from_slice(bytes).map_err(|e| CommandError::Said(crate::msg!("the undo step cannot be read: {e}", e = e)))?;
-        Ok(Scene::from_doc(&doc)?)
+    /// Changes the pack names a scene step's settings list with `change`.
+    fn change_listed_packs(&mut self, change: &dyn Fn(&mut Vec<String>)) {
+        let Self::Scene(steps) = self else { return };
+        for changes in steps {
+            changes.change_settings(&mut |settings| change(&mut settings.packs));
+        }
     }
 
-    /// Changes the pack names a scene snapshot lists with `change`; one that cannot be read stays.
-    fn change_listed_packs(&mut self, change: &dyn Fn(&mut Vec<String>)) {
-        let Self::Scene(bytes) = self else { return };
-        let Ok(mut doc) = serde_json::from_slice::<SceneDoc>(bytes) else { return };
-        let before = doc.settings.packs.clone();
-        change(&mut doc.settings.packs);
-        if doc.settings.packs != before
-            && let Ok(changed) = serde_json::to_vec(&doc)
-        {
-            *bytes = changed;
+    /// The document the step changes; a Terrain's height maps are saved with the scene.
+    fn doc(&self) -> Doc {
+        match self {
+            Self::Scene(_) => Doc::Scene,
+            Self::Graph(id, _) => Doc::Graph(*id),
+            Self::Timeline(_) => Doc::Timeline,
+            #[cfg(feature = "terrain")]
+            Self::Terrain(_) => Doc::Scene,
+        }
+    }
+
+    /// What kind of document the step restores, as `edit.history` names it.
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Scene(_) => "scene",
+            Self::Graph(..) => "graph",
+            Self::Timeline(_) => "timeline",
+            #[cfg(feature = "terrain")]
+            Self::Terrain(_) => "terrain",
         }
     }
 
@@ -235,10 +267,33 @@ fn changed_packs(scene: &Scene, change: &dyn Fn(&mut Vec<String>)) -> Option<bay
     (settings.packs != scene.settings().packs).then_some(settings)
 }
 
+/// Adds `changes` to a scene step as the newest, unless the step's newest already covers every
+/// object and setting they touched: putting that back takes the scene back past both.
+fn add_changes(step: &mut Vec<Changes>, changes: Changes) {
+    if !step.last().is_some_and(|last| changes.within(last)) {
+        step.push(changes);
+    }
+}
+
 struct HistoryStep {
     command: String,
     before: Snapshot,
     merge_key: Option<String>,
+    /// Given anew each time the step is made or changes (a merged edit), never reused: a document
+    /// is as it was saved when the newest of its steps still applied is the one it was saved at.
+    serial: u64,
+}
+
+/// A document the undo history changes, for knowing when undo or redo takes it back to the
+/// state it was saved in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Doc {
+    /// The scene, or the prefab open on its own.
+    Scene,
+    /// A graph, by its id among the open graphs.
+    Graph(u64),
+    /// The open timeline.
+    Timeline,
 }
 
 /// Which document a command changes, and so what its undo step restores.
@@ -252,7 +307,8 @@ pub enum Mutates {
     Graph,
     /// Changes the open timeline; one undo step, and the timeline file is marked modified.
     Timeline,
-    /// Changes the height map of the Terrain on the object `id` names; one undo step, and the
+    /// Changes the height map of the Terrain on the object `id` names (and of the tiles beside it
+    /// that a brush reaches); one undo step, and the
     /// scene is marked modified (saving it writes the map).
     Terrain,
 }
@@ -265,6 +321,14 @@ pub struct Session {
     dirty: bool,
     undo: Vec<HistoryStep>,
     redo: Vec<HistoryStep>,
+    /// The last serial an undo step was given.
+    serials: u64,
+    /// For each document, the serial of the newest step that applied when it was last saved or
+    /// opened; one missing counts as 0, before any step.
+    saved: std::collections::HashMap<Doc, u64>,
+    /// For each document, the serial of the newest of its steps no longer in the history that
+    /// still applies (trimmed for the budget), or a fresh serial when its steps were dropped.
+    floors: std::collections::HashMap<Doc, u64>,
     play: Option<play::Play>,
     /// What the Scene view last drew of navigation, kept until the baked files change.
     #[cfg(feature = "navigation")]
@@ -275,6 +339,15 @@ pub struct Session {
     /// The mouse's own motion since the last step, for the next step's input: in about pixels, and
     /// in the pointer's units across the view (what a locked pointer moves the movement bindings by).
     mouse_moved: ([f32; 2], [f32; 2]),
+    /// Fingers reported since the last step, for the next step's gestures, and the game view's
+    /// size in points they were reported over.
+    touch_events: Vec<bayleaf_script::touch::TouchEvent>,
+    touch_view: [f32; 2],
+    /// The fingers down as reported (by the window's number for each), where they are in points.
+    touch_down: std::collections::BTreeMap<u64, [f32; 2]>,
+    /// A finger has touched the game in this session, or the system says it has a touch screen:
+    /// on-screen controls shown on touch devices show.
+    touch_device: bool,
     console: Vec<ConsoleLine>,
     /// Set while an automation request runs: the folders it may read and write.
     confinement: Option<confine::Confinement>,
@@ -308,6 +381,20 @@ pub struct Session {
     /// What the views drew of Spread Along Splines and Bend Along Splines.
     #[cfg(feature = "splines")]
     splines: spline_play::Splines,
+    /// Project Settings > Game Text as last read, for the fonts game text draws in.
+    text_settings: font_cmds::TextSettingsCache,
+    /// The game's text tables as the editor shows Text Labels' keys outside play mode.
+    editor_text: font_cmds::EditorTextCache,
+    /// Which project files name which (`asset.usages`), looked at again by each command that reads it.
+    usages: usages::UsageIndex,
+    /// Whether scripts draw, and the editor's scripts that draw outside play.
+    drawings: drawings::Drawings,
+    /// Visual scripts watched and stopped at in play mode, and this user's breakpoints.
+    script_debug: script_debug::ScriptDebug,
+    /// Play mode loads visual scripts without trace points: a program that only runs games.
+    plain_scripts: bool,
+    /// The project's plugins (`docs/plugins.md`): what each adds and whether it runs.
+    plugins: plugins::Plugins,
 }
 
 /// Paints the game's interfaces for `scene.render`. They are drawn by the editor's layer, which
@@ -449,6 +536,84 @@ impl Session {
         self.native_scripts = natives;
     }
 
+    /// Fingers on a game view `view` points wide and high (positions in points from its top left
+    /// corner), for the next step: each step takes what was reported since the one before and
+    /// tells the gestures. Reports beyond a few hundred a step are left out.
+    pub fn add_touch_events(&mut self, events: &[bayleaf_script::touch::TouchEvent], view: [f32; 2]) {
+        use bayleaf_script::touch::Phase;
+        if view.iter().all(|v| v.is_finite() && *v >= 1.0) {
+            self.touch_view = view;
+        }
+        for event in events {
+            if self.touch_events.len() >= 512 || !event.position.iter().all(|v| v.is_finite()) {
+                break;
+            }
+            match event.phase {
+                Phase::Start | Phase::Move if self.touch_down.len() < bayleaf_script::touch::MAX_TOUCHES || self.touch_down.contains_key(&event.finger) => {
+                    self.touch_down.insert(event.finger, event.position);
+                }
+                Phase::Start | Phase::Move => continue,
+                Phase::End | Phase::Cancel => {
+                    self.touch_down.remove(&event.finger);
+                }
+            }
+            self.touch_device = true;
+            // Gestures are told only while the game plays.
+            if self.play.is_some() {
+                self.touch_events.push(*event);
+            }
+        }
+    }
+
+    /// The fingers down on the game view as reported, by the window's number for each.
+    pub fn touches_down(&self) -> &std::collections::BTreeMap<u64, [f32; 2]> {
+        &self.touch_down
+    }
+
+    /// Whether the game runs on a touch device: a finger touched it in this session, or the
+    /// program said so ([`Session::set_touch_device`]). On-screen controls shown on touch devices
+    /// show then.
+    pub fn touch_device(&self) -> bool {
+        self.touch_device
+    }
+
+    /// Says the system has a touch screen (the web player asks the browser).
+    pub fn set_touch_device(&mut self, touch: bool) {
+        self.touch_device = touch;
+    }
+
+    /// How touch and the mouse stand in for each other: the project's Input Map's settings while
+    /// the game plays, else the usual ones.
+    pub fn touch_settings(&self) -> bayleaf_script::touch::TouchSettings {
+        self.play.as_ref().and_then(|p| p.host.with_input(|set| set.project.as_ref().map(|s| s.maps().touch()))).unwrap_or_default()
+    }
+
+    /// The on-screen controls (interface sticks and buttons) as the player holds them, by element
+    /// name, as scripts and `screen:` bindings read them.
+    pub fn set_screen_controls(&mut self, screen: std::collections::BTreeMap<String, bayleaf_script::ScreenControl>) {
+        if self.input.screen != screen {
+            self.input = std::sync::Arc::new(bayleaf_script::Input { screen, ..(*self.input).clone() });
+        }
+    }
+
+    /// The on-screen controls as last set, by element name.
+    pub fn screen_controls(&self) -> &std::collections::BTreeMap<String, bayleaf_script::ScreenControl> {
+        &self.input.screen
+    }
+
+    /// Whether the connected gamepad can vibrate here (the program asks the system).
+    pub fn set_pad_vibrates(&mut self, vibrates: bool) {
+        if self.input.pad_vibrates != vibrates {
+            self.input = std::sync::Arc::new(bayleaf_script::Input { pad_vibrates: vibrates, ..(*self.input).clone() });
+        }
+    }
+
+    /// The vibration the game asked for since this was last asked, for the program to play on the
+    /// gamepad.
+    pub fn take_vibration(&mut self) -> Option<play::Vibration> {
+        self.play.as_mut().and_then(|p| p.vibration_wanted.take())
+    }
+
     /// The gamepad scripts see (`None`: none connected). Axes are clamped to their ranges.
     pub fn set_pad(&mut self, pad: Option<bayleaf_script::Pad>) {
         let pad = pad.map(|mut p| {
@@ -466,6 +631,13 @@ impl Session {
     /// Keys the scripts currently see as held.
     pub fn held_keys(&self) -> &std::collections::HashSet<String> {
         &self.input.keys
+    }
+
+    /// Whether play mode loads visual scripts with trace points, so the Graph panel and
+    /// `script.debug.*` can watch them (on unless turned off). A program that only runs games
+    /// (the player) turns it off, and its scripts then carry none.
+    pub fn set_script_tracing(&mut self, on: bool) {
+        self.plain_scripts = !on;
     }
 
     /// Advances play mode by `dt` seconds unless it is paused. Does nothing outside play mode.
@@ -546,9 +718,15 @@ impl Session {
             self.modules = modules::listed_in(self.project_dir.as_deref());
         }
         self.scene_path = path;
+        plugins::follow(self);
     }
     pub fn scene(&self) -> &Scene {
         &self.scene
+    }
+
+    /// The open project's plugins.
+    pub fn plugins(&self) -> &plugins::Plugins {
+        &self.plugins
     }
 
     /// File the scene was opened from or last saved to.
@@ -608,6 +786,7 @@ impl Session {
                 scene.set_settings(settings)?;
                 *dirty = true;
             }
+            scene.change_recorded_settings(&mut |settings| change(&mut settings.packs));
             for step in undo.iter_mut().chain(redo.iter_mut()) {
                 step.before.change_listed_packs(change);
             }
@@ -662,13 +841,81 @@ impl Session {
             problems.push(message);
         }
         self.forget(|s| matches!(s, Snapshot::Scene(_)));
+        if !self.dirty {
+            self.mark_saved(Doc::Scene);
+        }
         problems
     }
 
     /// Drops the undo and redo steps `which` selects.
     fn forget(&mut self, which: impl Fn(&Snapshot) -> bool) {
+        let gone: Vec<Doc> = self.undo.iter().chain(&self.redo).filter(|s| which(&s.before)).map(|s| s.before.doc()).collect();
         self.undo.retain(|s| !which(&s.before));
         self.redo.retain(|s| !which(&s.before));
+        // What those steps did can no longer be taken back, so no undo reaches a saved state
+        // before them.
+        for doc in gone {
+            let fresh = self.fresh_serial();
+            self.floors.insert(doc, fresh);
+        }
+    }
+
+    /// A serial no undo step had before.
+    fn fresh_serial(&mut self) -> u64 {
+        self.serials += 1;
+        self.serials
+    }
+
+    /// Where `doc` stands in the history: the serial of the newest of its steps that applies
+    /// (also those of the scene underneath an open prefab, for graphs and timelines).
+    fn position(&self, doc: Doc) -> u64 {
+        let underneath = self.prefab_edits.iter().rev().filter(|_| doc != Doc::Scene).flat_map(|e| e.undo_steps().iter().rev());
+        self.undo
+            .iter()
+            .rev()
+            .chain(underneath)
+            .find(|s| s.before.doc() == doc)
+            .map(|s| s.serial)
+            .unwrap_or_else(|| self.floors.get(&doc).copied().unwrap_or(0))
+    }
+
+    /// `doc` was saved (or opened from its file) as it now is.
+    pub(crate) fn mark_saved(&mut self, doc: Doc) {
+        self.saved.insert(doc, self.position(doc));
+    }
+
+    /// After undo or redo of a step of `doc`: it has no unsaved changes when it is back where it
+    /// was saved.
+    fn settle(&mut self, doc: Doc) {
+        if self.saved.get(&doc).copied().unwrap_or(0) != self.position(doc) {
+            return;
+        }
+        match doc {
+            Doc::Scene => self.dirty = false,
+            Doc::Graph(id) => {
+                if let Some(graph) = self.graph.as_mut().filter(|g| g.id == id) {
+                    graph.dirty = false;
+                }
+            }
+            Doc::Timeline => {
+                if let Some(timeline) = self.timeline.as_mut() {
+                    timeline.dirty = false;
+                }
+            }
+        }
+    }
+
+    /// The scene's saved point and floor, swapped with those of a prefab opened or closed on its
+    /// own (`prefab.open`, `prefab.close`): its undo steps go with it.
+    pub(crate) fn swap_scene_points(&mut self, points: (Option<u64>, Option<u64>)) -> (Option<u64>, Option<u64>) {
+        let old = (self.saved.remove(&Doc::Scene), self.floors.remove(&Doc::Scene));
+        if let Some(saved) = points.0 {
+            self.saved.insert(Doc::Scene, saved);
+        }
+        if let Some(floor) = points.1 {
+            self.floors.insert(Doc::Scene, floor);
+        }
+        old
     }
 
     /// Drops the oldest undo steps beyond [`MAX_UNDO_STEPS`] or [`UNDO_BUDGET_BYTES`]. The newest
@@ -680,12 +927,77 @@ impl Session {
             total -= self.undo[drop].before.len();
             drop += 1;
         }
-        self.undo.drain(..drop);
+        // The dropped steps stay done: each document's newest of them is where undo stops.
+        for step in self.undo.drain(..drop) {
+            self.floors.insert(step.before.doc(), step.serial);
+        }
     }
 
     /// Bytes the undo and redo steps keep.
     pub fn history_bytes(&self) -> usize {
         self.undo.iter().chain(&self.redo).map(|s| s.before.len()).sum()
+    }
+
+    /// Files what the scene changed since the last command (outside the history: prefab copies
+    /// following their files, moved files mended, a pose shown) into the history: into the newest
+    /// scene step to undo and the next to redo, so each scene step takes the scene from exactly the
+    /// state the one before left. Changes that came to nothing are dropped. Then records afresh.
+    fn file_scene_changes(&mut self) {
+        if let Some(changes) = self.scene.take_changes()
+            && !changes.is_empty()
+            && !self.scene.unchanged_since(&changes)
+        {
+            for steps in [&mut self.undo, &mut self.redo] {
+                if let Some(Snapshot::Scene(step)) = steps.iter_mut().rev().map(|s| &mut s.before).find(|b| matches!(b, Snapshot::Scene(_))) {
+                    add_changes(step, changes.clone());
+                }
+            }
+            self.trim_history();
+        }
+        self.follow_scene();
+    }
+
+    /// Makes what a scene command changed an undo step, or part of the step it merges into. A
+    /// command that put another scene in place of the open one would leave nothing to undo it by,
+    /// so the scene steps before it go; none does when it succeeds (two put the same scene back
+    /// when they fail).
+    fn record_scene_step(&mut self, id: &str, merges: bool, merge_key: Option<&str>) {
+        let Some(changes) = self.scene.take_changes() else {
+            self.forget(|s| matches!(s, Snapshot::Scene(_)));
+            self.follow_scene();
+            return;
+        };
+        let serial = self.fresh_serial();
+        match self.undo.last_mut() {
+            Some(HistoryStep { before: Snapshot::Scene(step), serial: at, .. }) if merges => {
+                add_changes(step, changes);
+                *at = serial;
+            }
+            // Merged into a step of another document: it goes back with the scene step before.
+            _ if merges => {
+                if let Some(HistoryStep { before: Snapshot::Scene(step), serial: at, .. }) =
+                    self.undo.iter_mut().rev().find(|s| matches!(s.before, Snapshot::Scene(_)))
+                {
+                    add_changes(step, changes);
+                    *at = serial;
+                }
+            }
+            _ => {
+                self.undo.push(HistoryStep { command: id.to_owned(), before: Snapshot::Scene(vec![changes]), merge_key: merge_key.map(str::to_owned), serial })
+            }
+        }
+        self.trim_history();
+        self.follow_scene();
+    }
+
+    /// The scene records what changes it outside play mode; play mode's changes are thrown away
+    /// on stop, so they are not recorded.
+    fn follow_scene(&mut self) {
+        if self.is_playing() {
+            self.scene.take_changes();
+        } else {
+            self.scene.record_changes();
+        }
     }
 
     /// The graph the `graph.*` commands work on: the open graph last used.
@@ -842,42 +1154,60 @@ pub struct CommandRegistry {
 impl CommandRegistry {
     /// Registry with the built-in commands.
     pub fn with_builtins() -> Self {
+        // Node kinds the modules add are in their graph domains before any command runs.
+        graph_cmds::register_kinds();
         let mut commands = builtin::commands();
         commands.extend(scene_cmds::commands());
+        commands.extend(placing::commands());
         commands.extend(play::commands());
         commands.extend(play_lighting::commands());
+        commands.extend(save_games::commands());
         commands.extend(sound::commands());
+        commands.extend(sound_groups::commands());
         commands.extend(stream::commands());
         commands.extend(export::commands());
         commands.extend(lighting_cmds::commands());
         commands.extend(bake_cmds::commands());
+        commands.extend(reflection_cmds::commands());
         commands.extend(navigation::commands());
         commands.extend(data_cmds::commands());
         commands.extend(game_text::commands());
+        commands.extend(language_files::commands());
         commands.extend(enum_cmds::commands());
         commands.extend(profiler::commands());
         commands.extend(graph_cmds::commands());
+        commands.extend(graph_drop::commands());
+        commands.extend(script_debug::commands());
         commands.extend(project_cmds::commands());
         commands.extend(prefab_cmds::commands());
+        commands.extend(merge_cmds::commands());
         commands.extend(code_scripts::commands());
         commands.extend(asset_info::commands());
         commands.extend(uses::commands());
+        commands.extend(usages::commands());
+        commands.extend(outside_files::commands());
         commands.extend(packs::commands());
         commands.extend(folder_styles::commands());
         commands.extend(asset_cmds::commands());
         commands.extend(import::commands());
+        commands.extend(font_cmds::commands());
         commands.extend(interface::commands());
         commands.extend(input_cmds::commands());
         commands.extend(timeline_cmds::commands());
         commands.extend(timeline_play::commands());
+        commands.extend(cutscene_play::commands());
+        commands.extend(cutscene_cmds::commands());
         commands.extend(tile_cmds::commands());
         commands.extend(sequence_cmds::commands());
         commands.extend(animation::commands());
+        commands.extend(limbs::commands());
         commands.extend(behaviour::commands());
         commands.extend(modules::commands());
         commands.extend(layers::commands());
         commands.extend(terrain_cmds::commands());
         commands.extend(spline_cmds::commands());
+        commands.extend(drawings::commands());
+        commands.extend(plugins::commands());
         Self { commands }
     }
 
@@ -886,7 +1216,8 @@ impl CommandRegistry {
     }
 
     pub fn list(&self, session: &Session) -> Vec<CommandInfo> {
-        self.commands
+        let mut list: Vec<CommandInfo> = self
+            .commands
             .iter()
             .map(|c| {
                 let state = modules::command_allowed(session, c.id).and_then(|()| (c.enabled)(session));
@@ -902,7 +1233,10 @@ impl CommandRegistry {
                     disabled_message: state.err(),
                 }
             })
-            .collect()
+            .collect();
+        // The commands of the project's plugins that run, after the engine's own.
+        list.extend(plugins::command_infos(session).into_iter().filter(|c| self.get(c.id).is_none()));
+        list
     }
 
     /// Runs `id` with `params`, which must be a JSON object or null.
@@ -913,31 +1247,75 @@ impl CommandRegistry {
     /// Like [`Self::execute`], but consecutive mutating runs with the same `merge_key` share one
     /// undo step. The editor uses this while a value is being dragged or typed.
     pub fn execute_merging(&self, session: &mut Session, id: &str, params: &Value, merge_key: Option<&str>) -> Result<Value, CommandError> {
+        let result = self.run_merging(session, id, params, merge_key);
+        // What plugins draw and collide with follows what the command changed.
+        plugins::geometry::follow(session);
+        result
+    }
+
+    fn run_merging(&self, session: &mut Session, id: &str, params: &Value, merge_key: Option<&str>) -> Result<Value, CommandError> {
         if !(params.is_object() || params.is_null()) {
             return Err(CommandError::ParamsNotObject);
         }
         // While recording, edits of the posed parts become keys.
         let id = if timeline_cmds::redirect(session, id, params) { "timeline.key.record" } else { id };
-        let spec = self.get(id).ok_or_else(|| CommandError::Unknown(id.to_owned()))?;
+        // A command of the project's plugins, where the engine has none by that id.
+        let plugin_spec;
+        let spec = match self.get(id) {
+            Some(spec) => spec,
+            None => {
+                plugin_spec = plugins::spec(session, id)?;
+                &plugin_spec
+            }
+        };
+        // A change of the game's text shows on Text Labels at once, not at the next reading.
+        if id.starts_with("text.") || id.starts_with("asset.") {
+            session.forget_editor_text();
+        }
         // The timeline's pose is only shown: it goes before anything else sees or saves the scene.
         timeline_cmds::before_command(session, id);
         modules::command_allowed(session, id).and_then(|()| (spec.enabled)(session)).map_err(|reason| CommandError::Disabled { id: id.to_owned(), reason })?;
+        session.file_scene_changes();
         let before = match spec.mutates {
-            Mutates::No => return (spec.run)(session, params),
-            Mutates::Scene => Snapshot::scene(&session.scene),
+            Mutates::No => {
+                let result = (spec.run)(session, params);
+                session.follow_scene();
+                return result;
+            }
+            // The scene records what the command changes (also in play mode, to undo a failure).
+            Mutates::Scene => {
+                session.scene.record_changes();
+                Snapshot::Scene(Vec::new())
+            }
             Mutates::Graph => {
                 let doc = session.graph.as_ref().ok_or_else(|| CommandError::Failed(graph_cmds::NO_GRAPH.to_owned()))?;
                 Snapshot::graph(doc.id, &doc.graph)
             }
             Mutates::Timeline => Snapshot::timeline(session.timeline.as_ref().ok_or_else(|| CommandError::Failed(timeline_cmds::NO_TIMELINE.to_owned()))?),
-            // A stroke's later calls merge into its first undo step, which already holds the map as
-            // it was: they need no copy of the whole map.
+            // A stroke's later calls merge into its first undo step, which already holds the maps as
+            // they were: they need no copy of them, only of a tile beside it the stroke reaches
+            // for the first time, which joins that step.
             #[cfg(feature = "terrain")]
             Mutates::Terrain => {
-                let path = terrain_cmds::target(session, params)?;
-                let joins = merge_key.is_some()
-                    && session.undo.last().is_some_and(|s| s.merge_key.as_deref() == merge_key && matches!(&s.before, Snapshot::Terrain(p, _) if *p == path));
-                if joins { Snapshot::Terrain(path, Vec::new()) } else { terrain_cmds::snapshot(session, path)? }
+                let paths = terrain_cmds::targets(session, params)?;
+                let held = |s: &HistoryStep| match &s.before {
+                    Snapshot::Terrain(maps) if s.merge_key.as_deref() == merge_key => Some(maps.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>()),
+                    _ => None,
+                };
+                let joined =
+                    if merge_key.is_some() { session.undo.last().and_then(held).filter(|held| paths.first().is_some_and(|p| held.contains(p))) } else { None };
+                match joined {
+                    Some(held) => {
+                        let new: Vec<PathBuf> = paths.into_iter().filter(|p| !held.contains(p)).collect();
+                        if let Snapshot::Terrain(more) = terrain_cmds::snapshot(session, new)?
+                            && let Some(HistoryStep { before: Snapshot::Terrain(maps), .. }) = session.undo.last_mut()
+                        {
+                            maps.extend(more);
+                        }
+                        Snapshot::Terrain(Vec::new())
+                    }
+                    None => terrain_cmds::snapshot(session, paths)?,
+                }
             }
             // Every terrain command refuses without the module.
             #[cfg(not(feature = "terrain"))]
@@ -950,13 +1328,25 @@ impl CommandRegistry {
                 Ok(result)
             }
             // Play-mode changes to the scene are thrown away on stop, so they are not undo steps and do not dirty the file.
-            Ok(result) if session.is_playing() && spec.mutates == Mutates::Scene => Ok(result),
+            Ok(result) if session.is_playing() && spec.mutates == Mutates::Scene => {
+                session.follow_scene();
+                Ok(result)
+            }
             Ok(result) => {
                 let merges = merge_key.is_some() && session.undo.last().is_some_and(|s| s.merge_key.as_deref() == merge_key);
                 session.redo.clear();
-                if !merges {
-                    session.undo.push(HistoryStep { command: id.to_owned(), before, merge_key: merge_key.map(str::to_owned) });
+                if spec.mutates == Mutates::Scene {
+                    session.record_scene_step(id, merges, merge_key);
+                } else if !merges {
+                    let serial = session.fresh_serial();
+                    session.undo.push(HistoryStep { command: id.to_owned(), before, merge_key: merge_key.map(str::to_owned), serial });
                     session.trim_history();
+                } else {
+                    // The step it merged into now ends somewhere else.
+                    let serial = session.fresh_serial();
+                    if let Some(step) = session.undo.last_mut() {
+                        step.serial = serial;
+                    }
                 }
                 match spec.mutates {
                     Mutates::Graph => {
@@ -970,25 +1360,32 @@ impl CommandRegistry {
                         }
                         timeline_cmds::after_change(session);
                     }
-                    _ => session.dirty = true,
+                    _ => {
+                        session.dirty = true;
+                        // The scene was edited: Reflection Volumes draw what it is now.
+                        session.scene.capture_reflections(None);
+                    }
                 }
                 Ok(result)
             }
             Err(error) => {
                 // A failed command leaves its document as it was.
-                if let Ok(scene) = before.to_scene() {
-                    session.scene = scene;
+                if spec.mutates == Mutates::Scene {
+                    if let Some(changes) = session.scene.take_changes() {
+                        let _ = session.scene.undo_changes(&changes);
+                    }
+                    session.follow_scene();
                 } else if let (Ok(graph), Some(open)) = (before.to_graph(), session.graph.as_mut()) {
                     open.graph = graph;
                 } else if let (Ok(timeline), Some(open)) = (before.to_timeline(), session.timeline.as_mut()) {
                     open.timeline = timeline;
                 } else {
                     #[cfg(feature = "terrain")]
-                    // A stroke's later call kept no copy; it fails before changing the map.
-                    if let Snapshot::Terrain(path, bytes) = &before
-                        && !bytes.is_empty()
-                    {
-                        terrain_cmds::revert_failed(session, path, bytes);
+                    // A stroke's later call kept no copy; it fails before changing a map.
+                    if let Snapshot::Terrain(maps) = &before {
+                        for (path, bytes) in maps.iter().filter(|(_, bytes)| !bytes.is_empty()) {
+                            terrain_cmds::revert_failed(session, path, bytes);
+                        }
                     }
                 }
                 Err(error)
@@ -1017,6 +1414,21 @@ mod tests;
 
 #[cfg(test)]
 mod parity_tests;
+
+#[cfg(test)]
+mod undo_tests;
+
+#[cfg(test)]
+mod cutscene_tests;
+#[cfg(test)]
+mod font_tests;
+#[cfg(test)]
+mod node_kind_tests;
+
+#[cfg(test)]
+mod merge_tests;
+#[cfg(test)]
+mod prefab_variant_tests;
 
 #[cfg(test)]
 #[cfg(feature = "terrain")]

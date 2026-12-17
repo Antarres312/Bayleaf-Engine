@@ -1,16 +1,17 @@
+@group(2) @binding(6) var<uniform> material_values: array<vec4<f32>, 64>;
 fn surface(s: SurfaceIn) -> Surface {
-    let n10_value = 1.5e-7f;
-    let n7_value = -0.0f;
-    let n8_value = 7.0f;
+    let n10_value = material_values[1].x;
+    let n7_value = material_values[2].x;
+    let n8_value = material_values[3].x;
     let n9_result = (n7_value + n8_value);
-    let n2_vector = vec3<f32>(1e-5f, 0.0001f, 1e16f);
-    let n3_vector = vec3<f32>(123456790.0f, 1e-45f, (-1e30f));
+    let n2_vector = vec3<f32>(material_values[4].x, material_values[5].x, material_values[6].x);
+    let n3_vector = vec3<f32>(material_values[7].x, material_values[8].x, material_values[9].x);
     let n5_result = (n2_vector + n3_vector);
-    let n4_vector = vec3<f32>(3.4e38f, 0.1f, 0.33333334f);
+    let n4_vector = vec3<f32>(material_values[10].x, material_values[11].x, material_values[12].x);
     let n6_result = (n5_result + n4_vector);
-    let n11_vector = vec3<f32>(1e16f, (-1e-5f), 65504.5f);
+    let n11_vector = vec3<f32>(material_values[13].x, material_values[14].x, material_values[15].x);
     let n12_result = (n6_result - n11_vector);
-    return Surface(vec3<f32>(0.12345679f, 1e-10f, 2.5e17f), n10_value, n9_result, n12_result, 1.0f, s.normal, 1.0);
+    return Surface(material_values[0].xyz, n10_value, n9_result, n12_result, 1.0f, s.normal, 1.0);
 }
 const USES_LIGHTS: bool = false;
 const CUSTOM_LIGHTING: bool = false;

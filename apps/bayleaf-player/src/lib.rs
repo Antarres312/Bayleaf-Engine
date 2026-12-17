@@ -28,6 +28,9 @@ struct Args {
     /// Record each frame's times by part and write them to this file (JSON) when the game closes.
     #[arg(long)]
     profile: Option<PathBuf>,
+    /// Show the Frame Readout over the game: the frame rate and what a frame takes, every row.
+    #[arg(long)]
+    frame_readout: bool,
 }
 
 /// Script errors shown over the game at most.
@@ -52,6 +55,8 @@ struct Player {
     interfaces: bayleaf_ui_egui::game_interface::GameInterfaces,
     /// The game's interfaces standing in the world.
     world: bayleaf_ui_egui::world_interface::WorldInterfaces,
+    /// The Frame Readout over the game, when the launch option asks for it.
+    readout: Option<bayleaf_ui_egui::frame_readout::FrameReadout>,
     /// The pointer as the game locked it.
     pointer_lock: bayleaf_ui_egui::pointer_lock::PointerLock,
     /// Where the profile goes when the game closes, if one is recorded.
@@ -59,6 +64,13 @@ struct Player {
     profile: Option<PathBuf>,
     /// How shadows are drawn, from the project's graphics settings.
     shadows: render::ShadowSettings,
+    /// Leaves out shapes hidden behind others (Project Settings > Graphics > Hide Covered Shapes).
+    hide_covered: bool,
+    /// Shiny surfaces reflect a picture of the whole scene (Project Settings > Graphics > Scene
+    /// Reflections).
+    scene_reflections: bool,
+    /// Pixels a side of their pictures (Project Settings > Graphics > Scene Reflections).
+    scene_reflection_size: u32,
     /// Samples per pixel asked for (Project Settings > Graphics > Antialiasing).
     samples: u32,
     /// The post-processing effects the project lets the game use.
@@ -117,8 +129,13 @@ impl Player {
         let pad = self.gamepads.read();
         self.interfaces.set_pad(pad.as_ref());
         self.session.set_pad(pad);
+        self.session.set_pad_vibrates(self.gamepads.can_vibrate());
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
         self.session.tick(dt);
+        // A vibration the game asked for, where the gamepad can.
+        if let Some(asked) = self.session.take_vibration() {
+            self.gamepads.vibrate(asked.strong, asked.weak, asked.seconds);
+        }
         if !self.session.is_playing() {
             // A script stopped the game, or play mode ended with an error.
             self.failure = Some("The game stopped.".to_owned());
@@ -141,6 +158,7 @@ impl Player {
         let scene = self.session.scene();
         let camera = render::game_camera(scene, render::Viewport::new(width as f32, height as f32));
         let allow = |path: &Path| Ok(path.to_path_buf());
+        bayleaf_ui_egui::game_fonts::give_fallback(ui.ctx(), &mut self.assets);
         let mut assets = render::FileAssets {
             base: self.session.script_dir(),
             materials: &mut self.materials,
@@ -156,6 +174,9 @@ impl Player {
             let mut posed = bayleaf_engine::animation::Posed::new(&mut assets, &self.session);
             render::extract_with(scene, camera, options, &mut posed)
         };
+        frame.hide_covered = self.hide_covered;
+        frame.scene_reflections = self.scene_reflections;
+        frame.scene_reflection_size = self.scene_reflection_size;
         if let Some(particles) = self.session.particles() {
             let as_sprites = bayleaf_engine::draw_paths(&self.session).particles_as_sprites();
             particles.add_to(&mut frame, scene, &mut assets, as_sprites);
@@ -169,21 +190,28 @@ impl Player {
         let drawing = bayleaf_core::time::Instant::now();
         view.renderer.render(&gpu.device, &gpu.queue, &view.target, &frame);
         let stats = view.renderer.stats();
-        self.session.profile_drawn(bayleaf_engine::profiler::DrawnStats {
+        let drawn = bayleaf_engine::profiler::DrawnStats {
             extract,
             draw: drawing.elapsed(),
             draw_calls: stats.draw_calls,
             triangles: stats.triangles,
             mesh_bytes: stats.mesh_bytes,
             image_bytes: stats.image_bytes,
+            hidden: stats.hidden,
+            unsorted: stats.unsorted,
             gpu: stats.gpu_ms,
             gpu_timed: stats.gpu_timed,
-        });
+        };
+        self.session.profile_drawn(drawn);
+        // And for the Frame Readout, while it shows.
+        self.session.profile_shown(ctx.input(|i| i.time), drawn);
 
         let image = egui::Image::new(egui::load::SizedTexture::new(view.texture, size)).sense(egui::Sense::click_and_drag());
         let response = ui.put(rect, image);
         self.world.expose(ui);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "Game view"));
+        // Fingers on the view: the game's, or holding an on-screen control.
+        let finger_pointer = bayleaf_ui_egui::game_interface::feed_touches(ui, response.rect, &mut self.session, &mut self.interfaces);
         // The screen's interface follows the gamepad unless a world panel has it.
         let over_screen = if self.world.has_keyboard() {
             self.interfaces.without_pad(|cache| bayleaf_ui_egui::game_interface::show(ui, response.rect, &mut self.session, cache, true))
@@ -191,7 +219,8 @@ impl Player {
             bayleaf_ui_egui::game_interface::show(ui, response.rect, &mut self.session, &mut self.interfaces, true)
         };
         let over_interface = over_screen || over_world_panel;
-        let pointer = response.hover_pos().map(|p| {
+        // A finger is no pointer when the Input Map says touch does not stand in for the mouse.
+        let pointer = response.hover_pos().filter(|_| !finger_pointer).map(|p| {
             let local = (p - response.rect.min) / response.rect.size();
             [local.x * 2.0 - 1.0, 1.0 - local.y * 2.0]
         });
@@ -206,6 +235,9 @@ impl Player {
         // A pointer the game locked is held while the window has the focus.
         self.pointer_lock.hold(&ctx, &mut self.session, response.rect, true, pointer.is_some());
         self.paint_errors(ui, response.rect);
+        if let Some(readout) = &mut self.readout {
+            bayleaf_ui_egui::frame_readout::paint(ui, &self.session, readout, response.rect);
+        }
         ctx.request_repaint();
     }
 
@@ -260,9 +292,14 @@ impl eframe::App for Player {
 
 impl Player {
     /// The player for an opened game, drawn as the project's graphics settings say.
-    fn new(session: Session, failure: Option<String>, fullscreen: bool, profile: Option<PathBuf>) -> Self {
+    /// With `readout`, the Frame Readout shows over the game, every row.
+    fn new(mut session: Session, failure: Option<String>, fullscreen: bool, profile: Option<PathBuf>, readout: bool) -> Self {
         #[cfg(target_arch = "wasm32")]
         let _ = profile;
+        let readout = readout.then(|| {
+            let _ = CommandRegistry::with_builtins().execute(&mut session, "profile.readout", &json!({ "show": true }));
+            bayleaf_ui_egui::frame_readout::FrameReadout::every_row()
+        });
         let graphics = bayleaf_engine::project_cmds::settings_of(&session).graphics;
         let (shadows, effects, samples) = (graphics.shadows(), graphics.effects.render(), graphics.samples());
         Player {
@@ -273,8 +310,12 @@ impl Player {
             gamepads: bayleaf_ui_egui::gamepad::Gamepads::default(),
             interfaces: bayleaf_ui_egui::game_interface::GameInterfaces::default(),
             world: bayleaf_ui_egui::world_interface::WorldInterfaces::default(),
+            readout,
             pointer_lock: bayleaf_ui_egui::pointer_lock::PointerLock::default(),
             shadows,
+            hide_covered: graphics.hide_covered,
+            scene_reflections: graphics.scene_reflections,
+            scene_reflection_size: graphics.scene_reflection_size,
             samples,
             effects,
             failure,
@@ -318,6 +359,10 @@ pub fn run_game(natives: Vec<(PathBuf, bayleaf_engine::NativeScript)>, embedded:
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
     session.set_sound(true);
+    // What scripts draw is for the editor's views; a game keeps none.
+    session.set_script_drawings(false);
+    // A game, not a script being made: visual scripts load without trace points.
+    session.set_script_tracing(false);
     if args.profile.is_some() {
         let _ = registry.execute(&mut session, "profile.start", &json!({}));
     }
@@ -347,7 +392,7 @@ pub fn run_game(natives: Vec<(PathBuf, bayleaf_engine::NativeScript)>, embedded:
         viewport = viewport.with_icon(egui::IconData { rgba: icon.rgba, width: icon.size, height: icon.size });
     }
     let options = eframe::NativeOptions { viewport, persist_window: false, wgpu_options: bayleaf_ui_egui::wgpu_configuration(), ..Default::default() };
-    let player = Player::new(session, failure, args.fullscreen, args.profile.clone());
+    let player = Player::new(session, failure, args.fullscreen, args.profile.clone(), args.frame_readout);
     eframe::run_native("Bayleaf Player", options, Box::new(move |_| Ok(Box::new(player) as Box<dyn eframe::App>)))
         .map_err(|e| anyhow::anyhow!("could not open the game window: {e}"))
         .context(title)?;
@@ -361,3 +406,18 @@ pub fn run_game(natives: Vec<(PathBuf, bayleaf_engine::NativeScript)>, embedded:
 mod access;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_frame_readout_launch_option_shows_it_with_every_row() {
+        let plain = Player::new(Session::default(), None, false, None, false);
+        assert!(plain.readout.is_none() && !plain.session.profiler().is_watching(), "without the option nothing is gathered");
+        let player = Player::new(Session::default(), None, false, None, true);
+        assert!(player.session.profiler().is_watching(), "the engine gathers the readout's numbers");
+        let rows = player.readout.map(|r| r.rows).unwrap_or_default();
+        assert!(rows.draw_calls && rows.gpu && rows.memory, "every row shows: {rows:?}");
+    }
+}

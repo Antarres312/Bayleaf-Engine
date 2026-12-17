@@ -13,7 +13,7 @@
       "scene": {
         "format": "bayleaf.scene",
         "objects": [],
-        "version": 60
+        "version": 82
       }
     },
     {
@@ -117,6 +117,12 @@
           "enabled": true,
           "radius": 0.5,
           "strength": 0.4000000059604645
+        },
+        "reflections": {
+          "enabled": false,
+          "intensity": 1.0,
+          "maxDistance": 20.0,
+          "steps": 32
         },
         "toneMapping": {
           "enabled": true,
@@ -663,7 +669,7 @@
           "lighting": "scenes/daylight.blight",
           "postProcessing": "post/showcase.bpost"
         },
-        "version": 60
+        "version": 82
       }
     }
   ]

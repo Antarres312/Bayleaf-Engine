@@ -10,7 +10,8 @@ always there. A game exported from a project carries only the modules that proje
 2D game pays nothing for 3D.
 
 Today's modules are `render3d` (3D Drawing), `render2d` (2D Drawing), `physics` (3D Physics),
-`physics2d` (2D Physics), `audio` (Sound), `gameplay` and `streaming` (World Streaming), each
+`physics2d` (2D Physics), `audio` (Sound: Audio Sources, Sound Areas, and the sound groups' volumes that
+scripts set), `gameplay` and `streaming` (World Streaming), each
 also a cargo feature of `bayleaf-engine` (the drawing ones on by default). The editor and the player are built with all of them; a
 project turns them on and off in the Modules window (Window > Modules…) or with `project.modules.set`.
 
@@ -59,6 +60,10 @@ registered in `ComponentRegistry::builtin`. A test checks that every name in a m
 - the command engine, automation and the MCP server
 - the drawing base: the GPU device, textures, the frame, the game interface's drawing, and
   pictures for headless checks (`scene.render`)
+- keyframe animations and cutscenes (`docs/keyframe-animation.md`): the Keyframe Animation, the
+  Cutscene Player and the Frame Target. A cutscene's sounds need Sound (`audio`), and a camera that
+  follows a path uses Follow Spline (`splines`); without them a cutscene still cuts, poses and sends
+  its messages, and says what it cannot play
 
 The core builds, runs and passes its tests with no module on (Principle 2 in `docs/vision.md`).
 
@@ -103,7 +108,7 @@ walking and jumping to coins by lamp light); Empty has none. The Modules window
 7. **Modules are ours; plugins are later.** Modules are first-party Rust code built into the
    engine. Third-party plugins (code from others, loaded into the editor or the game) need their own
    model: what they may touch, how they are sandboxed (likely WebAssembly, as scripts are) and how
-   they are loaded. That is decided separately, before any plugin is loaded.
+   they are loaded. That is decided in `docs/plugins.md`.
 
 ## The 2D set
 

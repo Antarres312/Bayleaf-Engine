@@ -15,6 +15,10 @@ use bayleaf_graph::{Catalog, Graph, NodeDef, PinDef, PinDefault, PinType, Proble
 
 use PinType::{Any, Color, Float, Vec3};
 
+mod registered;
+
+pub use registered::{Expr, KindCompiler, KindStep, ValueStep};
+
 const fn pin(name: &'static str, label: &'static str, ty: PinType) -> PinDef {
     PinDef::new(name, label, ty)
 }
@@ -31,43 +35,51 @@ const fn node(
     inputs: &'static [PinDef],
     outputs: &'static [PinDef],
 ) -> NodeDef {
-    NodeDef { kind, label, category, description, inputs, outputs, settings: &[], unique: false }
+    NodeDef { kind, label, category, description, inputs, outputs, settings: &[], unique: false, ..NodeDef::BASE }
 }
 
 const MATH_OUT: &[PinDef] = &[pin("result", "Result", Any)];
 
 /// The outline option of a material's output: back faces grown by the width, in the colour.
 const OUTLINE_SETTINGS: &[SettingDef] = &[
-    SettingDef { name: "outlineWidth", label: "Outline Width", kind: SettingKind::Float(0.0) },
-    SettingDef { name: "outlineColor", label: "Outline Color", kind: SettingKind::Color([0.0, 0.0, 0.0]) },
+    SettingDef { name: "outlineWidth", label: "Outline Width", kind: SettingKind::Float(0.0), ..SettingDef::BASE },
+    SettingDef { name: "outlineColor", label: "Outline Color", kind: SettingKind::Color([0.0, 0.0, 0.0]), ..SettingDef::BASE },
 ];
+
+/// A surface facing straight out, as a tangent-space normal: x along the image's right, y up it,
+/// z out of the surface.
+const FLAT_NORMAL: [f32; 3] = [0.0, 0.0, 1.0];
 
 /// The node kinds of material graphs.
 pub const CATALOG: Catalog = Catalog {
     domain: "material",
     label: "Material",
     extension: "bmaterial",
+    converts: false,
     starter: &[("output", [360.0, 40.0])],
     variant: bayleaf_graph::no_variant,
     upgrade: bayleaf_graph::no_upgrade,
     // Materials have no whole numbers; the list stays for the rule's sake.
     fractional: &[],
-    nodes: &[
+    added: std::borrow::Cow::Borrowed(&[]),
+    nodes: std::borrow::Cow::Borrowed(&[
         NodeDef {
             kind: "output",
             label: "Material Output",
             category: "Output",
-            description: "What the surface looks like, lit by the engine. A material has one output: this or Custom Lighting Output.",
+            description: "What the surface looks like, lit by the engine. Normal, when linked or set, turns the surface the way a normal map says (x along its texture's right, y up it, z out of it; a Normal Map node gives it from an image), for meshes and for sprites in the light of 2D lights. A material has one output: this or Custom Lighting Output.",
             inputs: &[
                 PinDef::with("baseColor", "Base Color", Color, PinDefault::Color([0.8, 0.8, 0.8])),
                 number("metallic", "Metallic", Float, 0.0),
                 number("roughness", "Roughness", Float, 0.5),
                 PinDef::with("emissive", "Emission", Color, PinDefault::Color([0.0, 0.0, 0.0])),
                 number("opacity", "Opacity", Float, 1.0),
+                PinDef::with("normal", "Normal", Vec3, PinDefault::Vec3(FLAT_NORMAL)),
             ],
             outputs: &[],
             settings: OUTLINE_SETTINGS,
             unique: true,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "customLighting",
@@ -78,6 +90,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[],
             settings: OUTLINE_SETTINGS,
             unique: true,
+            ..NodeDef::BASE
         },
         node(
             "mainLight",
@@ -158,8 +171,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "A fixed number.",
             inputs: &[],
             outputs: &[pin("value", "Value", Float)],
-            settings: &[SettingDef { name: "value", label: "Value", kind: SettingKind::Float(1.0) }],
+            settings: &[SettingDef { name: "value", label: "Value", kind: SettingKind::Float(1.0), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "color",
@@ -168,8 +182,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "A fixed colour.",
             inputs: &[],
             outputs: &[pin("color", "Color", Color)],
-            settings: &[SettingDef { name: "color", label: "Color", kind: SettingKind::Color([1.0, 1.0, 1.0]) }],
+            settings: &[SettingDef { name: "color", label: "Color", kind: SettingKind::Color([1.0, 1.0, 1.0]), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         node(
             "vector",
@@ -198,6 +213,31 @@ pub const CATALOG: Catalog = Catalog {
         node("time", "Time", "Inputs", "Seconds since the view started; animates the material.", &[], &[pin("seconds", "Seconds", Float)]),
         node("position", "World Position", "Inputs", "Where the pixel is in the world.", &[], &[pin("position", "Position", Vec3)]),
         node(
+            "localPosition",
+            "Local Position",
+            "Inputs",
+            "Where the pixel is in the object's own space: from the object's origin, before its rotation and scale, so a pattern stays on the object as it moves.",
+            &[],
+            &[pin("position", "Position", Vec3)],
+        ),
+        node("objectPosition", "Object Position", "Inputs", "Where the object's origin is in the world.", &[], &[pin("position", "Position", Vec3)]),
+        node(
+            "objectRotation",
+            "Object Rotation",
+            "Inputs",
+            "How the object is turned in the world, in degrees about X, Y and Z, as its Transform gives it.",
+            &[],
+            &[pin("rotation", "Rotation", Vec3)],
+        ),
+        node(
+            "objectScale",
+            "Object Scale",
+            "Inputs",
+            "How much the object is scaled in the world along its own axes; on a sprite, its width and height in the world.",
+            &[],
+            &[pin("scale", "Scale", Vec3)],
+        ),
+        node(
             "uv",
             "Texture Coordinates",
             "Inputs",
@@ -212,10 +252,19 @@ pub const CATALOG: Catalog = Catalog {
             description: "Colours from a PNG image, laid over the surface by its texture coordinates.",
             inputs: &[PinDef::with("uv", "Coordinates", Vec3, PinDefault::Implicit("uv"))],
             outputs: &[pin("color", "Color", Color), pin("alpha", "Alpha", Float)],
-            settings: &[SettingDef { name: "image", label: "Image File", kind: SettingKind::Text("") }],
+            settings: &[SettingDef::new("image", "Image File", SettingKind::Text("")).file(bayleaf_assets::IMAGE_EXTENSIONS)],
             unique: false,
+            ..NodeDef::BASE
         },
         node("normal", "Normal", "Inputs", "Which way the surface faces, in world space.", &[], &[pin("normal", "Normal", Vec3)]),
+        node(
+            "normalMap",
+            "Normal Map",
+            "Inputs",
+            "A normal map's colour (from an Image whose import settings read it as plain numbers) as the way the surface faces across it, for the Material Output's Normal: x along the image's right, y up it, z out of the surface. Strength tilts it more (above 1) or less (0 is flat).",
+            &[PinDef::with("color", "Color", Color, PinDefault::Color([0.5, 0.5, 1.0])), number("strength", "Strength", Float, 1.0)],
+            &[pin("normal", "Normal", Vec3)],
+        ),
         node(
             "fresnel",
             "Edge Glow",
@@ -300,8 +349,9 @@ pub const CATALOG: Catalog = Catalog {
                 number("lacunarity", "Lacunarity", Float, 2.0),
             ],
             outputs: &[pin("value", "Value", Float)],
-            settings: &[SettingDef { name: "kind", label: "Kind", kind: SettingKind::Choice(&["Smooth", "Ridged", "Billowy"]) }],
+            settings: &[SettingDef { name: "kind", label: "Kind", kind: SettingKind::Choice(&["Smooth", "Ridged", "Billowy"]), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         node(
             "voronoi",
@@ -326,8 +376,9 @@ pub const CATALOG: Catalog = Catalog {
                 number("distortion", "Distortion", Float, 0.0),
             ],
             outputs: &[pin("value", "Value", Float)],
-            settings: &[SettingDef { name: "kind", label: "Kind", kind: SettingKind::Choice(&["Bands", "Rings"]) }],
+            settings: &[SettingDef { name: "kind", label: "Kind", kind: SettingKind::Choice(&["Bands", "Rings"]), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "gradient",
@@ -336,8 +387,14 @@ pub const CATALOG: Catalog = Catalog {
             description: "0 to 1 across the coordinates: Linear along X, Quadratic (eased), Spherical (1 at the middle, 0 half a unit away) or Radial (round the middle); the middle is X and Y 0.5, the centre of texture coordinates.",
             inputs: &[PinDef::with("uv", "Coordinates", Vec3, PinDefault::Implicit("uv"))],
             outputs: &[pin("value", "Value", Float)],
-            settings: &[SettingDef { name: "kind", label: "Kind", kind: SettingKind::Choice(&["Linear", "Quadratic", "Spherical", "Radial"]) }],
+            settings: &[SettingDef {
+                name: "kind",
+                label: "Kind",
+                kind: SettingKind::Choice(&["Linear", "Quadratic", "Spherical", "Radial"]),
+                ..SettingDef::BASE
+            }],
             unique: false,
+            ..NodeDef::BASE
         },
         node(
             "random",
@@ -347,8 +404,14 @@ pub const CATALOG: Catalog = Catalog {
             &[PinDef::with("position", "Position", Vec3, PinDefault::Implicit("position")), number("scale", "Scale", Float, 100.0)],
             &[pin("value", "Value", Float), pin("color", "Color", Color)],
         ),
-    ],
+    ]),
 };
+
+/// The node kinds of material graphs: [`CATALOG`] with those the engine's modules and a project's
+/// plugins registered (`bayleaf_graph::register`), as editors, commands and the compiler use them.
+pub fn catalog() -> &'static Catalog {
+    bayleaf_graph::registered(&CATALOG)
+}
 
 /// Most images one material may use.
 pub const MAX_TEXTURES: usize = 4;
@@ -370,6 +433,29 @@ pub struct CompiledMaterial {
     pub outline: Option<([f32; 3], f32)>,
     /// Reads the 3D lights (Main Light, Other Lights), which sprites do not take.
     pub lights: bool,
+    /// The numbers and colours set in the graph, which the shader reads from `material_values`
+    /// (each in its own slot), so changing one needs no new shader: only these differ.
+    pub values: Vec<[f32; 4]>,
+    /// Identifies `values`: equal numbers, equal key (0 with none).
+    pub values_key: u64,
+}
+
+/// How many numbers and colours a material's shader reads from its values; past these, the rest
+/// are written into the shader.
+pub const MAX_VALUES: usize = 64;
+
+/// The key of a material's values, for [`CompiledMaterial::values_key`].
+pub fn values_key(values: &[[f32; 4]]) -> u64 {
+    if values.is_empty() {
+        return 0;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for v in values {
+        for n in v {
+            n.to_bits().hash(&mut hasher);
+        }
+    }
+    hasher.finish() | 1
 }
 
 /// What material graphs are compiled against, in every shader that draws with them: the
@@ -405,11 +491,13 @@ struct Compiler<'g> {
     animated: bool,
     /// Reads Main Light or Other Lights, so the shader works them out first.
     uses_lights: bool,
+    /// The numbers and colours set in the graph, read from `material_values`.
+    values: Vec<[f32; 4]>,
 }
 
 /// Compiles a material graph. Problems name the node they are on.
 pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
-    if let Err(e) = graph.check(&CATALOG) {
+    if let Err(e) = graph.check(catalog()) {
         return Err(vec![Problem::graph(e.to_string())]);
     }
     let outputs: Vec<&bayleaf_graph::Node> = graph.nodes.iter().filter(|n| n.kind == "output" || n.kind == "customLighting").collect();
@@ -419,8 +507,16 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
         _ => return Err(vec![Problem::graph("a material has one output: remove the Material Output or the Custom Lighting Output")]),
     };
     let custom = output.kind == "customLighting";
-    let mut compiler =
-        Compiler { graph, lines: Vec::new(), textures: Vec::new(), sampled: Default::default(), done: HashMap::new(), animated: false, uses_lights: false };
+    let mut compiler = Compiler {
+        graph,
+        lines: Vec::new(),
+        textures: Vec::new(),
+        sampled: Default::default(),
+        done: HashMap::new(),
+        animated: false,
+        uses_lights: false,
+        values: Vec::new(),
+    };
     let mut problems = Vec::new();
     let mut fields = Vec::new();
     // Custom lighting: its colour goes out as emission, which the shader shows as it is.
@@ -442,14 +538,29 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
         let (color, alpha) = (fields[0].clone(), fields[1].clone());
         fields = vec!["vec3<f32>(0.0)".to_owned(), "0.0".to_owned(), "1.0".to_owned(), color, alpha];
     }
-    // Material graphs keep the surface's own normal, and all the light from around.
-    fields.push("s.normal".to_owned());
+    // The surface's own normal, bent by the output's Normal when it is linked or set; and all the
+    // light from around.
+    let bent = !custom && (graph.link_into(output.id, "normal").is_some() || graph.value(output.id, "normal").is_some());
+    let normal = if bent {
+        match compiler.input(output.id, "normal").and_then(|value| convert(value, Ty::V).map_err(|m| problem(output.id, &m))) {
+            Ok(mapped) => format!("bl_normal_map(s.normal, s.position, s.uv, normalize(({mapped}) + vec3<f32>(0.0, 0.0, 1e-6)))"),
+            Err(p) => return Err(vec![p]),
+        }
+    } else {
+        "s.normal".to_owned()
+    };
+    fields.push(normal);
     fields.push("1.0".to_owned());
     let opacity = if custom { "alpha" } else { "opacity" };
     let transparent = graph.link_into(output.id, opacity).is_some() || graph.value(output.id, opacity).and_then(bayleaf_graph::as_f32).is_some_and(|v| v < 1.0);
     let width = graph.value(output.id, "outlineWidth").and_then(bayleaf_graph::as_f32).filter(|w| w.is_finite() && *w > 0.0);
     let outline = width.map(|w| (graph.value(output.id, "outlineColor").and_then(bayleaf_graph::as_triple).unwrap_or([0.0; 3]), w.min(MAX_OUTLINE)));
-    let mut surface = String::from("fn surface(s: SurfaceIn) -> Surface {\n");
+    let mut surface = String::new();
+    if !compiler.values.is_empty() {
+        // The graph's numbers and colours, beside its images: a new value is new data, not a new shader.
+        let _ = writeln!(surface, "@group(2) @binding(6) var<uniform> material_values: array<vec4<f32>, {MAX_VALUES}>;");
+    }
+    surface.push_str("fn surface(s: SurfaceIn) -> Surface {\n");
     for line in &compiler.lines {
         let _ = writeln!(surface, "    {line}");
     }
@@ -462,7 +573,18 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
     surface.hash(&mut hasher);
     transparent.hash(&mut hasher);
     let lights = compiler.uses_lights;
-    Ok(CompiledMaterial { surface, key: hasher.finish() | 1, transparent, animated: compiler.animated, textures: compiler.textures, outline, lights })
+    let values_key = values_key(&compiler.values);
+    Ok(CompiledMaterial {
+        surface,
+        key: hasher.finish() | 1,
+        transparent,
+        animated: compiler.animated,
+        textures: compiler.textures,
+        outline,
+        lights,
+        values: compiler.values,
+        values_key,
+    })
 }
 
 /// Widest outline, in world units.
@@ -497,7 +619,7 @@ impl Compiler<'_> {
     /// The code and type of an input: its link, its stored value, or its default.
     fn input(&mut self, node: u32, pin: &str) -> Result<Code, Problem> {
         let graph = self.graph;
-        let (_, def) = graph.node_def(&CATALOG, node).map_err(|e| problem(node, &e.to_string()))?;
+        let (_, def) = graph.node_def(catalog(), node).map_err(|e| problem(node, &e.to_string()))?;
         let pin_def = def.input(pin).ok_or_else(|| problem(node, &format!("{} has no input {pin}", def.label)))?;
         if let Some(link) = self.graph.link_into(node, pin) {
             let (from, from_pin) = (link.from.node, link.from.pin.clone());
@@ -509,10 +631,10 @@ impl Compiler<'_> {
         };
         if let Some(value) = self.graph.value(node, pin) {
             if let Some(v) = bayleaf_graph::as_f32(value) {
-                return Ok((lit(v), Ty::F));
+                return Ok((self.number(v), Ty::F));
             }
             if let Some(v) = bayleaf_graph::as_triple(value) {
-                return Ok((vec_lit(v), Ty::V));
+                return Ok((self.vector(v), Ty::V));
             }
         }
         Ok(match pin_def.default {
@@ -527,6 +649,26 @@ impl Compiler<'_> {
             }
         })
         .map(|(code, ty)| if declared == Ty::V && ty == Ty::F && pin_def.ty != Any { (format!("vec3<f32>({code})"), Ty::V) } else { (code, ty) })
+    }
+
+    /// A number set in the graph: read from the material's values while there is room, else written in.
+    fn number(&mut self, v: f32) -> String {
+        if self.values.len() < MAX_VALUES {
+            self.values.push([v, 0.0, 0.0, 0.0]);
+            format!("material_values[{}].x", self.values.len() - 1)
+        } else {
+            lit(v)
+        }
+    }
+
+    /// A vector or colour set in the graph, as [`Self::number`].
+    fn vector(&mut self, v: [f32; 3]) -> String {
+        if self.values.len() < MAX_VALUES {
+            self.values.push([v[0], v[1], v[2], 0.0]);
+            format!("material_values[{}].xyz", self.values.len() - 1)
+        } else {
+            vec_lit(v)
+        }
     }
 
     fn input_as(&mut self, node: u32, pin: &str, want: Ty) -> Result<String, Problem> {
@@ -589,15 +731,15 @@ impl Compiler<'_> {
 
     fn output(&mut self, node: u32, pin: &str) -> Result<Code, Problem> {
         let graph = self.graph;
-        let (n, def) = graph.node_def(&CATALOG, node).map_err(|e| problem(node, &e.to_string()))?;
+        let (n, def) = graph.node_def(catalog(), node).map_err(|e| problem(node, &e.to_string()))?;
         let pin_def = def.output(pin).ok_or_else(|| problem(node, &format!("{} has no output {pin}", def.label)))?;
         if let Some(done) = self.done.get(&(node, pin_def.name)) {
             return Ok(done.clone());
         }
         let name = |p: &str| format!("n{node}_{p}");
         let (code, ty): Code = match n.kind.as_str() {
-            "number" => (lit(self.graph.value(node, "value").and_then(bayleaf_graph::as_f32).unwrap_or(1.0)), Ty::F),
-            "color" => (vec_lit(self.graph.value(node, "color").and_then(bayleaf_graph::as_triple).unwrap_or([1.0; 3])), Ty::V),
+            "number" => (self.number(self.graph.value(node, "value").and_then(bayleaf_graph::as_f32).unwrap_or(1.0)), Ty::F),
+            "color" => (self.vector(self.graph.value(node, "color").and_then(bayleaf_graph::as_triple).unwrap_or([1.0; 3])), Ty::V),
             "vector" => {
                 let (x, y, z) = (self.input_as(node, "x", Ty::F)?, self.input_as(node, "y", Ty::F)?, self.input_as(node, "z", Ty::F)?);
                 (format!("vec3<f32>({x}, {y}, {z})"), Ty::V)
@@ -615,6 +757,11 @@ impl Compiler<'_> {
             // Measured from the world's centre: the surface's positions start from the view's origin,
             // which moves with the eye, so a pattern from them would slide along with the camera.
             "position" => ("(s.position + globals.origin.xyz)".to_owned(), Ty::V),
+            "localPosition" => ("s.local".to_owned(), Ty::V),
+            // From the world's centre, as World Position.
+            "objectPosition" => ("(s.object + globals.origin.xyz)".to_owned(), Ty::V),
+            "objectRotation" => ("s.rotation".to_owned(), Ty::V),
+            "objectScale" => ("s.scale".to_owned(), Ty::V),
             "uv" => ("vec3<f32>(s.uv, 0.0)".to_owned(), Ty::V),
             "texture" => {
                 let sample = format!("n{node}_sample");
@@ -637,6 +784,13 @@ impl Compiler<'_> {
                 if pin == "alpha" { (format!("{sample}.a"), Ty::F) } else { (format!("{sample}.rgb"), Ty::V) }
             }
             "normal" => ("s.normal".to_owned(), Ty::V),
+            "normalMap" => {
+                let color = self.input_as(node, "color", Ty::V)?;
+                let strength = self.input_as(node, "strength", Ty::F)?;
+                let raw = name("raw");
+                self.lines.push(format!("let {raw} = ({color}) * 2.0 - vec3<f32>(1.0);"));
+                (format!("normalize(vec3<f32>({raw}.xy * max({strength}, 0.0), max({raw}.z, 1e-3)))"), Ty::V)
+            }
             "fresnel" => {
                 let power = self.input_as(node, "power", Ty::F)?;
                 (format!("pow(1.0 - clamp(dot(s.normal, s.view), 0.0, 1.0), max({power}, 0.0))"), Ty::F)
@@ -759,7 +913,10 @@ impl Compiler<'_> {
                 let span = format!("select({from_high} - {from_low}, 1e-6, abs({from_high} - {from_low}) < 1e-6)");
                 (format!("({to_low} + ({v} - {from_low}) / {span} * ({to_high} - {to_low}))"), ty)
             }
-            other => return Err(problem(node, &format!("{other} nodes do not belong in a material"))),
+            other => match registered::value(self, node, other, pin) {
+                Some(code) => code?,
+                None => return Err(problem(node, &format!("{other} nodes do not belong in a material"))),
+            },
         };
         let variable = name(pin_def.name);
         self.lines.push(format!("let {variable} = {code};"));
@@ -779,6 +936,9 @@ impl Compiler<'_> {
     }
 }
 
+/// A light-mapped copy of a mesh and the baked light it was made from.
+type LightMappedEntry = (Arc<bayleaf_scene::baked::BakedLight>, Arc<bayleaf_assets::MeshData>);
+
 /// Material files, compiled once and again when the file changes.
 #[derive(Default)]
 pub struct MaterialLibrary {
@@ -794,6 +954,11 @@ pub struct MaterialLibrary {
     tile_sets: HashMap<PathBuf, TileSetEntry>,
     /// Baked light files, read once and again when the file changes.
     baked: HashMap<PathBuf, BakedEntry>,
+    /// Meshes with their places in a light map, by mesh, its version and object: each with the
+    /// baked light it was made from.
+    light_mapped: HashMap<(u64, u64, bayleaf_core::StableId), LightMappedEntry>,
+    /// Shapes draw without light maps (for a bake, which lays out the shapes' own meshes).
+    no_light_maps: bool,
 }
 
 /// A baked light file as last read: when it changed, and what it held or why it did not read.
@@ -818,6 +983,11 @@ impl MaterialLibrary {
         Self::default()
     }
 
+    /// Shapes in frames made with this library draw without light maps, with their own meshes.
+    pub fn set_no_light_maps(&mut self) {
+        self.no_light_maps = true;
+    }
+
     /// A lighting file (`.blight`), read again when it changes on disk.
     pub fn lighting(&mut self, path: &Path) -> Result<Arc<bayleaf_scene::lighting::Lighting>, String> {
         let key = normalize(path);
@@ -834,6 +1004,34 @@ impl MaterialLibrary {
     }
 
     /// A baked light file (`.bbake`), read again when it changes on disk.
+    /// `mesh` of `object` with its place in `area`'s light map (its shape `index` there) as its
+    /// second texture coordinates, made once for each bake.
+    pub fn light_mapped(
+        &mut self,
+        mesh: &Arc<bayleaf_assets::MeshData>,
+        object: bayleaf_core::StableId,
+        area: &Arc<bayleaf_scene::baked::BakedLight>,
+        index: usize,
+    ) -> Option<Arc<bayleaf_assets::MeshData>> {
+        if self.no_light_maps {
+            return None;
+        }
+        let key = (mesh.id, mesh.version, object);
+        if let Some((from, made)) = self.light_mapped.get(&key)
+            && Arc::ptr_eq(from, area)
+        {
+            return Some(made.clone());
+        }
+        // Copies no longer drawn are let go now and then, not kept for good.
+        if self.light_mapped.len() >= 4096 {
+            self.light_mapped.clear();
+        }
+        let shape = area.light_map.as_ref()?.objects.get(index)?;
+        let made = Arc::new(crate::light_map::copy_for(mesh, object, shape)?);
+        self.light_mapped.insert(key, (area.clone(), made.clone()));
+        Some(made)
+    }
+
     pub fn baked_light(&mut self, path: &Path) -> Result<Arc<bayleaf_scene::baked::BakedLight>, String> {
         let key = normalize(path);
         let modified = bayleaf_core::files::modified(&key);
@@ -911,7 +1109,7 @@ impl MaterialLibrary {
         }
         let result = bayleaf_core::files::read_to_string(path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))
-            .and_then(|text| Graph::from_json(&text, &CATALOG).map_err(|e| format!("{}: {e}", path.display())))
+            .and_then(|text| Graph::from_json(&text, catalog()).map_err(|e| format!("{}: {e}", path.display())))
             .and_then(|graph| compile(&graph).map(Arc::new).map_err(|p| format!("{}: {}", path.display(), summary(&p))));
         self.entries.insert(key, Entry { modified, result: result.clone() });
         result

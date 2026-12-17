@@ -18,6 +18,7 @@ pub use crate::gpu::{
     TextureKey, VERTEX_ATTRIBUTES, indices, mesh_key, shadow_compare_in_shader, shadow_map, shadow_sampler, texture_key, with_common,
 };
 pub use crate::mesh::Vertex;
+pub use crate::post::SURFACE_FORMATS;
 
 /// Makes a drawing path for a renderer: [`crate::Renderer::new`] takes the paths it draws with.
 pub type PathMaker = fn(&wgpu::Device, &Layouts<'_>) -> Box<dyn DrawPath>;
@@ -104,6 +105,11 @@ pub trait DrawPath {
     /// map of the asked size) and writes what changed to the GPU.
     fn prepare(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, _layouts: &Layouts<'_>, _frame: &Frame) {}
 
+    /// After [`Self::prepare`]: which of the frame's items are hidden behind others, by their place
+    /// in its items (empty when none are, or hiding is off). A path leaves them out of what the
+    /// camera sees; they still cast shadows.
+    fn hide(&mut self, _hidden: &[bool]) {}
+
     /// Writes this path's part of the frame's values.
     fn globals(&self, _frame: &Frame, _globals: &mut Globals) {}
 
@@ -123,6 +129,12 @@ pub trait DrawPath {
     /// Draws `items` of `stage`, whose instances start at `first`. Called at every stage, also
     /// with no items.
     fn draw(&self, stage: Stage, pass: &mut wgpu::RenderPass<'_>, shared: &Shared<'_>, items: &[&DrawItem], first: u32, drawn: &mut Drawn);
+
+    /// For screen reflections, after the scene pass: draws its opaque `items` (whose instances
+    /// start at `first`) the camera sees into the surface buffers, with pipelines whose fragment
+    /// stage writes [`SURFACE_FORMATS`] and depth (single-sampled). Paths whose shapes reflect
+    /// nothing draw none.
+    fn draw_surfaces(&self, _pass: &mut wgpu::RenderPass<'_>, _shared: &Shared<'_>, _items: &[&DrawItem], _first: u32) {}
 
     /// Why the GPU refused the last material shader it was given, if it refused one.
     fn material_error(&self) -> Option<&str> {

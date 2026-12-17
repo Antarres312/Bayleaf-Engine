@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use bayleaf_graph::{Node, NodeDef, PinDef, PinDefault, PinType, Problem, Shape, VariableType};
+use bayleaf_graph::{Graph, Link, Node, NodeDef, PinDef, PinDefault, PinRef, PinType, Problem, Shape, VariableType};
 
 use super::{Compiler, Val, as_bool, as_float, as_int, as_list, as_map, as_object, as_text, as_vec};
 
@@ -36,7 +36,7 @@ fn typed_pin(name: &'static str, label: &'static str, ty: VariableType, input: b
         VariableType::Vector => (PinType::Vec3, PinDefault::Vec3([0.0; 3])),
         VariableType::Color => (PinType::Color, PinDefault::Color([1.0; 3])),
         VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => (PinType::Text, PinDefault::Text("")),
-        VariableType::Object => (PinType::Object, PinDefault::None),
+        VariableType::Object | VariableType::Component(_) => (ty.pin(bayleaf_graph::Shape::Single, ty), PinDefault::None),
     };
     PinDef { name, label, ty: pin, default: if input { default } else { PinDefault::None } }
 }
@@ -83,7 +83,7 @@ pub fn adopted_item(graph: &bayleaf_graph::Graph, link: &bayleaf_graph::Link) ->
     if !super::COLLECTION_KINDS.contains(&to.kind.as_str()) || !matches!(link.to.pin.as_str(), "list" | "map") {
         return None;
     }
-    let (_, from) = graph.node_def(&super::CATALOG, link.from.node).ok()?;
+    let (_, from) = graph.node_def(super::catalog(), link.from.node).ok()?;
     let (item, key) = match (from.output(&link.from.pin)?.ty, link.to.pin.as_str()) {
         (PinType::List(item), "list") => (item, VariableType::Text),
         (PinType::Map(key, item), "map") => (item, key),
@@ -91,6 +91,45 @@ pub fn adopted_item(graph: &bayleaf_graph::Graph, link: &bayleaf_graph::Link) ->
     };
     let now = (item_of(to).unwrap_or(VariableType::Number), if link.to.pin == "map" { key_of(to) } else { VariableType::Text });
     (now != (item, key)).then_some((to.id, item, key))
+}
+
+/// How far left of a list or map node the Get List or Get Map feeding it goes.
+pub const GETTER_OFFSET: [f32; 2] = [-260.0, 0.0];
+
+/// Version 15: a list or map node works only on the list or map linked into it. One that named a
+/// declared list or map with nothing linked in gets a Get List or Get Map of that name, holding
+/// what it holds, linked in and placed to its left; every one drops its name.
+pub(super) fn upgrade_named(graph: &mut Graph) {
+    let mut named = Vec::new();
+    for node in &mut graph.nodes {
+        if !super::COLLECTION_KINDS.contains(&node.kind.as_str()) || super::COLLECTION_GETTERS.contains(&node.kind.as_str()) {
+            continue;
+        }
+        if let Some(name) = node.values.remove("name").and_then(|v| v.as_str().map(str::to_owned)).filter(|n| !n.is_empty()) {
+            named.push((node.id, on_map(&node.kind), name, node.values.get("item").cloned(), node.position));
+        }
+    }
+    for (id, map, name, item, at) in named {
+        let pin = if map { "map" } else { "list" };
+        if graph.link_into(id, pin).is_some() {
+            continue;
+        }
+        let getter = if map { "getMap" } else { "getList" };
+        let position = [at[0] + GETTER_OFFSET[0], at[1] + GETTER_OFFSET[1]];
+        // Made on a copy: a graph too full for one more node keeps the list node unlinked, and the
+        // compiler then says to link one.
+        let mut trial = graph.clone();
+        let made = trial.add_node(super::catalog(), getter, position).and_then(|get| {
+            trial.set_value(super::catalog(), get, "name", serde_json::json!(name))?;
+            if let Some(item) = &item {
+                trial.set_value(super::catalog(), get, "item", item.clone())?;
+            }
+            trial.connect(super::catalog(), Link { from: PinRef::new(get, pin), to: PinRef::new(id, pin) })
+        });
+        if made.is_ok() {
+            *graph = trial;
+        }
+    }
 }
 
 /// A value as a fresh 16-byte slot, as `event_send` lists values: the slot's address.
@@ -107,6 +146,7 @@ fn slot(node: u32, ty: VariableType, value: Val) -> Result<String, Problem> {
         VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
             format!("(call $slot_t {})", as_text(node, value)?)
         }
+        VariableType::Component(_) => return Err(Problem::on(node, super::NO_COMPONENT_LISTS)),
     })
 }
 
@@ -122,6 +162,8 @@ fn from_slot(ty: VariableType, at: &str) -> Val {
         VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
             Val::T(format!("(call $mk (i32.load offset=4 {at}) (i32.load offset=8 {at}))"))
         }
+        // Never reached: a list or map of components does not compile (`NO_COMPONENT_LISTS`).
+        VariableType::Component(_) => Val::C("(i64.const 0)".to_owned()),
     }
 }
 
@@ -158,9 +200,13 @@ impl Compiler<'_> {
             let name = if map { as_map(node, value)? } else { as_list(node, value)? };
             return Ok(Named { name: format!("(call $tp {name}) (call $tl {name})"), item, key });
         }
+        if !super::COLLECTION_GETTERS.contains(&n.kind.as_str()) {
+            let getter = if map { "Get Map" } else { "Get List" };
+            return Err(Problem::on(node, format!("link a {what} into its {what} pin (a {getter} gives one of this script's)")));
+        }
         let name = self.setting_text(node, "name", "");
         if name.is_empty() {
-            return Err(Problem::on(node, format!("link a {what}, or choose one of this script's")));
+            return Err(Problem::on(node, format!("choose one of this script's {what}s")));
         }
         let variable = self.graph.variable(&name).filter(|v| !v.shape.is_single()).map(|v| (v.ty, v.shape, v.key));
         let property = self.graph.property(&name).filter(|p| !p.shape.is_single()).map(|p| (p.ty, p.shape, p.key));

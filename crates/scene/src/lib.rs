@@ -7,14 +7,18 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod baked;
+pub mod changes;
 pub mod components;
 pub mod data;
 pub mod doc;
 pub mod enums;
 pub mod inspector;
 pub mod lighting;
+pub mod merge;
+pub mod plural;
 pub mod post;
 pub mod registry;
+pub mod save_game;
 pub mod spline;
 pub mod terrain;
 pub mod text;
@@ -33,7 +37,7 @@ use serde_json::Value;
 
 use components::{Name, Transform};
 use doc::{ObjectDoc, SceneDoc};
-use registry::ComponentRegistry;
+use registry::{ComponentRegistry, PluginComponents, intern, is_plugin_key};
 
 /// Most objects one paste may add.
 pub const MAX_IMPORT: usize = 100_000;
@@ -87,6 +91,29 @@ pub struct Scene {
     /// ([`Scene::transforms_written_since`]); the first one's place in every write so far.
     transform_log: Vec<StableId>,
     transform_log_start: u64,
+    /// The camera a cutscene cut to, shown in place of the first one; never saved.
+    live_camera: Option<LiveCamera>,
+    /// Objects a cutscene turned off: they and everything under them are not drawn; never saved.
+    off: std::collections::BTreeSet<StableId>,
+    /// What a cutscene's post-processing tracks set over the picture's; never saved.
+    post_keys: post::PostKeys,
+    /// Counts the times the Reflection Volumes were asked to draw the scene around them again (the
+    /// scene edited, or `render.reflections.capture`). Starts, like `structure`, at a number no other
+    /// scene starts at, so a scene opened or put back by undo is drawn again too; never saved.
+    reflection_captures: u64,
+    /// The same, for each volume asked on its own.
+    reflection_captures_of: std::collections::BTreeMap<StableId, u64>,
+    /// What edits changed while recording ([`Scene::record_changes`]), for undo; never saved.
+    changes: Option<changes::Changes>,
+}
+
+/// The camera a cutscene shows: `camera`, or while a blend runs, the view `blend` (0 to 1) of
+/// the way from `from` to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LiveCamera {
+    pub camera: StableId,
+    pub from: Option<StableId>,
+    pub blend: f32,
 }
 
 /// Where the next scene's structure count starts: far apart, so no two scenes' counts meet.
@@ -108,7 +135,82 @@ impl Default for Scene {
             structure: first_structure(),
             transform_log: Vec::new(),
             transform_log_start: 0,
+            live_camera: None,
+            off: std::collections::BTreeSet::new(),
+            post_keys: post::PostKeys::default(),
+            reflection_captures: first_structure(),
+            reflection_captures_of: std::collections::BTreeMap::new(),
+            changes: None,
         }
+    }
+}
+
+impl Scene {
+    /// The camera a cutscene shows in place of the scene's first, if one does.
+    pub fn live_camera(&self) -> Option<LiveCamera> {
+        self.live_camera.filter(|live| self.contains(live.camera))
+    }
+
+    /// Shows `camera` in place of the scene's first camera (a cutscene's cut), or (`None`) the
+    /// scene's own again. Kept while the scene is open, never saved.
+    pub fn set_live_camera(&mut self, camera: Option<LiveCamera>) {
+        self.live_camera = camera;
+    }
+
+    /// What a cutscene's post-processing tracks set over the picture's own post-processing now.
+    pub fn post_keys(&self) -> post::PostKeys {
+        self.post_keys
+    }
+
+    /// Sets what a cutscene's post-processing tracks set over the picture's (empty: none). Kept
+    /// while the scene is open, never saved.
+    pub fn set_post_keys(&mut self, keys: post::PostKeys) {
+        self.post_keys = keys;
+    }
+
+    /// Which drawing of the scene the Reflection Volume on `id` should show, if its update is Once:
+    /// when this changes, it draws the scene around it again. Never saved.
+    pub fn reflection_captures(&self, id: StableId) -> (u64, u64) {
+        (self.reflection_captures, self.reflection_captures_of.get(&id).copied().unwrap_or(0))
+    }
+
+    /// Asks the Reflection Volume on `id`, or (`None`) every one, to draw the scene around it again
+    /// at the next frame drawn.
+    pub fn capture_reflections(&mut self, id: Option<StableId>) {
+        match id {
+            Some(id) => *self.reflection_captures_of.entry(id).or_insert(0) += 1,
+            None => self.reflection_captures += 1,
+        }
+    }
+
+    /// Turns object `id` off (it and everything under it are not drawn) or on again. Kept while
+    /// the scene is open, never saved. Returns whether it changed.
+    pub fn set_off(&mut self, id: StableId, off: bool) -> bool {
+        let changed = if off { self.contains(id) && self.off.insert(id) } else { self.off.remove(&id) };
+        if changed {
+            self.structure += 1;
+        }
+        changed
+    }
+
+    /// Whether `id` itself was turned off.
+    pub fn is_off(&self, id: StableId) -> bool {
+        self.off.contains(&id)
+    }
+
+    /// Whether `id` is drawn: neither it nor any object above it is turned off.
+    pub fn is_shown(&self, id: StableId) -> bool {
+        if self.off.is_empty() {
+            return true;
+        }
+        let mut at = Some(id);
+        while let Some(object) = at {
+            if self.off.contains(&object) {
+                return false;
+            }
+            at = self.parent(object);
+        }
+        true
     }
 }
 
@@ -121,6 +223,7 @@ impl Scene {
     /// Changes the scene's own settings, after checking them.
     pub fn set_settings(&mut self, settings: lighting::SceneSettings) -> Result<(), SceneError> {
         settings.validate().map_err(|message| SceneError::InvalidValue { component: "settings".to_owned(), message })?;
+        self.touch_settings();
         self.settings = settings;
         Ok(())
     }
@@ -138,6 +241,28 @@ impl Scene {
     /// The ECS world, for systems that read component data directly.
     pub fn world(&self) -> &World {
         &self.world
+    }
+
+    /// The ECS world to change component data in place: the systems of plugins built into the
+    /// program, which reach it without copies (`docs/plugins.md`). The caller says which objects'
+    /// transforms it wrote ([`Scene::transforms_moved`]) and whether anything else changed
+    /// ([`Scene::note_changed`]); it does not add or remove objects or components.
+    pub fn world_mut(&mut self) -> &mut World {
+        &mut self.world
+    }
+
+    /// Records that the transforms of `ids` were written in place, through [`Scene::world_mut`].
+    pub fn transforms_moved(&mut self, ids: impl IntoIterator<Item = StableId>) {
+        for id in ids {
+            self.touch(id);
+            self.transform_written(id);
+        }
+    }
+
+    /// Records that components other than transforms were changed in place, through
+    /// [`Scene::world_mut`].
+    pub fn note_changed(&mut self) {
+        self.structure += 1;
     }
 
     /// A number that changes whenever anything but a transform does: an object comes or goes, is
@@ -207,6 +332,7 @@ impl Scene {
             self.structure += 1;
         }
         let entity = self.entity(id)?;
+        self.touch(id);
         self.world.insert(entity, value).map_err(|e| SceneError::Internal(e.to_string()))?;
         if T::NAME == <Transform as components::SceneComponent>::NAME {
             self.transform_written(id);
@@ -228,6 +354,7 @@ impl Scene {
             return false;
         }
         let ObjectKey { id, entity } = key;
+        self.touch(id);
         if let Some(slot) = self.world.get_mut::<Transform>(entity) {
             *slot = value;
         } else if self.world.insert(entity, value).is_err() {
@@ -267,6 +394,16 @@ impl Scene {
     /// Creates an object with default components, appended to `parent`'s children.
     pub fn create_object(&mut self, parent: Option<StableId>, name: &str) -> Result<StableId, SceneError> {
         let id = StableId::random().map_err(|e| SceneError::Internal(e.to_string()))?;
+        self.create_object_as(id, parent, name)?;
+        Ok(id)
+    }
+
+    /// Creates an object with default components and the id `id`, appended to `parent`'s
+    /// children; refused when the scene has an object with that id already.
+    pub fn create_object_as(&mut self, id: StableId, parent: Option<StableId>, name: &str) -> Result<StableId, SceneError> {
+        if self.contains(id) {
+            return Err(SceneError::Internal(format!("the scene has an object {id} already")));
+        }
         let entity = self.insert_object(id, parent)?;
         for kind in self.registry.kinds().iter().filter(|k| !k.removable) {
             self.structure += 1;
@@ -281,6 +418,7 @@ impl Scene {
         if !self.contains(id) {
             return Err(SceneError::UnknownObject(id));
         }
+        self.touch_tree(id);
         let parent = self.parent(id);
         self.structure += 1;
         if let Some(siblings) = self.children.get_mut(&parent) {
@@ -310,6 +448,7 @@ impl Scene {
                 return Err(SceneError::Cycle);
             }
         }
+        self.touch(id);
         self.structure += 1;
         let old_parent = self.parent(id);
         if let Some(siblings) = self.children.get_mut(&old_parent) {
@@ -349,19 +488,52 @@ impl Scene {
     /// The components `id` carries, as `(name, label)` in inspector order, without reading their values.
     pub fn component_kinds(&self, id: StableId) -> Vec<(&'static str, &'static str)> {
         let Ok(entity) = self.entity(id) else { return Vec::new() };
-        self.registry.kinds().iter().filter(|k| k.has(&self.world, entity)).map(|k| (k.name, k.label)).collect()
+        let mut kinds: Vec<(&'static str, &'static str)> =
+            self.registry.kinds().iter().filter(|k| k.has(&self.world, entity)).map(|k| (k.name, k.label)).collect();
+        // A plugin's component kept as written is named by its key until the plugin says more.
+        kinds.extend(self.plugin_components(entity).map(|kept| kept.0.keys().map(|key| (intern(key), intern(key))).collect::<Vec<_>>()).unwrap_or_default());
+        kinds
     }
 
     /// Components of `id` as `(name, value)` in inspector order.
     pub fn components(&self, id: StableId) -> Result<Vec<(&'static str, Value)>, SceneError> {
         let entity = self.entity(id)?;
-        Ok(self.registry.kinds().iter().filter_map(|k| k.get(&self.world, entity).map(|v| (k.name, v))).collect())
+        let mut values: Vec<(&'static str, Value)> = self.registry.kinds().iter().filter_map(|k| k.get(&self.world, entity).map(|v| (k.name, v))).collect();
+        if let Some(kept) = self.plugin_components(entity) {
+            values.extend(kept.0.iter().map(|(key, value)| (intern(key), value.clone())));
+        }
+        Ok(values)
     }
 
     pub fn component(&self, id: StableId, component: &str) -> Result<Value, SceneError> {
         let entity = self.entity(id)?;
-        let kind = self.registry.find(component).ok_or_else(|| SceneError::UnknownComponent(component.to_owned()))?;
-        kind.get(&self.world, entity).ok_or_else(|| SceneError::MissingComponent { object: id, component: component.to_owned() })
+        let missing = || SceneError::MissingComponent { object: id, component: component.to_owned() };
+        match self.registry.find(component) {
+            Some(kind) => kind.get(&self.world, entity).ok_or_else(missing),
+            None if is_plugin_key(component) => self.plugin_components(entity).and_then(|kept| kept.0.get(component)).cloned().ok_or_else(missing),
+            None => Err(SceneError::UnknownComponent(component.to_owned())),
+        }
+    }
+
+    /// Whether `id` has the component `component`, the engine's or a plugin's.
+    pub fn has_component(&self, id: StableId, component: &str) -> bool {
+        self.component(id, component).is_ok()
+    }
+
+    /// Adds a plugin's component that no registered type stands for, with `value`, kept as
+    /// written (the engine checks it against the plugin's description first).
+    pub fn add_plugin_component(&mut self, id: StableId, key: &str, value: Value) -> Result<(), SceneError> {
+        if self.registry.find(key).is_some() || !is_plugin_key(key) {
+            return Err(SceneError::UnknownComponent(key.to_owned()));
+        }
+        if self.has_component(id, key) {
+            return Err(SceneError::DuplicateComponent { object: id, component: key.to_owned() });
+        }
+        self.write_component(id, key, value)
+    }
+
+    fn plugin_components(&self, entity: Entity) -> Option<&PluginComponents> {
+        self.world.get::<PluginComponents>(entity).filter(|kept| !kept.0.is_empty())
     }
 
     /// Replaces the value of a component the object already has.
@@ -377,15 +549,28 @@ impl Scene {
         if kind.get(&self.world, entity).is_some() {
             return Err(SceneError::DuplicateComponent { object: id, component: component.to_owned() });
         }
+        self.touch(id);
         kind.add_default(&mut self.world, entity).map_err(SceneError::Internal)
     }
 
     pub fn remove_component(&mut self, id: StableId, component: &str) -> Result<(), SceneError> {
         let entity = self.entity(id)?;
+        if self.registry.find(component).is_none() && is_plugin_key(component) {
+            if !self.has_component(id, component) {
+                return Err(SceneError::MissingComponent { object: id, component: component.to_owned() });
+            }
+            self.touch(id);
+            self.structure += 1;
+            if let Some(kept) = self.world.get_mut::<PluginComponents>(entity) {
+                kept.0.remove(component);
+            }
+            return Ok(());
+        }
         let kind = *self.registry.find(component).ok_or_else(|| SceneError::UnknownComponent(component.to_owned()))?;
         if !kind.removable {
             return Err(SceneError::NotRemovable(component.to_owned()));
         }
+        self.touch(id);
         self.structure += 1;
         if kind.remove(&mut self.world, entity) { Ok(()) } else { Err(SceneError::MissingComponent { object: id, component: component.to_owned() }) }
     }
@@ -469,6 +654,12 @@ impl Scene {
     /// parent go under `parent`, starting at `index` among its children (appended when `None`).
     /// Returns the new ids of those top objects. Components are checked as when loading a file.
     pub fn import(&mut self, objects: &[ObjectDoc], parent: Option<StableId>, index: Option<usize>) -> Result<Vec<StableId>, SceneError> {
+        self.import_as(objects, parent, index, &[])
+    }
+
+    /// [`Scene::import`], the objects taking the ids in `ids` in their order (a save game placing
+    /// again what it kept); an object past the list, or whose id is in the scene, takes a new one.
+    pub fn import_as(&mut self, objects: &[ObjectDoc], parent: Option<StableId>, index: Option<usize>, ids: &[StableId]) -> Result<Vec<StableId>, SceneError> {
         if let Some(parent) = parent
             && !self.contains(parent)
         {
@@ -479,7 +670,7 @@ impl Scene {
         }
         let mut new_ids: HashMap<StableId, StableId> = HashMap::new();
         let mut tops = Vec::new();
-        for object in objects {
+        for (at, object) in objects.iter().enumerate() {
             if new_ids.contains_key(&object.id) {
                 return Err(SceneError::Format(format!("object {} appears twice", object.id)));
             }
@@ -487,7 +678,10 @@ impl Scene {
                 None => parent,
                 Some(old) => Some(*new_ids.get(&old).ok_or_else(|| SceneError::Format(format!("object {} is listed before its parent {old}", object.id)))?),
             };
-            let id = StableId::random().map_err(|e| SceneError::Internal(e.to_string()))?;
+            let id = match ids.get(at).filter(|id| !self.contains(**id)) {
+                Some(id) => *id,
+                None => StableId::random().map_err(|e| SceneError::Internal(e.to_string()))?,
+            };
             let entity = self.insert_object(id, new_parent)?;
             for (name, value) in &object.components {
                 self.write_component(id, name, value.clone())?;
@@ -524,14 +718,28 @@ impl Scene {
 
     pub fn load(path: &Path) -> Result<Self, SceneError> {
         let text = bayleaf_core::files::read_to_string(path).map_err(|e| SceneError::Io(format!("cannot read {}: {e}", path.display())))?;
-        let scene_doc: SceneDoc = serde_json::from_str(&text).map_err(|e| SceneError::Format(e.to_string()))?;
+        Self::from_text(&text)
+    }
+
+    /// Reads a scene file's text. A file with conflicts a merge left is refused: they are mended
+    /// first ([`merge`]).
+    pub fn from_text(text: &str) -> Result<Self, SceneError> {
+        let file = doc::read_text(text).map_err(SceneError::Format)?;
+        if !file.conflicts.is_empty() {
+            return Err(SceneError::Format(merge::still_conflicted(file.conflicts.len())));
+        }
+        let scene_doc: SceneDoc = serde_json::from_value(file.value).map_err(|e| SceneError::Format(e.to_string()))?;
         Self::from_doc(&scene_doc)
+    }
+
+    /// The scene as its file holds it ([`doc::file_text`]).
+    pub fn to_text(&self) -> String {
+        self.to_doc().to_text()
     }
 
     /// Writes the scene to `path` through a temporary file, so a failed write keeps the old file.
     pub fn save(&self, path: &Path) -> Result<(), SceneError> {
-        let mut text = serde_json::to_string_pretty(&self.to_doc()).map_err(|e| SceneError::Internal(e.to_string()))?;
-        text.push('\n');
+        let text = self.to_text();
         let tmp = path.with_extension("bscene.tmp");
         std::fs::write(&tmp, text).map_err(|e| SceneError::Io(format!("cannot write {}: {e}", tmp.display())))?;
         std::fs::rename(&tmp, path).map_err(|e| SceneError::Io(format!("cannot replace {}: {e}", path.display())))
@@ -547,6 +755,7 @@ impl Scene {
         {
             return Err(SceneError::UnknownObject(parent));
         }
+        self.touch(id);
         self.structure += 1;
         let entity = self.world.spawn().map_err(|e| SceneError::Internal(e.to_string()))?;
         self.world.insert(entity, id).map_err(|e| SceneError::Internal(e.to_string()))?;
@@ -558,7 +767,16 @@ impl Scene {
 
     fn write_component(&mut self, id: StableId, component: &str, value: Value) -> Result<(), SceneError> {
         let entity = self.entity(id)?;
+        if self.registry.find(component).is_none() && is_plugin_key(component) {
+            // A plugin's component no registered type stands for: kept as written.
+            self.touch(id);
+            self.structure += 1;
+            let mut kept = self.world.get::<PluginComponents>(entity).cloned().unwrap_or_default();
+            kept.0.insert(component.to_owned(), value);
+            return self.world.insert(entity, kept).map_err(|e| SceneError::Internal(e.to_string()));
+        }
         let kind = *self.registry.find(component).ok_or_else(|| SceneError::UnknownComponent(component.to_owned()))?;
+        self.touch(id);
         if kind.name != <Transform as components::SceneComponent>::NAME {
             self.structure += 1;
         }

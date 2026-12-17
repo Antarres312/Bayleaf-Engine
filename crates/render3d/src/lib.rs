@@ -4,6 +4,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod particles;
 
@@ -11,7 +12,8 @@ use bayleaf_core::math::{Mat4, Vec3};
 use bayleaf_render::material::CompiledMaterial;
 use bayleaf_render::path::{
     DEPTH_FORMAT, DrawPath, Drawn, Globals, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, Layouts, LightRaw, MAX_SHADOW_LAYERS, MAX_SHADOW_LIGHTS, Placed,
-    SHADOW_FORMAT, Shared, Stage, VERTEX_ATTRIBUTES, Vertex, indices, mesh_key, shadow_compare_in_shader, shadow_map, shadow_sampler, texture_key, with_common,
+    SHADOW_FORMAT, SURFACE_FORMATS, Shared, Stage, VERTEX_ATTRIBUTES, Vertex, indices, mesh_key, shadow_compare_in_shader, shadow_map, shadow_sampler,
+    texture_key, with_common,
 };
 use bayleaf_render::{DrawItem, Frame, LightKind, MAX_LIGHTS, Sky};
 
@@ -33,6 +35,10 @@ struct Path3d {
     outlines: HashMap<u64, wgpu::RenderPipeline>,
     /// Additive pipelines by material key (0 the built-in surface).
     additive: HashMap<u64, wgpu::RenderPipeline>,
+    /// Each material's shader by key (0 the built-in surface), for the pipelines made later.
+    shaders: HashMap<u64, wgpu::ShaderModule>,
+    /// Screen reflections' surface pipelines by material key, made the first time a frame needs them.
+    surfaces: HashMap<u64, wgpu::RenderPipeline>,
     /// Why the last refused material shader was refused.
     material_error: Option<String>,
     /// Materials whose shader the GPU has not yet said it takes or refuses (a browser answers a
@@ -51,6 +57,11 @@ struct Path3d {
     views: Vec<ShadowView>,
     /// Particle systems the GPU moves.
     particles: particles::ParticlePath,
+    /// This frame's items hidden behind others, by their place in its items.
+    hidden: Vec<bool>,
+    /// How many of this frame's opaque items the camera sees (they come first; the rest only cast
+    /// shadows), as [`DrawPath::items`] ordered them.
+    seen: AtomicUsize,
 }
 
 impl Path3d {
@@ -106,12 +117,15 @@ impl Path3d {
         });
         let sky = sky_pipeline(device, layout, &sky_shader, samples);
         let additive = HashMap::from([(0, additive_mesh_pipeline(device, layout, &mesh_shader, samples))]);
+        let shaders = HashMap::from([(0, mesh_shader)]);
         Self {
             samples,
             layout: layout.clone(),
             pipelines,
             outlines: HashMap::new(),
             additive,
+            shaders,
+            surfaces: HashMap::new(),
             material_error: None,
             checks: Vec::new(),
             sky,
@@ -124,7 +138,14 @@ impl Path3d {
             shadow_pipeline,
             views: Vec::new(),
             particles: particles::ParticlePath::new(device, layouts),
+            hidden: Vec::new(),
+            seen: AtomicUsize::new(0),
         }
+    }
+
+    /// Whether the camera sees the frame's item at `index`: in its view and not hidden behind others.
+    fn sees(&self, index: usize, item: &DrawItem, view_proj: Mat4) -> bool {
+        !self.hidden.get(index).copied().unwrap_or(false) && in_view(item, view_proj)
     }
 
     /// Builds the pipelines of a material the first time it is drawn. A shader the GPU refuses
@@ -146,6 +167,7 @@ impl Path3d {
             self.outlines.insert(material.key, outline);
         }
         self.additive.insert(material.key, additive);
+        self.shaders.insert(material.key, shader);
         self.pipelines.insert(material.key, Some(pipelines));
         // Never waits for the answer: a browser gives it only after this frame, and waiting here
         // would stop the page.
@@ -171,7 +193,29 @@ impl Path3d {
             self.pipelines.insert(key, None);
             self.outlines.remove(&key);
             self.additive.remove(&key);
+            self.shaders.remove(&key);
+            self.surfaces.remove(&key);
             self.material_error = Some(why);
+        }
+    }
+
+    /// Makes the surface pipelines of the frame's materials that have none yet (screen reflections).
+    fn prepare_surfaces(&mut self, device: &wgpu::Device) {
+        for (key, shader) in &self.shaders {
+            if !self.surfaces.contains_key(key) {
+                // A refusal is the material's, answered as its shader's is (`settle_checks`).
+                let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                self.surfaces.insert(*key, surface_pipeline(device, &self.layout, shader));
+                self.checks.push((*key, Box::pin(scope.pop())));
+            }
+        }
+    }
+
+    /// A material's surface pipeline: the built-in surface's for one whose shader was refused.
+    fn surface(&self, key: u64) -> Option<&wgpu::RenderPipeline> {
+        match self.pipelines.get(&key) {
+            Some(Some(_)) => self.surfaces.get(&key),
+            _ => self.surfaces.get(&0),
         }
     }
 
@@ -229,10 +273,24 @@ impl DrawPath for Path3d {
             self.shadow_size = settings.resolution;
         }
         // Sprites' materials are the 2D path's.
-        for material in frame.items.iter().filter(|i| i.sprite.is_none()).filter_map(|i| i.material.as_deref()) {
+        for material in frame.items.iter().filter(|i| i.sprite.is_none() && i.text.is_none()).filter_map(|i| i.material.as_deref()) {
             self.prepare_material(device, material);
         }
         self.settle_checks();
+        if frame.post.reflections > 0.0 || frame.post.occlusion > 0.0 {
+            self.prepare_surfaces(device);
+        }
+    }
+
+    fn draw_surfaces(&self, pass: &mut wgpu::RenderPass<'_>, shared: &Shared<'_>, items: &[&DrawItem], first: u32) {
+        let items = &items[..self.seen.load(Ordering::Relaxed).min(items.len())];
+        let mut drawn: Drawn = (0, 0);
+        self.draw_runs(pass, shared, items, first, &mut drawn, |path, key| path.surface(key));
+    }
+
+    fn hide(&mut self, hidden: &[bool]) {
+        self.hidden.clear();
+        self.hidden.extend_from_slice(hidden);
     }
 
     fn globals(&self, frame: &Frame, globals: &mut Globals) {
@@ -275,26 +333,32 @@ impl DrawPath for Path3d {
     }
 
     /// Opaque shapes grouped by material, mesh and images, those the camera sees first and then,
-    /// while a light casts shadows, the rest (which only cast shadows); transparent ones the camera
-    /// sees, back to front.
+    /// while a light casts shadows, the rest (out of view or hidden behind others, which only cast
+    /// shadows); transparent ones the camera sees, back to front.
     fn items<'a>(&self, stage: Stage, frame: &'a Frame) -> Vec<&'a DrawItem> {
-        let shapes = || frame.items.iter().filter(|i| i.sprite.is_none());
+        let shapes = || frame.items.iter().enumerate().filter(|(_, i)| i.sprite.is_none() && i.text.is_none());
         let view_proj = frame.camera.view_proj();
         match stage {
             Stage::Opaque => {
                 let key = |i: &&DrawItem| (material_key(i), mesh_key(i), i.part, texture_key(i));
-                let (mut seen, mut unseen): (Vec<&DrawItem>, Vec<&DrawItem>) = shapes().filter(|i| !i.is_transparent()).partition(|i| in_view(i, view_proj));
-                seen.sort_by_key(key);
-                if self.views.is_empty() {
-                    unseen.clear();
+                let (mut seen, mut unseen) = (Vec::new(), Vec::new());
+                for (index, item) in shapes().filter(|(_, i)| !i.is_transparent()) {
+                    if self.sees(index, item, view_proj) {
+                        seen.push(item);
+                    } else if !self.views.is_empty() {
+                        unseen.push(item);
+                    }
                 }
+                seen.sort_by_key(key);
+                self.seen.store(seen.len(), Ordering::Relaxed);
                 unseen.sort_by_key(key);
                 seen.extend(unseen);
                 seen
             }
             Stage::Transparent => {
                 let eye = frame.camera.position;
-                let mut transparent: Vec<&DrawItem> = shapes().filter(|i| i.is_transparent() && in_view(i, view_proj)).collect();
+                let mut transparent: Vec<&DrawItem> =
+                    shapes().filter(|(index, i)| i.is_transparent() && self.sees(*index, i, view_proj)).map(|(_, i)| i).collect();
                 transparent.sort_by(|a, b| distance(b.model, eye).total_cmp(&distance(a.model, eye)));
                 transparent
             }
@@ -362,8 +426,7 @@ impl DrawPath for Path3d {
             }
             Stage::Opaque => {
                 // The shapes the camera sees come first; the rest only cast shadows.
-                let view_proj = shared.frame.camera.view_proj();
-                let items = &items[..items.partition_point(|i| in_view(i, view_proj))];
+                let items = &items[..self.seen.load(Ordering::Relaxed).min(items.len())];
                 // Runs of opaque items that share a material, a mesh and images are drawn as one instanced call.
                 self.draw_runs(pass, shared, items, first, drawn, |path, key| path.pipeline(key, false));
                 // Outlines of the opaque shapes whose material has one: their back faces, grown.
@@ -591,6 +654,50 @@ fn mesh_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &
 /// Items that add their light (particles of fire and sparks): no depth written, colour added.
 fn additive_mesh_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule, samples: u32) -> wgpu::RenderPipeline {
     mesh_pipeline_build(device, layout, shader, Kind { transparent: true, outline: false, additive: true }, samples)
+}
+
+/// What screen reflections read of a material's shapes (`fs_surface`): their normals, roughness and
+/// reflections, into the surface buffers, single-sampled.
+fn surface_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
+    let target = |format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("bayleaf surfaces"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &VERTEX_ATTRIBUTES,
+                }),
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<InstanceRaw>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &INSTANCE_ATTRIBUTES,
+                }),
+            ],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_surface"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &SURFACE_FORMATS.map(target),
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// A material's outline: its back faces only (front faces culled), grown by `vs_outline`.

@@ -171,7 +171,7 @@ No crate below L6 may use egui, eframe, winit or rfd.
    Then: Object pins and searches (This Object, Find Object Named, Find Object With, Count Objects
    With, For Each Object With; `find_with` and `count_with` in the ABI and the Rust SDK) by
    component, tag or script; the actions on other objects take a linked object; Add Node lists
-   categories that open on a click. Then: Get Component, Try Get Component and Set Component show the
+   categories that open on a click. Then: Get Component, Try Get Component and Set Component Values show the
    chosen component's fields as pins (`component_get`, `component_set`; `Object::field` and
    `Object::set_field` in the Rust SDK). Scripts are components there too: their properties become pins.
    Then: On Init (`bayleaf_init`, `Script::init`): a scene's scripts all load, then all init, then
@@ -183,7 +183,8 @@ No crate below L6 may use egui, eframe, winit or rfd.
 7. **M6 Gameplay framework** as opt-in modules (`gameplay` feature of `bayleaf-engine`). Started:
    input actions in the project settings (named actions bound to keys, mouse, gamepad buttons and
    sticks; `action` in the ABI, Action and On Action Pressed nodes, the Input Actions panel); since
-   then Input Map assets (`.binput`, version 2): a list of maps, each with its actions (a trigger,
+   then Input Map assets (`.binput`, version 3; version 3 adds touch settings and the `touch:` and
+   `screen:` bindings, and versions 1 and 2 still read): a list of maps, each with its actions (a trigger,
    held or value, with bindings), of which one map is active at a time, and which code and visual
    scripts name `map/action`; Project Settings names the project's asset (project format 3;
    older projects move their actions into one when opened), and an Input Map component gives an
@@ -434,8 +435,8 @@ No crate below L6 may use egui, eframe, winit or rfd.
      turned to Y up and metres as the file says) and FLAC sounds (craft-audio) are read. Waiting:
      KTX2, which no craft-libs crate reads yet. Images
      take a colour space (colours or plain numbers) and BC1 or BC3 block compression (craft-dds).
-     Sounds may stream from their file (WAV, AIFF, MP3, Opus and AAC; Ogg Vorbis and FLAC load
-     whole, as craft-audio has no streaming decoder for them). A glTF model's animations are kept
+     Sounds may stream from their file (WAV, AIFF, MP3, Opus, AAC, Ogg Vorbis and FLAC; Ogg
+     Vorbis and FLAC are read a page or frame at a time with craft-audio's packet decoders). A glTF model's animations are kept
      (its nodes and skin) and played by the Model Animation component, posed on the CPU; morph
      targets are left out.)
    - **Fix: material previews draw only the sphere.** The material pictures (Project panel tiles,
@@ -597,6 +598,12 @@ What comes after M11 (M12 onwards) is in `docs/roadmap.md`.
 - Positions are double precision in the scene, world matrices, scripts and the editor's handles; the
   GPU gets single-precision numbers measured from the camera, so worlds far larger than 10 km render
   without jitter. Physics is single precision by default (faster) or double (Project Settings).
-- Undo stores whole-scene snapshots, kept as compact JSON within a budget (500 steps, 256 MiB; the
-  oldest go first). Very large scenes will still want per-command inverse operations.
+- Undo for very large scenes: answered in M17. A scene step keeps how the objects, components,
+  hierarchy places and settings its command touched were before it (the scene records each the
+  first time an edit touches it), not a snapshot of the whole scene, so its size follows the edit:
+  a transform set in a 30,000-object scene keeps about 200 bytes. This is the inverse of every
+  command without a hand-written inverse for each. Changes made between commands (prefab copies
+  following their file, moved files mended) join the neighbouring steps, so undo and redo give back
+  the exact scene. The budget stays (500 steps, 256 MiB; the oldest go first); graphs, timelines and
+  height maps keep their whole document per step.
 - How the guest SDK for languages other than Rust is distributed.

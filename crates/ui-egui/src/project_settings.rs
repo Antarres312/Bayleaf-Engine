@@ -32,12 +32,13 @@ enum Category {
     Graphics,
     Import,
     Game,
+    Sound,
     Packs,
     Preferences,
 }
 
 impl Category {
-    const ALL: [Category; 9] = [
+    const ALL: [Category; 10] = [
         Category::Modules,
         Category::Physics,
         Category::Layers,
@@ -45,6 +46,7 @@ impl Category {
         Category::Graphics,
         Category::Import,
         Category::Game,
+        Category::Sound,
         Category::Packs,
         Category::Preferences,
     ];
@@ -58,6 +60,7 @@ impl Category {
             Category::Graphics => "Graphics",
             Category::Import => "Import",
             Category::Game => "Game",
+            Category::Sound => "Sound",
             Category::Packs => "Packs",
             Category::Preferences => "Preferences",
         }
@@ -72,6 +75,7 @@ impl Category {
             Category::Graphics => "How sharp shadows are, how far they reach and how many lights cast them",
             Category::Import => "What images, models and sounds brought into the project start with",
             Category::Game => "How the exported game shows itself",
+            Category::Sound => "The groups sounds play into: their volumes, effects and ducking",
             Category::Packs => "Which files the game loads together, by what a scene needs",
             Category::Preferences => "How the editor looks to you, and how it shows this project",
         }
@@ -130,6 +134,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             // The Modules window opens outside a project too, to read what each module adds.
             if category == Category::Modules {
                 open_modules = modules_section(ui, t, &editor.session);
+                ui.add_space(theme::GAP);
+                crate::plugins_view::section(editor, ui, t);
             }
             ui.add_enabled_ui(project.is_some(), |ui| match category {
                 Category::Modules => {}
@@ -139,6 +145,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 Category::Graphics => graphics_section(ui, t, &mut settings, gpu_samples.as_deref()),
                 Category::Import => import_section(ui, t, &mut settings),
                 Category::Game => game_section(ui, t, &images, &mut settings),
+                Category::Sound => sound_section(ui, t, &mut settings),
                 Category::Packs => pack_changes = crate::packs_view::settings_section(editor, ui, t),
                 Category::Preferences => preferences_section(ui, t, &mut settings),
             });
@@ -427,9 +434,42 @@ fn graphics_section(ui: &mut egui::Ui, t: &theme::Tokens, settings: &mut Project
                 (&mut effects.depth_fog, "Depth Fog"),
                 (&mut effects.occlusion, "Ambient Occlusion"),
                 (&mut effects.antialiasing, "Antialiasing"),
+                (&mut effects.reflections, "Screen Reflections"),
             ] {
                 ui.checkbox(on, tl(label));
             }
+        });
+    ui.add_space(theme::SECTION_GAP);
+    theme::headed(t, "Large Scenes")
+        .about(tl("Shapes hidden behind large solid ones (closed, convex shapes such as boxes and walls) are left out of the picture, which looks the same; they still cast shadows. The profiler shows how many as Hidden Shapes."))
+        .show(ui, |ui| {
+            ui.checkbox(&mut graphics.hide_covered, tl("Hide Covered Shapes"))
+                .on_hover_text(tl("Leave out shapes wholly hidden behind others, so fewer are drawn"));
+        });
+    ui.add_space(theme::SECTION_GAP);
+    theme::headed(t, "Reflections")
+        .about(tl("Where no Reflection Volume covers a shiny surface, it reflects one picture of the whole scene, drawn again only when the scene changes. Turned off, it reflects only the sky."))
+        .show(ui, |ui| {
+            ui.checkbox(&mut graphics.scene_reflections, tl("Scene Reflections"))
+                .on_hover_text(tl("Shiny surfaces reflect the shapes around them, not only the sky"));
+            ui.add_enabled_ui(graphics.scene_reflections, |ui| {
+                crate::value_editor::row(ui, t, "Picture Size", |ui, label, width| {
+                    craft_ui::ComboBox::from_id_salt("scene reflection size")
+                        .width((width - 1.0).max(16.0))
+                        .selected_text(crate::i18n::tf("{size} × {size}", &[("size", &graphics.scene_reflection_size.to_string())]))
+                        .show_ui(ui, |ui| {
+                            for size in bayleaf_render::SCENE_REFLECTION_SIZES {
+                                let text = crate::i18n::tf("{size} × {size}", &[("size", &size.to_string())]);
+                                if ui.selectable_label(graphics.scene_reflection_size == size, text).clicked() {
+                                    graphics.scene_reflection_size = size;
+                                }
+                            }
+                        })
+                        .response
+                        .labelled_by(label)
+                        .on_hover_text(tl("Pixels per side of each of the six pictures of the scene: larger is sharper in mirrors and uses more graphics memory and time each time the scene changes"));
+                });
+            });
         });
 }
 
@@ -546,6 +586,157 @@ fn game_section(ui: &mut egui::Ui, t: &theme::Tokens, images: &[String], setting
             }
         });
     });
+}
+
+/// The project's sound groups, each in a card of its own: its name, the group it plays into, its
+/// volume and mute, its effects and the group it ducks; and a button that adds one. Each control
+/// is named after its group too ("Volume of Music"), as every card has the same rows.
+fn sound_section(ui: &mut egui::Ui, t: &theme::Tokens, settings: &mut ProjectSettings) {
+    use bayleaf_engine::sound_groups::MAX_GROUPS;
+    let sound = &mut settings.sound;
+    let names = sound.names();
+    let mut removed = None;
+    let mut renamed = None;
+    theme::headed(t, "Sound Groups")
+        .about(tl("Every sound plays into a group, and every group into Master. A game's settings change the groups' volumes while it plays, and the game keeps them for its next plays."))
+        .show(ui, |ui| {
+            for index in 0..sound.groups.len() {
+                let snapshot = sound.clone();
+                let group = &mut sound.groups[index];
+                let master = index == 0;
+                let name = group.name.clone();
+                let named = |ui: &egui::Ui, response: &egui::Response, label: &str| {
+                    let text = crate::i18n::tf("{label} of {group}", &[("label", tl(label)), ("group", &name)]);
+                    ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(text));
+                };
+                ui.push_id(("sound group", index), |ui| {
+                    egui::CollapsingHeader::new(egui::RichText::new(&name).strong()).id_salt("card").default_open(index < 4).show(ui, |ui| {
+                        if !master {
+                            crate::value_editor::row(ui, t, "Name", |ui, _, width| {
+                                let key = ui.make_persistent_id("name draft");
+                                let mut draft = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| name.clone());
+                                let field = ui.add_sized([width, ROW_HEIGHT - 4.0], egui::TextEdit::singleline(&mut draft));
+                                named(ui, &field, "Name");
+                                if field.lost_focus() {
+                                    let draft = draft.trim().to_owned();
+                                    if !draft.is_empty() && draft != name {
+                                        renamed = Some((name.clone(), draft));
+                                    }
+                                    ui.data_mut(|d| d.remove::<String>(key));
+                                } else if field.has_focus() {
+                                    ui.data_mut(|d| d.insert_temp(key, draft));
+                                }
+                            });
+                            crate::value_editor::row(ui, t, "Plays Into", |ui, _, width| {
+                                let combo = craft_ui::ComboBox::from_id_salt("parent")
+                                    .width((width - 1.0).max(16.0))
+                                    .selected_text(group.parent.clone())
+                                    .show_ui(ui, |ui| {
+                                        // Not itself, nor a group inside it: that would play into itself.
+                                        for other in names.iter().filter(|n| !snapshot.is_within(n, &name)) {
+                                            if ui.selectable_label(group.parent == *other, other).clicked() {
+                                                group.parent.clone_from(other);
+                                            }
+                                        }
+                                    })
+                                    .response;
+                                named(ui, &combo, "Plays Into");
+                            });
+                        }
+                        crate::value_editor::row(ui, t, "Volume", |ui, _, _| {
+                            let slider = ui.add(egui::Slider::new(&mut group.volume, 0.0..=1.0).max_decimals(2));
+                            named(ui, &slider, "Volume");
+                        });
+                        let muted = ui.checkbox(&mut group.muted, tl("Muted")).on_hover_text(tl("Silences the group and every group in it"));
+                        named(ui, &muted, "Muted");
+                        let filters = [
+                            (&mut group.low_pass, ["Low-Pass", "Low-Pass Cutoff"], "Lets only sounds below the cutoff through, as heard through a wall"),
+                            (&mut group.high_pass, ["High-Pass", "High-Pass Cutoff"], "Lets only sounds above the cutoff through, as heard through a small speaker"),
+                        ];
+                        for (filter, [label, cutoff], hint) in filters {
+                            let on = ui.checkbox(&mut filter.on, tl(label)).on_hover_text(tl(hint));
+                            named(ui, &on, label);
+                            ui.add_enabled_ui(filter.on, |ui| {
+                                crate::value_editor::row(ui, t, cutoff, |ui, _, _| {
+                                    let slider = ui.add(egui::Slider::new(&mut filter.cutoff, 20.0..=20_000.0).logarithmic(true).suffix(tl(" Hz")).max_decimals(0));
+                                    named(ui, &slider, cutoff);
+                                });
+                            });
+                        }
+                        let echo = ui.checkbox(&mut group.echo.on, tl("Echo")).on_hover_text(tl("Repeats the group's sound after a delay, quieter each time"));
+                        named(ui, &echo, "Echo");
+                        ui.add_enabled_ui(group.echo.on, |ui| {
+                            let rows = [
+                                (&mut group.echo.delay, "Echo Delay", 0.01..=2.0, " s", "How long until each repeat"),
+                                (&mut group.echo.feedback, "Echo Feedback", 0.0..=0.9, "", "How much of each repeat comes back again"),
+                                (&mut group.echo.mix, "Echo Mix", 0.0..=1.0, "", "How loud the repeats are"),
+                            ];
+                            for (value, label, range, suffix, hint) in rows {
+                                crate::value_editor::row(ui, t, label, |ui, _, _| {
+                                    let slider = ui.add(egui::Slider::new(value, range).suffix(tl(suffix)).max_decimals(2)).on_hover_text(tl(hint));
+                                    named(ui, &slider, label);
+                                });
+                            }
+                        });
+                        if !master {
+                            crate::value_editor::row(ui, t, "Ducks", |ui, _, width| {
+                                let shown = group.duck.as_ref().map_or_else(|| tl("None").to_owned(), |d| d.group.clone());
+                                let combo = craft_ui::ComboBox::from_id_salt("ducks")
+                                    .width((width - 1.0).max(16.0))
+                                    .selected_text(shown)
+                                    .show_ui(ui, |ui| {
+                                        if ui.selectable_label(group.duck.is_none(), tl("None")).clicked() {
+                                            group.duck = None;
+                                        }
+                                        for other in names.iter().filter(|n| **n != name) {
+                                            let on = group.duck.as_ref().is_some_and(|d| d.group == *other);
+                                            if ui.selectable_label(on, other).clicked() {
+                                                let mut duck = group.duck.clone().unwrap_or_default();
+                                                duck.group.clone_from(other);
+                                                group.duck = Some(duck);
+                                            }
+                                        }
+                                    })
+                                    .response
+                                    .on_hover_text(tl("Lowers that group while this one has sounds playing, as voices lower the music"));
+                                named(ui, &combo, "Ducks");
+                            });
+                            if let Some(duck) = &mut group.duck {
+                                let most = bayleaf_engine::sound_groups::MAX_DUCK_SECONDS;
+                                let rows = [
+                                    (&mut duck.amount, "Duck Amount", 0.0..=1.0, "", "How much lower: 1 silences it"),
+                                    (&mut duck.attack, "Duck Attack", 0.0..=most, " s", "How fast it goes down"),
+                                    (&mut duck.release, "Duck Release", 0.0..=most, " s", "How fast it comes back"),
+                                ];
+                                for (value, label, range, suffix, hint) in rows {
+                                    crate::value_editor::row(ui, t, label, |ui, _, _| {
+                                        let slider = ui.add(egui::Slider::new(value, range).suffix(tl(suffix)).max_decimals(2)).on_hover_text(tl(hint));
+                                        named(ui, &slider, label);
+                                    });
+                                }
+                            }
+                            let remove = ui.button(tl("Remove Group")).on_hover_text(tl("Groups in it play into the group it plays into"));
+                            named(ui, &remove, "Remove Group");
+                            if remove.clicked() {
+                                removed = Some(name.clone());
+                            }
+                        }
+                    });
+                });
+            }
+            if sound.groups.len() < MAX_GROUPS && ui.button(tl("Add Group")).clicked() {
+                // A name no group has; renamed in its card.
+                if let Some(name) = (1..=MAX_GROUPS + 1).map(|n| format!("Group {n}")).find(|n| sound.group(n).is_none()) {
+                    sound.add(&name, bayleaf_engine::sound_groups::MASTER).ok();
+                }
+            }
+        });
+    if let Some(name) = removed {
+        sound.remove(&name).ok();
+    }
+    if let Some((from, to)) = renamed {
+        sound.rename(&from, &to).ok();
+    }
 }
 
 /// Reads the settings again the next time the panel shows, after something else changed them.

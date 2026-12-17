@@ -178,6 +178,15 @@ fn a_follower_of_a_spline_that_moves_with_it_stays_and_says_why() {
 
 /// The world places of the draw items of object `id` in a frame of the session's scene.
 fn drawn(session: &Session, id: &str) -> Vec<DVec3> {
+    let camera = bayleaf_render::CameraView::framing(DVec3::new(10.0, 0.0, 5.0), 30.0, 1.0);
+    let (items, origin) = drawn_items(session, id, camera);
+    // The frame's coordinates are about its origin.
+    items.iter().map(|i| i.model.w_axis.truncate().as_dvec3() + origin).collect()
+}
+
+/// The items object `id` adds to a frame `camera` sees, and the world point the frame's
+/// coordinates start from.
+fn drawn_items(session: &Session, id: &str, camera: bayleaf_render::CameraView) -> (Vec<bayleaf_render::DrawItem>, DVec3) {
     let id = StableId::parse_hex(id).unwrap();
     let mut materials = session.material_library();
     let mut cache = bayleaf_render::assets::AssetCache::new();
@@ -187,10 +196,8 @@ fn drawn(session: &Session, id: &str) -> Vec<DVec3> {
     let graphics = crate::project_cmds::settings_of(session).graphics;
     let effects = bayleaf_render::Effects { show: false, allowed: graphics.effects.render(), camera: None };
     let options = bayleaf_render::FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: graphics.shadows(), effects };
-    let camera = bayleaf_render::CameraView::framing(DVec3::new(10.0, 0.0, 5.0), 30.0, 1.0);
     let frame = bayleaf_render::extract_with(session.scene(), camera, options, &mut crate::animation::Posed::new(&mut files, session));
-    // The frame's coordinates are about its origin.
-    frame.items.iter().filter(|i| i.object == id).map(|i| i.model.w_axis.truncate().as_dvec3() + frame.camera.origin).collect()
+    (frame.items.into_iter().filter(|i| i.object == id).collect(), frame.camera.origin)
 }
 
 #[test]
@@ -224,19 +231,38 @@ fn copies_spread_along_a_spline_follow_its_edits() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Point on Spline and Spline Length, the Splines module's node kinds (registered through the node
+/// framework): where the object is along it, which way it runs there, and how long it is.
 #[test]
 fn a_script_reads_the_place_on_a_spline() {
     use bayleaf_graph::{Graph, Link, PinRef};
-    use bayleaf_script::visual::CATALOG;
+    let catalog = crate::catalog_for_domain("script").unwrap();
     let dir = temp_dir("script");
-    let mut graph = Graph::empty(&CATALOG);
-    let update = graph.add_node(&CATALOG, "update", [0.0, 0.0]).unwrap();
-    let on = graph.add_node(&CATALOG, "splineAt", [0.0, 0.0]).unwrap();
-    graph.set_value(&CATALOG, on, "object", json!("Path")).unwrap();
-    graph.set_value(&CATALOG, on, "distance", json!(7.0)).unwrap();
-    let place = graph.add_node(&CATALOG, "setPosition", [0.0, 0.0]).unwrap();
-    graph.connect(&CATALOG, Link { from: PinRef::new(update, "then"), to: PinRef::new(place, "run") }).unwrap();
-    graph.connect(&CATALOG, Link { from: PinRef::new(on, "point"), to: PinRef::new(place, "position") }).unwrap();
+    let mut graph = Graph::empty(catalog);
+    let mut node = |kind: &str| graph.add_node(catalog, kind, [0.0, 0.0]).unwrap();
+    let (update, on, length, gate, place, said_length, said_way) =
+        (node("update"), node("splineAt"), node("splineLength"), node("branch"), node("setPosition"), node("log"), node("log"));
+    for (n, name, value) in [
+        (on, "object", json!("Path")),
+        (on, "distance", json!(7.0)),
+        (length, "object", json!("Path")),
+        (said_length, "message", json!("length")),
+        (said_way, "message", json!("way")),
+    ] {
+        graph.set_value(catalog, n, name, value).unwrap();
+    }
+    for (from, out, to, input) in [
+        (update, "then", gate, "run"),
+        (on, "found", gate, "condition"),
+        (gate, "true", place, "run"),
+        (on, "point", place, "position"),
+        (place, "then", said_length, "run"),
+        (length, "length", said_length, "value"),
+        (said_length, "then", said_way, "run"),
+        (on, "direction", said_way, "value"),
+    ] {
+        graph.connect(catalog, Link { from: PinRef::new(from, out), to: PinRef::new(to, input) }).unwrap();
+    }
     std::fs::write(dir.join("ride.bscript"), graph.to_json()).unwrap();
 
     let (registry, mut session, _) = path_session();
@@ -246,6 +272,9 @@ fn a_script_reads_the_place_on_a_spline() {
     registry.execute(&mut session, "play.step", &json!({"seconds": 0.1})).unwrap();
     let at = world(&session, &rider).transform_point3(DVec3::ZERO);
     assert!(at.distance(DVec3::new(7.0, 0.0, 5.0)) < 1e-3, "7 along the spline, in the world: {at}");
+    let console = registry.execute(&mut session, "console.read", &Value::Null).unwrap().to_string();
+    assert!(console.contains("length 20"), "the whole length, scaled 2: {console}");
+    assert!(console.contains("way (1, 0, 0)"), "it runs along X there: {console}");
     registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -421,6 +450,32 @@ fn a_model_bent_along_a_spline_follows_it_and_its_edits_and_is_drawn() {
         )
         .unwrap();
     assert_eq!(registry.execute(&mut session, "spline.bend.get", &json!({"id": road})).unwrap()["copies"], 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_long_bent_model_is_drawn_in_pieces_and_a_view_takes_only_those_it_sees() {
+    let dir = temp_dir("bend-pieces");
+    plank(&dir);
+    let (registry, mut session, path) = path_session();
+    // 400 long in the world.
+    registry.execute(&mut session, "spline.point.move", &json!({"id": path, "index": 1, "position": [200, 0, 0]})).unwrap();
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("long.bscene")})).unwrap();
+    let road = create(&registry, &mut session, json!({"name": "Road", "components": {"bendAlongSpline": {"spline": "Path", "model": "plank.obj"}}}));
+    let read = registry.execute(&mut session, "spline.bend.get", &json!({"id": road})).unwrap();
+    let pieces = read["pieces"].as_u64().unwrap() as usize;
+    assert!(pieces > 1, "{read}");
+    // Seen whole, every piece is drawn, together every triangle, each piece shorter than the road.
+    let whole = bayleaf_render::CameraView::framing(DVec3::new(200.0, 0.0, 5.0), 250.0, 1.0);
+    let (all, _) = drawn_items(&session, &road, whole);
+    assert_eq!(all.len(), pieces);
+    let triangles: usize = all.iter().map(|i| i.mesh.as_ref().unwrap().indices.len() / 3).sum();
+    assert_eq!(triangles as u64, read["triangles"].as_u64().unwrap());
+    assert!(all.iter().all(|i| { i.mesh.as_ref().unwrap().max[0] - i.mesh.as_ref().unwrap().min[0] < 400.0 / 2.0 }));
+    // Looking across the road's start from close by, the far pieces are left out.
+    let near = bayleaf_render::CameraView::look_at_world(DVec3::new(5.0, 5.0, -10.0), DVec3::new(5.0, 0.0, 5.0), 60.0, 1.0);
+    let (seen, _) = drawn_items(&session, &road, near);
+    assert!(!seen.is_empty() && seen.len() < pieces, "{} of {pieces}", seen.len());
     std::fs::remove_dir_all(&dir).ok();
 }
 

@@ -86,9 +86,15 @@ pub fn find_path(grids: &[NavGrid], from: DVec3, to: DVec3, links: &[Link]) -> O
 /// As [`find_path`], round the obstacles that cut paths, where they are now: it leaves out the
 /// cells under them grown by the agent's radius (except where it starts and ends).
 pub fn find_path_avoiding(grids: &[NavGrid], from: DVec3, to: DVec3, links: &[Link], obstacles: &[Obstacle]) -> Option<Vec<Waypoint>> {
+    find_path_at(grids, from, to, links, obstacles, f64::INFINITY)
+}
+
+/// As [`find_path_avoiding`], for an agent running at `speed`: it takes only the baked jumps
+/// that need no more speed than that (see [`NavGrid::jump_speeds`]).
+pub fn find_path_at(grids: &[NavGrid], from: DVec3, to: DVec3, links: &[Link], obstacles: &[Obstacle], speed: f64) -> Option<Vec<Waypoint>> {
     let start = grid_at(grids, from)?;
     let goal = grid_at(grids, to)?;
-    let jumps = link_edges(grids, links);
+    let jumps = link_edges(grids, links, speed);
     let shut: Vec<HashSet<usize>> = grids.iter().map(|g| blocked(g, obstacles)).collect();
     let open = |p: Place| p == start || p == goal || shut.get(p.0).is_none_or(|s| !s.contains(&p.1));
     let steps = search(grids, start, goal, &jumps, &open)?;
@@ -122,11 +128,15 @@ struct Step {
 type Jumps = HashMap<Place, Vec<(Place, f64, Crossed)>>;
 
 /// The links as ways from place to place: each end's place, its cost the distance across; and the
-/// jumps baked into the grids (seen from the side), as links that are always there.
-fn link_edges(grids: &[NavGrid], links: &[Link]) -> Jumps {
+/// jumps baked into the grids (seen from the side) that an agent running at `speed` makes, as
+/// links that are always there.
+fn link_edges(grids: &[NavGrid], links: &[Link], speed: f64) -> Jumps {
     let mut out: Jumps = HashMap::new();
     for (g, grid) in grids.iter().enumerate() {
-        for (from, to) in &grid.jumps {
+        for (i, (from, to)) in grid.jumps.iter().enumerate() {
+            if f64::from(grid.jump_speed(i)) > speed {
+                continue;
+            }
             let (a, b) = (*from as usize, *to as usize);
             let (pa, pb) = (grid.position(a), grid.position(b));
             out.entry((g, a)).or_default().push(((g, b), pa.distance(pb).max(grid.cell), (Some(LinkKind::Jump), None, pa, pb)));

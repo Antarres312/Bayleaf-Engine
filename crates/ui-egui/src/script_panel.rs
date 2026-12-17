@@ -21,11 +21,17 @@ pub(crate) struct ScriptPanel {
     renaming: HashMap<String, String>,
     /// The menu path as typed while its field has focus, and why it was refused, if it was.
     menu: Option<(String, Option<String>)>,
+    /// The base script as typed while its field has focus, and why it was refused, if it was.
+    base: Option<(String, Option<String>)>,
+    /// The component types a variable or a function's input or output may be of: the built-in
+    /// components and the project's scripts, gathered as the panel is drawn.
+    components: Vec<VariableType>,
 }
 
 /// Draws the panel; `at` is where new nodes go on the canvas.
 pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, graph: &Graph, at: [f32; 2], panel: &mut ScriptPanel) {
     let t = theme::tokens(ui);
+    panel.components = crate::graph_view::component_types(editor);
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(4.0);
         variables(editor, ui, t, graph, at, panel);
@@ -38,6 +44,28 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, graph: &Graph, at: [f
         ui.add_space(theme::SECTION_GAP);
         script(editor, ui, t, graph, panel);
     });
+}
+
+/// The types other than components, which every value may be of.
+fn plain_types() -> impl Iterator<Item = VariableType> {
+    VariableType::ALL.into_iter().filter(|ty| !ty.is_component())
+}
+
+/// A Component menu: any component, then each of `components`. The one picked, if one was.
+fn component_menu(ui: &mut egui::Ui, components: &[VariableType]) -> Option<VariableType> {
+    let mut picked = None;
+    ui.menu_button(tl("Component"), |ui| {
+        for ty in std::iter::once(VariableType::Component(None)).chain(components.iter().copied()) {
+            let label = if ty == VariableType::Component(None) { tl("Any Component") } else { tl(ty.label()) };
+            if ui.button(label).clicked() {
+                picked = Some(ty);
+                ui.close();
+            }
+        }
+    })
+    .response
+    .on_hover_text(tl("A component on an object: of any type, or of one type and the types derived from it"));
+    picked
 }
 
 /// A name for a new variable or property that nothing uses yet: `stem`, `stem2`, …
@@ -64,7 +92,7 @@ fn variables(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
                     // The name across the row, then what it holds in fields of even width below, so
                     // nothing makes the row (and the panel) wider.
                     ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), ROW_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(new) = holds_button(ui, t, Holds::of(variable.ty, variable.shape, variable.key), &variable.name) {
+                        if let Some(new) = holds_button(ui, t, Holds::of(variable.ty, variable.shape, variable.key), &variable.name, &panel.components) {
                             let mut params = new.params();
                             params["name"] = json!(variable.name);
                             editor.dispatch("graph.variable.set", &params, None);
@@ -88,9 +116,15 @@ fn variables(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
                         row_label(ui, t, "Starts at");
                         let key = format!("variable {}", variable.name);
                         let files = files_for(editor, variable.ty);
-                        if let Some(start) =
-                            shaped_editor(ui, panel, &key, Holds::of(variable.ty, variable.shape, variable.key), &variable.start, &variable.name, &files)
-                        {
+                        if let Some(start) = shaped_editor(
+                            ui,
+                            &mut panel.renaming,
+                            &key,
+                            Holds::of(variable.ty, variable.shape, variable.key),
+                            &variable.start,
+                            &variable.name,
+                            &files,
+                        ) {
                             let key = format!("variable start {} {}", variable.name, editor.gesture);
                             editor.dispatch("graph.variable.set", &json!({ "name": variable.name, "start": start }), Some(&key));
                         }
@@ -112,7 +146,7 @@ fn variables(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
                                 place(editor, set, at, &variable.name);
                             }
                         } else {
-                            place_node_menu(editor, ui, at, &variable.name, Holds::of(variable.ty, variable.shape, variable.key));
+                            place_node_menu(editor, ui, at, &variable.name);
                         }
                         let remove = ui.small_button(tl("Remove")).on_hover_text(tl("Its nodes keep working, starting from zero"));
                         ui.ctx().accesskit_node_builder(remove.id, |node| {
@@ -127,25 +161,31 @@ fn variables(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
             ui.add_space(theme::SECTION_GAP);
         }
         ui.menu_button(tl("Add Variable"), |ui| {
-            for ty in VariableType::ALL {
+            let mut picked = None;
+            for ty in plain_types() {
                 if ui.button(tl(ty.label())).clicked() {
-                    let stem = match ty {
-                        VariableType::Number => "number",
-                        VariableType::Vector => "vector",
-                        VariableType::TrueFalse => "flag",
-                        VariableType::WholeNumber => "whole",
-                        VariableType::Text => "text",
-                        VariableType::Object => "object",
-                        VariableType::Color => "color",
-                        VariableType::Prefab => "prefab",
-                        VariableType::Sound => "sound",
-                        VariableType::Material => "material",
-                        VariableType::Data => "data",
-                    };
-                    let name = free_name(stem, |n| graph.variable(n).is_some());
-                    editor.dispatch("graph.variable.add", &json!({ "name": name, "type": ty }), None);
-                    ui.close();
+                    picked = Some(ty);
                 }
+            }
+            picked = component_menu(ui, &panel.components).or(picked);
+            if let Some(ty) = picked {
+                let stem = match ty {
+                    VariableType::Number => "number",
+                    VariableType::Vector => "vector",
+                    VariableType::TrueFalse => "flag",
+                    VariableType::WholeNumber => "whole",
+                    VariableType::Text => "text",
+                    VariableType::Object => "object",
+                    VariableType::Color => "color",
+                    VariableType::Prefab => "prefab",
+                    VariableType::Sound => "sound",
+                    VariableType::Material => "material",
+                    VariableType::Data => "data",
+                    VariableType::Component(_) => "component",
+                };
+                let name = free_name(stem, |n| graph.variable(n).is_some());
+                editor.dispatch("graph.variable.add", &json!({ "name": name, "type": ty }), None);
+                ui.close();
             }
         });
     });
@@ -199,8 +239,8 @@ pub(crate) fn start_editor(ui: &mut egui::Ui, ty: VariableType, start: &Value, n
             ui.ctx().accesskit_node_builder(field.id, |node| node.set_label(crate::i18n::tf("Start of {name}", &[("name", name)])));
             field.changed().then(|| json!(text))
         }
-        // An object variable starts as none: it is set while the game plays.
-        VariableType::Object => {
+        // An object or component variable starts as none: it is set while the game plays.
+        VariableType::Object | VariableType::Component(_) => {
             ui.label(egui::RichText::new(tl("none, until set in play")).color(theme::tokens(ui).text_muted));
             None
         }
@@ -245,14 +285,14 @@ fn properties(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph,
                 egui::Frame::new().fill(t.panel).corner_radius(theme::SECTION_RADIUS).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), ROW_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(new) = holds_button(ui, t, Holds::of(property.ty, property.shape, property.key), &property.name) {
+                        if let Some(new) = holds_button(ui, t, Holds::of(property.ty, property.shape, property.key), &property.name, &[]) {
                             let mut params = new.params();
                             params["name"] = json!(property.name);
                             editor.dispatch("graph.property.set", &params, None);
                         }
                         let key = format!("property {}", property.name);
                         let label = crate::i18n::tf("Name of property {name}", &[("name", &property.name)]);
-                        if let Some(typed) = name_field(ui, panel, &key, &property.name, &label) {
+                        if let Some(typed) = name_field(ui, &mut panel.renaming, &key, &property.name, &label) {
                             editor.dispatch("graph.property.set", &json!({ "name": property.name, "rename": typed }), None);
                         }
                     });
@@ -268,7 +308,7 @@ fn properties(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph,
                             ui.label(egui::RichText::new(tl(note)).color(t.text_muted));
                         } else if let Some(value) = shaped_editor(
                             ui,
-                            panel,
+                            &mut panel.renaming,
                             &key,
                             Holds::of(property.ty, property.shape, property.key),
                             &property.default,
@@ -299,7 +339,7 @@ fn properties(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph,
                                 place(editor, set, at, &property.name);
                             }
                         } else {
-                            place_node_menu(editor, ui, at, &property.name, Holds::of(property.ty, property.shape, property.key));
+                            place_node_menu(editor, ui, at, &property.name);
                         }
                         let remove = ui.small_button(tl("Remove")).on_hover_text(tl("Its nodes stay and read zero where no object sets it"));
                         ui.ctx()
@@ -313,7 +353,7 @@ fn properties(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph,
             ui.add_space(theme::SECTION_GAP);
         }
         ui.menu_button(tl("Add Property"), |ui| {
-            for ty in VariableType::ALL {
+            for ty in plain_types() {
                 if ui.button(tl(ty.label())).clicked() {
                     let stem = match ty {
                         VariableType::Number => "speed",
@@ -327,6 +367,8 @@ fn properties(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph,
                         VariableType::Sound => "sound",
                         VariableType::Material => "material",
                         VariableType::Data => "data",
+                        // Not offered: properties do not hold components yet.
+                        VariableType::Component(_) => "component",
                     };
                     let name = free_name(stem, |n| graph.property(n).is_some());
                     editor.dispatch("graph.property.add", &json!({ "name": name, "type": ty }), None);
@@ -363,7 +405,9 @@ fn functions(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
                 egui::Frame::new().fill(t.panel).corner_radius(theme::SECTION_RADIUS).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     let key = format!("function {}", function.name);
-                    if let Some(typed) = name_field(ui, panel, &key, &function.name, &crate::i18n::tf("Name of function {name}", &[("name", &function.name)])) {
+                    if let Some(typed) =
+                        name_field(ui, &mut panel.renaming, &key, &function.name, &crate::i18n::tf("Name of function {name}", &[("name", &function.name)]))
+                    {
                         editor.dispatch("graph.function.set", &json!({ "name": function.name, "rename": typed }), None);
                     }
                     for (side, params) in [("inputs", &function.inputs), ("outputs", &function.outputs)] {
@@ -387,14 +431,14 @@ fn functions(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
                                             kept.remove(index);
                                             changed = Some(kept);
                                         }
-                                        if let Some(new) = holds_button(ui, t, Holds::of(param.ty, param.shape, param.key), &param.name) {
+                                        if let Some(new) = holds_button(ui, t, Holds::of(param.ty, param.shape, param.key), &param.name, &panel.components) {
                                             let mut retyped = params.clone();
                                             (retyped[index].ty, retyped[index].shape, retyped[index].key) = (new.ty, new.shape, new.key);
                                             changed = Some(retyped);
                                         }
                                         let key = format!("function {} {side} {index}", function.name);
                                         let label = crate::i18n::tf("Name of {name} of {function}", &[("name", &param.name), ("function", &function.name)]);
-                                        if let Some(typed) = name_field(ui, panel, &key, &param.name, &label) {
+                                        if let Some(typed) = name_field(ui, &mut panel.renaming, &key, &param.name, &label) {
                                             let mut renamed = params.clone();
                                             renamed[index].name = typed;
                                             changed = Some(renamed);
@@ -405,14 +449,19 @@ fn functions(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
                         }
                         let add = if side == "inputs" { tl("Add Input") } else { tl("Add Output") };
                         ui.menu_button(add, |ui| {
-                            for ty in VariableType::ALL {
+                            let mut picked = None;
+                            for ty in plain_types() {
                                 if ui.button(tl(ty.label())).clicked() {
-                                    let stem = if side == "inputs" { "input" } else { "output" };
-                                    let mut more = params.clone();
-                                    more.push(Param::new(free_name(stem, |n| params.iter().any(|p| p.name == n)), ty));
-                                    changed = Some(more);
-                                    ui.close();
+                                    picked = Some(ty);
                                 }
+                            }
+                            picked = component_menu(ui, &panel.components).or(picked);
+                            if let Some(ty) = picked {
+                                let stem = if side == "inputs" { "input" } else { "output" };
+                                let mut more = params.clone();
+                                more.push(Param::new(free_name(stem, |n| params.iter().any(|p| p.name == n)), ty));
+                                changed = Some(more);
+                                ui.close();
                             }
                         });
                         if let Some(list) = changed {
@@ -461,18 +510,7 @@ fn place_event(editor: &mut Editor, kind: &str, at: [f32; 2], name: &str, params
 fn place_component_event(editor: &mut Editor, at: [f32; 2], module: &str, script: &str, event: &bayleaf_engine::script::DeclaredEvent, kinds: &[&str]) {
     let path = editor.session.script_dir().join(module);
     // The properties Get Component shows as pins, as the Graph panel keeps them.
-    let fields: Vec<String> = editor
-        .script_info
-        .properties(&path)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|p| p.shape == bayleaf_engine::scene::components::PropertyShape::Single)
-        .filter_map(|p| match p.ty.code() {
-            "number" => Some(p.name),
-            "text" | "object" => None,
-            code => Some(format!("{}:{code}", p.name)),
-        })
-        .collect();
+    let fields = bayleaf_engine::graph_drop::component_fields(&editor.script_info.properties(&path).unwrap_or_default());
     let Some(get) = editor.dispatch("graph.node.add", &json!({ "kind": "getComponent", "position": [at[0] - 260.0, at[1]] }), None) else { return };
     let get = get["node"].clone();
     editor.dispatch("graph.node.set", &json!({ "node": get, "name": "fields", "value": fields }), None);
@@ -523,7 +561,9 @@ fn events(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at:
                 egui::Frame::new().fill(t.panel).corner_radius(theme::SECTION_RADIUS).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     let key = format!("event {}", event.name);
-                    if let Some(typed) = name_field(ui, panel, &key, &event.name, &crate::i18n::tf("Name of event {name}", &[("name", &event.name)])) {
+                    if let Some(typed) =
+                        name_field(ui, &mut panel.renaming, &key, &event.name, &crate::i18n::tf("Name of event {name}", &[("name", &event.name)]))
+                    {
                         editor.dispatch("graph.event.set", &json!({ "name": event.name, "rename": typed }), None);
                     }
                     ui.label(egui::RichText::new(tl("Values")).small().color(t.text_muted));
@@ -540,14 +580,14 @@ fn events(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at:
                                     kept.remove(index);
                                     changed = Some(kept);
                                 }
-                                if let Some(new) = holds_button(ui, t, Holds::of(param.ty, param.shape, param.key), &param.name) {
+                                if let Some(new) = holds_button(ui, t, Holds::of(param.ty, param.shape, param.key), &param.name, &[]) {
                                     let mut retyped = event.params.clone();
                                     (retyped[index].ty, retyped[index].shape, retyped[index].key) = (new.ty, new.shape, new.key);
                                     changed = Some(retyped);
                                 }
                                 let key = format!("event {} value {index}", event.name);
                                 let label = crate::i18n::tf("Name of {name} of {event}", &[("name", &param.name), ("event", &event.name)]);
-                                if let Some(typed) = name_field(ui, panel, &key, &param.name, &label) {
+                                if let Some(typed) = name_field(ui, &mut panel.renaming, &key, &param.name, &label) {
                                     let mut renamed = event.params.clone();
                                     renamed[index].name = typed;
                                     changed = Some(renamed);
@@ -556,7 +596,7 @@ fn events(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at:
                         });
                     }
                     ui.menu_button(tl("Add Value"), |ui| {
-                        for ty in VariableType::ALL {
+                        for ty in plain_types() {
                             if ui.button(tl(ty.label())).clicked() {
                                 let mut more = event.params.clone();
                                 more.push(Param::new(free_name("value", |n| event.params.iter().any(|p| p.name == n)), ty));
@@ -628,20 +668,15 @@ fn events(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at:
 
 /// What a variable, property, input or event value holds: its type, shape and a map's keys' type.
 #[derive(Clone, Copy, PartialEq)]
-struct Holds {
-    ty: VariableType,
-    shape: Shape,
-    key: VariableType,
+pub(crate) struct Holds {
+    pub(crate) ty: VariableType,
+    pub(crate) shape: Shape,
+    pub(crate) key: VariableType,
 }
 
 impl Holds {
-    fn of(ty: VariableType, shape: Shape, key: VariableType) -> Self {
+    pub(crate) fn of(ty: VariableType, shape: Shape, key: VariableType) -> Self {
         Self { ty, shape, key }
-    }
-
-    /// The type codes list and map nodes keep in `item`: the values', then the keys'.
-    fn item(self) -> Value {
-        json!([self.ty.code(), self.key.code()])
     }
 
     /// As `graph.*.set` takes it.
@@ -650,36 +685,66 @@ impl Holds {
     }
 }
 
-/// Places a list or map node of `kind` naming `name`, which holds what `holds` says.
-fn place_collection_node(editor: &mut Editor, kind: &str, at: [f32; 2], name: &str, holds: Holds) {
-    if let Some(added) = editor.dispatch("graph.node.add", &json!({ "kind": kind, "position": at }), None) {
-        let node = added["node"].clone();
-        editor.dispatch("graph.node.set", &json!({ "node": node, "name": "item", "value": holds.item() }), None);
-        editor.dispatch("graph.node.set", &json!({ "node": node, "name": "name", "value": name }), None);
-    }
-}
+/// A list or map of the script dragged from this panel onto the canvas, by its name.
+#[derive(Clone, Debug)]
+pub(crate) struct DraggedCollection(pub(crate) String);
 
-/// A menu of the nodes that work on the list or map `name`: Place Node.
-fn place_node_menu(editor: &mut Editor, ui: &mut egui::Ui, at: [f32; 2], name: &str, holds: Holds) {
-    use bayleaf_engine::script::visual::{CATALOG, LIST_KINDS, MAP_KINDS};
-    let kinds: &[&str] = if holds.shape == Shape::Map { &MAP_KINDS } else { &LIST_KINDS };
+/// A menu of the nodes that work on the list or map `name`: Place Node. Each but Get List (or Get
+/// Map) comes with a Get List (or Get Map) of it linked in, to its left, as one undo step
+/// (`graph.node.fromFile` with `variable`).
+fn place_node_menu(editor: &mut Editor, ui: &mut egui::Ui, at: [f32; 2], name: &str) {
+    use bayleaf_engine::graph_drop::{Dropped, choices};
+    let offered = editor.session.graph().map(|doc| choices(&editor.session, &doc.graph, &Dropped::Collection(name.to_owned())));
+    let offered: Vec<(&'static str, Vec<&'static str>)> = offered.and_then(Result::ok).unwrap_or_default().iter().map(|c| (c.label, c.kinds())).collect();
     let nodes = ui.menu_button(tl("Place Node"), |ui| {
-        for def in CATALOG.nodes.iter().filter(|d| kinds.contains(&d.kind)) {
-            if ui.button(tl(def.label)).on_hover_text(tl(def.description)).clicked() {
-                place_collection_node(editor, def.kind, at, name, holds);
+        for (index, (label, kinds)) in offered.iter().enumerate() {
+            let def = bayleaf_engine::script::visual::CATALOG.nodes.iter().find(|d| kinds.first() == Some(&d.kind));
+            let button = ui.button(tl(label));
+            let button = match def {
+                Some(def) => button.on_hover_text(tl(def.description)),
+                None => button,
+            };
+            if button.clicked() {
+                editor.dispatch("graph.node.fromFile", &json!({ "variable": name, "position": at, "choice": index }), None);
                 ui.close();
             }
         }
     });
     let id = nodes.response.on_hover_text(tl("Place a node that works on it")).id;
     ui.ctx().accesskit_node_builder(id, |node| node.set_label(crate::i18n::tf("Place a node for {name}", &[("name", name)])));
+    // Or dragged onto the canvas, where a menu offers the same at the pointer.
+    let handle = ui.dnd_drag_source(ui.scope_id().with(("drag collection", name)), DraggedCollection(name.to_owned()), |ui| {
+        ui.add(egui::Label::new(tl("Drag")).selectable(false).sense(egui::Sense::hover()))
+    });
+    let said = crate::i18n::tf("Drag {name} onto the graph", &[("name", name)]);
+    ui.ctx().accesskit_node_builder(handle.response.id, |node| {
+        node.set_role(egui::accesskit::Role::Button);
+        node.set_label(said.clone());
+    });
+    handle.response.on_hover_text(tl("Drag it onto the canvas to place a node that works on it, with a Get node of it linked in"));
 }
 
 /// What a variable, property, input or event value holds, as a button beside its name: the pin it
 /// has in the graph (its type's colour, in the shape of one value, a list or a map). It opens a menu
 /// that changes the type, the kind (one value, a list or a map) and a map's keys' type (a menu of
 /// its own), and stays open while choices are made. What it holds then, when something new is picked.
-fn holds_button(ui: &mut egui::Ui, t: &Tokens, holds: Holds, name: &str) -> Option<Holds> {
+///
+/// `components` are the component types it may hold besides the others (none: no components).
+fn holds_button(ui: &mut egui::Ui, t: &Tokens, holds: Holds, name: &str, components: &[VariableType]) -> Option<Holds> {
+    let any = (!components.is_empty()).then_some(VariableType::Component(None));
+    let types: Vec<VariableType> = plain_types().chain(any).chain(components.iter().copied()).collect();
+    holds_button_of(ui, t, holds, name, (&types, &Shape::ALL, &VariableType::KEYS))
+}
+
+/// [`holds_button`] offering only the types, shapes and map keys' types given (a behaviour tree's
+/// values); with one keys' type it offers no choice of it.
+pub(crate) fn holds_button_of(
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    holds: Holds,
+    name: &str,
+    (types, shapes, keys): (&[VariableType], &[Shape], &[VariableType]),
+) -> Option<Holds> {
     let mut picked = None;
     let what = match holds.shape {
         Shape::Single => tl(holds.ty.label()),
@@ -705,23 +770,35 @@ fn holds_button(ui: &mut egui::Ui, t: &Tokens, holds: Holds, name: &str) -> Opti
             ui.label(egui::RichText::new(tl(text)).small().color(t.text_muted));
         };
         heading(ui, "Type");
-        for other in VariableType::ALL {
+        for &other in types.iter().filter(|ty| !ty.is_component()) {
             if ui.selectable_label(other == holds.ty, tl(other.label())).clicked() {
                 picked = Some(Holds { ty: other, ..holds });
             }
         }
+        // Components in a menu of their own: any component, then each type.
+        if types.iter().any(|ty| ty.is_component()) {
+            let open = if holds.ty.is_component() { tl(holds.ty.label()) } else { tl("Component") };
+            ui.menu_button(open, |ui| {
+                for &other in types.iter().filter(|ty| ty.is_component()) {
+                    let label = if other == VariableType::Component(None) { tl("Any Component") } else { tl(other.label()) };
+                    if ui.selectable_label(other == holds.ty, label).clicked() {
+                        picked = Some(Holds { ty: other, ..holds });
+                    }
+                }
+            });
+        }
         ui.separator();
         heading(ui, "Kind");
-        for other in Shape::ALL {
+        for &other in shapes {
             if ui.selectable_label(other == holds.shape, tl(other.label())).on_hover_text(tl(shape_hint(other))).clicked() {
                 picked = Some(Holds { shape: other, ..holds });
             }
         }
         // A map's keys' type, in a menu of its own so the menu stays short.
-        if holds.shape == Shape::Map {
+        if holds.shape == Shape::Map && keys.len() > 1 {
             ui.separator();
             ui.menu_button(crate::i18n::tf("Keys: {type}", &[("type", tl(holds.key.label()))]), |ui| {
-                for other in VariableType::KEYS {
+                for &other in keys {
                     if ui.selectable_label(other == holds.key, tl(other.label())).clicked() {
                         picked = Some(Holds { key: other, ..holds });
                     }
@@ -757,47 +834,20 @@ pub(crate) fn row_label(ui: &mut egui::Ui, t: &Tokens, label: &str) {
 /// each with a button that takes it out, and one that adds another. A map's key is typed as text
 /// (`3`, `true`, `1,2,3`) and kept only when it is a key of the map's keys' type. `key` keeps a map
 /// key's typing apart from other fields. The new value when it changed.
-fn shaped_editor(ui: &mut egui::Ui, panel: &mut ScriptPanel, key: &str, holds: Holds, value: &Value, name: &str, files: &[String]) -> Option<Value> {
+pub(crate) fn shaped_editor(
+    ui: &mut egui::Ui,
+    renaming: &mut HashMap<String, String>,
+    key: &str,
+    holds: Holds,
+    value: &Value,
+    name: &str,
+    files: &[String],
+) -> Option<Value> {
     use bayleaf_engine::graph::MAX_ITEMS;
     let ty = holds.ty;
     match holds.shape {
         Shape::Single => start_editor(ui, ty, value, name, files),
-        Shape::List => {
-            let mut items = value.as_array().cloned().unwrap_or_default();
-            let mut changed = false;
-            let mut gone = None;
-            ui.vertical(|ui| {
-                for (i, item) in items.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        let label = crate::i18n::tf("{name} item {index}", &[("name", name), ("index", &i.to_string())]);
-                        // The field in the room × leaves: a field as wide as the row with × after
-                        // it would widen the panel a little more every frame.
-                        fitted(ui, BUTTON_ROOM, |ui| {
-                            if let Some(new) = start_editor(ui, ty, item, &label, files) {
-                                *item = new;
-                                changed = true;
-                            }
-                        });
-                        let remove = ui.small_button("×").on_hover_text(tl("Remove"));
-                        ui.ctx().accesskit_node_builder(remove.id, |node| node.set_label(crate::i18n::tf("Remove {item}", &[("item", &label)])));
-                        if remove.clicked() {
-                            gone = Some(i);
-                        }
-                    });
-                }
-                let add = ui.add_enabled(items.len() < MAX_ITEMS, egui::Button::new(tl("Add Item")).small());
-                ui.ctx().accesskit_node_builder(add.id, |node| node.set_label(crate::i18n::tf("Add an item to {name}", &[("name", name)])));
-                if add.clicked() {
-                    items.push(ty.zero());
-                    changed = true;
-                }
-            });
-            if let Some(i) = gone {
-                items.remove(i);
-                changed = true;
-            }
-            changed.then_some(Value::Array(items))
-        }
+        Shape::List => list_editor(ui, ty, value, name, files),
         Shape::Map => {
             let mut entries = value.as_object().cloned().unwrap_or_default();
             let mut changed = false;
@@ -809,7 +859,7 @@ fn shaped_editor(ui: &mut egui::Ui, panel: &mut ScriptPanel, key: &str, holds: H
                         let label = crate::i18n::tf("{name} under {key}", &[("name", name), ("key", k)]);
                         let key_label = crate::i18n::tf("Key {index} of {name}", &[("index", &i.to_string()), ("name", name)]);
                         ui.allocate_ui(egui::vec2(KEY_WIDTH, ROW_HEIGHT), |ui| {
-                            if let Some(typed) = name_field(ui, panel, &format!("{key} key {i}"), k, &key_label) {
+                            if let Some(typed) = name_field(ui, renaming, &format!("{key} key {i}"), k, &key_label) {
                                 renamed = Some((k.clone(), typed));
                             }
                         });
@@ -853,6 +903,46 @@ fn shaped_editor(ui: &mut egui::Ui, panel: &mut ScriptPanel, key: &str, holds: H
     }
 }
 
+/// A list of `ty`'s items, each with a button that takes it out, and one that adds another. The new
+/// list when it changed.
+pub(crate) fn list_editor(ui: &mut egui::Ui, ty: VariableType, value: &Value, name: &str, files: &[String]) -> Option<Value> {
+    use bayleaf_engine::graph::MAX_ITEMS;
+    let mut items = value.as_array().cloned().unwrap_or_default();
+    let mut changed = false;
+    let mut gone = None;
+    ui.vertical(|ui| {
+        for (i, item) in items.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                let label = crate::i18n::tf("{name} item {index}", &[("name", name), ("index", &i.to_string())]);
+                // The field in the room × leaves: a field as wide as the row with × after
+                // it would widen the panel a little more every frame.
+                fitted(ui, BUTTON_ROOM, |ui| {
+                    if let Some(new) = start_editor(ui, ty, item, &label, files) {
+                        *item = new;
+                        changed = true;
+                    }
+                });
+                let remove = ui.small_button("×").on_hover_text(tl("Remove"));
+                ui.ctx().accesskit_node_builder(remove.id, |node| node.set_label(crate::i18n::tf("Remove {item}", &[("item", &label)])));
+                if remove.clicked() {
+                    gone = Some(i);
+                }
+            });
+        }
+        let add = ui.add_enabled(items.len() < MAX_ITEMS, egui::Button::new(tl("Add Item")).small());
+        ui.ctx().accesskit_node_builder(add.id, |node| node.set_label(crate::i18n::tf("Add an item to {name}", &[("name", name)])));
+        if add.clicked() {
+            items.push(ty.zero());
+            changed = true;
+        }
+    });
+    if let Some(i) = gone {
+        items.remove(i);
+        changed = true;
+    }
+    changed.then_some(Value::Array(items))
+}
+
 /// How wide a map key's field is in the panel.
 const KEY_WIDTH: f32 = 96.0;
 
@@ -873,13 +963,13 @@ fn fitted(ui: &mut egui::Ui, after: f32, body: impl FnOnce(&mut egui::Ui)) {
 
 /// A name typed in place: what is typed stays until the field is left, then it is returned if it
 /// changed. `key` keeps the typing apart from other fields.
-fn name_field(ui: &mut egui::Ui, panel: &mut ScriptPanel, key: &str, current: &str, label: &str) -> Option<String> {
-    let text = panel.renaming.entry(key.to_owned()).or_insert_with(|| current.to_owned());
+fn name_field(ui: &mut egui::Ui, renaming: &mut HashMap<String, String>, key: &str, current: &str, label: &str) -> Option<String> {
+    let text = renaming.entry(key.to_owned()).or_insert_with(|| current.to_owned());
     let field = ui.add_sized([ui.available_width().max(40.0), ROW_HEIGHT - 4.0], egui::TextEdit::singleline(text));
     ui.ctx().accesskit_node_builder(field.id, |node| node.set_label(label));
     if field.lost_focus() {
         let typed = text.trim().to_owned();
-        panel.renaming.remove(key);
+        renaming.remove(key);
         return (typed != current && !typed.is_empty()).then_some(typed);
     }
     if !field.has_focus() {
@@ -912,6 +1002,28 @@ fn script(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, pan
         }
         if !field.has_focus() && !field.changed() {
             panel.menu = None;
+        }
+        // The script it derives from (`graph.base.set`): its components are of that type too.
+        ui.label(egui::RichText::new(tl("Base script")).small().color(t.text_muted));
+        let (text, problem) = panel.base.get_or_insert_with(|| (graph.base.clone(), None));
+        let field = ui
+            .add_sized([ui.available_width(), ROW_HEIGHT - 4.0], egui::TextEdit::singleline(text).hint_text(tl("None")))
+            .on_hover_text(tl("The script this one derives from, by name: its components go wherever that script's do. Empty: none."));
+        ui.ctx().accesskit_node_builder(field.id, |n| n.set_label(tl("Base script")));
+        if field.changed() {
+            let key = format!("base script {}", editor.gesture);
+            *problem = match editor.dispatch("graph.base.set", &json!({ "base": text.as_str() }), Some(&key)) {
+                Some(_) => None,
+                None => Some(editor.status.clone()),
+            };
+        }
+        if let Some(problem) = problem {
+            ui.add(
+                egui::Label::new(egui::RichText::new(crate::i18n::tf("Not set: {problem}", &[("problem", &problem.to_string())])).small().color(t.text)).wrap(),
+            );
+        }
+        if !field.has_focus() && !field.changed() {
+            panel.base = None;
         }
     });
 }
@@ -970,6 +1082,7 @@ fn inspector_options(
                 if ui.checkbox(&mut on, "").labelled_by(label).changed() {
                     options.range = on.then_some([0.0, 10.0]);
                     options.slider &= on;
+                    options.overridable &= on;
                 }
                 if let Some(range) = options.range.as_mut() {
                     ui.add(egui::DragValue::new(&mut range[0]).speed(0.1).prefix(tl("from "))).wrap_drag().labelled_by(label);
@@ -979,6 +1092,11 @@ fn inspector_options(
             if options.range.is_some() {
                 row(ui, t, "Slider", |ui, label, _| {
                     ui.checkbox(&mut options.slider, "").labelled_by(label);
+                });
+                row(ui, t, "Overridable", |ui, label, _| {
+                    ui.checkbox(&mut options.overridable, "")
+                        .labelled_by(label)
+                        .on_hover_text(tl("Dragging and the slider keep to the range, but a value typed in may go past it"));
                 });
             }
         }

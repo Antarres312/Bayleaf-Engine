@@ -130,12 +130,20 @@ pub fn scattered(scatter: &Scatter, surface: &Surface) -> Vec<Placed> {
     out
 }
 
-/// A painted one as [`Placed`]: `[layer, x, y, z, turn, scale]` with the turn in degrees.
-pub fn painted(p: &[f32; 6], scatter: &Scatter, surface: Option<&Surface>) -> Option<Placed> {
+/// Painted one `i` as [`Placed`] (`[layer, x, y, z, turn, scale]` with the turn in degrees).
+/// Following the slope, it leans with the surface it was dropped onto when that was kept
+/// ([`Scatter::painted_up`]), else with `surface` under it.
+pub fn painted(scatter: &Scatter, i: usize, surface: Option<&Surface>) -> Option<Placed> {
+    let p = scatter.painted.get(i)?;
     let layer = p[0] as usize;
     let settings = scatter.layers.get(layer)?;
-    let up = match surface {
-        Some(surface) if settings.follow_slope => surface.at(p[1], p[3]).map_or([0.0, 1.0, 0.0], |(_, n)| n),
+    let kept = scatter.painted_up_of(i).map(|u| {
+        let length = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
+        u.map(|v| v / length)
+    });
+    let up = match (kept, surface) {
+        (Some(up), _) if settings.follow_slope && up.iter().all(|v| v.is_finite()) => up,
+        (_, Some(surface)) if settings.follow_slope => surface.at(p[1], p[3]).map_or([0.0, 1.0, 0.0], |(_, n)| n),
         _ => [0.0, 1.0, 0.0],
     };
     Some(Placed { layer, position: [p[1], p[2], p[3]], up, turn: p[4].to_radians(), scale: p[5] })
@@ -172,7 +180,9 @@ pub fn paint(scatter: &mut Scatter, surface: Option<&Surface>, layer: usize, poi
 
 /// A painting stroke onto any surface: as [`paint`], each spot within `radius` (along X and Z) of
 /// a point, at the point's height, is put where `drop` lands it (the object's space), and left
-/// out where it lands nowhere. Returns how many it placed (it stops at [`MAX_PAINTED`]).
+/// out where it lands nowhere; the way the surface faces there, which `drop` gives too, is kept
+/// for it to lean with ([`Scatter::painted_up`]). Returns how many it placed (it stops at
+/// [`MAX_PAINTED`]).
 pub fn paint_onto(
     scatter: &mut Scatter,
     layer: usize,
@@ -180,7 +190,7 @@ pub fn paint_onto(
     radius: f32,
     count: usize,
     seed: u64,
-    drop: impl Fn([f32; 3]) -> Option<[f32; 3]>,
+    drop: impl Fn([f32; 3]) -> Option<([f32; 3], [f32; 3])>,
 ) -> usize {
     let Some(settings) = scatter.layers.get(layer).cloned() else { return 0 };
     let mut placed = 0;
@@ -192,10 +202,14 @@ pub fn paint_onto(
             let h = mix(&[seed, n as u64, k as u64, scatter.painted.len() as u64]);
             let (r, angle) = (radius * unit(h, 1).sqrt(), unit(h, 2) * std::f32::consts::TAU);
             let spot = [point[0] + r * angle.cos(), point[1], point[2] + r * angle.sin()];
-            let Some(at) = drop(spot).filter(|p| p.iter().all(|v| v.is_finite())) else { continue };
+            let Some((at, up)) = drop(spot).filter(|(p, _)| p.iter().all(|v| v.is_finite())) else { continue };
             let [small, large] = settings.scale;
             let scale = small + (large - small) * unit(h, 4);
+            // Those painted before without an up keep none: `[0, 0, 0]` up to this one.
+            let up = if up.iter().all(|v| v.is_finite()) && up.iter().any(|v| *v != 0.0) { up } else { [0.0; 3] };
+            scatter.painted_up.resize(scatter.painted.len(), [0.0; 3]);
             scatter.painted.push([layer as f32, at[0], at[1], at[2], unit(h, 3) * 360.0, scale]);
+            scatter.painted_up.push(up);
             placed += 1;
         }
     }
@@ -206,9 +220,24 @@ pub fn paint_onto(
 /// `layer`, or of every layer when it is `None`. Returns how many went.
 pub fn erase(scatter: &mut Scatter, layer: Option<usize>, points: &[[f32; 3]], radius: f32) -> usize {
     let before = scatter.painted.len();
-    scatter.painted.retain(|p| {
+    let gone = |p: &[f32; 6]| {
         let mine = layer.is_none_or(|l| p[0] as usize == l);
-        !(mine && points.iter().any(|c| (p[1] - c[0]).powi(2) + (p[3] - c[2]).powi(2) <= radius * radius))
-    });
+        mine && points.iter().any(|c| (p[1] - c[0]).powi(2) + (p[3] - c[2]).powi(2) <= radius * radius)
+    };
+    // The ups kept go with their painted ones.
+    let ups = std::mem::take(&mut scatter.painted_up);
+    let (mut kept, mut kept_ups) = (Vec::with_capacity(before), Vec::with_capacity(ups.len()));
+    for (i, p) in scatter.painted.iter().enumerate() {
+        if gone(p) {
+            continue;
+        }
+        kept.push(*p);
+        if i < ups.len() {
+            kept_ups.resize(kept.len() - 1, [0.0; 3]);
+            kept_ups.push(ups[i]);
+        }
+    }
+    scatter.painted = kept;
+    scatter.painted_up = kept_ups;
     before - scatter.painted.len()
 }

@@ -1,6 +1,7 @@
 //! Game view: the game as players see it, through the scene's first camera (or a view of everything
 //! when the scene has none), with the game's state beside it. In play mode the pointer and mouse
-//! buttons over the view go to the scripts.
+//! buttons over the view go to the scripts. The toolbar's Size menu shows the game at an aspect
+//! ratio or a resolution of its own (`crate::game_size`).
 use crate::i18n::tl;
 
 use std::collections::BTreeMap;
@@ -25,20 +26,31 @@ struct Gpu {
     paths: bayleaf_engine::DrawPaths,
     target: RenderTarget,
     texture: egui::TextureId,
+    /// How egui samples the picture: pixel by pixel when it shows at a whole number of screen
+    /// pixels per game pixel, smoothly otherwise.
+    filter: bayleaf_render::wgpu::FilterMode,
 }
 
 pub(crate) struct GameView {
     gpu: Option<Gpu>,
     /// Shows the game's state beside the view.
     pub show_state: bool,
+    /// Draws what scripts draw over the game while it plays (`crate::script_drawings`).
+    pub show_drawings: bool,
     /// Saved values as the project held them when last read, outside play mode.
     saved: Option<(std::time::Instant, SavedRead)>,
     /// The picture's size in pixels when last drawn: the Scene view draws cameras' views to it.
     pub size: Option<(u32, u32)>,
+    /// The game's screen: the size chosen, the scale, and the person's own sizes.
+    pub sizes: crate::game_size::Sizes,
+    /// Where the picture went when last drawn.
+    pub placement: Option<crate::game_size::Placement>,
     /// The Frame Readout over the picture: its rows and the numbers shown.
     pub readout: crate::frame_readout::FrameReadout,
     /// The pointer as the game locked it: held while the view has the focus.
     pub pointer_lock: crate::pointer_lock::PointerLock,
+    /// The Saves section: the slot chosen, and the slots as last listed.
+    saves: crate::saves_section::Saves,
 }
 
 impl Default for GameView {
@@ -46,10 +58,14 @@ impl Default for GameView {
         Self {
             gpu: None,
             show_state: true,
+            show_drawings: false,
             saved: None,
             size: None,
+            sizes: crate::game_size::Sizes::default(),
+            placement: None,
             readout: crate::frame_readout::FrameReadout::default(),
             pointer_lock: crate::pointer_lock::PointerLock::default(),
+            saves: crate::saves_section::Saves::default(),
         }
     }
 }
@@ -57,11 +73,17 @@ impl Default for GameView {
 pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgpu::RenderState>) {
     let mut view = std::mem::take(&mut editor.game_view);
     let mut command = None;
-    ui.horizontal(|ui| {
+    // The toolbar wraps in a narrow panel, so it never widens the view past the panel.
+    ui.horizontal_wrapped(|ui| {
         command = crate::scene_view::play_controls(ui, &editor.session);
         ui.separator();
         ui.checkbox(&mut view.show_state, tl("State")).on_hover_text(tl("Show the game's values, each player's and the saved ones"));
         crate::frame_readout::toolbar(ui, editor, &mut view.readout);
+        ui.separator();
+        crate::game_size::toolbar(ui, &mut view.sizes, view.placement.as_ref());
+        ui.separator();
+        ui.checkbox(&mut view.show_drawings, tl("Script Drawings"))
+            .on_hover_text(tl("Draw the lines, shapes and labels scripts draw over the game while it plays; the game itself never shows them"));
         if let Some(won) = editor.session.game_state().and_then(|s| s.outcome) {
             ui.separator();
             let text = if won { "Game won" } else { "Game lost" };
@@ -76,10 +98,15 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
     let area = ui.available_rect_before_wrap();
     let side = if view.show_state { STATE_WIDTH.min(area.width() * 0.45) } else { 0.0 };
     let view_rect = egui::Rect::from_min_max(area.min, egui::pos2(area.max.x - side, area.max.y));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(view_rect), |ui| match gpu {
-        Some(gpu) => viewport(&mut view, editor, ui, gpu),
-        None => {
-            ui.label(tl("The game view needs the wgpu renderer, which is not available here."));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(view_rect), |ui| {
+        let placement = crate::game_size::place(ui.cursor().min, ui.available_size(), ui.ctx().pixels_per_point(), view.sizes.size(), view.sizes.scale());
+        view.size = Some(placement.pixels);
+        view.placement = Some(placement);
+        match gpu {
+            Some(gpu) => viewport(&mut view, editor, ui, gpu, &placement),
+            None => {
+                ui.label(tl("The game view needs the wgpu renderer, which is not available here."));
+            }
         }
     });
     if view.show_state {
@@ -102,31 +129,45 @@ pub fn picture_rect(ui: &egui::Ui) -> (egui::Rect, (u32, u32)) {
     (egui::Rect::from_min_size(min, egui::vec2(width as f32, height as f32) / ppp), (width, height))
 }
 
-fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &egui_wgpu::RenderState) {
-    let (rect, (width, height)) = picture_rect(ui);
-    view.size = Some((width, height));
+fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &egui_wgpu::RenderState, placement: &crate::game_size::Placement) {
+    let (rect, (width, height)) = (placement.rect, placement.pixels);
+    let t = theme::tokens(ui);
+    // Bars around a picture that does not fill the view.
+    if placement.rect != placement.room {
+        ui.painter().rect_filled(placement.room, 0.0, t.backdrop);
+    }
+    // A size larger than this GPU draws is said, not drawn cut or stretched.
+    let largest = gpu.device.limits().max_texture_dimension_2d;
+    if width > largest || height > largest {
+        let text = crate::i18n::tf("This GPU draws at most {largest} pixels on a side; choose a smaller size.", &[("largest", &largest.to_string())]);
+        let label = ui.put(placement.room, egui::Label::new(egui::RichText::new(text).color(t.text)).wrap());
+        ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        return;
+    }
     let size = rect.size();
+    let zoom = placement.zoom;
+    let filter =
+        if zoom >= 1.0 && (zoom - zoom.round()).abs() < 1e-4 { bayleaf_render::wgpu::FilterMode::Nearest } else { bayleaf_render::wgpu::FilterMode::Linear };
     let samples = editor.view_samples();
     let paths = bayleaf_engine::draw_paths(&editor.session);
     let particles_as_sprites = paths.particles_as_sprites();
     let target = view.gpu.get_or_insert_with(|| {
         let target = RenderTarget::with_samples(&gpu.device, width, height, samples);
-        let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), bayleaf_render::wgpu::FilterMode::Nearest);
-        Gpu { renderer: Renderer::with_samples(&gpu.device, samples, &paths.makers()), paths: paths.clone(), target, texture }
+        let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), filter);
+        Gpu { renderer: Renderer::with_samples(&gpu.device, samples, &paths.makers()), paths: paths.clone(), target, texture, filter }
     });
     // Turning a drawing module on or off in Project Settings remakes the renderer with its paths.
     if target.paths != paths {
         target.renderer = Renderer::with_samples(&gpu.device, samples, &paths.makers());
         target.paths = paths;
     }
-    if target.target.size() != (width, height) || target.target.samples() != samples {
+    let resized = target.target.size() != (width, height) || target.target.samples() != samples;
+    if resized {
         target.target = RenderTarget::with_samples(&gpu.device, width, height, samples);
-        gpu.renderer.write().update_egui_texture_from_wgpu_texture(
-            &gpu.device,
-            target.target.view(),
-            bayleaf_render::wgpu::FilterMode::Nearest,
-            target.texture,
-        );
+    }
+    if resized || target.filter != filter {
+        target.filter = filter;
+        gpu.renderer.write().update_egui_texture_from_wgpu_texture(&gpu.device, target.target.view(), filter, target.texture);
     }
     let graphics = crate::project_settings::current(editor).graphics;
     let shadows = graphics.shadows();
@@ -137,6 +178,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     let allow = |path: &std::path::Path| Ok(path.to_path_buf());
     // The scene view's caches: both views draw the same files.
     let shared = &mut editor.scene_view;
+    crate::game_fonts::give_fallback(ui.ctx(), &mut shared.assets);
     let mut assets = bayleaf_render::FileAssets { base, materials: &mut shared.materials, cache: &mut shared.assets, allow: &allow, warnings: Vec::new() };
     let options = FrameOptions { show_grid: false, selected: None, time: editor.session.play_time() as f32, shadows, effects };
     let gathering = std::time::Instant::now();
@@ -144,6 +186,8 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
         let mut posed = bayleaf_engine::animation::Posed::new(&mut assets, &editor.session);
         bayleaf_render::extract_with(scene, camera, options, &mut posed)
     };
+    frame.hide_covered = graphics.hide_covered;
+    graphics.reflect_scene(&mut frame);
     if let Some(particles) = editor.session.particles() {
         particles.add_to(&mut frame, scene, &mut assets, particles_as_sprites);
     }
@@ -158,6 +202,10 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     target.renderer.render(&gpu.device, &gpu.queue, &target.target, &frame);
     // The game's frame, for the profiler while it records.
     let stats = target.renderer.stats();
+    // Scene Reflections wait for the scene to keep still after an edit, then are drawn again.
+    if stats.scene_waiting {
+        ui.ctx().request_repaint_after(bayleaf_render::SCENE_REFLECTION_SETTLE);
+    }
     let drawn = bayleaf_engine::profiler::DrawnStats {
         extract,
         draw: drawing.elapsed(),
@@ -165,6 +213,8 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
         triangles: stats.triangles,
         mesh_bytes: stats.mesh_bytes,
         image_bytes: stats.image_bytes,
+        hidden: stats.hidden,
+        unsorted: stats.unsorted,
         gpu: stats.gpu_ms,
         gpu_timed: stats.gpu_timed,
     };
@@ -174,24 +224,40 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
 
     let image = egui::Image::new(egui::load::SizedTexture::new(target.texture, size)).sense(egui::Sense::click_and_drag());
     let response = ui.put(rect, image);
+    if view.show_drawings && playing {
+        // The game's picture: what scripts draw shows over it whole, as the game draws it.
+        let projector = crate::gizmo::Projector {
+            view_proj: frame.camera.view_proj(),
+            rect: response.rect,
+            eye: frame.camera.position,
+            origin: frame.camera.origin,
+            depth: None,
+        };
+        let drawn = crate::script_drawings::this_frame(editor, ui.ctx());
+        crate::script_drawings::paint(ui, &drawn, &projector, response.rect, crate::script_drawings::Drawer::Scripts);
+    }
     // The world panels' elements, for assistive technology, where they show.
     editor.world_game.expose(ui);
     // The game's interfaces over it: answering the player while it plays, a preview before. Where
     // an element takes the pointer, its clicks are the interface's, not the game's.
+    // Fingers on the view: the game's, or holding an on-screen control.
+    // Both laid out at the game's size, then scaled with the picture.
+    let scale = placement.interface_scale;
+    let finger_pointer = playing && crate::game_interface::feed_touches_scaled(ui, response.rect, scale, &mut editor.session, &mut editor.game_interfaces);
     // The screen's interface follows the gamepad unless a world panel has it.
     let over_screen = if editor.world_game.has_keyboard() {
-        editor.game_interfaces.without_pad(|cache| crate::game_interface::show(ui, response.rect, &mut editor.session, cache, playing))
+        editor.game_interfaces.without_pad(|cache| crate::game_interface::show_scaled(ui, response.rect, scale, &mut editor.session, cache, playing))
     } else {
-        crate::game_interface::show(ui, response.rect, &mut editor.session, &mut editor.game_interfaces, playing)
+        crate::game_interface::show_scaled(ui, response.rect, scale, &mut editor.session, &mut editor.game_interfaces, playing)
     };
     let over_interface = over_screen || over_world_panel;
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, if playing { "Game view, playing" } else { "Game view" }));
     if response.clicked() {
         response.request_focus();
     }
-    let t = theme::tokens(ui);
     if playing {
-        let pointer = response.hover_pos().map(|p| {
+        // A finger is no pointer when the Input Map says touch does not stand in for the mouse.
+        let pointer = response.hover_pos().filter(|_| !finger_pointer).map(|p| {
             let local = (p - response.rect.min) / response.rect.size();
             [local.x * 2.0 - 1.0, 1.0 - local.y * 2.0]
         });
@@ -218,7 +284,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     if response.has_focus() {
         ui.painter().rect_stroke(response.rect, 0.0, egui::Stroke::new(2.0, t.focus), egui::StrokeKind::Inside);
     }
-    crate::frame_readout::paint(ui, editor, &mut view.readout, response.rect);
+    crate::frame_readout::paint(ui, &editor.session, &mut view.readout, response.rect);
 }
 
 /// The game's values, each player's and the saved ones, as name and number rows.
@@ -270,6 +336,8 @@ fn state_panel(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui) {
             let button = ui.add_enabled(any, egui::Button::new(tl("Clear Saved Values"))).on_hover_text(tl("Forget what the game saved in this project"));
             clear = button.clicked();
         });
+        ui.add_space(theme::SECTION_GAP);
+        crate::saves_section::show(&mut view.saves, editor, ui);
     });
     if clear && editor.dispatch("game.saved.clear", &Value::Null, None).is_some() {
         view.saved = None;

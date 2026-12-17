@@ -7,9 +7,10 @@ use bayleaf_scene::components::Shape;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-use crate::extract::{DrawItem, Frame, MAX_LIGHTS, MAX_LIGHTS_2D, MAX_SHADOW_EDGES_2D};
+use crate::extract::{DrawItem, Frame, MAX_BAKED_AREAS, MAX_LIGHTS, MAX_LIGHTS_2D, MAX_REFLECTION_VOLUMES, MAX_SHADOW_EDGES_2D};
 use crate::material::CompiledMaterial;
 use crate::mesh::{self, Vertex};
+use crate::mirrors::MAX_FLAT_MIRRORS;
 use crate::path::{DrawPath, Drawn, Layouts, Meshes, PathMaker, Placed, Shared, Stage};
 
 /// Colour format of [`RenderTarget`]. sRGB, so shaders write linear colour.
@@ -126,12 +127,44 @@ pub struct Globals {
     // The light it gives a surface facing each way, over π: nine spherical harmonics (rgb), times
     // its strength and the lighting's ambient.
     pub sky_harmonics: [[f32; 4]; 9],
-    // Baked light: from the frame's space to its box, 0 to 1 along each side.
-    pub baked_box: [[f32; 4]; 4],
-    // x: 1 when there is baked light; y, z, w: its points along each side.
-    pub baked_view: [f32; 4],
+    // Baked light, for each Baked Light Area the frame lights with: from the frame's space to its
+    // box, 0 to 1 along each side.
+    pub baked_box: [[[f32; 4]; 4]; MAX_BAKED_AREAS],
+    // For each: x: its first layer in the baked light's images; y, z, w: its points along each side.
+    pub baked_view: [[f32; 4]; MAX_BAKED_AREAS],
+    // x, y, z: the size of the baked light's images; w: how many areas there are.
+    pub baked_images: [f32; 4],
+    // For each area: x, y: the share of the light maps' layer its light map fills; z: 1 when it
+    // has one.
+    pub baked_maps: [[f32; 4]; MAX_BAKED_AREAS],
     // The edges of Shadow Casters 2D: from x, y to z, w, counter-clockwise round each shape.
     pub shadow_edges2d: [[f32; 4]; MAX_SHADOW_EDGES_2D],
+    // How much light each of those edges stops, 0 to 1, four to an entry in their order.
+    pub shadow_opacity2d: [[f32; 4]; MAX_SHADOW_EDGES_2D / 4],
+    // x: how the shapes are drawn ([`crate::DrawMode::index`]): 0 lit, 1 unlit, 2 wireframe, 3 lit
+    // with wireframe, 4 normals, 5 lighting only.
+    pub view_mode: [f32; 4],
+    // Reflection Volumes, smallest first, for each: from the frame's space to its box, 0 to 1
+    // along each side.
+    pub reflection_box: [[[f32; 4]; 4]; MAX_REFLECTION_VOLUMES],
+    // For each: xyz: where it drew the scene from; w: its layer of the reflection maps.
+    pub reflection_at: [[f32; 4]; MAX_REFLECTION_VOLUMES],
+    // For each: xyz: its box's sides' lengths in the world; w: how far inside them it fades out.
+    pub reflection_size: [[f32; 4]; MAX_REFLECTION_VOLUMES],
+    // For each: x: how bright its reflection is.
+    pub reflection_look: [[f32; 4]; MAX_REFLECTION_VOLUMES],
+    // x: how many volumes there are; y: the reflection maps' smallest copy's level.
+    pub reflections: [f32; 4],
+    // Flat Mirrors, in the frame's order, for each: from the frame's space to the clip space of the
+    // camera that drew its picture.
+    pub mirror_view: [[[f32; 4]; 4]; MAX_FLAT_MIRRORS],
+    // For each: its plane, xyz the normal toward the camera, w its offset.
+    pub mirror_plane: [[f32; 4]; MAX_FLAT_MIRRORS],
+    // For each: x, y: the share of its layer its picture fills (0: not drawn this frame); z: how
+    // bright its reflection is; w: how far the shapes' normals bend it.
+    pub mirror_look: [[f32; 4]; MAX_FLAT_MIRRORS],
+    // x: how many mirrors there are; y: their pictures' smallest copy's level.
+    pub mirrors: [f32; 4],
 }
 
 pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -147,8 +180,8 @@ pub struct InstanceRaw {
     model: [[f32; 4]; 4],
     // rgb: light given off, a: how much of the occlusion image applies.
     glow: [f32; 4],
-    // x: which slots read the second texture coordinates (bits, see `Look::second_uvs`),
-    // y: the texture coordinates' turn, z: alpha (-1 ignored, 0 blended, else the cutoff below
+    // x: which slots read the second texture coordinates (bits, see `Look::second_uvs`), plus 256
+    // times a Flat Mirror's place plus 1 (see `Look::mirror`), y: the texture coordinates' turn, z: alpha (-1 ignored, 0 blended, else the cutoff below
     // which pixels are left out), w: 1 when only the front shows, plus 2 when mirrored.
     look: [f32; 4],
     color: [f32; 4],
@@ -156,7 +189,7 @@ pub struct InstanceRaw {
     uv_rect: [f32; 4],
     // x: the first of its skin's matrices in the joint texture, y: 1 when skinned there, or minus
     // how much the wind sways it when not; z and w: the distance from the eye where it starts to
-    // fade and where it is gone (w 0: it never fades).
+    // fade and where it is gone (w 0: it never fades; below 0, a level of detail fading in or out).
     skin: [f32; 4],
 }
 
@@ -173,9 +206,18 @@ impl InstanceRaw {
         let wind = look.wind.max(0.0);
         // A sprite cut in nine has no material of its own: its glow and look carry the cut (its
         // borders, then its pixels per unit and whether it repeats).
+        // A glyph of text carries its outline and how its atlas reads instead.
         let (glow, look) = match item.sprite.and_then(|s| s.slices) {
+            _ if item.text.is_some() => item.text.map(|t| t.raw()).unwrap_or_default(),
             Some(s) => ([s.left, s.right, s.top, s.bottom], [s.pixels_per_unit, f32::from(u8::from(s.tile)), 0.0, 0.0]),
-            None => (look.emissive.extend(look.occlusion).to_array(), [f32::from(look.second_uvs), look.uv_rotation, alpha, sides]),
+            None => {
+                // A light map's layer rides above the two bits of the sides: 4 for the first.
+                let light_map = look.light_map.map_or(0.0, |layer| 4.0 * f32::from(layer + 1));
+                // A Flat Mirror's place rides above the eight bits of the slots' texture coordinates:
+                // 256 for the first.
+                let mirror = look.mirror.map_or(0.0, |slot| 256.0 * f32::from(slot + 1));
+                (look.emissive.extend(look.occlusion).to_array(), [f32::from(look.second_uvs) + mirror, look.uv_rotation, alpha, sides + light_map])
+            }
         };
         Self {
             model: item.model.to_cols_array_2d(),
@@ -212,6 +254,22 @@ pub struct RenderStats {
     pub gpu_ms: Option<f32>,
     /// Whether the device measures GPU time at all (it needs timestamp queries).
     pub gpu_timed: bool,
+    /// Shapes in view the last frame left out, hidden behind others (see [`crate::occlusion`]).
+    pub hidden: u32,
+    /// The CPU's time finding them, in milliseconds.
+    pub hiding_ms: f32,
+    /// Blended particle systems the last frame drew in the order their particles started, as
+    /// they have room for more than are sorted (see [`crate::particle_system::SORT_MOST`]).
+    pub unsorted: u32,
+    /// Reflection Volumes the last frame drew the scene around again (six pictures each).
+    pub captured: u32,
+    /// Whether the last frame drew Scene Reflections' six pictures again.
+    pub scene_captured: bool,
+    /// Whether the last frame showed Scene Reflections of the scene before its latest change,
+    /// waiting for it to keep still ([`crate::SCENE_REFLECTION_SETTLE`]): draw another frame then.
+    pub scene_waiting: bool,
+    /// Flat Mirrors the last frame drew the scene for again (one picture each).
+    pub mirrored: u32,
 }
 
 /// Offscreen colour, multisample and depth textures of one size.
@@ -223,13 +281,17 @@ pub struct RenderTarget {
     /// The multisampled colour, drawn into and resolved into `hdr_view`; none with 1 sample.
     msaa_view: Option<wgpu::TextureView>,
     samples: u32,
-    /// The scene's colour resolved from the multisampled one, which post-processing reads.
+    /// The scene's colour resolved from the multisampled one, which post-processing reads (and a
+    /// Reflection Volume copies into its faces).
+    hdr: wgpu::Texture,
     hdr_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
     /// Where the selected shapes are, for their outline.
     mask_view: wgpu::TextureView,
     /// Bloom's chain of half-size pictures.
     bloom_views: Vec<wgpu::TextureView>,
+    /// What screen reflections read and write, made the first time they draw into this target.
+    surfaces: std::sync::OnceLock<crate::post::SurfaceBuffers>,
 }
 
 impl RenderTarget {
@@ -263,7 +325,12 @@ impl RenderTarget {
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
         );
         let msaa = (samples > 1).then(|| texture("bayleaf msaa", HDR_FORMAT, samples, wgpu::TextureUsages::RENDER_ATTACHMENT));
-        let hdr = texture("bayleaf scene colour", HDR_FORMAT, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+        let hdr = texture(
+            "bayleaf scene colour",
+            HDR_FORMAT,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+        );
         let depth = texture("bayleaf depth", DEPTH_FORMAT, samples, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
         let bloom_views = (0..crate::post::BLOOM_LEVELS)
             .map(|level| {
@@ -288,11 +355,20 @@ impl RenderTarget {
         let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
         let mask = texture("bayleaf selection mask", MASK_FORMAT, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
         let mask_view = mask.create_view(&wgpu::TextureViewDescriptor::default());
-        Self { width, height, color, color_view, msaa_view, samples, hdr_view, depth_view, mask_view, bloom_views }
+        Self { width, height, color, color_view, msaa_view, samples, hdr, hdr_view, depth_view, mask_view, bloom_views, surfaces: std::sync::OnceLock::new() }
     }
 
     pub(crate) fn hdr_view(&self) -> &wgpu::TextureView {
         &self.hdr_view
+    }
+
+    /// What screen reflections read and write, made the first time they are asked for.
+    pub(crate) fn surfaces(&self, device: &wgpu::Device) -> &crate::post::SurfaceBuffers {
+        self.surfaces.get_or_init(|| crate::post::SurfaceBuffers::new(device, self.width, self.height))
+    }
+
+    pub(crate) fn hdr_texture(&self) -> &wgpu::Texture {
+        &self.hdr
     }
 
     pub(crate) fn depth_view(&self) -> &wgpu::TextureView {
@@ -359,6 +435,8 @@ pub struct Renderer {
     light_group: wgpu::BindGroup,
     post: crate::post::Post,
     grid: wgpu::RenderPipeline,
+    /// The wireframe drawing modes' lines.
+    wires: crate::wire::Wires,
     meshes: Meshes,
     instances: wgpu::Buffer,
     instance_capacity: usize,
@@ -372,13 +450,40 @@ pub struct Renderer {
     sharp_sampler: wgpu::Sampler,
     /// Uploaded images by id; 0 is a white pixel.
     textures: HashMap<u64, GpuImage>,
-    /// Texture bind groups by the images in their slots and which slots read plain numbers.
+    /// Texture bind groups by the images in their slots, which slots read plain numbers, and the
+    /// material values they bind.
     texture_groups: HashMap<TextureKey, wgpu::BindGroup>,
+    /// The values bound where an item's material has none.
+    no_values: wgpu::Buffer,
+    /// Material values on the GPU, by [`crate::material::values_key`].
+    value_buffers: HashMap<u64, wgpu::Buffer>,
     /// Large images whose GPU copies hold only the sizes the frames need (see
     /// [`crate::image_stream`]), by image id.
     streamed: HashMap<u64, crate::image_stream::Streamed>,
     /// Still shapes' merged meshes (see [`crate::merge`]).
     merger: crate::merge::Merger,
+    /// Which meshes hide what is behind them (see [`crate::occlusion`]), and what the last frame
+    /// hid and how long finding it took.
+    occlusion: crate::occlusion::Occlusion,
+    hidden: u32,
+    hiding_ms: f32,
+    /// Blended particle systems the last frame could not sort.
+    unsorted: u32,
+    /// Reflection Volumes the last frame drew again.
+    captured: u32,
+    /// Where Scene Reflections were last drawn, and the scene's version they show.
+    scene_place: Option<crate::reflections::ScenePlace>,
+    /// Scene Reflections as a volume of the frame being drawn, when it has them.
+    scene_volume: Option<crate::extract::ReflectionVolumeItem>,
+    /// Whether the last frame drew them again.
+    scene_captured: bool,
+    /// The scene's version the frames show, and since when.
+    scene_seen: Option<(u64, bayleaf_core::time::Instant)>,
+    /// Whether the last frame waited for the scene to keep still before drawing them again.
+    scene_waiting: bool,
+    /// The sizes the frame being drawn needs of its large images, so that the faces of a volume
+    /// drawn before it, which upload them first, upload them at those sizes.
+    seen_needs: HashMap<u64, usize>,
     /// Every skinned item's matrices this frame, four texels a matrix, [`JOINTS_PER_ROW`] to a row;
     /// the vertex shader reads it (group 0, binding 1). Its rows, grown as needed.
     joints: wgpu::Texture,
@@ -389,6 +494,12 @@ pub struct Renderer {
     sky_texture: SkyTexture,
     /// The frame's baked light, red, green and blue (group 0, bindings 6 to 9).
     baked_textures: BakedTextures,
+    /// The Reflection Volumes' maps (group 0, bindings 11 and 12) and what draws them.
+    probes: crate::reflections::Probes,
+    /// The Flat Mirrors' pictures (group 0, binding 13) and what draws them.
+    mirrors: crate::mirrors::Mirrors,
+    /// Flat Mirrors the last frame drew again.
+    mirrored: u32,
     /// Moves skinned models' vertices on the CPU and uploads them per item, instead of on the GPU:
     /// for devices without the vertex inputs GPU skinning needs, and for tests.
     cpu_skinning: bool,
@@ -510,13 +621,56 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                // The Reflection Volumes' maps and their sampler.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 11,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 12,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                // The Flat Mirrors' pictures, read with the Reflection Volumes' sampler.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 13,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let joints = joint_texture(device, 1);
         let cluster_textures = ClusterTextures::new(device);
         let sky_texture = SkyTexture::new(device, None, None);
-        let baked_textures = BakedTextures::new(device, None, None);
-        let globals_group = globals_group(device, &globals_layout, &globals, &joints, &cluster_textures, &sky_texture, &baked_textures);
+        let baked_textures = BakedTextures::new(device, None, &[]);
+        // A black stand-in until a frame has Reflection Volumes.
+        let probes = crate::reflections::Probes::new(device, 1, 2);
+        // And until a frame has Flat Mirrors.
+        let mirrors = crate::mirrors::Mirrors::new(device, (1, 1));
+        let parts = GroupParts { joints: &joints, clusters: &cluster_textures, sky: &sky_texture, baked: &baked_textures, probes: &probes, mirrors: &mirrors };
+        let globals_group = globals_group(device, &globals_layout, &globals, &parts);
         let light_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bayleaf shadow layout"),
             entries: &[
@@ -557,8 +711,16 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // A material graph's numbers and colours (`material_values`).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
             ],
         });
+        let no_values = values_buffer(device, &[]);
         let texture_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("bayleaf texture sampler"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -588,11 +750,14 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(with_common(include_str!("shaders/grid.wgsl")).into()),
         });
         let grid = grid_pipeline(device, &layout, &grid_shader, samples);
+        let wires = crate::wire::Wires::new(device, &layout, samples);
         let (mask_pipeline, outline_pipeline, outline_layout) = outline_pipelines(device, &globals_layout);
         let post = crate::post::Post::new(device, &globals_layout, with_common(include_str!("shaders/post.wgsl")), samples);
         let layouts = Layouts { scene: &layout, globals: &globals_layout, light: &light_layout, samples };
         let makers = paths.to_vec();
-        let paths: Vec<Box<dyn DrawPath>> = makers.iter().map(|make| make(device, &layouts)).collect();
+        // Text in the world draws with every renderer, after the paths it is given.
+        let paths: Vec<Box<dyn DrawPath>> =
+            makers.iter().map(|make| make(device, &layouts)).chain(std::iter::once(crate::text::path(device, &layouts))).collect();
 
         let shapes = Shape::ALL
             .iter()
@@ -623,6 +788,7 @@ impl Renderer {
             light_group,
             post,
             grid,
+            wires,
             meshes: Meshes { shapes, models: HashMap::new() },
             instances,
             instance_capacity,
@@ -634,13 +800,29 @@ impl Renderer {
             sharp_sampler,
             textures: HashMap::new(),
             texture_groups: HashMap::new(),
+            no_values,
+            value_buffers: HashMap::new(),
             streamed: HashMap::new(),
             merger: crate::merge::Merger::new(),
+            occlusion: crate::occlusion::Occlusion::new(),
+            hidden: 0,
+            hiding_ms: 0.0,
+            unsorted: 0,
+            captured: 0,
+            scene_place: None,
+            scene_volume: None,
+            scene_captured: false,
+            scene_seen: None,
+            scene_waiting: false,
+            seen_needs: HashMap::new(),
             joints,
             joint_rows: 1,
             cluster_textures,
             sky_texture,
             baked_textures,
+            probes,
+            mirrors,
+            mirrored: 0,
             // Sixteen vertex inputs: the vertex's five (with its joints and weights) and the item's eleven.
             cpu_skinning: device.limits().max_vertex_attributes < 16,
             posed_version: 0,
@@ -654,8 +836,15 @@ impl Renderer {
 
     /// Makes the per-frame group again, after one of its textures was made again.
     fn regroup(&mut self, device: &wgpu::Device) {
-        self.globals_group =
-            globals_group(device, &self.globals_layout, &self.globals, &self.joints, &self.cluster_textures, &self.sky_texture, &self.baked_textures);
+        let parts = GroupParts {
+            joints: &self.joints,
+            clusters: &self.cluster_textures,
+            sky: &self.sky_texture,
+            baked: &self.baked_textures,
+            probes: &self.probes,
+            mirrors: &self.mirrors,
+        };
+        self.globals_group = globals_group(device, &self.globals_layout, &self.globals, &parts);
     }
 
     /// Why the GPU refused the last material shader it was given, if it refused one.
@@ -684,17 +873,138 @@ impl Renderer {
         } else {
             frame
         };
+        self.captured = 0;
+        self.scene_captured = false;
+        self.scene_waiting = false;
+        let mut volumes = frame.reflection_volumes.clone();
+        self.scene_volume = self.scene_volume_of(frame);
+        volumes.extend(self.scene_volume.clone());
+        if !volumes.is_empty() {
+            self.seen_needs = crate::image_stream::levels_needed(&frame.items, &frame.camera, target.size().1, &self.streamed);
+            self.capture_reflections(device, queue, frame, &volumes);
+        }
+        self.draw_mirrors(device, queue, target, frame);
+        self.draw_frame(device, queue, target, frame, true);
+    }
+
+    /// Draws the scene again for each of `frame`'s Flat Mirrors, from the camera mirrored in its
+    /// plane, at its share of `target`'s size, into its layer of the mirrors' pictures.
+    fn draw_mirrors(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &RenderTarget, frame: &Frame) {
+        self.mirrors.clear();
+        self.mirrored = 0;
+        if frame.mirrors.is_empty() || !frame.mode.fills() {
+            return;
+        }
+        let (width, height) = target.size();
+        let sizes: Vec<(u32, u32)> = frame.mirrors.iter().map(|m| crate::mirrors::picture_size(width, height, m.resolution_scale)).collect();
+        let most = sizes.iter().fold((1, 1), |most, size| (most.0.max(size.0), most.1.max(size.1)));
+        if self.mirrors.fit(device, most) {
+            self.regroup(device);
+        }
+        for (slot, (mirror, size)) in frame.mirrors.iter().zip(sizes).enumerate().take(MAX_FLAT_MIRRORS) {
+            let Some(seen) = crate::mirrors::mirror_frame(frame, mirror) else { continue };
+            let Some(plane) = seen.clip_plane else { continue };
+            let picture = self.mirrors.take_target(device, slot, size, self.samples);
+            self.draw_frame(device, queue, &picture, &seen, false);
+            self.mirrors.store(device, queue, &picture, slot, seen.camera.view_proj(), plane);
+            self.mirrors.put_target(slot, picture);
+            self.mirrored += 1;
+        }
+    }
+
+    /// The frame's Flat Mirrors whose pictures are drawn, in its order.
+    fn mirror_globals(&self, frame: &Frame, globals: &mut Globals) {
+        let count = frame.mirrors.len().min(MAX_FLAT_MIRRORS);
+        for (slot, mirror) in frame.mirrors.iter().enumerate().take(count) {
+            let Some((camera, plane, share)) = self.mirrors.drawn(slot) else { continue };
+            globals.mirror_view[slot] = camera.to_cols_array_2d();
+            globals.mirror_plane[slot] = plane.to_array();
+            globals.mirror_look[slot] = [share[0], share[1], mirror.intensity, mirror.distortion];
+        }
+        globals.mirrors = [count as f32, self.mirrors.top_level(), 0.0, 0.0];
+    }
+
+    /// Scene Reflections for `frame`, behind its Reflection Volumes: placed where they were last
+    /// drawn while the scene is unchanged or has not yet kept still for
+    /// [`crate::SCENE_REFLECTION_SETTLE`] since it changed (so dragging an object does not draw them
+    /// every frame), else around the frame's shapes now; the first time at once. None when they are
+    /// off, the frame is not drawn lit (the other views show no effects), or every volume's place
+    /// is taken.
+    fn scene_volume_of(&mut self, frame: &Frame) -> Option<crate::extract::ReflectionVolumeItem> {
+        if !frame.scene_reflections || !frame.mode.shows_effects() || frame.reflection_volumes.len() >= MAX_REFLECTION_VOLUMES {
+            return None;
+        }
+        let now = bayleaf_core::time::Instant::now();
+        if self.scene_seen.is_none_or(|(version, _)| version != frame.scene_version) {
+            self.scene_seen = Some((frame.scene_version, now));
+        }
+        let still = self.scene_seen.is_some_and(|(_, since)| now.duration_since(since) >= crate::SCENE_REFLECTION_SETTLE);
+        match self.scene_place {
+            Some(place) if place.version != frame.scene_version && !still => self.scene_waiting = true,
+            Some(place) if place.version == frame.scene_version => {}
+            _ => self.scene_place = crate::reflections::ScenePlace::around(frame),
+        }
+        self.scene_place.map(|place| place.volume(frame.camera.origin, frame.scene_reflection_size))
+    }
+
+    /// Draws the scene around each of `volumes` (`frame`'s Reflection Volumes, then Scene
+    /// Reflections) that needs it into its faces, and makes its layer of the reflection maps from
+    /// them.
+    fn capture_reflections(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, volumes: &[crate::extract::ReflectionVolumeItem]) {
+        if self.probes.fit(device, volumes) {
+            self.regroup(device);
+        }
+        let placed = self.probes.place(volumes);
+        for (volume, (layer, stale)) in volumes.iter().zip(placed) {
+            if !stale {
+                continue;
+            }
+            if volume.object == crate::reflections::SCENE_ID {
+                self.scene_captured = true;
+            } else {
+                self.captured += 1;
+            }
+            let capture = self.probes.take_capture(device, volume.resolution, self.samples);
+            let mut seen = crate::reflections::capture_frame(frame, volume);
+            for face in 0..6 {
+                seen.camera = crate::reflections::face_camera(frame, volume, face);
+                self.draw_frame(device, queue, &capture.target, &seen, false);
+                crate::reflections::Probes::store_face(device, queue, &capture, face);
+            }
+            self.probes.finish(device, queue, &capture, layer, volume);
+            self.probes.put_capture(capture);
+        }
+    }
+
+    /// Draws `frame` into `target`: the scene, then (for the `shown` picture, not a Reflection
+    /// Volume's face) post-processing and the selection outline, and its statistics are kept.
+    fn draw_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &RenderTarget, frame: &Frame, shown: bool) {
+        // What the solid shapes cover, from each shape on its own (merged shapes are no longer
+        // convex), then which of the drawn ones it hides.
+        let started = bayleaf_core::time::Instant::now();
+        let cover = frame.hide_covered.then(|| self.occlusion.cover(frame));
+        let mut hiding = started.elapsed();
+        // A volume's faces draw the shapes as they are: merging them would undo the shown frame's.
         let merged;
-        let frame = match self.merger.merge(frame) {
+        let frame = match if shown { self.merger.merge(frame) } else { None } {
             Some(made) => {
                 merged = made;
                 &merged
             }
             None => frame,
         };
+        let started = bayleaf_core::time::Instant::now();
+        let hidden: Vec<bool> = cover.map(|cover| frame.items.iter().map(|item| cover.hides(item)).collect()).unwrap_or_default();
+        hiding += started.elapsed();
+        if shown {
+            self.hidden = hidden.iter().filter(|h| **h).count() as u32;
+            self.hiding_ms = hiding.as_secs_f32() * 1000.0;
+            self.unsorted = frame.particle_systems.iter().filter(|s| s.unsorted()).count() as u32;
+        }
         let layouts = Layouts { scene: &self.layout, globals: &self.globals_layout, light: &self.light_layout, samples: self.samples };
         for path in &mut self.paths {
             path.prepare(device, queue, &layouts, frame);
+            path.hide(&hidden);
         }
         let mut globals = globals_for(frame);
         for path in &self.paths {
@@ -703,27 +1013,12 @@ impl Renderer {
         let clusters = self.cluster_textures.update(queue, &frame.lights, &frame.camera);
         globals.clusters = clusters.params;
         globals.depth_row = clusters.depth_row;
-        if let Some(sky) = &frame.sky_image {
-            if self.sky_texture.id != Some(sky.image.id) {
-                self.sky_texture = SkyTexture::new(device, Some(queue), Some(&sky.image));
-                self.regroup(device);
-            }
-            globals.sky_view = [1.0, sky.turn, sky.strength, self.sky_texture.top_level];
-            for (out, c) in globals.sky_harmonics.iter_mut().zip(self.sky_texture.harmonics) {
-                *out = c.map(|v| v * sky.strength * sky.ambient);
-            }
-        }
-        if let Some(baked) = &frame.baked_light {
-            if !self.baked_textures.source.as_ref().is_some_and(|s| std::sync::Arc::ptr_eq(s, &baked.baked)) {
-                self.baked_textures = BakedTextures::new(device, Some(queue), Some(&baked.baked));
-                self.regroup(device);
-            }
-            globals.baked_box = baked.to_box.to_cols_array_2d();
-            let [x, y, z] = baked.baked.counts;
-            globals.baked_view = [1.0, x as f32, y as f32, z as f32];
-        }
+        self.surroundings_globals(device, queue, frame, &mut globals);
+        self.reflection_globals(frame, &mut globals);
+        self.mirror_globals(frame, &mut globals);
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
-        self.upload_assets(device, queue, frame, target.size().1);
+        self.upload_assets(device, queue, frame, target.size().1, shown);
+        self.wires.prepare(device, frame);
 
         // Each path's items of each stage, in the order they draw; their instances follow it. Past
         // what one instance buffer can hold the rest are left out, rather than the device failing.
@@ -757,11 +1052,18 @@ impl Renderer {
         }
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("bayleaf frame") });
-        let timer = self.timer.get_or_insert_with(|| crate::timing::GpuTimer::new(device, queue));
-        if let Some(timer) = timer {
-            timer.begin(device, &mut encoder);
+        if shown {
+            let timer = self.timer.get_or_insert_with(|| crate::timing::GpuTimer::new(device, queue));
+            if let Some(timer) = timer {
+                timer.begin(device, &mut encoder);
+            }
         }
         let mut drawn: Drawn = (0, 0);
+        // Screen reflections and ambient occlusion need the shapes' surfaces drawn again, into
+        // buffers of their own.
+        let reflecting = shown && frame.post.reflections > 0.0 && frame.mode.fills();
+        let occluding = shown && frame.post.occlusion > 0.0 && frame.mode.fills();
+        let surfaced = reflecting || occluding;
         {
             let shared = Shared { frame, globals: &self.globals_group, instances: &self.instances, meshes: &self.meshes, images: &self.texture_groups };
             for (path, placed) in self.paths.iter().zip(&placed) {
@@ -795,7 +1097,7 @@ impl Renderer {
             pass.set_bind_group(1, self.paths.iter().find_map(|p| p.light_group()).unwrap_or(&self.light_group), &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             // Every pipeline takes the image group; start with white images.
-            if let Some(group) = self.texture_groups.get(&([0; TEXTURE_SLOTS], 0)) {
+            if let Some(group) = self.texture_groups.get(&([0; TEXTURE_SLOTS], 0, 0)) {
                 pass.set_bind_group(2, group, &[]);
             }
             for stage in Stage::ALL {
@@ -803,9 +1105,25 @@ impl Renderer {
                     pass.set_pipeline(&self.grid);
                     pass.draw(0..6, 0..1);
                 }
+                // The bare wireframe draws only the background behind its lines.
+                if stage != Stage::Background && !frame.mode.fills() {
+                    continue;
+                }
                 for (path, placed) in self.paths.iter().zip(&placed) {
                     let (items, first) = placed.iter().find(|p| p.stage == stage).map_or((&[][..], 0), |p| (&p.items[..], p.first));
                     path.draw(stage, &mut pass, &shared, items, first, &mut drawn);
+                }
+            }
+            self.wires.draw(&mut pass, frame, &self.meshes, &ordered, &mut drawn);
+            drop(pass);
+            if surfaced {
+                let surfaces = target.surfaces(device);
+                let light = self.paths.iter().find_map(|p| p.light_group()).unwrap_or(&self.light_group);
+                let white = self.texture_groups.get(&([0; TEXTURE_SLOTS], 0, 0));
+                let mut pass = surface_pass(&mut encoder, surfaces, (&self.globals_group, light, white), &self.instances);
+                for (path, placed) in self.paths.iter().zip(&placed) {
+                    let (items, first) = placed.iter().find(|p| p.stage == Stage::Opaque).map_or((&[][..], 0), |p| (&p.items[..], p.first));
+                    path.draw_surfaces(&mut pass, &shared, items, first);
                 }
             }
         }
@@ -815,9 +1133,28 @@ impl Renderer {
             .filter(|(_, i)| frame.selected == Some(i.object) || frame.highlighted.contains(&i.object))
             .map(|(index, i)| (index as u32, *i))
             .collect();
+        if !shown {
+            // A Reflection Volume's face keeps the scene's colour as drawn.
+            queue.submit([encoder.finish()]);
+            return;
+        }
         self.drawn = drawn;
-        // The displayed picture, from the scene's colour.
-        self.post.run(device, queue, &mut encoder, target, &self.globals_group, &frame.post);
+        // The displayed picture, from the scene's colour (with screen reflections, when on).
+        let scene = if reflecting {
+            let surfaces = target.surfaces(device);
+            self.post.reflect(device, queue, &mut encoder, (target, surfaces), &self.globals_group, &frame.post);
+            &surfaces.out
+        } else {
+            target.hdr_view()
+        };
+        let kept = if occluding {
+            let surfaces = target.surfaces(device);
+            self.post.occlude(device, queue, &mut encoder, (target, surfaces), &self.globals_group, &frame.post);
+            Some(&surfaces.kept)
+        } else {
+            None
+        };
+        self.post.run(device, queue, &mut encoder, (target, scene, kept), &self.globals_group, &frame.post);
         if !selected.is_empty() {
             self.outline(device, &mut encoder, target, &selected);
         }
@@ -829,6 +1166,57 @@ impl Renderer {
         if let Some(timer) = self.timer.as_mut().and_then(Option::as_mut) {
             timer.after_submit();
         }
+    }
+
+    /// The globals of the light from the surroundings: the sky image and the Baked Light Areas,
+    /// whose textures are made anew when the frame's differ.
+    fn surroundings_globals(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, globals: &mut Globals) {
+        if let Some(sky) = &frame.sky_image {
+            if self.sky_texture.id != Some(sky.image.id) {
+                self.sky_texture = SkyTexture::new(device, Some(queue), Some(&sky.image));
+                self.regroup(device);
+            }
+            globals.sky_view = [1.0, sky.turn, sky.strength, self.sky_texture.top_level];
+            for (out, c) in globals.sky_harmonics.iter_mut().zip(self.sky_texture.harmonics) {
+                *out = c.map(|v| v * sky.strength * sky.ambient);
+            }
+        }
+        if !frame.baked_lights.is_empty() {
+            let areas: Vec<_> = frame.baked_lights.iter().map(|b| b.baked.clone()).collect();
+            let same =
+                self.baked_textures.source.len() == areas.len() && self.baked_textures.source.iter().zip(&areas).all(|(a, b)| std::sync::Arc::ptr_eq(a, b));
+            if !same {
+                self.baked_textures = BakedTextures::new(device, Some(queue), &areas);
+                self.regroup(device);
+            }
+            for (i, baked) in frame.baked_lights.iter().take(MAX_BAKED_AREAS).enumerate() {
+                globals.baked_box[i] = baked.to_box.to_cols_array_2d();
+                let [x, y, z] = baked.baked.counts;
+                globals.baked_view[i] = [self.baked_textures.first_layer[i] as f32, x as f32, y as f32, z as f32];
+            }
+            let [w, h, d] = self.baked_textures.size;
+            globals.baked_images = [w as f32, h as f32, d as f32, frame.baked_lights.len().min(MAX_BAKED_AREAS) as f32];
+            globals.baked_maps = self.baked_textures.map_shares;
+        }
+    }
+
+    /// The frame's Reflection Volumes whose pictures are drawn, in its order (smallest first),
+    /// then Scene Reflections when the frame has them.
+    fn reflection_globals(&self, frame: &Frame, globals: &mut Globals) {
+        let mut count = 0;
+        let scene = self.scene_volume.as_ref().filter(|_| frame.scene_reflections);
+        for volume in frame.reflection_volumes.iter().chain(scene) {
+            let Some(layer) = self.probes.layer_of(volume.object) else { continue };
+            if count >= MAX_REFLECTION_VOLUMES {
+                break;
+            }
+            globals.reflection_box[count] = volume.to_box.to_cols_array_2d();
+            globals.reflection_at[count] = volume.capture.extend(layer as f32).to_array();
+            globals.reflection_size[count] = volume.extent.extend(volume.blend_distance).to_array();
+            globals.reflection_look[count] = [volume.intensity, 0.0, 0.0, 0.0];
+            count += 1;
+        }
+        globals.reflections = [count as f32, self.probes.top_level(), 0.0, 0.0];
     }
 
     /// What the last frame drew and what the renderer keeps on the GPU, for the profiler.
@@ -853,6 +1241,13 @@ impl Renderer {
             image_bytes,
             gpu_ms: timer.and_then(crate::timing::GpuTimer::last),
             gpu_timed: timer.is_some_and(crate::timing::GpuTimer::works),
+            hidden: self.hidden,
+            hiding_ms: self.hiding_ms,
+            unsorted: self.unsorted,
+            captured: self.captured,
+            scene_captured: self.scene_captured,
+            scene_waiting: self.scene_waiting,
+            mirrored: self.mirrored,
         }
     }
 
@@ -867,15 +1262,29 @@ impl Renderer {
     /// Puts the frame's images and models on the GPU the first time they are drawn (large images
     /// only at the sizes they are seen at, on a picture `height` pixels high), and makes the image
     /// groups its items need.
-    fn upload_assets(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, height: u32) {
+    /// A Reflection Volume's face (`shown` false) streams no image toward the sizes it sees them at
+    /// (it uploads one the shown frame has not yet at the size that frame needs) and keeps the
+    /// merged meshes the shown frame draws.
+    fn upload_assets(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, height: u32, shown: bool) {
         self.textures.entry(0).or_insert_with(|| upload_image(device, queue, &bayleaf_assets::Image::new(0, 1, 1, vec![255; 4])));
         // A normal straight out of the surface: (0.5, 0.5, 1) read as plain numbers.
         self.textures.entry(FLAT_NORMAL).or_insert_with(|| {
             upload_image(device, queue, &bayleaf_assets::Image { data: true, ..bayleaf_assets::Image::new(FLAT_NORMAL, 1, 1, vec![128, 128, 255, 255]) })
         });
-        let needed = crate::image_stream::levels_needed(&frame.items, &frame.camera, height, &self.streamed);
-        self.stream_images(device, queue, &needed);
-        let mut keys = vec![([0u64; TEXTURE_SLOTS], 0u8)];
+        let needed = if shown { crate::image_stream::levels_needed(&frame.items, &frame.camera, height, &self.streamed) } else { self.seen_needs.clone() };
+        if shown {
+            self.stream_images(device, queue, &needed);
+        }
+        let mut keys = vec![([0u64; TEXTURE_SLOTS], 0u8, 0u64)];
+        // The values each material in the frame binds, by their key.
+        let mut values: HashMap<u64, &[[f32; 4]]> = HashMap::new();
+        // Merged meshes no item draws any more (their shapes moved, or see-through ones were joined
+        // in another order) are let go, and so are light-mapped copies no item draws.
+        let made = |id: u64| crate::merge::is_merged(id) || crate::light_map::is_light_mapped(id);
+        let merged: std::collections::HashSet<u64> = frame.items.iter().filter_map(|i| i.mesh.as_ref().map(|m| m.id)).filter(|id| made(*id)).collect();
+        if shown {
+            self.meshes.models.retain(|id, _| !made(*id) || merged.contains(id));
+        }
         for item in &frame.items {
             for image in item.textures.iter().flatten() {
                 if self.textures.contains_key(&image.id) {
@@ -912,12 +1321,23 @@ impl Renderer {
                     }
                 }
             }
+            if let Some(material) = item.material.as_ref().filter(|m| m.values_key != 0) {
+                values.entry(material.values_key).or_insert(&material.values);
+            }
             keys.push(texture_key(item));
+        }
+        // Values no item binds any more (a value dragged through many numbers) are let go, with
+        // their groups.
+        self.value_buffers.retain(|key, _| values.contains_key(key));
+        self.texture_groups.retain(|key, _| key.2 == 0 || values.contains_key(&key.2));
+        for (key, numbers) in &values {
+            self.value_buffers.entry(*key).or_insert_with(|| values_buffer(device, numbers));
         }
         for key in keys {
             if self.texture_groups.contains_key(&key) {
                 continue;
             }
+            let Some(numbers) = (if key.2 == 0 { Some(&self.no_values) } else { self.value_buffers.get(&key.2) }) else { continue };
             let view = |slot: usize| {
                 let image = self.textures.get(&key.0[slot]).or_else(|| self.textures.get(&0))?;
                 Some(if key.1 & (1 << slot) == 0 { &image.color } else { &image.raw })
@@ -936,6 +1356,7 @@ impl Renderer {
                         binding: 4,
                         resource: wgpu::BindingResource::Sampler(if key.1 & SHARP != 0 { &self.sharp_sampler } else { &self.texture_sampler }),
                     },
+                    wgpu::BindGroupEntry { binding: 6, resource: numbers.as_entire_binding() },
                 ],
             });
             self.texture_groups.insert(key, group);
@@ -1114,6 +1535,43 @@ impl Renderer {
     }
 }
 
+/// The pass that draws the shapes' surfaces for screen reflections into `surfaces`, with the
+/// frame's groups (values, light, white images) and instances bound.
+fn surface_pass(
+    encoder: &mut wgpu::CommandEncoder,
+    surfaces: &crate::post::SurfaceBuffers,
+    (globals, light, white): (&wgpu::BindGroup, &wgpu::BindGroup, Option<&wgpu::BindGroup>),
+    instances: &wgpu::Buffer,
+) -> wgpu::RenderPass<'static> {
+    let clear = |view| {
+        Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+        })
+    };
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("bayleaf surface pass"),
+        color_attachments: &[clear(&surfaces.normal), clear(&surfaces.reflected), clear(&surfaces.weight)],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &surfaces.depth,
+            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_bind_group(0, globals, &[]);
+    pass.set_bind_group(1, light, &[]);
+    pass.set_vertex_buffer(1, instances.slice(..));
+    if let Some(white) = white {
+        pass.set_bind_group(2, white, &[]);
+    }
+    pass.forget_lifetime()
+}
+
 /// The selection outline's two pipelines (the selected shapes into the mask; the band around it)
 /// and the layout of the mask's bind group.
 fn outline_pipelines(device: &wgpu::Device, globals_layout: &wgpu::BindGroupLayout) -> (wgpu::RenderPipeline, wgpu::RenderPipeline, wgpu::BindGroupLayout) {
@@ -1256,7 +1714,10 @@ pub fn shadow_map(
 /// start. The lights, shadows and sky are the 3D path's to write; without it there are none.
 fn globals_for(frame: &Frame) -> Globals {
     let mut globals = Globals::zeroed();
-    globals.view_proj = frame.camera.view_proj().to_cols_array_2d();
+    // A mirror's picture is cut off at the mirror: its near plane is the mirror's plane. Only the
+    // depth row changes, so where shapes and the sky show (from the inverse) stays the camera's.
+    let proj = frame.clip_plane.map_or(frame.camera.proj, |plane| crate::mirrors::oblique(frame.camera.proj, frame.camera.view, plane));
+    globals.view_proj = (proj * frame.camera.view).to_cols_array_2d();
     globals.camera_pos = frame.camera.position.extend(frame.time).to_array();
     globals.light_view_proj = Mat4::IDENTITY.to_cols_array_2d();
     globals.shadow_count = [0.0, 1.0, 0.0, 0.0];
@@ -1268,6 +1729,7 @@ fn globals_for(frame: &Frame) -> Globals {
     globals.grid = [origin.x.rem_euclid(10.0) as f32, (-origin.y) as f32, origin.z.rem_euclid(10.0) as f32, 0.0];
     globals.grid_axes = [(-origin.z) as f32, (-origin.x) as f32, 0.0, 0.0];
     globals.origin = origin.as_vec3().extend(0.0).to_array();
+    globals.view_mode = [frame.mode.index(), 0.0, 0.0, 0.0];
     globals
 }
 
@@ -1402,19 +1864,37 @@ impl ClusterTextures {
     }
 }
 
-/// Baked light on the GPU: for red, green and blue, a grid of its points' four numbers.
+/// Baked light on the GPU: for red, green and blue, the grids of the frame's areas, their points'
+/// four numbers each, one area's layers after another's.
 struct BakedTextures {
-    /// What they hold; `None` for the black point bound while there is none.
-    source: Option<std::sync::Arc<bayleaf_scene::baked::BakedLight>>,
+    /// The areas they hold, in order; empty for the black point bound while there are none.
+    source: Vec<std::sync::Arc<bayleaf_scene::baked::BakedLight>>,
+    /// Each area's first layer.
+    first_layer: [u32; MAX_BAKED_AREAS],
+    /// Width, height and layers: the widest and highest area's, and every area's layers.
+    size: [u32; 3],
     textures: [wgpu::Texture; 3],
     sampler: wgpu::Sampler,
+    /// The areas' light maps, a layer each (at least two layers, so every device takes it as a
+    /// list of images), each from the top left corner.
+    maps: wgpu::Texture,
+    /// For each area, as [`Globals::baked_maps`].
+    map_shares: [[f32; 4]; MAX_BAKED_AREAS],
 }
 
 impl BakedTextures {
-    /// `baked` uploaded, or one black point without it (or without a queue).
-    fn new(device: &wgpu::Device, queue: Option<&wgpu::Queue>, baked: Option<&std::sync::Arc<bayleaf_scene::baked::BakedLight>>) -> Self {
-        let source = baked.filter(|_| queue.is_some()).cloned();
-        let [width, height, depth] = source.as_ref().map_or([1; 3], |b| b.counts);
+    /// The first [`MAX_BAKED_AREAS`] of `areas` uploaded, or one black point without them (or
+    /// without a queue).
+    fn new(device: &wgpu::Device, queue: Option<&wgpu::Queue>, areas: &[std::sync::Arc<bayleaf_scene::baked::BakedLight>]) -> Self {
+        let source: Vec<_> = if queue.is_some() { areas.iter().take(MAX_BAKED_AREAS).cloned().collect() } else { Vec::new() };
+        let mut first_layer = [0u32; MAX_BAKED_AREAS];
+        let mut size = [1u32, 1, 0];
+        for (i, baked) in source.iter().enumerate() {
+            first_layer[i] = size[2];
+            size = [size[0].max(baked.counts[0]), size[1].max(baked.counts[1]), size[2] + baked.counts[2]];
+        }
+        size[2] = size[2].max(1);
+        let [width, height, depth] = size;
         let texture = |label| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -1428,21 +1908,27 @@ impl BakedTextures {
             })
         };
         let textures = [texture("bayleaf baked red"), texture("bayleaf baked green"), texture("bayleaf baked blue")];
-        if let (Some(queue), Some(baked)) = (queue, &source) {
-            for (channel, texture) in textures.iter().enumerate() {
-                let data: Vec<u16> = baked
-                    .light
-                    .as_chunks::<{ bayleaf_scene::baked::PER_POINT }>()
-                    .0
-                    .iter()
-                    .flat_map(|point| point[channel * 4..channel * 4 + 4].iter().map(|v| half::f16::from_f32(*v).to_bits()))
-                    .collect();
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                    bytemuck::cast_slice(&data),
-                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 8), rows_per_image: Some(height) },
-                    wgpu::Extent3d { width, height, depth_or_array_layers: depth },
-                );
+        if let Some(queue) = queue {
+            for (baked, first) in source.iter().zip(first_layer) {
+                let [w, h, d] = baked.counts;
+                if baked.light.len() != baked.points() * bayleaf_scene::baked::PER_POINT {
+                    continue;
+                }
+                for (channel, texture) in textures.iter().enumerate() {
+                    let data: Vec<u16> = baked
+                        .light
+                        .as_chunks::<{ bayleaf_scene::baked::PER_POINT }>()
+                        .0
+                        .iter()
+                        .flat_map(|point| point[channel * 4..channel * 4 + 4].iter().map(|v| half::f16::from_f32(*v).to_bits()))
+                        .collect();
+                    queue.write_texture(
+                        wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: 0, z: first }, aspect: wgpu::TextureAspect::All },
+                        bytemuck::cast_slice(&data),
+                        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(h) },
+                        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: d },
+                    );
+                }
             }
         }
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1451,7 +1937,39 @@ impl BakedTextures {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Self { source, textures, sampler }
+        let light_maps: Vec<Option<&bayleaf_scene::baked::LightMap>> = source.iter().map(|b| b.light_map.as_ref().filter(|m| m.validate_size())).collect();
+        let (map_width, map_height) = light_maps.iter().flatten().fold((1u32, 1u32), |(w, h), m| (w.max(m.width), h.max(m.height)));
+        let maps = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("bayleaf light maps"),
+            size: wgpu::Extent3d { width: map_width, height: map_height, depth_or_array_layers: (source.len() as u32).max(2) },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let mut map_shares = [[0.0f32; 4]; MAX_BAKED_AREAS];
+        if let Some(queue) = queue {
+            for (layer, map) in light_maps.iter().enumerate().take(MAX_BAKED_AREAS) {
+                let Some(map) = map else { continue };
+                let one = half::f16::ONE.to_bits();
+                let data: Vec<u16> = map.texels.as_chunks::<3>().0.iter().flat_map(|rgb| [rgb[0], rgb[1], rgb[2], one]).collect();
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &maps,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    bytemuck::cast_slice(&data),
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(map.width * 8), rows_per_image: Some(map.height) },
+                    wgpu::Extent3d { width: map.width, height: map.height, depth_or_array_layers: 1 },
+                );
+                map_shares[layer] = [map.width as f32 / map_width as f32, map.height as f32 / map_height as f32, 1.0, 0.0];
+            }
+        }
+        Self { source, first_layer, size, textures, sampler, maps, map_shares }
     }
 }
 
@@ -1512,22 +2030,27 @@ impl SkyTexture {
     }
 }
 
-/// The per-frame group: the globals, the joint texture, the many lights' clusters and the image
-/// of the surroundings.
-fn globals_group(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    globals: &wgpu::Buffer,
-    joints: &wgpu::Texture,
-    clusters: &ClusterTextures,
-    sky: &SkyTexture,
-    baked: &BakedTextures,
-) -> wgpu::BindGroup {
+/// The textures of the per-frame group.
+#[derive(Clone, Copy)]
+struct GroupParts<'a> {
+    joints: &'a wgpu::Texture,
+    clusters: &'a ClusterTextures,
+    sky: &'a SkyTexture,
+    baked: &'a BakedTextures,
+    probes: &'a crate::reflections::Probes,
+    mirrors: &'a crate::mirrors::Mirrors,
+}
+
+/// The per-frame group: the globals, the joint texture, the many lights' clusters, the image of
+/// the surroundings, the baked light, the Reflection Volumes' maps and the Flat Mirrors' pictures.
+fn globals_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, globals: &wgpu::Buffer, parts: &GroupParts<'_>) -> wgpu::BindGroup {
+    let GroupParts { joints, clusters, sky, baked, probes, mirrors } = *parts;
     let view = joints.create_view(&wgpu::TextureViewDescriptor::default());
     let lights = clusters.lights.create_view(&wgpu::TextureViewDescriptor::default());
     let table = clusters.table.create_view(&wgpu::TextureViewDescriptor::default());
     let sky_view = sky.texture.create_view(&wgpu::TextureViewDescriptor::default());
     let baked_views = baked.textures.each_ref().map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()));
+    let maps = baked.maps.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("bayleaf globals group"),
         layout,
@@ -1542,6 +2065,10 @@ fn globals_group(
             wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&baked_views[1]) },
             wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&baked_views[2]) },
             wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::Sampler(&baked.sampler) },
+            wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&maps) },
+            wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(probes.view()) },
+            wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::Sampler(probes.sampler()) },
+            wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(mirrors.view()) },
         ],
     })
 }
@@ -1585,6 +2112,19 @@ pub fn with_common(shader: &str) -> String {
 {shader}",
         include_str!("shaders/common.wgsl")
     )
+}
+
+/// A uniform buffer of a material's values, the size the shaders declare (unused slots 0).
+fn values_buffer(device: &wgpu::Device, values: &[[f32; 4]]) -> wgpu::Buffer {
+    let mut all = vec![[0.0f32; 4]; crate::material::MAX_VALUES];
+    for (slot, value) in all.iter_mut().zip(values) {
+        *slot = *value;
+    }
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("bayleaf material values"),
+        contents: bytemuck::cast_slice(&all),
+        usage: wgpu::BufferUsages::UNIFORM,
+    })
 }
 
 fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -1752,12 +2292,12 @@ pub fn texture_key(item: &DrawItem) -> TextureKey {
     if first.is_some_and(|image| image.sharp) {
         raw |= SHARP;
     }
-    (ids, raw)
+    (ids, raw, item.material.as_ref().map_or(0, |m| m.values_key))
 }
 
-/// The images in a bind group's slots, and a bit for each slot read as plain numbers, and
-/// [`SHARP`].
-pub type TextureKey = ([u64; TEXTURE_SLOTS], u8);
+/// The images in a bind group's slots, a bit for each slot read as plain numbers and [`SHARP`],
+/// and the key of the material values it binds (0: none).
+pub type TextureKey = ([u64; TEXTURE_SLOTS], u8, u64);
 
 /// Texture slots each item binds: a material graph's four images, or a model's base colour,
 /// metallic and roughness, normal, occlusion and emission images.

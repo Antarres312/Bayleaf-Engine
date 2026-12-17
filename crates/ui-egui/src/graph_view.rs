@@ -9,7 +9,8 @@
 //! between nodes, pins and fields; arrows move the focused node; Delete removes the selected nodes; Enter on a pin
 //! starts a link and Enter on a second pin completes it (Escape cancels). Comment boxes sit behind
 //! the nodes: their title moves them with the nodes inside (arrows), Ctrl + arrows resize, Enter
-//! edits the text. A material graph shows a preview of the material on a sphere.
+//! edits the text. A material graph shows a preview of the material on a sphere. A file dropped
+//! from the Project panel (or an object from the hierarchy) makes the node that uses it (`drop`).
 
 use std::collections::HashMap;
 
@@ -21,6 +22,9 @@ use serde_json::{Value, json};
 use crate::Editor;
 use crate::drag_wrap::WrapDrag;
 use crate::theme::{self, Tokens};
+
+mod debug;
+mod drop;
 
 /// Node width, title height and row height, in canvas units.
 const NODE_WIDTH: f32 = 220.0;
@@ -57,6 +61,9 @@ struct AddMenu {
     focus_search: bool,
     /// True on the frame the menu opens.
     fresh: bool,
+    /// The nodes a component dragged from a typed pin goes into as its type's own (its bases' too),
+    /// read from the project once as the menu opens.
+    type_nodes: Option<Vec<bayleaf_engine::script::visual::TypeNode>>,
 }
 
 /// The graph editor's own state, kept between frames.
@@ -72,7 +79,7 @@ pub(crate) struct GraphView {
     /// While a behaviour tree plays: each node's mark (running, or what it gave last), by node id.
     marks: HashMap<u32, crate::behaviour_panel::Mark>,
     /// The selected nodes; Ctrl + click adds or takes one out.
-    selected: Vec<u32>,
+    pub(crate) selected: Vec<u32>,
     /// A link being dragged with the mouse.
     drag: Option<PinPick>,
     /// A link started from the keyboard, waiting for its second pin.
@@ -104,6 +111,12 @@ pub(crate) struct GraphView {
     pub(crate) active: bool,
     /// Where the graph panel is, when it was shown this frame.
     pub(crate) panel_rect: Option<Rect>,
+    /// The nodes a file or object dropped on the canvas can make, when several fit.
+    drop_menu: Option<drop::DropMenu>,
+    /// A file of the project chosen in the Project panel's Add to Graph, offered once the canvas shows.
+    pending_drop: Option<String>,
+    /// A saved visual script: its breakpoints, and while it plays what the watched object's script does.
+    debug: Option<debug::Live>,
 }
 
 /// Nodes being dragged: where the pointer was on the canvas when the drag began, and each moving
@@ -119,20 +132,24 @@ struct SearchChoices {
     scripts: Vec<(String, Vec<String>)>,
     /// The events each of the project's scripts declares, by the script's name.
     events: Vec<(String, Vec<bayleaf_engine::script::DeclaredEvent>)>,
+    /// The scripts each of the project's scripts derives from, nearest first, by the script's name.
+    bases: Vec<(String, Vec<String>)>,
+    /// The functions each of the project's scripts lets others call, by the script's name.
+    functions: Vec<(String, Vec<bayleaf_engine::script::DeclaredFunction>)>,
+    /// The scripts on the objects that run the open behaviour tree, by name: whose functions its
+    /// Run Function calls (empty when no object runs it).
+    tree_scripts: Vec<String>,
     tags: Vec<String>,
     /// The project's enums, and those Enum Value nodes name, read (or why they cannot be).
     enum_files: Vec<String>,
     enums: Vec<(String, Result<bayleaf_engine::scene::enums::EnumList, String>)>,
-    /// The project's files of each kind a node's file setting names, by the setting's name (one
-    /// of [`FILE_SETTINGS`]), for the settings the graph's nodes have.
+    /// The project's files each file setting of the graph's nodes can name (the extensions its
+    /// description gives), by the setting's name; and `data` for Data File's input.
     files: Vec<(&'static str, Vec<String>)>,
 }
 
-/// The settings that name a file of the project, by the kind of file: a node chooses them from
-/// the project's files of that kind, in a searchable popup.
-const FILE_SETTINGS: [&str; 5] = ["scene", "prefab", "shape", "sound", "image"];
-
-/// Whether `path` is a file the file setting `setting` (one of [`FILE_SETTINGS`]) can name.
+/// Whether `path` is a file of the kind the file input named after `setting` (one of
+/// [`FILE_PINS`]) takes.
 fn file_setting_takes(setting: &str, path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     let extension = lower.rsplit_once('.').map_or("", |(_, e)| e);
@@ -146,16 +163,51 @@ fn file_setting_takes(setting: &str, path: &str) -> bool {
     }
 }
 
+/// The text inputs that name a file, by node kind and pin, with the kind of file they take (as
+/// [`file_setting_takes`] names it): a file of that kind dropped on one fills it.
+const FILE_PINS: [(&str, &str, &str); 3] = [("spawn", "file", "prefab"), ("playSoundAt", "file", "sound"), ("setSpriteImage", "file", "image")];
+
+/// The file setting whose kind of file the input `pin` of a `kind` node takes, when it names a file.
+fn file_pin(kind: &str, pin: &str) -> Option<&'static str> {
+    FILE_PINS.iter().find(|(k, p, _)| *k == kind && *p == pin).map(|(.., setting)| *setting)
+}
+
 /// The node kinds that read or set a component's fields, named in their `component` setting.
 const COMPONENT_KINDS: [&str; 3] = ["getComponent", "tryGetComponent", "setComponent"];
+/// The node kinds that name a component type in a setting, and which setting.
+const TYPED_KINDS: [(&str, &str); 4] =
+    [("getComponent", "component"), ("tryGetComponent", "component"), ("setComponent", "component"), ("asComponent", "type")];
+
+/// Keeps the line of bases of nodes that name a script's type in step with what the scripts
+/// declare now: one edit per node that changed, so it undoes; links its new type no longer fits go.
+fn refresh_script_bases(editor: &mut Editor, graph: &Graph, search: &SearchChoices) {
+    for node in &graph.nodes {
+        let Some((_, setting)) = TYPED_KINDS.iter().find(|(kind, _)| *kind == node.kind) else { continue };
+        let Some(name) = node.values.get(*setting).and_then(Value::as_str) else { continue };
+        if bayleaf_engine::script::visual::builtin_named(name).is_some() {
+            continue;
+        }
+        let Some((script, bases)) = search.bases.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) else { continue };
+        let kept: Vec<String> =
+            node.values.get("bases").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+        if *bases != kept && editor.dispatch("graph.node.set", &json!({ "node": node.id, "name": "bases", "value": bases }), None).is_some() {
+            editor.status = crate::i18n::tf(
+                "Node {id}: the scripts {script} derives from changed, so its type did too.",
+                &[("id", &node.id.to_string()), ("script", &script.to_string())],
+            );
+        }
+    }
+}
 
 /// The node kinds that search by a component, a tag or a script, in their `kind` setting.
 const SEARCH_KINDS: [&str; 3] = ["findWith", "countWith", "forEachWith"];
 
 /// Renamed nodes' earlier labels, by kind: the Add Node search still finds a node by them, but they
 /// are never shown (docs/feature-names.md).
-const FORMER_LABELS: [(&str, &str); 29] = [
+const FORMER_LABELS: [(&str, &str); 30] = [
     ("blend", "Blend"),
+    // It sets the values of a component's fields; it does not put a new component in place.
+    ("setComponent", "Set Component"),
     ("numberToText", "Number to Text"),
     ("raycast", "Raycast"),
     // Before one node per job, each type had its own variable and property nodes.
@@ -295,6 +347,45 @@ fn refresh_data_fields(editor: &mut Editor, graph: &Graph, files: &mut FileCache
     }
 }
 
+/// Each script's line of bases, followed through the others (a loop or a missing one ends it), from
+/// each script's name and the base it declares.
+fn lines_of_bases(declared: &[(String, Option<String>)]) -> Vec<(String, Vec<String>)> {
+    declared
+        .iter()
+        .map(|(name, _)| {
+            let mut line: Vec<String> = Vec::new();
+            let mut at = name.clone();
+            while line.len() + 1 < bayleaf_engine::graph::MAX_TYPE_DEPTH {
+                let Some(base) = declared.iter().find(|(n, _)| n.eq_ignore_ascii_case(&at)).and_then(|(_, b)| b.clone()) else { break };
+                if base.eq_ignore_ascii_case(name) || line.iter().any(|b| b.eq_ignore_ascii_case(&base)) {
+                    break;
+                }
+                line.push(base.clone());
+                at = base;
+            }
+            (name.clone(), line)
+        })
+        .collect()
+}
+
+/// The component types values may be of: each built-in component, then each script of the
+/// project (with the scripts it derives from), by name.
+pub(crate) fn component_types(editor: &mut Editor) -> Vec<bayleaf_engine::graph::VariableType> {
+    use bayleaf_engine::graph::{ComponentType, VariableType};
+    let dir = editor.session.script_dir();
+    let mut declared: Vec<(String, Option<String>)> = Vec::new();
+    for module in editor.project.script_files() {
+        let name = script_name(&module);
+        if !declared.iter().any(|(n, _)| *n == name) {
+            let base = editor.script_info.base(&dir.join(&module));
+            declared.push((name, base));
+        }
+    }
+    let mut scripts: Vec<ComponentType> = lines_of_bases(&declared).iter().filter_map(|(name, line)| ComponentType::script(name, line)).collect();
+    scripts.sort_by_key(|ty| ty.label().to_lowercase());
+    bayleaf_engine::script::visual::COMPONENTS.iter().map(|c| c.ty).chain(scripts).map(|ty| VariableType::Component(Some(ty))).collect()
+}
+
 /// The name a search uses for a script file: the name the Inspector shows for it.
 fn script_name(module: &str) -> String {
     bayleaf_engine::scene::components::ScriptRef { module: module.to_owned(), properties: Default::default() }.display_name()
@@ -305,6 +396,8 @@ impl SearchChoices {
         let dir = editor.session.script_dir();
         let mut events: Vec<(String, Vec<bayleaf_engine::script::DeclaredEvent>)> = Vec::new();
         let mut scripts: Vec<(String, Vec<String>)> = Vec::new();
+        let mut declared_bases: Vec<(String, Option<String>)> = Vec::new();
+        let mut functions: Vec<(String, Vec<bayleaf_engine::script::DeclaredFunction>)> = Vec::new();
         for module in editor.project.script_files() {
             let name = script_name(&module);
             if scripts.iter().any(|(n, _)| *n == name) {
@@ -314,20 +407,18 @@ impl SearchChoices {
             if !declared.is_empty() {
                 events.push((name.clone(), declared));
             }
+            let callable = editor.script_info.functions(&dir.join(&module));
+            if !callable.is_empty() {
+                functions.push((name.clone(), callable));
+            }
             // A script that cannot be read (not built yet, or broken) is left out, so nodes keep its
             // last known properties.
             if let Ok(properties) = editor.script_info.properties(&dir.join(&module)) {
-                // Fields as `name:type`; text and object properties are not read or set as numbers, nor
-                // lists and maps.
-                let single = properties.into_iter().filter(|p| p.shape == bayleaf_engine::scene::components::PropertyShape::Single);
-                let fields = single.filter_map(|p| match p.ty.code() {
-                    "number" => Some(p.name),
-                    "text" | "object" => None,
-                    code => Some(format!("{}:{code}", p.name)),
-                });
-                scripts.push((name, fields.collect()));
+                scripts.push((name.clone(), bayleaf_engine::graph_drop::component_fields(&properties)));
             }
+            declared_bases.push((name, editor.script_info.base(&dir.join(&module))));
         }
+        let bases = lines_of_bases(&declared_bases);
         let scene = editor.session.scene();
         let components = scene.registry().kinds().iter().filter(|k| k.listed).map(|k| k.label).collect();
         let mut tags: Vec<String> = scene
@@ -338,7 +429,56 @@ impl SearchChoices {
             .collect();
         tags.sort_unstable();
         tags.dedup();
-        Self { components, scripts, events, tags, enum_files: Vec::new(), enums: Vec::new(), files: Vec::new() }
+        let tree_scripts = tree_scripts(editor);
+        Self { components, scripts, events, bases, functions, tree_scripts, tags, enum_files: Vec::new(), enums: Vec::new(), files: Vec::new() }
+    }
+
+    /// The functions `script` lets others call, then those of the scripts it derives from (one of
+    /// its own hides a base's of the same name), each with the script declaring it.
+    fn functions_of(&self, script: &str) -> Vec<(String, &bayleaf_engine::script::DeclaredFunction)> {
+        let bases = self.bases.iter().find(|(n, _)| n.eq_ignore_ascii_case(script)).map(|(_, b)| b.clone()).unwrap_or_default();
+        let mut out: Vec<(String, &bayleaf_engine::script::DeclaredFunction)> = Vec::new();
+        for each in std::iter::once(script.to_owned()).chain(bases) {
+            let Some((name, declared)) = self.functions.iter().find(|(n, _)| n.eq_ignore_ascii_case(&each)) else { continue };
+            for function in declared {
+                if !out.iter().any(|(_, f)| f.name == function.name) {
+                    out.push((name.clone(), function));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The scripts on the objects of the scene that run the open behaviour tree, by name, once each.
+fn tree_scripts(editor: &Editor) -> Vec<String> {
+    let Some(path) = editor.session.graph().filter(|d| d.graph.domain == bayleaf_engine::behaviour_tree::CATALOG.domain).and_then(|d| d.path.clone()) else {
+        return Vec::new();
+    };
+    let path = path.to_string_lossy().replace('\\', "/").to_lowercase();
+    let scene = editor.session.scene();
+    let mut out: Vec<String> = Vec::new();
+    for (id, _) in scene.world_matrices() {
+        let Some(tree) = scene.get::<bayleaf_engine::scene::components::BehaviourTree>(id) else { continue };
+        let tree = tree.tree.replace('\\', "/").to_lowercase();
+        if tree.is_empty() || !path.ends_with(&tree) {
+            continue;
+        }
+        for script in scene.get::<bayleaf_engine::scene::components::Scripts>(id).map(|s| s.0.clone()).unwrap_or_default() {
+            let name = script.display_name();
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+impl GraphView {
+    /// Selects `nodes`, giving the first keyboard focus and bringing it into view next frame.
+    pub(crate) fn select(&mut self, nodes: &[u32]) {
+        self.selected = nodes.to_vec();
+        self.focus_node = nodes.first().copied();
     }
 }
 
@@ -366,6 +506,9 @@ impl Default for GraphView {
             data_files: FileCache::default(),
             preview: None,
             search: SearchChoices::default(),
+            drop_menu: None,
+            pending_drop: None,
+            debug: None,
         }
     }
 }
@@ -436,11 +579,13 @@ fn pin_color(t: &Tokens, ty: PinType) -> Color32 {
         PinType::Vec3 => t.pin_vector,
         PinType::Color => t.pin_color,
         PinType::Bool => t.pin_bool,
-        PinType::Any => t.pin_any,
+        // Any one value shares the colour of a number or vector; its name says the rest.
+        PinType::Any | PinType::Value => t.pin_any,
         PinType::Object => t.pin_object,
         PinType::Text => t.pin_text,
         PinType::Int => t.pin_int,
-        PinType::Component => t.pin_component,
+        // A typed component shares the colour; its name says the type.
+        PinType::Component | PinType::ComponentOf(_) => t.pin_component,
         PinType::Motion => t.pin_motion,
         PinType::Behaviour => t.pin_behaviour,
         // A list or map has its item's colour; its shape says it is many.
@@ -498,6 +643,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
         return;
     };
     let mut view = std::mem::take(&mut editor.graph_view);
+    let selected_before = view.selected.clone();
     // Where the panel is this frame, so a press elsewhere hands the keys back to the rest of the editor.
     view.panel_rect = Some(ui.max_rect());
     let key = (doc.graph.domain.clone(), doc.path.clone());
@@ -509,26 +655,24 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
         view.editing_comment = None;
     }
     view.selected.retain(|id| doc.graph.node(*id).is_some());
-    view.search = if doc.graph.nodes.iter().any(|n| SEARCH_KINDS.contains(&n.kind.as_str()) || COMPONENT_KINDS.contains(&n.kind.as_str())) {
-        SearchChoices::gather(editor)
-    } else {
-        SearchChoices::default()
-    };
+    // A node asked for by opening a usage of a file it names is selected and brought into view.
+    if let Some(node) = crate::usages_view::node_to_show(editor, doc.path.as_deref()).filter(|id| doc.graph.node(*id).is_some()) {
+        view.selected = vec![node];
+        view.focus_node = Some(node);
+    }
+    // Call Function and Run Function list the functions scripts declare.
+    let reads_scripts =
+        |kind: &str| SEARCH_KINDS.contains(&kind) || TYPED_KINDS.iter().any(|(k, _)| *k == kind) || matches!(kind, "callFunction" | "runFunction");
+    view.search = if doc.graph.nodes.iter().any(|n| reads_scripts(&n.kind)) { SearchChoices::gather(editor) } else { SearchChoices::default() };
     // The project's files each file setting of the graph's nodes can name, from the whole project.
-    let has_setting = |name: &str| doc.graph.nodes.iter().any(|n| catalog.nodes.iter().any(|d| d.kind == n.kind && d.settings.iter().any(|s| s.name == name)));
     if doc.graph.nodes.iter().any(|n| n.kind == "dataFile") {
         view.search.files.push(("data", editor.project.data_files()));
     }
-    for setting in FILE_SETTINGS {
-        if has_setting(setting) {
-            let files = match setting {
-                "scene" => editor.project.scene_files(),
-                "prefab" => editor.project.prefab_files(),
-                "shape" => editor.project.shape_files(),
-                "sound" => editor.project.sound_files(),
-                _ => editor.project.image_files(),
-            };
-            view.search.files.push((setting, files));
+    // Each file setting offers the project's files of the kinds its description gives.
+    let file_settings = doc.graph.nodes.iter().filter_map(|n| catalog.def_of(n)).flat_map(|d| d.settings.iter()).filter(|s| !s.files.is_empty());
+    for setting in file_settings {
+        if !view.search.files.iter().any(|(name, _)| *name == setting.name) {
+            view.search.files.push((setting.name, editor.project.files_with(setting.files)));
         }
     }
     if doc.graph.nodes.iter().any(|n| n.kind == "enumValue") {
@@ -542,13 +686,20 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
         }
     }
     refresh_script_fields(editor, &doc.graph, &view.search);
+    refresh_script_bases(editor, &doc.graph, &view.search);
     refresh_interface_types(editor, &doc.graph);
     if doc.graph.nodes.iter().any(|n| n.kind == "dataFile") {
         refresh_data_fields(editor, &doc.graph, &mut view.data_files);
     }
-    let problems = bayleaf_engine::problems(&doc.graph);
+    let problems = bayleaf_engine::graph_problems(&editor.session, &doc.graph);
+    if catalog.domain == bayleaf_engine::script::visual::CATALOG.domain {
+        debug::refresh(editor, doc.path.as_deref(), &doc.graph, &mut view);
+    } else {
+        view.debug = None;
+    }
 
     toolbar(editor, ui, &doc, catalog, &mut view);
+    debug::bar(editor, ui, &view);
     let t = theme::tokens(ui);
     let strip_height = if problems.is_empty() { theme::ROW_HEIGHT } else { (problems.len().min(4) as f32) * theme::ROW_HEIGHT + 8.0 };
     egui::Panel::bottom(ui.make_persistent_id("graph problems"))
@@ -582,6 +733,17 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
                 view.marks = crate::behaviour_panel::show(editor, ui, &doc.graph, doc.path.as_deref(), [center.x, center.y], &mut view.tree_panel);
             });
     }
+    // The points of the selected Mix on a Plane, beside animation states.
+    if let Some(plane) =
+        crate::plane_panel::selected_plane(&doc.graph, &view.selected).filter(|_| catalog.domain == bayleaf_engine::anim::states::CATALOG.domain)
+    {
+        egui::Panel::left(ui.make_persistent_id("plane panel"))
+            .resizable(true)
+            .default_size(230.0)
+            .min_size(160.0)
+            .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin::symmetric(6, 2)))
+            .show(ui, |ui| crate::plane_panel::show(editor, ui, &doc.graph, plane));
+    }
     let canvas_rect = egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(t.backdrop))
         .show(ui, |ui| {
@@ -592,8 +754,22 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
     if catalog.domain == bayleaf_render::material::CATALOG.domain && view.show_preview {
         material_preview(editor, ui, &doc.graph, gpu, &mut view, canvas_rect);
     }
+    drop::offer_pending(editor, &mut view, canvas_rect);
     add_menu(editor, ui.ctx(), &doc.graph, catalog, &mut view);
+    drop::menu(editor, ui.ctx(), &mut view);
+    // The Inspector shows the nodes selected here, as it shows objects selected in the scene.
+    if view.selected != selected_before {
+        crate::node_inspector::follow(editor, doc.id, &view.selected);
+    }
     editor.graph_view = view;
+}
+
+/// Offers the nodes the graph in use makes of `path`, a file of the project chosen in the Project
+/// panel, in a menu at the middle of its canvas (Add to Graph): the keyboard's way to drop a file.
+pub(crate) fn offer_file(editor: &mut Editor, path: String) {
+    let Some(id) = editor.session.graph().map(|g| g.id) else { return };
+    editor.graph_view.pending_drop = Some(path);
+    editor.show_panel(crate::dock::Panel::Graph(id));
 }
 
 /// The open material on a sphere, in the canvas's top-right corner. It follows unsaved changes.
@@ -771,10 +947,20 @@ fn toolbar(editor: &mut Editor, ui: &mut egui::Ui, doc: &bayleaf_engine::GraphDo
                 if ui.button(tl("Add Comment")).on_hover_text(tl("A box with a note, around the selected nodes")).clicked() {
                     add_comment(editor, view, &doc.graph, catalog);
                 }
-                if ui.button(tl("Add Node")).clicked() {
+                let add = ui.button(tl("Add Node")).on_hover_text(tl("Add a node; with a link started on a pin, one that links to it"));
+                if add.clicked() {
                     let at = if view.scene_rect.is_finite() && view.scene_rect.is_positive() { view.scene_rect.center() } else { pos2(0.0, 0.0) };
-                    view.add_menu =
-                        Some(AddMenu { at, screen: ui.min_rect().left_bottom(), search: String::new(), from: None, focus_search: true, fresh: true });
+                    // A link started on a pin (by keyboard too) goes to the new node.
+                    let from = view.picked.take();
+                    view.add_menu = Some(AddMenu {
+                        at,
+                        screen: ui.min_rect().left_bottom(),
+                        search: String::new(),
+                        from,
+                        focus_search: true,
+                        fresh: true,
+                        type_nodes: None,
+                    });
                 }
             });
         });
@@ -936,7 +1122,10 @@ fn canvas(editor: &mut Editor, ui: &mut egui::Ui, graph: &Graph, catalog: &Catal
                     Some((pin_pos(from, fd, &link.from.pin, true)?, pin_pos(to, td, &link.to.pin, false)?, ty))
                 });
                 if let Some((a, b, ty)) = ends {
-                    paint_link(ui.painter(), a, b, pin_color(t, ty), if ty == PinType::Flow { 3.0 } else { 2.0 });
+                    // A flow link that just carried the watched script's flow pulses.
+                    let pulse = if ty == PinType::Flow { debug::link_style(view, link.from.node, link.to.node, t) } else { None };
+                    let (color, width) = pulse.unwrap_or((pin_color(t, ty), if ty == PinType::Flow { 3.0 } else { 2.0 }));
+                    paint_link(ui.painter(), a, b, color, width);
                 }
             }
             let mut problem_nodes: Vec<u32> = problems.iter().filter_map(|p| p.node).collect();
@@ -975,12 +1164,21 @@ fn canvas(editor: &mut Editor, ui: &mut egui::Ui, graph: &Graph, catalog: &Catal
             Some(target) => link_pins(&drag, &target, &mut requests),
             None => {
                 if let Some(pointer) = ui.ctx().pointer_interact_pos() {
-                    view.add_menu =
-                        Some(AddMenu { at: to_scene * pointer, screen: pointer, search: String::new(), from: Some(drag), focus_search: true, fresh: true });
+                    view.add_menu = Some(AddMenu {
+                        at: to_scene * pointer,
+                        screen: pointer,
+                        search: String::new(),
+                        from: Some(drag),
+                        focus_search: true,
+                        fresh: true,
+                        type_nodes: None,
+                    });
                 }
             }
         }
     }
+    // A file or object dropped on the canvas makes the node that uses it.
+    drop::canvas(editor, ui, (graph, catalog), (&canvas_response, area, to_scene), view);
     if canvas_response.clicked() {
         view.selected.clear();
         view.picked = None;
@@ -998,7 +1196,8 @@ fn canvas(editor: &mut Editor, ui: &mut egui::Ui, graph: &Graph, catalog: &Catal
     if canvas_response.secondary_clicked()
         && let Some(pointer) = ui.ctx().pointer_interact_pos()
     {
-        view.add_menu = Some(AddMenu { at: to_scene * pointer, screen: pointer, search: String::new(), from: None, focus_search: true, fresh: true });
+        view.add_menu =
+            Some(AddMenu { at: to_scene * pointer, screen: pointer, search: String::new(), from: None, focus_search: true, fresh: true, type_nodes: None });
     }
     if view.picked.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         view.picked = None;
@@ -1119,8 +1318,12 @@ fn paint_link(painter: &egui::Painter, a: Pos2, b: Pos2, color: Color32, width: 
 
 /// Whether a node with a pin of type `to` is offered for a link from `from` in the Add Node menu: one
 /// it links to, or a list or map node of another item type, which takes the linked list's type.
-fn offered(from: PinType, to: PinType) -> bool {
-    matches!((from, to), (PinType::List(_), PinType::List(_)) | (PinType::Map(..), PinType::Map(..))) || from.connects_to(to)
+fn offered(catalog: &Catalog, from: PinType, to: PinType) -> bool {
+    // A component offers the nodes that take components; those of its type come from its type.
+    if matches!(from, PinType::Component | PinType::ComponentOf(_)) {
+        return from.connects_to(to);
+    }
+    matches!((from, to), (PinType::List(_), PinType::List(_)) | (PinType::Map(..), PinType::Map(..))) || from.links_to(to, catalog.converts)
 }
 
 fn link_pins(a: &PinPick, b: &PinPick, requests: &mut Requests) {
@@ -1288,6 +1491,36 @@ fn comment_ui(
     }
 }
 
+/// The focused node's keys: the arrows move it a grid step (a quarter of one with Shift), and Delete
+/// removes it, or the selection it is in, as one undo step.
+fn node_keys(ui: &egui::Ui, node: &Node, gesture: u64, view: &GraphView, requests: &mut Requests) {
+    let (step, delete) = ui.input(|i| {
+        let mut d = Vec2::ZERO;
+        for (key, v) in [
+            (egui::Key::ArrowLeft, vec2(-1.0, 0.0)),
+            (egui::Key::ArrowRight, vec2(1.0, 0.0)),
+            (egui::Key::ArrowUp, vec2(0.0, -1.0)),
+            (egui::Key::ArrowDown, vec2(0.0, 1.0)),
+        ] {
+            if i.key_pressed(key) {
+                d += v;
+            }
+        }
+        let amount = if i.modifiers.shift { NUDGE / 4.0 } else { NUDGE };
+        (d * amount, i.key_pressed(egui::Key::Delete))
+    });
+    if step != Vec2::ZERO {
+        requests.run("graph.node.move", json!({ "node": node.id, "position": [node.position[0] + step.x, node.position[1] + step.y] }));
+    }
+    if delete {
+        let removing = if view.selected.contains(&node.id) { view.selected.clone() } else { vec![node.id] };
+        for id in removing {
+            requests.merge("graph.node.remove", json!({ "node": id }), format!("graph delete {gesture}"));
+        }
+        requests.end_gesture = true;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn node_ui(
     ui: &mut egui::Ui,
@@ -1326,6 +1559,8 @@ fn node_ui(
     );
 
     let mark_note = view.marks.get(&node.id).map_or("", |mark| paint_mark(&painter, t, rect, *mark));
+    let mark_note = format!("{mark_note}{}", debug::paint_node(&painter, t, rect, node.id, view));
+    let breaks = debug::runs(def) && catalog.domain == bayleaf_engine::script::visual::CATALOG.domain;
 
     // The title is the node's handle: click selects, drag moves, keys move and delete.
     let id = ui.scope_id().with(("graph node", node.id));
@@ -1338,7 +1573,7 @@ fn node_ui(
             selected,
             crate::i18n::tf(
                 "{node} node {id}{problem_note}{mark_note}",
-                &[("node", tl(def.label)), ("id", &node.id.to_string()), ("problem_note", problem_note), ("mark_note", mark_note)],
+                &[("node", tl(def.label)), ("id", &node.id.to_string()), ("problem_note", problem_note), ("mark_note", &mark_note)],
             ),
         )
     });
@@ -1394,33 +1629,11 @@ fn node_ui(
     // Arrows move the focused node instead of moving focus to the next widget.
     ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
     if title.has_focus() {
-        let (step, delete) = ui.input(|i| {
-            let step = if i.modifiers.shift { NUDGE / 4.0 } else { NUDGE };
-            let mut d = Vec2::ZERO;
-            if i.key_pressed(egui::Key::ArrowLeft) {
-                d.x -= step;
-            }
-            if i.key_pressed(egui::Key::ArrowRight) {
-                d.x += step;
-            }
-            if i.key_pressed(egui::Key::ArrowUp) {
-                d.y -= step;
-            }
-            if i.key_pressed(egui::Key::ArrowDown) {
-                d.y += step;
-            }
-            (d, i.key_pressed(egui::Key::Delete))
-        });
-        if step != Vec2::ZERO {
-            requests.run("graph.node.move", json!({ "node": node.id, "position": [node.position[0] + step.x, node.position[1] + step.y] }));
+        // F9 sets or clears a breakpoint on a node that runs.
+        if breaks {
+            debug::break_key(ui, view, node.id, requests);
         }
-        if delete {
-            let removing = if view.selected.contains(&node.id) { view.selected.clone() } else { vec![node.id] };
-            for id in removing {
-                requests.merge("graph.node.remove", json!({ "node": id }), format!("graph delete {gesture}"));
-            }
-            requests.end_gesture = true;
-        }
+        node_keys(ui, node, gesture, view, requests);
         painter.rect_stroke(rect.expand(2.0), theme::CARD_RADIUS, Stroke::new(2.0, t.focus), egui::StrokeKind::Outside);
     }
     title.context_menu(|ui| {
@@ -1440,6 +1653,14 @@ fn node_ui(
         if ui.add(egui::Button::new(tl("Delete Node")).shortcut_text("Delete")).clicked() {
             requests.run("graph.node.remove", json!({ "node": node.id }));
             ui.close();
+        }
+        if breaks {
+            ui.separator();
+            let toggle = ui.add_enabled(debug::can_break(view), egui::Button::new(tl("Toggle Breakpoint")).shortcut_text("F9"));
+            if toggle.on_disabled_hover_text(tl("Save the script first: breakpoints are kept by file")).clicked() {
+                debug::toggle(view, node.id, requests);
+                ui.close();
+            }
         }
     });
     title.on_hover_text(tl(def.description));
@@ -1560,7 +1781,18 @@ fn pin_ui(
             .collect()
     };
     let side = if output { tl("Output") } else { tl("Input") };
-    let linked = if links.is_empty() {
+    // A visual script node's Object input with nothing linked works on this object (or every object).
+    let unlinked_object = (!output
+        && links.is_empty()
+        && pin.name == "target"
+        && pin.ty == PinType::Object
+        && catalog.domain == bayleaf_engine::script::visual::CATALOG.domain
+        && node.values.get("object").and_then(Value::as_str).is_none_or(|name| name.trim().is_empty()))
+    .then(|| bayleaf_engine::script::visual::unlinked_object(&node.kind))
+    .flatten();
+    let linked = if let Some(object) = unlinked_object {
+        crate::i18n::tf("not linked: {object}", &[("object", tl(object))])
+    } else if links.is_empty() {
         tl("not linked").to_owned()
     } else if output {
         crate::i18n::tf("linked to {nodes}", &[("nodes", &links.join(", "))])
@@ -1568,13 +1800,16 @@ fn pin_ui(
         crate::i18n::tf("linked from {nodes}", &[("nodes", &links.join(", "))])
     };
     let picked_here = view.picked.as_ref() == Some(&pick);
+    // The value it carried last, while the watched script runs.
+    let last = debug::pin_value(view, graph, (node.id, pin.name, output)).map(str::to_owned);
+    let last_note = last.as_ref().map_or_else(String::new, |value| crate::i18n::tf(", last value {value}", &[("value", value)]));
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::Role::Button,
             true,
             picked_here,
             crate::i18n::tf(
-                "{side} {pin} ({type}) of {node} {id}, {linked}",
+                "{side} {pin} ({type}) of {node} {id}, {linked}{last}",
                 &[
                     ("side", side),
                     ("pin", tl(pin.label)),
@@ -1582,11 +1817,19 @@ fn pin_ui(
                     ("node", tl(def.label)),
                     ("id", &node.id.to_string()),
                     ("linked", &linked.to_string()),
+                    ("last", &last_note),
                 ],
             ),
         )
     });
-    let response = response.on_hover_text(pin_hint(pin));
+    let mut hint = pin_hint(pin);
+    if let Some(object) = unlinked_object {
+        hint = format!("{hint}\n{}", crate::i18n::tf("Not linked: works on {object}", &[("object", tl(object))]));
+    }
+    if let Some(value) = &last {
+        hint = format!("{hint}\n{}", crate::i18n::tf("Last value: {value}", &[("value", value)]));
+    }
+    let response = response.on_hover_text(hint);
     screen_bounds(ui, &response);
 
     let hot = response.hovered() || response.has_focus() || picked_here;
@@ -1688,10 +1931,12 @@ fn pin_hint(pin: &PinDef) -> String {
         PinType::Color => "red, green and blue",
         PinType::Bool => "true or false",
         PinType::Any => "a number or a vector, by what is linked",
+        PinType::Value => "any one value: a number, vector, true/false, whole number, text or object",
         PinType::Object => "an object in the scene, or none",
         PinType::Text => "letters, words and numbers as written",
         PinType::Int => "a whole number",
-        PinType::Component => "a script on an object, or none",
+        PinType::Component => "a component of any type on an object: a script or a built-in one, or none",
+        PinType::ComponentOf(_) => "a component of this type, or of a type derived from it, on an object, or none",
         PinType::Motion => "what plays on a skeleton: a clip, a mix or a layer",
         PinType::Behaviour => "a node of the tree and the nodes below it",
         PinType::List(_) => "values of one type in order, by index from 0",
@@ -1730,7 +1975,7 @@ fn input_editor(ui: &mut egui::Ui, (node, def): (&Node, &NodeDef), pin: &PinDef,
     let name = crate::i18n::tf("{pin} of {node} {id}", &[("pin", tl(pin.label)), ("node", tl(def.label)), ("id", &node.id.to_string())]);
     let hint = pin_hint(pin);
     match pin.ty {
-        PinType::Float | PinType::Any => {
+        PinType::Float | PinType::Any | PinType::Value => {
             let default = match pin.default {
                 PinDefault::Float(v) => v,
                 _ => 0.0,
@@ -1792,10 +2037,17 @@ fn input_editor(ui: &mut egui::Ui, (node, def): (&Node, &NodeDef), pin: &PinDef,
             let mut text = value_or(node, pin.name, json!(default)).as_str().unwrap_or(default).to_owned();
             let response = text_field(ui, rect, &mut text).on_hover_text(&hint);
             labelled(ui, &response, &name);
+            // A file pin takes a file of its kind dragged from the Project panel: its path.
+            if let Some(setting) = file_pin(&node.kind, pin.name)
+                && let Some(path) = crate::value_editor::file_drop(ui, &response, |path| file_setting_takes(setting, path))
+            {
+                requests.run("graph.node.set", json!({ "node": node.id, "name": pin.name, "value": path }));
+                return;
+            }
             commit(&response, requests, || ("graph.node.set", json!({ "node": node.id, "name": pin.name, "value": text })), key);
         }
         // An unlinked object input means the node's own choice (named in its settings, or this object).
-        PinType::Flow | PinType::Object | PinType::Component | PinType::Motion | PinType::Behaviour => {}
+        PinType::Flow | PinType::Object | PinType::Component | PinType::ComponentOf(_) | PinType::Motion | PinType::Behaviour => {}
         // A list or map comes only from a link; unlinked, the node works on the one it names.
         PinType::List(_) | PinType::Map(..) => {}
     }
@@ -1889,7 +2141,20 @@ fn setting_row(
         return;
     }
     if setting.name == "function" && bayleaf_engine::script::visual::FUNCTION_KINDS.contains(&node.kind.as_str()) {
-        function_picker(ui, lists.graph, node, setting, field, requests);
+        function_picker(ui, lists, node, setting, field, requests);
+        return;
+    }
+    // The script whose function a Call Function calls follows the function chosen.
+    if setting.name == "script" && node.kind == "callFunction" {
+        let shown = node.values.get("script").and_then(Value::as_str).filter(|s| !s.is_empty()).map_or_else(|| tl("This script").to_owned(), str::to_owned);
+        let response = ui.put(field, egui::Label::new(egui::RichText::new(shown.clone()).color(theme::tokens(ui).text_muted)).truncate());
+        labelled(ui, &response, &crate::i18n::tf("Script of node {id}: {current}", &[("id", &node.id.to_string()), ("current", &shown)]));
+        return;
+    }
+    // A behaviour tree's Run Function names a function of its object's scripts: typed, or chosen
+    // from those they declare.
+    if setting.name == "function" && node.kind == "runFunction" {
+        tree_function_field(ui, lists.search, node, setting, field, requests);
         return;
     }
     // A Property or Set Property node picks a property; its Value takes that one's type.
@@ -1919,7 +2184,7 @@ fn setting_row(
     }
     match setting.kind {
         // Kept by the node, not shown.
-        SettingKind::Names => {}
+        SettingKind::Names | SettingKind::Points(_) => {}
         SettingKind::Float(default) => {
             let mut v = bayleaf_engine::graph::as_f32(&value_or(node, setting.name, json!(default))).unwrap_or(default);
             let response = ui.put(field, egui::DragValue::new(&mut v).speed(0.01).max_decimals(3)).wrap_drag();
@@ -1938,7 +2203,9 @@ fn setting_row(
         }
         SettingKind::Text(default) | SettingKind::Name(default) => {
             // A file setting chooses one of the project's files of its kind, searched in a popup.
-            if let Some((_, files)) = lists.search.files.iter().find(|(name, _)| *name == setting.name) {
+            if !setting.files.is_empty()
+                && let Some((_, files)) = lists.search.files.iter().find(|(name, _)| *name == setting.name)
+            {
                 file_setting(ui, node, setting, files, field, requests);
                 return;
             }
@@ -2154,8 +2421,15 @@ fn variable_picker(
 
 /// A Function, Return or Call Function node picks one of the script's functions; its pins follow
 /// the function's inputs and outputs.
-fn function_picker(ui: &mut egui::Ui, graph: &Graph, node: &Node, setting: &bayleaf_engine::graph::SettingDef, field: Rect, requests: &mut Requests) {
+fn function_picker(ui: &mut egui::Ui, lists: &Lists<'_>, node: &Node, setting: &bayleaf_engine::graph::SettingDef, field: Rect, requests: &mut Requests) {
+    let graph = lists.graph;
     let current = node.values.get("function").and_then(Value::as_str).unwrap_or_default().to_owned();
+    if node.kind == "callFunction"
+        && let Some(scripts) = called_scripts(lists, node)
+    {
+        other_function_picker(ui, lists.search, node, &scripts, setting, field, requests);
+        return;
+    }
     let shown = if current.is_empty() { tl("Choose a function").to_owned() } else { current.clone() };
     let response = ui.put(field, |ui: &mut egui::Ui| {
         craft_ui::ComboBox::from_id_salt(("function", node.id))
@@ -2186,6 +2460,127 @@ fn function_picker(ui: &mut egui::Ui, graph: &Graph, node: &Node, setting: &bayl
         &response,
         &crate::i18n::tf("{setting} of node {id}: {current}", &[("setting", tl(setting.label)), ("id", &node.id.to_string()), ("current", &current)]),
     );
+}
+
+/// The scripts whose functions a Call Function can call when it calls another script's: the one
+/// it names, else that of the typed component linked in, else (a component of any type linked)
+/// every script that declares functions. `None` when it calls this script's own.
+fn called_scripts(lists: &Lists<'_>, node: &Node) -> Option<Vec<String>> {
+    if let Some(named) = node.values.get("script").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+        return Some(vec![named.to_owned()]);
+    }
+    let link = lists.graph.link_into(node.id, "component")?;
+    let from = lists.graph.node(link.from.node)?;
+    let ty = bayleaf_engine::script::visual::catalog().def_of(from).and_then(|d| d.output(&link.from.pin)).map(|p| p.ty);
+    match ty {
+        Some(bayleaf_engine::graph::PinType::ComponentOf(ty)) => Some(ty.script_name().map(str::to_owned).into_iter().collect()),
+        _ => Some(lists.search.functions.iter().map(|(name, _)| name.clone()).collect()),
+    }
+}
+
+/// Call Function on another script's component: picks one of the functions `scripts` let others
+/// call (their bases' too). Choosing names the script, then the function, as one undo step; the
+/// node's inputs follow the function.
+fn other_function_picker(
+    ui: &mut egui::Ui,
+    search: &SearchChoices,
+    node: &Node,
+    scripts: &[String],
+    setting: &bayleaf_engine::graph::SettingDef,
+    field: Rect,
+    requests: &mut Requests,
+) {
+    let current = node.values.get("function").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let script = node.values.get("script").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let shown = if current.is_empty() { tl("Choose a function").to_owned() } else { format!("{current} · {script}") };
+    let response = ui.put(field, |ui: &mut egui::Ui| {
+        craft_ui::ComboBox::from_id_salt(("function", node.id))
+            .width(field.width())
+            .truncate()
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                let t = theme::tokens(ui);
+                let mut any = false;
+                for name in scripts {
+                    let callable: Vec<_> = search.functions_of(name).into_iter().filter(|(_, f)| f.invoke).collect();
+                    if callable.is_empty() {
+                        continue;
+                    }
+                    any = true;
+                    ui.label(egui::RichText::new(name.as_str()).small().color(t.text_muted));
+                    for (declared_by, function) in callable {
+                        let picked = function.name == current && name.eq_ignore_ascii_case(&script);
+                        let label = if declared_by.eq_ignore_ascii_case(name) { function.name.clone() } else { format!("{} · {declared_by}", function.name) };
+                        if ui.selectable_label(picked, label).clicked() && !picked {
+                            let key = format!("call function {} {} {}", node.id, name, function.name);
+                            requests.merge("graph.node.set", json!({ "node": node.id, "name": "script", "value": name }), key.clone());
+                            requests.merge("graph.node.set", json!({ "node": node.id, "name": "function", "value": function.name }), key);
+                        }
+                    }
+                }
+                if !any {
+                    ui.label(egui::RichText::new(tl("The script declares no function others can call")).small());
+                }
+            })
+            .response
+    });
+    labelled(
+        ui,
+        &response,
+        &crate::i18n::tf("{setting} of node {id}: {current}", &[("setting", tl(setting.label)), ("id", &node.id.to_string()), ("current", &current)]),
+    );
+}
+
+/// Run Function's function: typed, or chosen from those the scripts on the objects running this
+/// tree let a tree call (every project script's when no object runs it yet).
+fn tree_function_field(
+    ui: &mut egui::Ui,
+    search: &SearchChoices,
+    node: &Node,
+    setting: &bayleaf_engine::graph::SettingDef,
+    field: Rect,
+    requests: &mut Requests,
+) {
+    let key = format!("graph set {} {}", node.id, setting.name);
+    let mut text = node.values.get(setting.name).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let button_width = field.height().max(20.0);
+    let text_rect = Rect::from_min_max(field.min, pos2(field.right() - button_width - 2.0, field.bottom()));
+    let response = text_field(ui, text_rect, &mut text);
+    labelled(ui, &response, &crate::i18n::tf("{setting} of node {id}", &[("setting", tl(setting.label)), ("id", &node.id.to_string())]));
+    if response.changed() {
+        requests.merge("graph.node.set", json!({ "node": node.id, "name": setting.name, "value": text }), key);
+    }
+    if response.lost_focus() {
+        requests.end_gesture = true;
+    }
+    let scripts: Vec<String> =
+        if search.tree_scripts.is_empty() { search.functions.iter().map(|(name, _)| name.clone()).collect() } else { search.tree_scripts.clone() };
+    let button = Rect::from_min_max(pos2(field.right() - button_width, field.top()), field.max);
+    let response = ui.put(button, |ui: &mut egui::Ui| {
+        ui.menu_button("…", |ui| {
+            let t = theme::tokens(ui);
+            let mut any = false;
+            for name in &scripts {
+                let callable: Vec<_> = search.functions_of(name).into_iter().filter(|(_, f)| f.tree).collect();
+                if callable.is_empty() {
+                    continue;
+                }
+                any = true;
+                ui.label(egui::RichText::new(name.as_str()).small().color(t.text_muted));
+                for (_, function) in callable {
+                    if ui.selectable_label(function.name == text, &function.name).clicked() {
+                        requests.run("graph.node.set", json!({ "node": node.id, "name": setting.name, "value": function.name }));
+                        ui.close();
+                    }
+                }
+            }
+            if !any {
+                ui.label(egui::RichText::new(tl("No script on the tree's objects declares a function a tree can call")).small());
+            }
+        })
+        .response
+    });
+    labelled(ui, &response, &crate::i18n::tf("Functions of the scripts for node {id}", &[("id", &node.id.to_string())]));
 }
 
 /// On Event and Trigger Event pick one of this script's events; the node's pins follow it.
@@ -2416,12 +2811,12 @@ fn file_input(ui: &mut egui::Ui, (node, def): (&Node, &NodeDef), pin: &PinDef, f
     }
 }
 
-/// A node's setting that names a file of the project (one of [`FILE_SETTINGS`]): None or one of
+/// A node's setting that names a file of the project (its description gives the file kinds): None or one of
 /// `files`, the project's files of its kind.
 fn file_setting(ui: &mut egui::Ui, node: &Node, setting: &bayleaf_engine::graph::SettingDef, files: &[String], field: Rect, requests: &mut Requests) {
     let current = node.values.get(setting.name).and_then(Value::as_str).unwrap_or_default().to_owned();
     let choice = crate::asset_picker::Choice { current: &current, files, none: Some("None"), no_files: "No files of this kind in the project." };
-    let (response, chosen) = file_field(ui, ("file setting", node.id, setting.name), &choice, |path| file_setting_takes(setting.name, path), field);
+    let (response, chosen) = file_field(ui, ("file setting", node.id, setting.name), &choice, |path| setting.takes_file(path), field);
     // Named as the setting; the field's value is the file chosen.
     labelled(ui, &response, &crate::i18n::tf("{setting} of node {id}", &[("setting", tl(setting.label)), ("id", &node.id.to_string())]));
     if let Some(path) = chosen {
@@ -2530,14 +2925,24 @@ fn node_button(ui: &mut egui::Ui, def: &NodeDef) -> bool {
 }
 
 /// The searchable add-node popup.
-fn add_menu(editor: &mut Editor, ctx: &egui::Context, graph: &Graph, catalog: &Catalog, view: &mut GraphView) {
+fn add_menu(editor: &mut Editor, ctx: &egui::Context, graph: &Graph, catalog: &'static Catalog, view: &mut GraphView) {
     let Some(mut menu) = view.add_menu.take() else { return };
     let mut close = false;
     let mut chosen: Option<&'static NodeDef> = None;
+    let mut chosen_typed: Option<bayleaf_engine::script::visual::TypeNode> = None;
+    if menu.type_nodes.is_none() {
+        let typed = menu.from.as_ref().filter(|f| f.output).and_then(|f| f.ty.component_type());
+        menu.type_nodes = Some(
+            typed.map_or_else(Vec::new, |ty| bayleaf_engine::component_types::nodes_of(&bayleaf_engine::component_types::project_scripts(&editor.session), ty)),
+        );
+    }
     // Nodes of modules the project turned off are not offered.
-    let script = catalog.domain == bayleaf_engine::script::visual::CATALOG.domain;
     let session = &editor.session;
-    let module_off = |def: &NodeDef| script && bayleaf_engine::modules::node_off(session, def.kind).is_some();
+    // A kind of a module or plugin that does not run here is not offered.
+    let module_off_kind = |kind: &str| {
+        bayleaf_engine::modules::node_off_in(session, catalog, kind).is_some() || bayleaf_engine::plugins::nodes::node_off(session, catalog, kind).is_some()
+    };
+    let module_off = |def: &NodeDef| module_off_kind(def.kind);
     let area = egui::Area::new(egui::Id::unique("graph add node")).order(egui::Order::Foreground).fixed_pos(menu.screen).show(ctx, |ui| {
         let t = theme::tokens(ui);
         egui::Frame::popup(ui.style()).show(ui, |ui| {
@@ -2551,8 +2956,8 @@ fn add_menu(editor: &mut Editor, ctx: &egui::Context, graph: &Graph, catalog: &C
             let needle = menu.search.to_lowercase();
             let fits = |def: &NodeDef| match &menu.from {
                 None => true,
-                Some(from) if from.output => def.inputs.iter().any(|p| offered(from.ty, p.ty)),
-                Some(from) => def.outputs.iter().any(|p| offered(p.ty, from.ty)),
+                Some(from) if from.output => def.inputs.iter().any(|p| offered(catalog, from.ty, p.ty)),
+                Some(from) => def.outputs.iter().any(|p| offered(catalog, p.ty, from.ty)),
             };
             let unique_taken = |def: &NodeDef| def.unique && graph.nodes.iter().any(|n| n.kind == def.kind);
             let matches: Vec<&'static NodeDef> = catalog
@@ -2563,18 +2968,44 @@ fn add_menu(editor: &mut Editor, ctx: &egui::Context, graph: &Graph, catalog: &C
                     needle.is_empty()
                         || tl(d.label).to_lowercase().contains(&needle)
                         || tl(d.category).to_lowercase().contains(&needle)
+                        || d.search.iter().any(|word| word.contains(needle.as_str()))
                         || FORMER_LABELS.iter().any(|(kind, old)| *kind == d.kind && old.to_lowercase().contains(&needle))
                 })
                 .collect();
-            // Enter takes the first match. A one-line field gives up focus on Enter in the same frame.
-            if (search.has_focus() || search.lost_focus())
+            // Enter takes the first match (the type's own first). A one-line field gives up focus on
+            // Enter in the same frame.
+            let typed: Vec<&bayleaf_engine::script::visual::TypeNode> = menu
+                .type_nodes
+                .iter()
+                .flatten()
+                .filter(|n| !module_off_kind(n.kind) && (needle.is_empty() || n.label.to_lowercase().contains(&needle)))
+                .collect();
+            if typed.is_empty()
+                && (search.has_focus() || search.lost_focus())
                 && ui.input(|i| i.key_pressed(egui::Key::Enter))
                 && let Some(first) = matches.first()
             {
                 chosen = Some(first);
+            } else if (search.has_focus() || search.lost_focus())
+                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                && let Some(first) = typed.first()
+            {
+                chosen_typed = Some((*first).clone());
             }
             // A fixed size, so the popup does not jump or shrink while the search narrows the list.
             egui::ScrollArea::vertical().max_height(MENU_HEIGHT).min_scrolled_height(MENU_HEIGHT).auto_shrink([false, false]).show(ui, |ui| {
+                // The type's own nodes first, under its name.
+                if let Some(ty) = menu.from.as_ref().and_then(|f| f.ty.component_type())
+                    && !typed.is_empty()
+                {
+                    ui.label(egui::RichText::new(tl(ty.label())).small().color(t.text_muted));
+                    for entry in &typed {
+                        let button = egui::Button::new(tl(&entry.label)).min_size(vec2(ui.available_width(), theme::LIST_ROW));
+                        if ui.add(button).clicked() {
+                            chosen_typed = Some((*entry).clone());
+                        }
+                    }
+                }
                 let mut categories: Vec<&'static str> = Vec::new();
                 for def in &matches {
                     if !categories.contains(&def.category) {
@@ -2603,7 +3034,7 @@ fn add_menu(editor: &mut Editor, ctx: &egui::Context, graph: &Graph, catalog: &C
                         });
                     }
                 }
-                if matches.is_empty() {
+                if matches.is_empty() && typed.is_empty() {
                     ui.label(egui::RichText::new(tl("No matching nodes")).color(t.text_muted));
                 }
             });
@@ -2614,6 +3045,22 @@ fn add_menu(editor: &mut Editor, ctx: &egui::Context, graph: &Graph, catalog: &C
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) || (area.response.clicked_elsewhere() && !opened_now) {
         close = true;
     }
+    if let Some(entry) = chosen_typed {
+        // One of the type's own nodes, made with its values and linked from the pin in one step.
+        let key = format!("graph add typed {}", editor.gesture);
+        editor.gesture += 1;
+        let made = json!({ "kind": entry.kind, "position": [menu.at.x, menu.at.y], "values": entry.values });
+        if let Some(created) = editor.dispatch("graph.node.add", &made, Some(&key))
+            && let Some(id) = created.get("node").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok())
+        {
+            view.selected = vec![id];
+            view.focus_node = Some(id);
+            if let Some(from) = &menu.from {
+                editor.dispatch("graph.link.add", &json!({ "from": from.pin, "to": PinRef::new(id, entry.input) }), Some(&key));
+            }
+        }
+        close = true;
+    }
     if let Some(def) = chosen {
         if let Some(created) = editor.dispatch("graph.node.add", &json!({ "kind": def.kind, "position": [menu.at.x, menu.at.y] }), None)
             && let Some(id) = created.get("node").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok())
@@ -2621,7 +3068,11 @@ fn add_menu(editor: &mut Editor, ctx: &egui::Context, graph: &Graph, catalog: &C
             view.selected = vec![id];
             view.focus_node = Some(id);
             if let Some(from) = &menu.from {
-                let target = if from.output { def.inputs.iter().find(|p| offered(from.ty, p.ty)) } else { def.outputs.iter().find(|p| offered(p.ty, from.ty)) };
+                let target = if from.output {
+                    def.inputs.iter().find(|p| offered(catalog, from.ty, p.ty))
+                } else {
+                    def.outputs.iter().find(|p| offered(catalog, p.ty, from.ty))
+                };
                 if let Some(pin) = target {
                     let other = PinPick { pin: PinRef::new(id, pin.name), output: !from.output, ty: pin.ty };
                     let mut requests = Requests::default();
@@ -2693,6 +3144,7 @@ pub(crate) fn clipboard_keys(editor: &mut Editor, copy: bool, cut: bool, paste: 
         return;
     }
     let mut view = std::mem::take(&mut editor.graph_view);
+    let selected_before = view.selected.clone();
     if copy || cut {
         copy_nodes(editor, &view);
     }
@@ -2710,6 +3162,11 @@ pub(crate) fn clipboard_keys(editor: &mut Editor, copy: bool, cut: bool, paste: 
     }
     if duplicate {
         duplicate_nodes(editor, &mut view);
+    }
+    if view.selected != selected_before
+        && let Some(graph) = editor.session.graph().map(|g| g.id)
+    {
+        crate::node_inspector::follow(editor, graph, &view.selected);
     }
     editor.graph_view = view;
 }

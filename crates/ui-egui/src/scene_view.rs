@@ -8,7 +8,11 @@
 //! Shift.
 //! Keyboard, with the view focused: arrows orbit, Shift+arrows pan, +/− zoom, F frames the selection;
 //! the palette's tools: W Move, E Rotate, R Scale, T Bounds, C Edit Collider, B Paint Tiles, X Erase
-//! Tiles, I Pick Tile.
+//! Tiles, I Pick Tile; the view palette's drawing modes 1 to 6 and overlays Shift with a letter (see
+//! [`crate::view_palette`]); Ctrl+1 to Ctrl+9 go to the views the scene keeps (the Views menu).
+//! While the Move tool drags, V held snaps the objects' nearest corner to the corner of another
+//! object under the pointer, and with Snap to Surfaces the middle dot lays them on the surface under
+//! it (see [`crate::placing`]).
 //! In 2D the view looks straight at the XY plane without perspective: dragging and arrows pan.
 
 use crate::i18n::tl;
@@ -126,26 +130,33 @@ struct GpuView {
     texture: egui::TextureId,
     /// The selected camera's view, shown in a corner of the scene view.
     preview: Option<(RenderTarget, egui::TextureId)>,
+    /// What covers what in the picture, read back for the overlays.
+    depth: bayleaf_render::DepthReader,
 }
+
+/// Most texels on the longer side of the depth picture the overlays are tested against.
+const DEPTH_PICTURE_SIDE: u32 = 640;
 
 #[derive(Default)]
 pub(crate) struct SceneView {
     pub orbit: Orbit,
-    pub show_grid: bool,
-    /// Outlines every collider and character, not only the selected objects'.
-    pub show_colliders: bool,
-    /// Draws the skeleton of every animated model, not only the selected objects'.
-    pub show_skeletons: bool,
-    /// Shows the scene's post-processing; off, the plain picture.
-    pub show_effects: bool,
-    /// Draws the ground the Navigation Areas baked, and where each agent is going while the game plays.
-    pub show_navigation: bool,
+    /// What the view draws over the scene (the view palette's overlays).
+    pub overlays: crate::view_palette::Overlays,
+    /// How the view draws the scene (the view palette's drawing mode).
+    pub mode: bayleaf_render::DrawMode,
+    /// The view palette is shown (the toolbar's View Palette button).
+    pub palette_shown: bool,
+    /// While a cutscene is open: the view looks through the camera it cuts to at the Keyframes
+    /// panel's playhead (Cut Camera).
+    pub through_cut: bool,
     /// The selected emitter's particles while the game is not playing, paused or not.
     pub(crate) preview: bayleaf_engine::particles::Particles,
     preview_paused: bool,
     /// When the preview last moved on.
     preview_at: Option<std::time::Instant>,
     gpu: Option<GpuView>,
+    /// The frame (its [`bayleaf_render::frame_key`]) the last depth picture was asked for.
+    depth_asked: Option<u64>,
     framed_once: bool,
     /// Back was pressed with the open prefab changed: the bar asks what to do with the changes.
     pub(crate) asking_back: bool,
@@ -179,10 +190,18 @@ pub(crate) struct SceneView {
     pub(crate) bounds_tool: bool,
     /// A Bounds tool grip, or the inside of its face, being dragged.
     pub(crate) bounds_drag: Option<crate::bounds_tool::BoundsDrag>,
+    /// A border line of a sprite cut in nine being dragged (with the Bounds tool, in 2D).
+    pub(crate) slice_drag: Option<crate::slice_tool::SliceDrag>,
     /// The palette's ground brush in use (Sculpt Terrain, Paint Terrain or Paint Scatter).
     pub(crate) terrain_tool: Option<crate::terrain_brush::Kind>,
     /// A ground brush stroke being dragged.
     pub(crate) terrain_stroke: Option<crate::terrain_brush::Stroke>,
+    /// The palette's plugin tool in use: its plugin and its name.
+    pub(crate) plugin_tool: Option<(String, String)>,
+    /// A plugin tool's press, drag and release going on, and where the pointer last was for it.
+    pub(crate) plugin_stroke: Option<egui::Pos2>,
+    /// Where the pointer last hovered for a plugin tool that follows it.
+    pub(crate) plugin_hover: Option<egui::Pos2>,
     /// The right button went down on the view and is held: the view flies, and W, A, S, D, Q and E
     /// move it instead of picking tools.
     pub(crate) flying: bool,
@@ -215,7 +234,7 @@ impl SceneView {
     }
 
     pub fn new() -> Self {
-        Self { show_grid: true, show_effects: true, ..Self::default() }
+        Self { palette_shown: true, ..Self::default() }
     }
 
     pub fn frame_selection(&mut self, editor: &Editor) {
@@ -262,6 +281,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
         Some(gpu) => viewport(&mut view, editor, ui, gpu),
         None => {
             ui.label(tl("The scene view needs the wgpu renderer, which is not available here."));
+            // Its view palette still chooses how the view will draw.
+            let rect = ui.available_rect_before_wrap();
+            crate::view_palette::palette(ui, &mut view, editor, rect, egui::Rect::NOTHING);
         }
     }
     editor.scene_view = view;
@@ -286,6 +308,10 @@ fn prefab_bar(editor: &mut Editor, ui: &mut egui::Ui) {
             let shown = trail.join(" › ");
             let label = ui.label(egui::RichText::new(crate::i18n::tf("Editing prefab: {path}", &[("path", &shown)])).color(t.text));
             label.on_hover_text(&current);
+            if let Some(base) = bayleaf_engine::prefab_cmds::open_variant_base(&editor.session) {
+                let made_from = crate::i18n::tf("Variant of {base}", &[("base", &name(base))]);
+                ui.label(egui::RichText::new(made_from).color(t.text_muted)).on_hover_text(base);
+            }
             if editor.scene_view.asking_back && editor.session.is_dirty() {
                 ui.label(egui::RichText::new(tl("Save the changes?")).color(t.warning));
                 if ui.button(tl("Save and Go Back")).clicked() && editor.dispatch("prefab.save", &serde_json::Value::Null, None).is_some() {
@@ -386,7 +412,7 @@ fn particles_bar(editor: &mut Editor, ui: &mut egui::Ui) {
 }
 
 /// View controls and the play controls, and the steps tools snap to. Returns a play command to run.
-fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui, snap: &mut crate::personalization::SnapSteps) -> Option<&'static str> {
+fn toolbar(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, snap: &mut crate::personalization::SnapSteps) -> Option<&'static str> {
     let mut command = None;
     ui.horizontal(|ui| {
         command = play_controls(ui, &editor.session);
@@ -401,15 +427,33 @@ fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui, snap: &mut 
         if flat.clicked() {
             view.orbit.flat = !view.orbit.flat;
         }
-        ui.checkbox(&mut view.show_grid, tl("Grid"));
-        ui.checkbox(&mut view.show_colliders, tl("Colliders")).on_hover_text(tl("Outline every physics shape; selected objects always show theirs"));
-        ui.checkbox(&mut view.show_skeletons, tl("Skeletons"))
-            .on_hover_text(tl("Draw the joints of every model with a skeleton; selected objects always show theirs"));
-        ui.checkbox(&mut view.show_effects, tl("Effects"))
-            .on_hover_text(tl("Show the scene's post-processing (its settings name the asset); off, the plain picture"));
-        if bayleaf_engine::modules::module("navigation").is_some_and(|m| m.built) {
-            ui.checkbox(&mut view.show_navigation, tl("Navigation"))
-                .on_hover_text(tl("Draw the ground the Navigation Areas baked, and the way each agent is going while the game plays"));
+        let palette = ui
+            .add(egui::Button::selectable(view.palette_shown, tl("View Palette")))
+            .on_hover_text(tl("Show or hide the palette of drawing modes and overlays on the view's edge"));
+        if palette.clicked() {
+            view.palette_shown = !view.palette_shown;
+        }
+        crate::placing::views_menu(ui, view, editor);
+        crate::placing::arrange_menu(ui, editor);
+        if cutscene_open(editor) {
+            let through = ui
+                .checkbox(&mut view.through_cut, tl("Cut Camera"))
+                .on_hover_text(tl("Look through the camera the cutscene cuts to at the Keyframes panel's playhead, as the game will show it"));
+            if through.changed() {
+                // The picture changes away from the switch: said to screen readers too.
+                let said = match cut_camera(view, editor) {
+                    Some(camera) => crate::i18n::tf("Looking through {camera}", &[("camera", editor.session.scene().name(camera).unwrap_or("Camera"))]),
+                    None if view.through_cut => tl("No camera cut at the playhead: the view's own camera shows").to_owned(),
+                    None => tl("Looking through the view's own camera").to_owned(),
+                };
+                view.say(said, ui.input(|i| i.time));
+            }
+        }
+        let grid = ui
+            .add(egui::Button::selectable(snap.grid, tl("Grid Snap")))
+            .on_hover_text(tl("Move, turn and size in the Snap menu's steps without holding Shift; Shift then drags freely"));
+        if grid.clicked() {
+            snap.grid = !snap.grid;
         }
         snap_menu(ui, snap);
         ui.separator();
@@ -422,7 +466,12 @@ fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui, snap: &mut 
         // While a drag or a flight is on, the keys it takes; otherwise the controls sit behind an "i".
         let hint = if view.gizmo_drag.is_some() {
             let [d, a, s] = steps();
-            Some(crate::i18n::tf("Shift: steps of {distance}, {angle}°, {size} · Ctrl+Shift: a tenth of them", &[(d.0, &d.1), (a.0, &a.1), (s.0, &s.1)]))
+            let text = if snap.grid {
+                "Steps of {distance}, {angle}°, {size} · Ctrl: a tenth of them · Shift: freely · V: to a corner"
+            } else {
+                "Shift: steps of {distance}, {angle}°, {size} · Ctrl+Shift: a tenth of them · V: to a corner"
+            };
+            Some(crate::i18n::tf(text, &[(d.0, &d.1), (a.0, &a.1), (s.0, &s.1)]))
         } else if view.bounds_drag.is_some() {
             let [d, ..] = steps();
             Some(crate::i18n::tf("Shift: steps of {distance} · Ctrl+Shift: a tenth · Alt: from the centre", &[(d.0, &d.1)]))
@@ -451,10 +500,67 @@ fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui, snap: &mut 
     command
 }
 
-/// The Snap menu: the steps a drag goes in with Shift held (a tenth of them with Ctrl too).
+/// Whether a cutscene is open in the Keyframes panel.
+fn cutscene_open(editor: &Editor) -> bool {
+    editor.session.timeline().is_some_and(|d| d.timeline.is_cutscene())
+}
+
+/// The camera the open cutscene cuts to at the playhead, when the view looks through it (Cut
+/// Camera on).
+pub(crate) fn cut_camera(view: &SceneView, editor: &Editor) -> Option<bayleaf_core::StableId> {
+    if !view.through_cut || !cutscene_open(editor) {
+        return None;
+    }
+    editor.session.scene().live_camera().map(|live| live.camera)
+}
+
+/// What the view draws from: the cut camera's view (blending from the camera before while a blend
+/// runs) when it looks through one, with that camera, whose own post-processing the picture gets;
+/// else its own.
+pub(crate) fn view_camera(view: &SceneView, editor: &Editor, aspect: f32) -> (CameraView, Option<bayleaf_core::StableId>) {
+    if let Some(camera) = cut_camera(view, editor)
+        && let Some(seen) = bayleaf_render::scene_camera(editor.session.scene(), bayleaf_render::Viewport::shape(aspect))
+    {
+        return (seen, Some(camera));
+    }
+    (view.orbit.view(aspect), None)
+}
+
+/// What the view draws from (and the cutscene camera it looks through, if it does) and how.
+fn frame_options(view: &mut SceneView, editor: &mut Editor, aspect: f32) -> (CameraView, Option<bayleaf_core::StableId>, FrameOptions) {
+    let started = *view.started.get_or_insert_with(std::time::Instant::now);
+    let time = if editor.session.is_playing() { editor.session.play_time() as f32 } else { started.elapsed().as_secs_f32() };
+    let graphics = crate::project_settings::current(editor).graphics;
+    let (seen_from, through) = view_camera(view, editor, aspect);
+    // The scene's post-processing, unless the view's Effects switch is off; through a cutscene's
+    // camera, that camera's.
+    let effects = bayleaf_render::Effects { show: view.overlays.effects, allowed: graphics.effects.render(), camera: through };
+    // The ground grid lies on the XZ plane, edge on in 2D; through a cutscene's camera the picture
+    // is the game's, without it.
+    let show_grid = view.overlays.grid && !view.orbit.flat && through.is_none();
+    (seen_from, through, FrameOptions { show_grid, selected: editor.selected, time, shadows: graphics.shadows(), effects })
+}
+
+/// The view's name for screen readers: saying the cutscene camera it looks through.
+fn canvas_name(editor: &Editor, through: Option<bayleaf_core::StableId>) -> String {
+    match through {
+        Some(camera) => crate::i18n::tf("Scene view, through {camera}", &[("camera", editor.session.scene().name(camera).unwrap_or("Camera"))]),
+        None => tl("Scene view").to_owned(),
+    }
+}
+
+/// The Snap menu: the steps a drag goes in with Shift held (a tenth of them with Ctrl too), and
+/// what moving snaps to.
 fn snap_menu(ui: &mut egui::Ui, snap: &mut crate::personalization::SnapSteps) {
     let range = crate::personalization::SNAP_RANGE;
     ui.menu_button(tl("Snap"), |ui| {
+        ui.checkbox(&mut snap.grid, tl("Snap to Grid")).on_hover_text(tl("Go in these steps without holding Shift; Shift then drags freely"));
+        ui.checkbox(&mut snap.surface, tl("Snap to Surfaces"))
+            .on_hover_text(tl("Dragging the Move tool's middle dot lays the object on the surface under the pointer"));
+        ui.add_enabled(snap.surface, egui::Checkbox::new(&mut snap.turn_to_surface, tl("Turn to the Surface")))
+            .on_hover_text(tl("With Snap to Surfaces, the object also turns so its up follows the surface"));
+        ui.label(egui::RichText::new(tl("Hold V while moving to snap the nearest corner to the corner under the pointer")).weak());
+        ui.separator();
         crate::hint::heading_with_info(ui, tl("Steps with Shift"), tl("Hold Shift while dragging to go in these steps; Ctrl and Shift, a tenth of them."));
         egui::Grid::new("snap steps").num_columns(2).show(ui, |ui| {
             for (label, value, suffix) in [("Move by", &mut snap.distance, ""), ("Turn by", &mut snap.angle, "°"), ("Size by", &mut snap.size, "")] {
@@ -514,7 +620,14 @@ fn gpu_view<'a>(
     let gpu_view = slot.get_or_insert_with(|| {
         let target = RenderTarget::with_samples(&gpu.device, width, height, samples);
         let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), bayleaf_render::wgpu::FilterMode::Nearest);
-        GpuView { renderer: Renderer::with_samples(&gpu.device, samples, &paths.makers()), paths: paths.clone(), target, texture, preview: None }
+        GpuView {
+            renderer: Renderer::with_samples(&gpu.device, samples, &paths.makers()),
+            paths: paths.clone(),
+            target,
+            texture,
+            preview: None,
+            depth: bayleaf_render::DepthReader::new(&gpu.device, samples),
+        }
     });
     if gpu_view.paths != paths {
         gpu_view.renderer = Renderer::with_samples(&gpu.device, samples, &paths.makers());
@@ -532,6 +645,38 @@ fn gpu_view<'a>(
     gpu_view
 }
 
+impl SceneView {
+    /// Whether the picture of what covers what for the frame last drawn has come back from the
+    /// GPU, so the overlays are drawn against it.
+    #[cfg(test)]
+    pub(crate) fn covering_settled(&self) -> bool {
+        let latest = self.gpu.as_ref().and_then(|g| g.depth.latest()).map(|p| p.key());
+        latest.is_some() && latest == self.depth_asked
+    }
+}
+
+/// The newest picture of what covers what in the view, for the overlays: one is asked for each
+/// frame that differs from the last one asked for, and is used once it arrives, a frame or so
+/// later. Until the picture of this very frame is in, the view draws again shortly, so the
+/// overlays settle once nothing moves.
+fn covering(
+    asked: &mut Option<u64>,
+    gpu_view: &mut GpuView,
+    gpu: &egui_wgpu::RenderState,
+    frame: &bayleaf_render::Frame,
+    ctx: &egui::Context,
+) -> Option<std::sync::Arc<bayleaf_render::DepthPicture>> {
+    let key = bayleaf_render::frame_key(frame);
+    let latest = gpu_view.depth.latest();
+    if latest.as_ref().is_none_or(|picture| picture.key() != key) {
+        if *asked != Some(key) && gpu_view.depth.request(&gpu.device, &gpu.queue, &gpu_view.target, &frame.camera, key, DEPTH_PICTURE_SIDE) {
+            *asked = Some(key);
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
+    latest
+}
+
 /// Another tool (or no selection) ends a ground brush's stroke, so it cannot go on when the brush
 /// comes back; the next stroke is an undo step of its own.
 fn end_stroke_without_brush(view: &mut SceneView, editor: &mut Editor, brushing: bool) {
@@ -540,53 +685,76 @@ fn end_stroke_without_brush(view: &mut SceneView, editor: &mut Editor, brushing:
     }
 }
 
+/// While files from the Project panel are over the view, the pointer says what a drop does: a
+/// prefab is copied in, a script linked to the object under it (`over_object`); several files at
+/// once, or anything else, are not taken.
+fn drop_pointer(ui: &egui::Ui, response: &egui::Response, over_object: bool) {
+    let Some(asset) = response.dnd_hover_payload::<crate::project::DraggedAsset>() else { return };
+    if crate::project::refuse_many(ui.ctx(), &asset) {
+        return;
+    }
+    let cursor = if asset.relative.ends_with(".bprefab") {
+        egui::CursorIcon::Copy
+    } else if asset.is_script() && over_object {
+        egui::CursorIcon::Alias
+    } else {
+        egui::CursorIcon::NotAllowed
+    };
+    crate::project::drop_feedback(ui.ctx(), cursor, None);
+}
+
 fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &egui_wgpu::RenderState) {
-    let graphics = crate::project_settings::current(editor).graphics;
-    let shadows = graphics.shadows();
-    // The scene's post-processing, unless the view's Effects switch is off.
-    let effects = bayleaf_render::Effects { show: view.show_effects, allowed: graphics.effects.render(), camera: None };
     let (picture, (width, height)) = crate::picture_rect(ui);
     let size = picture.size();
     let ppp = ui.ctx().pixels_per_point();
     let aspect = size.x / size.y;
+    let (seen_from, through, options) = frame_options(view, editor, aspect);
 
     let samples = editor.view_samples();
     let gpu_view = gpu_view(&mut view.gpu, gpu, bayleaf_engine::draw_paths(&editor.session), (width, height), samples);
+    gpu_view.depth.poll(&gpu.device);
 
     // Every open material graph shows as it is, before it is saved.
     view.materials.set_lives(editor.session.live_materials());
-    let started = *view.started.get_or_insert_with(std::time::Instant::now);
-    let time = if editor.session.is_playing() { editor.session.play_time() as f32 } else { started.elapsed().as_secs_f32() };
     let base = editor.session.script_dir();
     let allow = |path: &std::path::Path| Ok(path.to_path_buf());
+    crate::game_fonts::give_fallback(ui.ctx(), &mut view.assets);
     let mut assets = bayleaf_render::FileAssets { base, materials: &mut view.materials, cache: &mut view.assets, allow: &allow, warnings: Vec::new() };
-    // The ground grid lies on the XZ plane, edge on in 2D.
-    let options = FrameOptions { show_grid: view.show_grid && !view.orbit.flat, selected: editor.selected, time, shadows, effects };
     let mut skeletons = Vec::new();
     let mut frame = {
         let mut posed = bayleaf_engine::animation::Posed::new(&mut assets, &editor.session);
-        let frame = bayleaf_render::extract_with(editor.session.scene(), view.orbit.view(aspect), options, &mut posed);
+        let frame = bayleaf_render::extract_with(editor.session.scene(), seen_from, options, &mut posed);
         let scene = editor.session.scene();
         for (id, world) in scene.world_matrices() {
-            let shown = view.show_skeletons || editor.selected == Some(id) || editor.also_selected.contains(&id);
-            if shown && let Some(lines) = bayleaf_render::skeleton_lines(scene, id, time, &mut posed) {
+            let shown = view.overlays.skeletons || editor.selected == Some(id) || editor.also_selected.contains(&id);
+            if shown && let Some(lines) = bayleaf_render::skeleton_lines(scene, id, options.time, &mut posed) {
                 skeletons.push((world, lines));
             }
         }
         frame
     };
     add_particles(&view.preview, editor, &mut frame, &mut assets);
+    let graphics = crate::project_settings::current(editor).graphics;
+    frame.hide_covered = graphics.hide_covered;
+    graphics.reflect_scene(&mut frame);
     frame.highlighted = editor.also_selected.clone();
     // The object a dragged script would go to is outlined too.
     frame.highlighted.extend(view.script_target);
+    // The view palette's drawing mode.
+    frame.draw_as(view.mode);
     repaint_while_moving(ui.ctx(), &frame, editor);
     repaint_for_animated_tiles(ui.ctx(), assets.materials, editor);
     // Interfaces standing in the world show where they stand; here they do not answer the pointer.
-    let no_pointer = crate::world_interface::PointerInput { ndc: None, buttons: Vec::new(), keys: Vec::new() };
+    let no_pointer = crate::world_interface::PointerInput { ndc: None, buttons: Vec::new(), keys: Vec::new(), touches: Vec::new() };
     let parts =
         crate::world_interface::View { gpu, renderer: &mut gpu_view.renderer, camera: &frame.camera, pointer: &no_pointer, interactive: false, rect: picture };
     editor.world_scene.prepare(parts, &mut editor.session, &mut editor.game_interfaces, &mut frame.items);
     gpu_view.renderer.render(&gpu.device, &gpu.queue, &gpu_view.target, &frame);
+    // Scene Reflections wait for the scene to keep still after an edit, then are drawn again.
+    if gpu_view.renderer.stats().scene_waiting {
+        ui.ctx().request_repaint_after(bayleaf_render::SCENE_REFLECTION_SETTLE);
+    }
+    let depth = covering(&mut view.depth_asked, gpu_view, gpu, &frame, ui.ctx());
 
     // What the selected camera sees, rendered small.
     let preview_camera = editor.selected.and_then(|id| bayleaf_render::object_camera(editor.session.scene(), id, bayleaf_render::Viewport::shape(aspect)));
@@ -606,8 +774,10 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
             gpu_view.preview = Some((target, texture));
         }
         // The selected camera's view, with its own post-processing.
-        let options = FrameOptions { show_grid: false, selected: None, time, shadows, effects: bayleaf_render::Effects { camera: editor.selected, ..effects } };
-        let preview_frame = bayleaf_render::extract_with(editor.session.scene(), camera, options, &mut assets);
+        let effects = bayleaf_render::Effects { camera: editor.selected, ..options.effects };
+        let options = FrameOptions { show_grid: false, selected: None, effects, ..options };
+        let mut preview_frame = bayleaf_render::extract_with(editor.session.scene(), camera, options, &mut assets);
+        graphics.reflect_scene(&mut preview_frame);
         if let Some((target, texture)) = &gpu_view.preview {
             gpu_view.renderer.render(&gpu.device, &gpu.queue, target, &preview_frame);
             *texture
@@ -623,7 +793,8 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         let t = crate::theme::tokens(ui);
         ui.painter().rect_stroke(response.rect, 0.0, egui::Stroke::new(3.0, t.accent), egui::StrokeKind::Inside);
     }
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "Scene view"));
+    let name = canvas_name(editor, through);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, &name));
     // From the Project panel: a prefab is placed in the scene; a script goes to the object under
     // the pointer, which is outlined while the script is over it.
     let ndc_at = |pos: egui::Pos2| {
@@ -632,7 +803,10 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     };
     view.script_target =
         crate::project::dragged_script(ui.ctx()).is_some().then(|| response.hover_pos()).flatten().and_then(|pos| bayleaf_render::pick(&frame, ndc_at(pos)));
-    if let Some(asset) = response.dnd_release_payload::<crate::project::DraggedAsset>() {
+    drop_pointer(ui, &response, view.script_target.is_some());
+    if let Some(asset) = response.dnd_release_payload::<crate::project::DraggedAsset>()
+        && asset.count() == 1
+    {
         if asset.relative.ends_with(".bprefab") {
             let path = editor.session.script_dir().join(&asset.relative);
             editor.place_prefab(&path);
@@ -656,7 +830,13 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     }
 
     // Handles on the selected object. Not during play: play-mode changes are thrown away on stop.
-    let projector = gizmo::Projector { view_proj: frame.camera.view_proj(), rect: response.rect, eye: frame.camera.position, origin: frame.camera.origin };
+    let projector = gizmo::Projector {
+        view_proj: frame.camera.view_proj(),
+        rect: response.rect,
+        eye: frame.camera.position,
+        origin: frame.camera.origin,
+        depth: depth.as_deref(),
+    };
     let target = editor.selected.filter(|_| !editor.session.is_playing()).and_then(|id| {
         let scene = editor.session.scene();
         let world = scene.world_matrix(id)?;
@@ -668,7 +848,9 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     let tiles = tile_target(view, editor);
     let ground = crate::terrain_brush::target(view, editor);
     end_stroke_without_brush(view, editor, ground.is_some());
-    let painting = tiles.is_some() || ground.is_some();
+    // A plugin's tool in use takes the mouse too.
+    let plugin_tool = crate::plugin_parts::tool_for_view(view, editor);
+    let painting = tiles.is_some() || ground.is_some() || plugin_tool.is_some();
     // The palette's tool: the handles, or a tool for what the selection has.
     let handles_on = matches!(crate::scene_tools::current(view, editor), crate::scene_tools::Tool::Handles(_));
     let hovered = target.as_ref().filter(|_| !painting && handles_on).and_then(|(_, world, _, _)| {
@@ -692,21 +874,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         view.gizmo_drag = Some(gizmo::Drag { handle, objects, start });
     }
     if let Some(drag) = view.gizmo_drag.clone() {
-        if let Some(pointer) = response.interact_pointer_pos().or_else(|| response.hover_pos()) {
-            // Every changed object, under one merge key: the whole drag is one undo step.
-            let key = format!("gizmo {}", editor.gesture);
-            let snap = editor.personalization.snap.held(ui.input(|i| i.modifiers));
-            for (object, moved) in gizmo::drag_to(&projector, &drag, pointer, snap) {
-                let current = editor.session.scene().get::<bayleaf_engine::scene::components::Transform>(object).cloned();
-                if current.as_ref() != Some(&moved) {
-                    editor.dispatch("scene.component.set", &serde_json::json!({ "id": object, "component": "transform", "value": moved }), Some(&key));
-                }
-            }
-        }
-        if !response.dragged() {
-            view.gizmo_drag = None;
-            editor.gesture += 1;
-        }
+        drag_handles(view, editor, ui, &response, (&projector, &frame), &drag);
     }
     if let Some((id, map, world)) = &tiles {
         paint_tiles(view, editor, ui, &response, &projector, (*id, map, *world));
@@ -714,20 +882,29 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     if let Some(ground) = ground {
         crate::terrain_brush::stroke(view, editor, ui, &response, &projector, ground);
     }
-    paint_colliders(ui, editor, &mut view.assets, &projector, view.show_colliders, response.rect);
+    crate::plugin_parts::use_tool(view, editor, ui, (&response, &frame, &projector), plugin_tool.as_ref());
+    paint_colliders(ui, editor, &mut view.assets, &projector, view.overlays.colliders, response.rect);
     let gripping = tool_grips(view, editor, ui, &response, &projector, &frame);
     crate::spline_tool::paint(ui, view, editor, &projector, response.rect);
     paint_effects_areas(ui, editor, &projector, response.rect);
+    paint_light_reaches(ui, editor, &projector, response.rect);
     paint_lights_2d(ui, editor, &projector, response.rect);
     paint_skeletons(ui, &projector, &skeletons, response.rect);
-    if view.show_navigation {
+    if view.overlays.navigation {
         paint_navigation(ui, &bayleaf_engine::navigation::overlay(&editor.session), &projector, response.rect);
+    }
+    if view.overlays.scripts {
+        let drawn = crate::script_drawings::this_frame(editor, ui.ctx());
+        crate::script_drawings::paint(ui, &drawn, &projector, response.rect, crate::script_drawings::Drawer::Scripts);
     }
     let game =
         editor.game_view.size.map_or(bayleaf_render::Viewport::new(width as f32, height as f32), |(w, h)| bayleaf_render::Viewport::new(w as f32, h as f32));
-    paint_camera_views(ui, editor, &projector, game, response.rect);
-    let icons = scene_icons(editor, &projector);
-    paint_icons(ui, &icons, editor.selected, response.rect);
+    if view.overlays.view_lines {
+        paint_camera_views(ui, editor, &projector, game, response.rect);
+    }
+    // Hidden icons cannot be clicked either.
+    let icons = if view.overlays.icons { scene_icons(editor, &projector) } else { Vec::new() };
+    paint_icons(ui, &icons, editor.selected, &projector, response.rect);
     if let Some((_, world, _, _)) = target.as_ref().filter(|_| !painting && handles_on) {
         let active = view.gizmo_drag.as_ref().map(|d| d.handle).or(hovered);
         paint_handles(ui, &projector, projector.relative(*world), view.tool, active, response.rect);
@@ -736,7 +913,8 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     // Mouse. The view stays the editor's in play mode too: the game's pointer comes from the Game
     // view, so here the mouse still orbits, pans and selects to look around the running game.
     // While a handle is dragged or a selection rectangle drawn, the view stays put.
-    let handled = view.gizmo_drag.is_some() || view.collider_drag.is_some() || view.bounds_drag.is_some() || view.spline_drag.is_some();
+    let handled =
+        view.gizmo_drag.is_some() || view.collider_drag.is_some() || view.bounds_drag.is_some() || view.slice_drag.is_some() || view.spline_drag.is_some();
     let selecting = area_selection(view, editor, ui, &response, (&projector, &frame), &icons, handled || hovered.is_some() || gripping || painting);
     if !handled && !selecting {
         move_view(view, ui, &response, size, (painting, gripping), !editor.session.is_playing(), editor.personalization.right_drag);
@@ -776,6 +954,10 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         if !view.flying {
             crate::scene_tools::keys(view, editor, ui);
             crate::spline_tool::keys(view, editor, ui);
+            if view.gizmo_drag.is_none() {
+                crate::view_palette::keys(view, ui);
+            }
+            crate::placing::keys(view, editor, ui);
         }
         if ui.input(|i| [egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown].iter().any(|k| i.key_down(*k))) {
             ui.ctx().request_repaint();
@@ -785,8 +967,40 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
             m.set_focus_lock_filter(response.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, tab: false, escape: false })
         });
     }
-    // The tool palette, over the view's left edge.
-    crate::scene_tools::palette(ui, view, editor, response.rect);
+    // The tool palette, over the view's left edge, and the view palette, at first over its right.
+    let tools = crate::scene_tools::palette(ui, view, editor, response.rect);
+    crate::plugin_parts::tool_options(ui, view, editor, response.rect, tools);
+    crate::view_palette::palette(ui, view, editor, response.rect, tools);
+}
+
+/// A handle drag going on: the dragged objects follow the pointer (snapping as the keys and the
+/// Snap menu say), and it ends when the button is let go.
+fn drag_handles(
+    view: &mut SceneView,
+    editor: &mut Editor,
+    ui: &egui::Ui,
+    response: &egui::Response,
+    (projector, frame): (&gizmo::Projector, &bayleaf_render::Frame),
+    drag: &gizmo::Drag,
+) {
+    if let Some(pointer) = response.interact_pointer_pos().or_else(|| response.hover_pos()) {
+        // Every changed object, under one merge key: the whole drag is one undo step.
+        let key = format!("gizmo {}", editor.gesture);
+        let steps = editor.personalization.snap;
+        let corner_key = ui.input(|i| i.key_down(crate::placing::CORNER_KEY));
+        let snapped = crate::placing::snapped_move(frame, projector, drag, pointer, corner_key, steps, editor.session.scene());
+        let moves = snapped.unwrap_or_else(|| gizmo::drag_to(projector, drag, pointer, steps.held(ui.input(|i| i.modifiers))));
+        for (object, moved) in moves {
+            let current = editor.session.scene().get::<bayleaf_engine::scene::components::Transform>(object).cloned();
+            if current.as_ref() != Some(&moved) {
+                editor.dispatch("scene.component.set", &serde_json::json!({ "id": object, "component": "transform", "value": moved }), Some(&key));
+            }
+        }
+    }
+    if !response.dragged() {
+        view.gizmo_drag = None;
+        editor.gesture += 1;
+    }
 }
 
 /// A left drag draws a selection rectangle (see [`crate::area_select`]); true while it is drawn.
@@ -963,9 +1177,17 @@ fn tool_grips(
             false
         }
     };
+    // A sprite's border lines lie inside its bounds: near one, its grip goes first.
+    let slices = match crate::slice_tool::target(view, editor) {
+        Some(sprite) if view.bounds_drag.is_none() => crate::slice_tool::edit(view, editor, ui, response, projector, sprite),
+        _ => {
+            view.slice_drag = None;
+            false
+        }
+    };
     let bounds = match crate::bounds_tool::target(view, editor, frame, projector) {
-        Some(face) => crate::bounds_tool::edit(view, editor, ui, response, projector, face),
-        None => {
+        Some(face) if !slices => crate::bounds_tool::edit(view, editor, ui, response, projector, face),
+        _ => {
             view.bounds_drag = None;
             false
         }
@@ -978,7 +1200,7 @@ fn tool_grips(
             false
         }
     };
-    collider || bounds || spline
+    collider || slices || bounds || spline
 }
 
 /// The mouse moves the view: the left button with Alt orbits (or pans with Shift, and in 2D), the
@@ -1084,8 +1306,10 @@ struct Icon {
     id: bayleaf_core::StableId,
     kind: IconKind,
     center: egui::Pos2,
-    /// Where the object looks or shines, on screen, when that point is in front of the camera.
-    facing: Option<egui::Pos2>,
+    /// Where it is in the world, measured from the view's origin.
+    at: Vec3,
+    /// Where the object looks or shines, in the world, when that point is in front of the camera.
+    toward: Option<Vec3>,
 }
 
 fn scene_icons(editor: &Editor, projector: &gizmo::Projector) -> Vec<Icon> {
@@ -1115,13 +1339,14 @@ fn scene_icons(editor: &Editor, projector: &gizmo::Projector) -> Vec<Icon> {
                 Some(_) => None,
                 None => Some(world.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z)),
             };
-            let facing = forward.and_then(|f| projector.project(origin + f * gizmo::handle_length(projector, origin) * 1.2));
-            Some(Icon { id, kind, center, facing })
+            let toward = forward.map(|f| origin + f * gizmo::handle_length(projector, origin) * 1.2).filter(|p| projector.project(*p).is_some());
+            Some(Icon { id, kind, center, at: origin, toward })
         })
         .collect()
 }
 
-/// What each camera sees, as thin lines: faint, and the selected camera's in the accent colour.
+/// What each camera sees, as thin lines: faint, and the selected camera's in the accent colour;
+/// the parts behind a surface in the covered look ([`crate::overlay`]).
 /// `game` is the Game view's picture, whose proportions (and pixels, for pixel art) shape them.
 fn paint_camera_views(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector, game: bayleaf_render::Viewport, clip: egui::Rect) {
     use bayleaf_engine::scene::components::Camera;
@@ -1134,10 +1359,8 @@ fn paint_camera_views(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Project
         let reach = CAMERA_VIEW_REACH;
         let selected = editor.selected == Some(id) || editor.also_selected.contains(&id);
         let stroke = if selected { egui::Stroke::new(1.5, t.accent) } else { egui::Stroke::new(1.0, t.text_muted) };
-        for (a, b) in camera_view_lines(world, camera, game, reach, projector.origin) {
-            if let (Some(a), Some(b)) = (projector.project(a), projector.project(b)) {
-                painter.line_segment([a, b], stroke);
-            }
+        for line in camera_view_lines(world, camera, game, reach, projector.origin) {
+            crate::overlay::line(&painter, projector, line, stroke);
         }
     }
 }
@@ -1182,15 +1405,11 @@ fn camera_view_lines(
     lines.into_iter().map(|(a, b)| (a + shift, b + shift)).collect()
 }
 
-/// Cameras as a body with a lens, lights as a sun; the selected one in the accent colour with a
-/// line toward where it looks or shines.
-/// Physics shapes drawn as lines: boxes as their edges, spheres and capsules as rings, 2D shapes
-/// as their outlines on the object's XY plane; triggers in the warning colour (the Inspector's
-/// Trigger switch says which they are without colour).
-/// The selected objects' Effects Areas, Baked Light Areas and Decals as their boxes' edges, in the
-/// accent colour, with the edge where an Effects Area's fade starts as a dashed box around it.
+/// The selected objects' Effects Areas, Sound Areas, Baked Light Areas, Decals and Reflection
+/// Volumes as their boxes' edges, in the accent colour, with the edge where an Effects or Sound
+/// Area's fade ends as a dashed box around it, and where a Reflection Volume's starts inside it.
 fn paint_effects_areas(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector, clip: egui::Rect) {
-    use bayleaf_engine::scene::components::{BakedLightArea, Decal, EffectsArea};
+    use bayleaf_engine::scene::components::{BakedLightArea, Decal, EffectsArea, ReflectionVolume, SoundArea};
     let t = crate::theme::tokens(ui);
     let scene = editor.session.scene();
     let painter = ui.painter().with_clip_rect(clip);
@@ -1200,10 +1419,15 @@ fn paint_effects_areas(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projec
         }
         let (size, fade) = if let Some(area) = scene.get::<EffectsArea>(id) {
             (area.size, area.fade_distance)
+        } else if let Some(area) = scene.get::<SoundArea>(id) {
+            (area.size, area.fade_distance)
         } else if let Some(area) = scene.get::<BakedLightArea>(id) {
             (area.size, 0.0)
         } else if let Some(decal) = scene.get::<Decal>(id) {
             (decal.size, 0.0)
+        } else if let Some(volume) = scene.get::<ReflectionVolume>(id) {
+            // Its blend distance lies inside the box: the dashed box is where the fade starts.
+            (volume.size, -volume.blend_distance)
         } else {
             continue;
         };
@@ -1211,20 +1435,38 @@ fn paint_effects_areas(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projec
         let m = projector.relative(bayleaf_core::math::DMat4::from_rotation_translation(rotation, translation));
         let half = Vec3::from(size) * scale.abs().as_vec3() * 0.5;
         for (grow, dashed) in [(0.0, false), (fade, true)] {
-            if dashed && grow <= 0.0 {
+            if dashed && grow == 0.0 {
                 continue;
             }
-            let h = half + Vec3::splat(grow);
+            let h = (half + Vec3::splat(grow)).max(Vec3::ZERO);
             let corner = |i: usize| Vec3::new(if i & 1 == 0 { -h.x } else { h.x }, if i & 2 == 0 { -h.y } else { h.y }, if i & 4 == 0 { -h.z } else { h.z });
             for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
-                let (Some(a), Some(b)) = (projector.project(m.transform_point3(corner(a))), projector.project(m.transform_point3(corner(b)))) else { continue };
+                let line = (m.transform_point3(corner(a)), m.transform_point3(corner(b)));
                 let stroke = egui::Stroke::new(1.5, t.accent);
                 if dashed {
-                    painter.extend(egui::Shape::dashed_line(&[a, b], stroke, 6.0, 4.0));
+                    crate::overlay::dashed(&painter, projector, line, stroke, (6.0, 4.0));
                 } else {
-                    painter.line_segment([a, b], stroke);
+                    crate::overlay::line(&painter, projector, line, stroke);
                 }
             }
+        }
+    }
+}
+
+/// The selected objects' point and spot lights as how far they reach, in the accent colour: a
+/// point light's three rings, a spot's cone ([`bayleaf_render::overlay::light_reach`]).
+fn paint_light_reaches(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector, clip: egui::Rect) {
+    let t = crate::theme::tokens(ui);
+    let scene = editor.session.scene();
+    let painter = ui.painter().with_clip_rect(clip);
+    for (id, world) in scene.world_matrices() {
+        if editor.selected != Some(id) && !editor.also_selected.contains(&id) {
+            continue;
+        }
+        let Some(wire) = bayleaf_render::overlay::light_reach(scene, id, world) else { continue };
+        let m = projector.relative(wire.place);
+        for (a, b) in &wire.lines {
+            crate::overlay::line(&painter, projector, (m.transform_point3(*a), m.transform_point3(*b)), egui::Stroke::new(1.5, t.accent));
         }
     }
 }
@@ -1250,26 +1492,22 @@ fn paint_lights_2d(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector,
         } else {
             (0.0, std::f32::consts::TAU)
         };
-        let edge: Vec<egui::Pos2> = (0..=64)
-            .filter_map(|i| {
-                let a = from + (to - from) * i as f32 / 64.0;
-                projector.project(origin + Vec3::new(a.cos(), a.sin(), 0.0) * light.radius)
-            })
-            .collect();
-        let stroke = egui::Stroke::new(1.5, t.accent);
-        let outline = match (light.kind, projector.project(origin)) {
-            (LightKind2d::Spot, Some(center)) => std::iter::once(center).chain(edge).chain(std::iter::once(center)).collect(),
-            _ => edge,
-        };
-        painter.add(egui::Shape::line(outline, stroke));
+        let edge = (0..=64).map(|i| {
+            let a = from + (to - from) * i as f32 / 64.0;
+            origin + Vec3::new(a.cos(), a.sin(), 0.0) * light.radius
+        });
+        let outline: Vec<Vec3> =
+            if light.kind == LightKind2d::Spot { std::iter::once(origin).chain(edge).chain(std::iter::once(origin)).collect() } else { edge.collect() };
+        crate::overlay::path(&painter, projector, &outline, egui::Stroke::new(1.5, t.accent));
     }
 }
 
+/// Physics shapes drawn as lines ([`bayleaf_render::overlay::collider_wire`]): every object's with
+/// `all`, else the selected objects'; triggers in the warning colour (the Inspector's Trigger
+/// switch says which they are without colour).
 fn paint_colliders(ui: &egui::Ui, editor: &Editor, models: &mut bayleaf_render::assets::AssetCache, projector: &gizmo::Projector, all: bool, clip: egui::Rect) {
-    use bayleaf_engine::scene::components::{CharacterBody, CharacterBody2d, Collider, Collider2d, ColliderShape, ColliderShape2d, Mesh, convex_outline};
+    use bayleaf_engine::scene::components::{Collider, Mesh};
     let base = editor.session.script_dir();
-    // A Mesh or Convex collider shows the box around its model; without a model physics makes it a
-    // box of its size, and that shows.
     let mut model_box = |c: &Collider, mesh: Option<&Mesh>| -> Option<(Vec3, Vec3)> {
         let model = models.model_node(&base.join(c.model_path(mesh)?), c.model_node(mesh)).ok()?;
         let (lo, hi) = (Vec3::from(model.min), Vec3::from(model.max));
@@ -1278,164 +1516,66 @@ fn paint_colliders(ui: &egui::Ui, editor: &Editor, models: &mut bayleaf_render::
     let t = crate::theme::tokens(ui);
     let scene = editor.session.scene();
     let painter = ui.painter().with_clip_rect(clip);
-    let ring = |center: Vec3, a: Vec3, b: Vec3, from: f32, to: f32, lines: &mut Vec<(Vec3, Vec3)>| {
-        const SEGMENTS: usize = 24;
-        for i in 0..SEGMENTS {
-            let (s, e) = (from + (to - from) * i as f32 / SEGMENTS as f32, from + (to - from) * (i + 1) as f32 / SEGMENTS as f32);
-            lines.push((center + a * s.cos() + b * s.sin(), center + a * e.cos() + b * e.sin()));
-        }
-    };
-    let (tau, pi) = (std::f32::consts::TAU, std::f32::consts::PI);
     for (id, world) in scene.world_matrices() {
         if !all && editor.selected != Some(id) && !editor.also_selected.contains(&id) {
             continue;
         }
-        // Physics sizes shapes by the object's scale and does not skew them: the lines are drawn
-        // unscaled, at the scaled size.
-        let (scale, rotation, translation) = world.to_scale_rotation_translation();
-        let (scale, m) = (scale.abs().as_vec3(), projector.relative(bayleaf_core::math::DMat4::from_rotation_translation(rotation, translation)));
-        let mut lines: Vec<(Vec3, Vec3)> = Vec::new();
-        let mut trigger = false;
-        if let Some(c) = scene.get::<Collider2d>(id) {
-            trigger = c.trigger;
-            let scale = scale.with_z(1.0);
-            let center = Vec3::new(c.offset[0], c.offset[1], 0.0) * scale;
-            let size = Vec3::new(c.size[0], c.size[1], 0.0) * scale;
-            let corners: Vec<Vec3> = match c.shape {
-                ColliderShape2d::Box => {
-                    let h = size * 0.5;
-                    [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].iter().map(|(x, y)| center + Vec3::new(h.x * x, h.y * y, 0.0)).collect()
-                }
-                ColliderShape2d::Polygon => {
-                    convex_outline(&c.points).unwrap_or_default().iter().map(|p| center + Vec3::new(p[0] as f32, p[1] as f32, 0.0) * scale).collect()
-                }
-                ColliderShape2d::Circle => {
-                    ring(center, Vec3::X * size.x * 0.5, Vec3::Y * size.x * 0.5, 0.0, tau, &mut lines);
-                    Vec::new()
-                }
-                ColliderShape2d::Capsule => {
-                    let r = size.x * 0.5;
-                    let half = (size.y * 0.5 - r).max(0.0);
-                    let (top, bottom) = (center + Vec3::Y * half, center - Vec3::Y * half);
-                    ring(top, Vec3::X * r, Vec3::Y * r, 0.0, pi, &mut lines);
-                    ring(bottom, -Vec3::X * r, -Vec3::Y * r, 0.0, pi, &mut lines);
-                    for s in [-1.0, 1.0] {
-                        lines.push((top + Vec3::X * r * s, bottom + Vec3::X * r * s));
-                    }
-                    Vec::new()
-                }
-            };
-            for (i, a) in corners.iter().enumerate() {
-                lines.push((*a, corners[(i + 1) % corners.len()]));
-            }
-        }
-        // A Character 2D's upright capsule, at its own size as physics makes it.
-        if let Some(c) = scene.get::<CharacterBody2d>(id) {
-            let half = (c.height * 0.5 - c.radius).max(0.0);
-            let (top, bottom) = (Vec3::Y * half, -Vec3::Y * half);
-            ring(top, Vec3::X * c.radius, Vec3::Y * c.radius, 0.0, pi, &mut lines);
-            ring(bottom, -Vec3::X * c.radius, -Vec3::Y * c.radius, 0.0, pi, &mut lines);
-            for s in [-1.0, 1.0] {
-                lines.push((top + Vec3::X * c.radius * s, bottom + Vec3::X * c.radius * s));
-            }
-        }
-        let shape = match (scene.get::<Collider>(id), scene.get::<CharacterBody>(id)) {
-            (_, Some(c)) => Some((ColliderShape::Capsule, Vec3::new(c.radius * 2.0, c.height, c.radius * 2.0), Vec3::ZERO)),
-            (Some(c), None) => {
-                trigger |= c.trigger;
-                let offset = Vec3::from(c.offset) * scale;
-                match c.shape.from_model().then(|| model_box(c, scene.get::<Mesh>(id))).flatten() {
-                    Some((size, middle)) => Some((ColliderShape::Box, size * scale, offset + middle * scale)),
-                    None if c.shape.from_model() => Some((ColliderShape::Box, Vec3::from(c.size) * scale, offset)),
-                    None => Some((c.shape, Vec3::from(c.extent()) * scale, offset)),
-                }
-            }
-            (None, None) => None,
-        };
-        if let Some((shape, size, center)) = shape {
-            let start = lines.len();
-            match shape {
-                // A plane is a box with no thickness: its outline, each edge drawn twice.
-                ColliderShape::Box | ColliderShape::Mesh | ColliderShape::Convex | ColliderShape::Plane => {
-                    let h = size * 0.5;
-                    let corner =
-                        |i: usize| Vec3::new(if i & 1 == 0 { -h.x } else { h.x }, if i & 2 == 0 { -h.y } else { h.y }, if i & 4 == 0 { -h.z } else { h.z });
-                    for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
-                        lines.push((corner(a), corner(b)));
-                    }
-                }
-                ColliderShape::Sphere => {
-                    let r = size.max_element() * 0.5;
-                    ring(Vec3::ZERO, Vec3::X * r, Vec3::Y * r, 0.0, tau, &mut lines);
-                    ring(Vec3::ZERO, Vec3::X * r, Vec3::Z * r, 0.0, tau, &mut lines);
-                    ring(Vec3::ZERO, Vec3::Y * r, Vec3::Z * r, 0.0, tau, &mut lines);
-                }
-                ColliderShape::Capsule => {
-                    let r = size.x.max(size.z) * 0.5;
-                    let half = (size.y * 0.5 - r).max(0.0);
-                    let (top, bottom) = (Vec3::Y * half, -Vec3::Y * half);
-                    ring(top, Vec3::X * r, Vec3::Z * r, 0.0, tau, &mut lines);
-                    ring(bottom, Vec3::X * r, Vec3::Z * r, 0.0, tau, &mut lines);
-                    for side in [Vec3::X, Vec3::Z] {
-                        ring(top, side * r, Vec3::Y * r, 0.0, pi, &mut lines);
-                        ring(bottom, side * r, -Vec3::Y * r, 0.0, pi, &mut lines);
-                        for s in [-1.0, 1.0] {
-                            lines.push((top + side * r * s, bottom + side * r * s));
-                        }
-                    }
-                }
-            }
-            for line in &mut lines[start..] {
-                *line = (line.0 + center, line.1 + center);
-            }
-        }
-        let color = if trigger { t.warning } else { t.axis_y };
-        for (a, b) in lines {
-            if let (Some(a), Some(b)) = (projector.project(m.transform_point3(a)), projector.project(m.transform_point3(b))) {
-                painter.line_segment([a, b], egui::Stroke::new(1.5, color));
-            }
+        let Some(wire) = bayleaf_render::overlay::collider_wire(scene, id, world, &mut model_box) else { continue };
+        let m = projector.relative(wire.place);
+        let color = if wire.trigger { t.warning } else { t.axis_y };
+        for (a, b) in &wire.lines {
+            crate::overlay::line(&painter, projector, (m.transform_point3(*a), m.transform_point3(*b)), egui::Stroke::new(1.5, color));
         }
     }
 }
 
-fn paint_icons(ui: &egui::Ui, icons: &[Icon], selected: Option<bayleaf_core::StableId>, clip: egui::Rect) {
+/// Cameras as a body with a lens, lights as a sun or a bulb; the selected one in the accent colour
+/// with a line toward where it looks or shines. An icon behind a surface is hollow and fainter.
+fn paint_icons(ui: &egui::Ui, icons: &[Icon], selected: Option<bayleaf_core::StableId>, projector: &gizmo::Projector, clip: egui::Rect) {
     let t = crate::theme::tokens(ui);
     let painter = ui.painter_at(clip);
-    let edge = egui::Stroke::new(1.5, t.backdrop);
     for icon in icons {
         let is_selected = selected == Some(icon.id);
         let color = if is_selected { t.accent } else { t.text };
         let c = icon.center;
-        if is_selected && let Some(facing) = icon.facing {
-            painter.line_segment([c, facing], egui::Stroke::new(3.0, t.backdrop));
-            painter.line_segment([c, facing], egui::Stroke::new(1.5, color));
+        if is_selected && let Some(toward) = icon.toward {
+            crate::overlay::line(&painter, projector, (icon.at, toward), egui::Stroke::new(3.0, t.backdrop));
+            crate::overlay::line(&painter, projector, (icon.at, toward), egui::Stroke::new(1.5, color));
         }
+        let hidden = projector.covered(icon.at);
+        let (fill, edge) = crate::overlay::mark(color, egui::Stroke::new(1.5, t.backdrop), hidden);
         match icon.kind {
             IconKind::Camera => {
                 let body = egui::Rect::from_center_size(c - egui::vec2(3.0, 0.0), egui::vec2(16.0, 11.0));
-                painter.rect(body, 2.0, color, edge, egui::StrokeKind::Outside);
+                painter.rect(body, 2.0, fill, edge, egui::StrokeKind::Outside);
                 let lens = vec![body.right_center(), body.right_center() + egui::vec2(7.0, -6.0), body.right_center() + egui::vec2(7.0, 6.0)];
-                painter.add(egui::Shape::convex_polygon(lens, color, edge));
+                painter.add(egui::Shape::convex_polygon(lens, fill, edge));
             }
             IconKind::Bulb => {
                 // A bulb: a round glass on a small base.
-                painter.circle(c - egui::vec2(0.0, 2.0), 6.5, color, edge);
-                painter.rect(egui::Rect::from_center_size(c + egui::vec2(0.0, 6.5), egui::vec2(6.0, 4.0)), 1.0, color, edge, egui::StrokeKind::Outside);
+                painter.circle(c - egui::vec2(0.0, 2.0), 6.5, fill, edge);
+                painter.rect(egui::Rect::from_center_size(c + egui::vec2(0.0, 6.5), egui::vec2(6.0, 4.0)), 1.0, fill, edge, egui::StrokeKind::Outside);
             }
             IconKind::Light => {
                 for i in 0..8 {
                     let a = i as f32 / 8.0 * std::f32::consts::TAU;
                     let d = egui::vec2(a.cos(), a.sin());
-                    painter.line_segment([c + d * 8.0, c + d * 12.0], egui::Stroke::new(3.5, t.backdrop));
-                    painter.line_segment([c + d * 8.0, c + d * 12.0], egui::Stroke::new(2.0, color));
+                    let ray = [c + d * 8.0, c + d * 12.0];
+                    if hidden {
+                        painter.line_segment(ray, egui::Stroke::new(1.5, crate::overlay::faint(color)));
+                    } else {
+                        painter.line_segment(ray, egui::Stroke::new(3.5, t.backdrop));
+                        painter.line_segment(ray, egui::Stroke::new(2.0, color));
+                    }
                 }
-                painter.circle(c, 5.5, color, edge);
+                painter.circle(c, 5.5, fill, edge);
             }
         }
     }
 }
 
-/// Draws the handles of `tool` for an object at `world`; `active` is drawn thicker.
+/// Draws the handles of `tool` for an object at `world`; `active` is drawn thicker. They are
+/// controls drawn on top, so they show whole whatever covers them, unlike the overlays.
 fn paint_handles(
     ui: &egui::Ui,
     projector: &gizmo::Projector,
@@ -1451,7 +1591,8 @@ fn paint_handles(
         for (axis, color) in [t.axis_x, t.axis_y, t.axis_z].into_iter().enumerate() {
             let Some(corners) = gizmo::plane_points(projector, world, axis) else { continue };
             let hot = active == Some(gizmo::Handle::plane(axis));
-            painter.add(egui::Shape::convex_polygon(corners.clone(), color.gamma_multiply(if hot { 0.8 } else { 0.35 }), egui::Stroke::NONE));
+            let fill = color.gamma_multiply(if hot { 0.8 } else { 0.35 });
+            painter.add(egui::Shape::convex_polygon(corners.clone(), fill, egui::Stroke::NONE));
             let mut outline = corners;
             if let Some(&first) = outline.first() {
                 outline.push(first);
@@ -1462,38 +1603,45 @@ fn paint_handles(
     }
     for (axis, color) in [t.axis_x, t.axis_y, t.axis_z].into_iter().enumerate() {
         let handle = gizmo::Handle::new(tool, axis);
-        let points = gizmo::handle_points(projector, world, handle);
+        let along = gizmo::handle_world_points(projector, world, handle);
+        let points: Vec<egui::Pos2> = along.iter().filter_map(|p| projector.project(*p)).collect();
         if points.len() < 2 {
             continue;
         }
         let hot = active == Some(handle);
         let stroke = egui::Stroke::new(if hot { 4.5 } else { 2.5 }, color);
         // A dark edge under each handle keeps it visible on light and dark surfaces alike.
-        painter.add(egui::Shape::line(points.clone(), egui::Stroke::new(stroke.width + 2.0, t.backdrop.gamma_multiply(0.7))));
+        let under = egui::Stroke::new(stroke.width + 2.0, t.backdrop.gamma_multiply(0.7));
+        painter.add(egui::Shape::line(points.clone(), under));
         painter.add(egui::Shape::line(points.clone(), stroke));
         let (Some(&end), Some(&before)) = (points.last(), points.get(points.len().saturating_sub(2))) else { continue };
         let dir = (end - before).normalized();
         let side = egui::vec2(-dir.y, dir.x);
         let size = if hot { 9.0 } else { 7.0 };
+        let (fill, edge) = (color, egui::Stroke::new(1.0, t.backdrop));
         match tool {
             gizmo::Tool::Move => {
                 let tip = end + dir * size * 1.6;
-                painter.add(egui::Shape::convex_polygon(vec![tip, end + side * size, end - side * size], color, egui::Stroke::new(1.0, t.backdrop)));
+                painter.add(egui::Shape::convex_polygon(vec![tip, end + side * size, end - side * size], fill, edge));
             }
             gizmo::Tool::Scale => {
-                painter.rect(
-                    egui::Rect::from_center_size(end, egui::vec2(size, size) * 1.4),
-                    1.0,
-                    color,
-                    egui::Stroke::new(1.0, t.backdrop),
-                    egui::StrokeKind::Outside,
-                );
+                painter.rect(egui::Rect::from_center_size(end, egui::vec2(size, size) * 1.4), 1.0, fill, edge, egui::StrokeKind::Outside);
             }
             gizmo::Tool::Rotate => {}
         }
     }
+    // The middle dot; with the Move tool it moves across the view (or over surfaces).
     if let Some(center) = projector.project(world.w_axis.truncate()) {
-        painter.circle(center, 3.5, t.text, egui::Stroke::new(1.0, t.backdrop));
+        let free = tool == gizmo::Tool::Move;
+        let hot = free && active == Some(gizmo::Handle::free());
+        let radius = if hot {
+            6.0
+        } else if free {
+            4.5
+        } else {
+            3.5
+        };
+        painter.circle(center, radius, t.text, egui::Stroke::new(1.0, t.backdrop));
     }
 }
 
@@ -1505,12 +1653,14 @@ fn paint_skeletons(ui: &egui::Ui, projector: &gizmo::Projector, skeletons: &[(ba
     for (world, lines) in skeletons {
         let m = projector.relative(*world);
         for (a, b) in lines {
-            if let (Some(a), Some(b)) = (projector.project(m.transform_point3(*a)), projector.project(m.transform_point3(*b))) {
-                // A dark edge under the line keeps it visible over light and dark surfaces alike.
-                painter.line_segment([a, b], egui::Stroke::new(3.0, t.backdrop));
-                painter.line_segment([a, b], egui::Stroke::new(1.5, t.accent));
-                painter.circle_filled(b, 2.5, t.accent);
+            let (a, b) = (m.transform_point3(*a), m.transform_point3(*b));
+            if projector.project(a).is_none() || projector.project(b).is_none() {
+                continue;
             }
+            // A dark edge under the line keeps it visible over light and dark surfaces alike.
+            crate::overlay::line(&painter, projector, (a, b), egui::Stroke::new(3.0, t.backdrop));
+            crate::overlay::line(&painter, projector, (a, b), egui::Stroke::new(1.5, t.accent));
+            crate::overlay::dot(&painter, projector, b, 2.5, (t.accent, egui::Stroke::NONE));
         }
     }
 }
@@ -1519,39 +1669,64 @@ fn paint_skeletons(ui: &egui::Ui, projector: &gizmo::Projector, skeletons: &[(ba
 fn paint_navigation(ui: &egui::Ui, overlay: &bayleaf_engine::navigation::Overlay, projector: &gizmo::Projector, clip: egui::Rect) {
     let t = crate::theme::tokens(ui);
     let painter = ui.painter().with_clip_rect(clip);
+    // A cell's fill, fainter where a surface covers its middle.
+    let cell_fill = |corners: &[Vec3], fill: egui::Color32| {
+        let middle = corners.iter().copied().sum::<Vec3>() / corners.len().max(1) as f32;
+        if projector.covered(middle) { crate::overlay::faint(fill) } else { fill }
+    };
     let fill = t.accent.gamma_multiply(0.3);
-    for area in &overlay.areas {
+    for area in overlay.areas.iter() {
         let m = projector.relative(bayleaf_core::math::DMat4::from_translation(area.origin));
         let mut mesh = egui::Mesh::default();
         for cell in &area.cells {
-            let corners: Option<Vec<egui::Pos2>> = cell.iter().map(|c| projector.project(m.transform_point3(*c))).collect();
+            let world: Vec<Vec3> = cell.iter().map(|c| m.transform_point3(*c)).collect();
+            let corners: Option<Vec<egui::Pos2>> = world.iter().map(|c| projector.project(*c)).collect();
             let Some(corners) = corners else { continue };
+            let color = cell_fill(&world, fill);
             let first = mesh.vertices.len() as u32;
             for p in corners {
-                mesh.colored_vertex(p, fill);
+                mesh.colored_vertex(p, color);
             }
             mesh.add_triangle(first, first + 1, first + 2);
             mesh.add_triangle(first, first + 2, first + 3);
         }
         painter.add(mesh);
         for [a, b] in &area.edges {
-            if let (Some(a), Some(b)) = (projector.project(m.transform_point3(*a)), projector.project(m.transform_point3(*b))) {
-                painter.line_segment([a, b], egui::Stroke::new(1.5, t.accent));
+            crate::overlay::line(&painter, projector, (m.transform_point3(*a), m.transform_point3(*b)), egui::Stroke::new(1.5, t.accent));
+        }
+    }
+    // The cells Navigation Obstacles cut out of paths: filled in the warning colour and crossed, so
+    // they differ from the walkable ground by more than colour.
+    let cut_fill = t.warning.gamma_multiply(0.45);
+    for area in &overlay.cut {
+        let m = projector.relative(bayleaf_core::math::DMat4::from_translation(area.origin));
+        let mut mesh = egui::Mesh::default();
+        let mut crosses = Vec::with_capacity(area.cells.len());
+        for cell in &area.cells {
+            let world: Vec<Vec3> = cell.iter().map(|c| m.transform_point3(*c)).collect();
+            let corners: Option<Vec<egui::Pos2>> = world.iter().map(|c| projector.project(*c)).collect();
+            let Some(corners) = corners else { continue };
+            let color = cell_fill(&world, cut_fill);
+            let first = mesh.vertices.len() as u32;
+            for p in &corners {
+                mesh.colored_vertex(*p, color);
             }
+            mesh.add_triangle(first, first + 1, first + 2);
+            mesh.add_triangle(first, first + 2, first + 3);
+            crosses.push((world[0], world[2]));
+        }
+        painter.add(mesh);
+        for line in crosses {
+            crate::overlay::line(&painter, projector, line, egui::Stroke::new(1.0, t.warning));
         }
     }
     for path in &overlay.paths {
-        let points: Vec<egui::Pos2> = path
-            .iter()
-            .filter_map(|p| projector.project(projector.relative(bayleaf_core::math::DMat4::from_translation(*p)).transform_point3(Vec3::ZERO)))
-            .collect();
-        for pair in points.windows(2) {
-            // A dark edge under the line keeps it visible over the floor and over light surfaces.
-            painter.line_segment([pair[0], pair[1]], egui::Stroke::new(3.5, t.backdrop));
-            painter.line_segment([pair[0], pair[1]], egui::Stroke::new(2.0, t.warning));
-        }
+        let points: Vec<Vec3> = path.iter().map(|p| projector.relative(bayleaf_core::math::DMat4::from_translation(*p)).transform_point3(Vec3::ZERO)).collect();
+        // A dark edge under the line keeps it visible over the floor and over light surfaces.
+        crate::overlay::path(&painter, projector, &points, egui::Stroke::new(3.5, t.backdrop));
+        crate::overlay::path(&painter, projector, &points, egui::Stroke::new(2.0, t.warning));
         for p in &points {
-            painter.circle_filled(*p, 3.0, t.warning);
+            crate::overlay::dot(&painter, projector, *p, 3.0, (t.warning, egui::Stroke::NONE));
         }
     }
 }

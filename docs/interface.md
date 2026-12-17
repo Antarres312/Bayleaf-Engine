@@ -36,14 +36,30 @@ Each element has a `kind` and may have:
 | `value` | A toggle's state (0 or 1), a slider's number, a progress bar's fill (0 to 1) |
 | `min`, `max` | A slider's range (0 and 1 when left out) |
 | `onClick` | The message the object's scripts get when the player clicks it, such as `openInventory`; any kind can have it (a panel, an image, a text), and it then answers the pointer and the keyboard as a button does |
-| `bind` | Shows a game state value with no script: `game:<name>`, or `player:<name>` for the first player. Text and buttons show it as text; other kinds take it as their value. `text:<key>` shows a game text (below) instead of `text` |
+| `bind` | Shows a game state value with no script: `game:<name>`, or `player:<name>` for the first player. Text and buttons show it as text; other kinds take it as their value. `text:<key>` shows a game text (below) instead of `text`, and `text:<key>#<value name>` a counted text whose form a game value's number picks |
 | `style` | Its own style properties, applied last |
+| `shown` | When an on-screen control shows: `touch` (on touch devices, the usual) or `always` (layout version 4) |
 | `children` | The elements inside it; only panels, rows, columns and lists hold others |
 
 Kinds: `panel` (a box, its children in a column unless its style says otherwise), `row`, `column`,
 `text`, `image`, `button`, `toggle`, `slider`, `textField`, `list` (a column that cuts off entries
 past its bottom and scrolls: under the mouse wheel while the game plays, or by its `value`, in points,
-with a bar along its side), `progress`, and `part` (below).
+with a bar along its side), `progress`, `part` (below), and the on-screen controls `stick` and
+`screenButton` (below).
+
+## On-screen controls
+
+For touch screens, a layout can hold a **Virtual Stick** (`stick`) and **On-Screen Buttons**
+(`screenButton`, showing its `text`). They are written as layout version 4 (and a style picking
+their kinds as style version 4). They show on touch devices (one a finger touched, or, in the web
+player, a browser that says it has a touch screen), or always with `"shown": "always"`. A finger
+that starts on one holds it, and the game does not get that finger for its own gestures; the mouse
+holds it too, and with the keyboard focus (Tab, or the D-pad) the arrow keys lean a stick and Space
+or Enter holds a button. A stick leans toward the finger, -1 to 1 each way (y up), fully at its
+edge, with a still middle (0.15 of its reach). The Input Map reads them by name: `screen:Jump` is
+held while the button (or stick) is held, `screen:Move/X+` (`X-`, `Y+`, `Y-`) how far a stick leans.
+Agents hold them with `play.input` (`screen: {name: {x, y, pressed}}`). A stick reads in the
+accessibility tree as a slider with its lean, a button as a button that is pressed or not.
 
 ## Parts
 
@@ -105,8 +121,13 @@ parent's inner size along the same axis) or `auto` (what the content needs). Sha
 | `borderWidth`, `radius` | lengths in `px` |
 | `fontSize` | 4px to 400px |
 | `textAlign` | `start`, `center` or `end` |
+| `fontFamily` | `default` (the game's font, see [fonts](fonts.md)), or a font file of the project, like `fonts/Title.ttf` (layout and style version 5) |
+| `fontWeight` | `normal`, `bold`, or 100 to 900: the file of the family beside it with the nearest weight (version 5) |
+| `italic` | `true` or `false`: the italic file of the family beside it (version 5). A file that uses any of the three is written as version 5 |
 | `visible` | `true` or `false`; a hidden element takes no room |
 | `opacity` | 0 to 1 |
+| `slices` | an image's borders in its own pixels, one, two or four as `padding` (layout and style version 3): the image is cut in nine, its corners drawn that many pixels wide (scaled with the layout) and its edges and middle stretched between them; borders wider than the box shrink alike. A file that uses it is written as version 3 |
+| `mirrorInRtl` | `true` or `false` (the usual): an image that points one way (an arrow, a hand) is drawn as in a mirror while the game plays in a language read from right to left, as the interface around it is. A file that uses it is written as version 6 |
 | `pointer` | `block` or `pass`: whether it takes the pointer, so a click on it does not also reach the game. By default controls, elements with `onClick` and boxes with a background take it; text, images and empty boxes let it through |
 
 Layout is flexible boxes only, one line each, so a layout reads the same way every time: a box lays
@@ -139,6 +160,12 @@ status bar and stays to be fixed.
 draw over those with a lower one. The Game view shows interfaces while the game plays, and as a
 preview before; the player draws them over the game.
 
+The Game view's Size menu shows the game at an aspect ratio or a resolution of its own. At a
+resolution the interface lays out on a screen that many points wide and high (a point a pixel, as
+`scene.render` draws it), then shrinks or grows with the picture, so `%` lengths, wrapping and what
+fits are as a player at that size sees them; the pointer and fingers reach its controls through the
+same scaling. To check a size without a window, give `scene.render` its `width` and `height`.
+
 ## In the world
 
 With `space: world` an Interface stands in the scene instead of over the screen: a flat panel at
@@ -152,7 +179,9 @@ The Scene view shows it where it stands.
 While the game plays, the pointer reaches the nearest panel it points at, through the scene, and
 the panel's buttons, toggles, sliders and On Click elements answer as on the screen, with the same
 messages to the scripts; a click on an element that takes the pointer is not also the game's.
-Something in the scene in front of a panel keeps the pointer from it. A press on a panel gives it the
+On a touch screen the first finger drives the pointer, so it presses a panel as a click does, and
+a finger that touches down where a panel's element takes the pointer is the panel's: the game does
+not get it for its own touches and gestures. Something in the scene in front of a panel keeps the pointer from it. A press on a panel gives it the
 keyboard and the gamepad (typing goes into its focused text field, the D-pad moves between its
 controls) until a press lands elsewhere. Commands and scripts treat a world interface as any other.
 Not yet: a world panel's elements in the accessibility tree.
@@ -201,6 +230,36 @@ agent (`play.language.set`) or the player's earlier choice changes the language,
 follows at once. In the Interface panel, write `text:<key>` in the Bind field. Outside play the
 element shows its own `text`, so write the default language's text there too.
 
+A counted text (a key per plural form, `coins.one`, `coins.few`, `coins.other`) takes its count from
+a game value: `text:<key>#<value name>`, such as `text:coins#coins`, shows the form the language
+uses for the number of the game state value `coins` (the game's, then the first player's; rounded to
+a whole number, and 0 while it is not set, as scripts read it) and fills `{count}` with it; other
+placeholders are filled as above. It follows when the value or the language changes. The key is 1
+to 128 bytes and the value name 1 to 64, with one `#` between them; a layout with another `text:`
+form is refused when it is checked.
+
+A panel, row, column or list whose `bind` is `language:menu` is the game's language menu: while
+the game plays it holds a button for each of the project's languages, named in that language
+(`Polski`, `Deutsch`; by its code where our table has no name), with the class `language` and, for
+the language the game plays in, `chosen`, so styles can mark it. Each button is named and sends
+`language:<code>`; pressing it plays in that language (kept for the next plays, as a script's
+choice is), and the object's scripts hear the message too. The Interface panel's Add menu has
+Language Menu, which adds such a column. Outside play it shows its own children.
+
+### Languages read from right to left
+
+While the game plays in a language read from right to left (Arabic, Hebrew, Persian, Urdu and the
+others written in those scripts, or a code with such a script subtag, like `az-Arab`), its
+interfaces are mirrored: each box is laid out as usual and then turned across the screen, so a row
+starts on the right, a box's left padding is on its right and a list's scroll bar is on its left.
+Text's `start` is the right edge and `end` the left; a toggle's box stands on the right of its
+words; sliders and progress bars fill from the right, and the left arrow key raises a slider.
+Pictures are not flipped, except those that point one way (an arrow, a hand) and say so with the
+style property `mirrorInRtl: true`: they are drawn as in a mirror, a picture cut in nine with its
+borders changing sides too. The text itself is shaped and ordered as the language reads (joined
+Arabic letters, Latin words inside Hebrew left to right). The interface preview mirrors for the
+project's default language. Such languages are offered in the language menu like any other.
+
 ## Commands
 
 `ui.layout.get` and `ui.layout.set` (`{path, layout}`), `ui.style.get` and `ui.style.set`
@@ -218,4 +277,5 @@ field, as the player would. `asset.create` makes a layout (`interface`) or a sty
 
 ## Not yet
 
-Right-to-left text.
+A picture that points a way (an arrow) is not flipped for a language read from right to left; a
+style cannot yet choose a picture per direction.

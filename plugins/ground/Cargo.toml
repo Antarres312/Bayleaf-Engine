@@ -1,0 +1,11 @@
+[package]
+name = "example-ground"
+description = "An example Bayleaf plugin: patches of ground shaped by a height map file, drawn and collided with, raised with a brush, with markers planted on them."
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+bayleaf-plugin-api = { path = "../../crates/plugin-api" }
+serde = { version = "1", features = ["derive"] }

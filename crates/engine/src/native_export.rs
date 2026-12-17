@@ -66,17 +66,17 @@ pub struct NativeBuild {
 /// The player crate's binary.
 const BINARY: &str = "game";
 
-/// Writes the workspace that builds `program` with `scripts` built in, and the game's pack `game`
+/// What a native player has built in: the game's Rust scripts and its plugins (`crate::plugins`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BuiltIn<'a> {
+    pub scripts: &'a [NativeSource],
+    pub plugins: &'a [crate::plugins::build::Source],
+}
+
+/// Writes the workspace that builds `program` with `code` built in (the scripts and plugins), and the game's pack `game`
 /// in it, in `folder` (made if needed; its earlier build output is kept, so building again is quicker).
-pub fn prepare(
-    engine: &Path,
-    project: &Path,
-    scripts: &[NativeSource],
-    modules: &[&str],
-    folder: &Path,
-    program: &Path,
-    game: &[u8],
-) -> Result<NativeBuild, String> {
+pub fn prepare(engine: &Path, project: &Path, code: BuiltIn<'_>, modules: &[&str], folder: &Path, program: &Path, game: &[u8]) -> Result<NativeBuild, String> {
+    let BuiltIn { scripts, plugins } = code;
     let fail = |what: &Path, e: std::io::Error| format!("cannot write {}: {e}", what.display());
     std::fs::create_dir_all(folder.join("player").join("src")).map_err(|e| fail(folder, e))?;
     let copies = folder.join("scripts");
@@ -100,9 +100,16 @@ pub fn prepare(
         std::fs::copy(&lock, folder.join("Cargo.lock")).map_err(|e| fail(&folder.join("Cargo.lock"), e))?;
     }
     let player = folder.join("player").join("Cargo.toml");
-    std::fs::write(&player, player_manifest(engine, &names, modules)).map_err(|e| fail(&player, e))?;
+    let mut manifest = player_manifest(engine, &names, modules);
+    if !plugins.is_empty() {
+        // The game's plugins, built in and registered before it starts.
+        let path = engine.join("crates").join("engine").to_string_lossy().replace('\\', "/");
+        manifest.push_str(&format!("bayleaf-engine = {{ path = \"{path}\", default-features = false }}\n"));
+        manifest.push_str(&crate::plugins::build::dependency_lines(plugins)?);
+    }
+    std::fs::write(&player, manifest).map_err(|e| fail(&player, e))?;
     let main = folder.join("player").join("src").join("main.rs");
-    std::fs::write(&main, player_main(scripts, &names)).map_err(|e| fail(&main, e))?;
+    std::fs::write(&main, player_main(scripts, &names, plugins)).map_err(|e| fail(&main, e))?;
     // The game's files, built into the program (main.rs includes them).
     let pack = folder.join(crate::pack::PACK_FILE);
     std::fs::write(&pack, game).map_err(|e| fail(&pack, e))?;
@@ -427,7 +434,7 @@ fn player_manifest(engine: &Path, names: &[String], modules: &[&str]) -> String 
     text
 }
 
-fn player_main(scripts: &[NativeSource], names: &[String]) -> String {
+fn player_main(scripts: &[NativeSource], names: &[String], plugins: &[crate::plugins::build::Source]) -> String {
     let entries: String = scripts
         .iter()
         .zip(names)
@@ -435,8 +442,9 @@ fn player_main(scripts: &[NativeSource], names: &[String]) -> String {
         .map(|(i, (script, name))| format!("        // {name}\n        (PathBuf::from({:?}), script_{i}::bayleaf_native()),\n", script.module))
         .collect();
     let pack = crate::pack::PACK_FILE;
+    let plugins = if plugins.is_empty() { String::new() } else { crate::plugins::build::registration(plugins) };
     format!(
-        "//! The game's player with its Rust scripts and its files built in (native mode). Written by the export; do not edit.\n\nuse std::path::PathBuf;\n\n/// The game's files (`game.pack`, in the workspace).\nstatic GAME: &[u8] = include_bytes!(\"../../{pack}\");\n\nfn main() -> std::process::ExitCode {{\n    let natives = vec![\n{entries}    ];\n    match bayleaf_player::run_game(natives, Some(GAME)) {{\n        Ok(()) => std::process::ExitCode::SUCCESS,\n        Err(error) => {{\n            eprintln!(\"{{error:#}}\");\n            std::process::ExitCode::FAILURE\n        }}\n    }}\n}}\n"
+        "//! The game's player with its Rust scripts and its files built in (native mode). Written by the export; do not edit.\n\nuse std::path::PathBuf;\n\n/// The game's files (`game.pack`, in the workspace).\nstatic GAME: &[u8] = include_bytes!(\"../../{pack}\");\n\nfn main() -> std::process::ExitCode {{\n{plugins}    let natives = vec![\n{entries}    ];\n    match bayleaf_player::run_game(natives, Some(GAME)) {{\n        Ok(()) => std::process::ExitCode::SUCCESS,\n        Err(error) => {{\n            eprintln!(\"{{error:#}}\");\n            std::process::ExitCode::FAILURE\n        }}\n    }}\n}}\n"
     )
 }
 

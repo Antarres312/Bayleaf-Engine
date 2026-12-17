@@ -89,6 +89,195 @@ pub fn log(text: &str) {
     abi::log(text);
 }
 
+/// Shapes a script draws for one frame, in world space and a colour (red, green, blue from 0 to 1),
+/// which the Scene view draws over the scene and, while playing, the Game view too where its
+/// toggle shows them. Draw in [`Script::draw`] and [`Script::draw_selected`], or in an update for
+/// that step. Each call answers whether the shape was kept: not past the limit of
+/// [`draw::MAX_SHAPES`] for one object in a step or a drawing, nor in a game, where nothing draws.
+/// Numbers that are not finite are not drawn.
+///
+/// Where a surface covers a shape, its lines show fainter and dashed; [`draw::styled`] chooses
+/// another [`draw::LineStyle`] for the shapes drawn through it:
+///
+/// ```no_run
+/// use bayleaf_script_sdk::draw::{self, LineStyle};
+/// draw::styled(LineStyle::Solid).wire_sphere([0.0, 1.0, 0.0], 2.0, [1.0, 0.5, 0.0]);
+/// ```
+pub mod draw {
+    /// Most shapes one script of one object keeps in a step, and again in each drawing.
+    pub const MAX_SHAPES: u32 = 1024;
+
+    /// How a shape's lines show where a surface covers them in the Scene view.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum LineStyle {
+        /// Solid where seen; fainter and dashed where a surface covers it (a point: hollow).
+        #[default]
+        DashedWhenHidden,
+        /// Never dashed; fainter where a surface covers it, so covered and seen still differ.
+        Solid,
+        /// Always dashed (a point: hollow); fainter where a surface covers it.
+        Dashed,
+    }
+
+    impl LineStyle {
+        /// Its number in the ABI, which `draw`'s kind holds above its low 8 bits.
+        const fn number(self) -> i32 {
+            match self {
+                LineStyle::DashedWhenHidden => 0,
+                LineStyle::Solid => 1,
+                LineStyle::Dashed => 2,
+            }
+        }
+    }
+
+    /// Draws shapes in a line style: `draw::styled(LineStyle::Dashed).line(from, to, color)`.
+    /// The functions of this module draw as [`Pen::default`], in [`LineStyle::DashedWhenHidden`].
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Pen {
+        style: LineStyle,
+    }
+
+    /// A [`Pen`] that draws in `style`.
+    pub const fn styled(style: LineStyle) -> Pen {
+        Pen { style }
+    }
+
+    impl Pen {
+        /// The same pen, drawing in `style`.
+        pub const fn style(self, style: LineStyle) -> Pen {
+            Pen { style }
+        }
+
+        fn shape(self, kind: i32, a: [f32; 3], b: [f32; 3], size: f32, color: [f32; 3]) -> bool {
+            crate::abi::draw(kind | self.style.number() << 8, a, b, size, [color[0], color[1], color[2], 1.0])
+        }
+
+        /// A line from one point to another.
+        pub fn line(self, from: [f32; 3], to: [f32; 3], color: [f32; 3]) -> bool {
+            self.shape(0, from, to, 0.0, color)
+        }
+
+        /// A line from a point, as long as `direction`.
+        pub fn ray(self, from: [f32; 3], direction: [f32; 3], color: [f32; 3]) -> bool {
+            self.shape(1, from, direction, 0.0, color)
+        }
+
+        /// A line with a head at `to`.
+        pub fn arrow(self, from: [f32; 3], to: [f32; 3], color: [f32; 3]) -> bool {
+            self.shape(2, from, to, 0.0, color)
+        }
+
+        /// The edges of a box lined up with the world's axes: its centre and full size.
+        pub fn wire_box(self, center: [f32; 3], size: [f32; 3], color: [f32; 3]) -> bool {
+            self.shape(3, center, size, 0.0, color)
+        }
+
+        /// A sphere's outline: three circles across the axes.
+        pub fn wire_sphere(self, center: [f32; 3], radius: f32, color: [f32; 3]) -> bool {
+            self.shape(4, center, [0.0; 3], radius, color)
+        }
+
+        /// A circle around `normal` (a direction), such as a range on the ground around up.
+        pub fn wire_circle(self, center: [f32; 3], normal: [f32; 3], radius: f32, color: [f32; 3]) -> bool {
+            self.shape(5, center, normal, radius, color)
+        }
+
+        /// A dot `size` pixels across at any distance (0 for the usual size).
+        pub fn point(self, at: [f32; 3], size: f32, color: [f32; 3]) -> bool {
+            self.shape(6, at, [0.0; 3], size, color)
+        }
+    }
+
+    /// A line from one point to another.
+    pub fn line(from: [f32; 3], to: [f32; 3], color: [f32; 3]) -> bool {
+        Pen::default().line(from, to, color)
+    }
+
+    /// A line from a point, as long as `direction`.
+    pub fn ray(from: [f32; 3], direction: [f32; 3], color: [f32; 3]) -> bool {
+        Pen::default().ray(from, direction, color)
+    }
+
+    /// A line with a head at `to`.
+    pub fn arrow(from: [f32; 3], to: [f32; 3], color: [f32; 3]) -> bool {
+        Pen::default().arrow(from, to, color)
+    }
+
+    /// The edges of a box lined up with the world's axes: its centre and full size.
+    pub fn wire_box(center: [f32; 3], size: [f32; 3], color: [f32; 3]) -> bool {
+        Pen::default().wire_box(center, size, color)
+    }
+
+    /// A sphere's outline: three circles across the axes.
+    pub fn wire_sphere(center: [f32; 3], radius: f32, color: [f32; 3]) -> bool {
+        Pen::default().wire_sphere(center, radius, color)
+    }
+
+    /// A circle around `normal` (a direction), such as a range on the ground around up.
+    pub fn wire_circle(center: [f32; 3], normal: [f32; 3], radius: f32, color: [f32; 3]) -> bool {
+        Pen::default().wire_circle(center, normal, radius, color)
+    }
+
+    /// A dot `size` pixels across at any distance (0 for the usual size).
+    pub fn point(at: [f32; 3], size: f32, color: [f32; 3]) -> bool {
+        Pen::default().point(at, size, color)
+    }
+
+    /// Text at a point in the world, facing the view (up to 256 bytes). Text always shows whole,
+    /// so it stays readable, and has no line style.
+    pub fn text(at: [f32; 3], text: &str, color: [f32; 3]) -> bool {
+        crate::abi::draw_text(text, at, [color[0], color[1], color[2], 1.0])
+    }
+}
+
+/// A description (see [`describe`]) saying which drawing events the script uses: `"draw"` runs
+/// [`Script::draw`], `"drawSelected"` runs [`Script::draw_selected`].
+pub fn with_drawing(mut description: String, draws: bool, selected: bool) -> String {
+    if (draws || selected) && description.ends_with('}') {
+        description.pop();
+        if draws {
+            description.push_str(", \"draw\": true");
+        }
+        if selected {
+            description.push_str(", \"drawSelected\": true");
+        }
+        description.push('}');
+    }
+    description
+}
+
+/// A description (see [`describe`]) with the script it derives from (`"base"`) and the functions
+/// it lets others call (`"functions"`), when it says.
+pub fn with_callable(mut description: String, base: &str, functions: &[Function]) -> String {
+    if (base.is_empty() && functions.is_empty()) || !description.ends_with('}') {
+        return description;
+    }
+    description.pop();
+    if !base.is_empty() {
+        description.push_str(&format!(", \"base\": \"{}\"", escape(base)));
+    }
+    if !functions.is_empty() {
+        let values =
+            |list: &[(&str, ValueKind)]| list.iter().map(|(name, kind)| format!("\"{}:{}\"", escape(name), kind.code())).collect::<Vec<_>>().join(", ");
+        let listed: Vec<String> = functions
+            .iter()
+            .map(|f| {
+                format!(
+                    "{{\"name\": \"{}\", \"inputs\": [{}], \"outputs\": [{}], \"invoke\": {}, \"tree\": {}}}",
+                    escape(f.name),
+                    values(f.inputs),
+                    values(f.outputs),
+                    f.invoke,
+                    f.tree
+                )
+            })
+            .collect();
+        description.push_str(&format!(", \"functions\": [{}]", listed.join(", ")));
+    }
+    description.push('}');
+    description
+}
+
 /// A number property ([`Property::Number`]) as the scene sets it, else its default; a whole number
 /// or true/false reads as a number too. `None` when the script declares no such property.
 pub fn property(name: &str) -> Option<f32> {
@@ -343,6 +532,20 @@ pub fn mouse_down(button: Button) -> bool {
     abi::mouse_down(button as i32)
 }
 
+/// The volume of the project's sound group `group` (Music, Effects, Voices or one of the
+/// project's own), 0 to 1, as the game's settings set it; `None` when the project has no such
+/// group.
+pub fn group_volume(group: &str) -> Option<f32> {
+    abi::sound_group_volume(group)
+}
+
+/// Sets the volume of the sound group `group`, 0 to 1, as a settings menu does; the group's
+/// sounds and the groups in it follow at once, and the game keeps it for its next plays. False
+/// when the project has no such group.
+pub fn set_group_volume(group: &str, volume: f32) -> bool {
+    abi::sound_group_set_volume(group, volume)
+}
+
 /// Plays a sound file (relative to the project folder) once from a world position, after this step.
 pub fn play_sound_at(path: &str, position: [f32; 3], volume: f32) -> bool {
     abi::sound_play_at(path, position, volume)
@@ -365,6 +568,13 @@ pub fn unload_scene(path: &str) -> bool {
 /// the key itself.
 pub fn game_text(key: &str) -> String {
     abi::text_get(key)
+}
+
+/// The game text of `key` for `count`, in the form the language uses for that many (the key with
+/// `.one`, `.few`, `.other` and so on after it, else `key` itself), with `{count}` filled in: so
+/// "1 apple" and "5 apples" in English, and "5 jabłek" in Polish.
+pub fn game_text_count(key: &str, count: i32) -> String {
+    abi::text_count(key, count)
 }
 
 /// [`game_text`] with its `{name}` placeholders filled in from `values`; a name not among them
@@ -423,6 +633,50 @@ pub fn set_language(code: &str) -> bool {
     abi::language_set(code)
 }
 
+/// A save slot of the game, as [`save_slots`] lists them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveSlot {
+    pub name: String,
+    /// What the game said of it when it saved ([`save_game`]'s label).
+    pub label: String,
+    /// When it was saved, as RFC 3339 in UTC (`2026-12-15T10:30:00Z`).
+    pub saved_at: String,
+}
+
+/// The message every script gets once a save was loaded (value 0), after the objects took the
+/// state it kept.
+pub const GAME_LOADED: &str = "gameLoaded";
+
+/// Saves the game to the slot `name` after this step, with `label` to show in a list of saves:
+/// each object with a Saved Object keeps what it says (its components, its scripts' properties, a
+/// placed copy of a prefab), and the game's and players' values. A slot of that name is saved
+/// over. False, and nothing saved, for a name that cannot be a slot's (1 to 64 bytes of letters,
+/// digits, spaces, `-`, `_` and `.`, starting with a letter or digit) or a label over 256 bytes.
+pub fn save_game(name: &str, label: &str) -> bool {
+    abi::save_slot(name, label, false)
+}
+
+/// [`save_game`] with a small picture of the game as it is drawn, for a list of saves to show.
+pub fn save_game_with_picture(name: &str, label: &str) -> bool {
+    abi::save_slot(name, label, true)
+}
+
+/// Loads the slot `name` after this step: its scene starts again and its objects take the state
+/// it kept; then every script gets [`GAME_LOADED`]. False for a slot not listed as this step began.
+pub fn load_game(name: &str) -> bool {
+    abi::slot_ask(name, false)
+}
+
+/// Deletes the slot `name` after this step. False for a slot not listed as this step began.
+pub fn delete_save(name: &str) -> bool {
+    abi::slot_ask(name, true)
+}
+
+/// The game's save slots, newest first. A slot saved or deleted in this step shows from the next.
+pub fn save_slots() -> Vec<SaveSlot> {
+    abi::save_slots().into_iter().map(|[name, label, saved_at]| SaveSlot { name, label, saved_at }).collect()
+}
+
 /// An object kept from step to step, from [`Object::keep`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Kept(i32);
@@ -465,6 +719,14 @@ impl Object {
     /// Puts the object on a layer (0 to 31) after the step; false when there were too many requests.
     pub fn set_layer(self, layer: u32) -> bool {
         abi::layer_set(self.0, layer)
+    }
+
+    /// Shows another image on the object's Sprite after the step, all of it: a PNG or JPEG
+    /// relative to the project folder, or `""` for none. In an exported game whose images went
+    /// into sheets, the sprite shows the image's part of its sheet. False when there were too many
+    /// requests.
+    pub fn set_sprite_image(self, image: &str) -> bool {
+        abi::sprite_image(self.0, image)
     }
 
     /// The first object with this name, in hierarchy order.
@@ -543,6 +805,23 @@ impl Object {
         abi::animation_trigger(self.0, name)
     }
 
+    /// Sets how much the limb of the object's Inverse Kinematics that ends at the joint `joint`
+    /// reaches, from 0 (as animated) to 1, after this step.
+    pub fn set_limb_weight(self, joint: &str, weight: f32) -> bool {
+        abi::limb_weight(self.0, joint, weight.clamp(0.0, 1.0))
+    }
+
+    /// Sets the object the limb ending at the joint `joint` reaches for (or none), after this step.
+    pub fn set_limb_target(self, joint: &str, target: Option<Object>) -> bool {
+        abi::limb_target(self.0, joint, target.map_or(0, |o| o.0))
+    }
+
+    /// Turns the object's skeleton bodies limp (they fall and the model follows them), or back to
+    /// following its animation, after this step.
+    pub fn set_limp(self, limp: bool) -> bool {
+        abi::limp_set(self.0, limp)
+    }
+
     /// The animation state the object is in, when it runs animation states (as of the last step).
     pub fn animation_state(self) -> Option<String> {
         abi::animation_state(self.0)
@@ -585,6 +864,76 @@ impl Object {
     /// Sets the object value `name` of the object's behaviour tree (or clears it), after this step.
     pub fn set_tree_object(self, name: &str, object: Option<Object>) -> bool {
         abi::tree_set_object(self.0, name, object.map_or(0, |o| o.0))
+    }
+
+    /// The text value `name` of the object's behaviour tree (a file value gives its path, empty
+    /// for none); `None` when it has no such value.
+    pub fn tree_text(self, name: &str) -> Option<String> {
+        abi::tree_text(self.0, name)
+    }
+
+    /// Sets the text (or file) value `name` of the object's behaviour tree, after this step. A file
+    /// value takes only a path of its kind of file, or empty for none.
+    pub fn set_tree_text(self, name: &str, text: &str) -> bool {
+        abi::tree_set_text(self.0, name, text)
+    }
+
+    /// The items of the list value `name` of the object's behaviour tree, as the last step left
+    /// them; `None` when it has no such list.
+    pub fn tree_list(self, name: &str) -> Option<Vec<TreeItem>> {
+        let items = abi::tree_list(self.0, name)?;
+        Some(items.into_iter().map(tree_item).collect())
+    }
+
+    /// The keys and values of the map value `name` of the object's behaviour tree, in the keys'
+    /// order, as the last step left them; `None` when it has no such map.
+    pub fn tree_map(self, name: &str) -> Option<Vec<(String, TreeItem)>> {
+        let entries = abi::tree_map(self.0, name)?;
+        Some(entries.into_iter().map(|(key, value)| (key, tree_item(value))).collect())
+    }
+
+    /// Keeps `value` under `key` in the map value `name` of the object's behaviour tree, in place
+    /// of what it held there, after this step (as the map's type holds it; a value of another kind
+    /// is an error in the console).
+    pub fn tree_map_set(self, name: &str, key: &str, value: EventValue<'_>) -> bool {
+        let slot = event_slots(&[value]).pop();
+        slot.is_some_and(|slot| abi::tree_map_put(self.0, name, key, &slot))
+    }
+
+    /// Takes `key` and its value out of the map value `name`, after this step.
+    pub fn tree_map_remove(self, name: &str, key: &str) -> bool {
+        abi::tree_map_remove(self.0, name, key)
+    }
+
+    /// Takes every key out of the map value `name`, after this step.
+    pub fn tree_map_clear(self, name: &str) -> bool {
+        abi::tree_map_clear(self.0, name)
+    }
+
+    /// Adds `value` at the end of the list value `name` of the object's behaviour tree, after this
+    /// step (as the list's type holds it; a value of another kind is an error in the console).
+    pub fn tree_list_add(self, name: &str, value: EventValue<'_>) -> bool {
+        tree_list_put(self, name, 0, 0, value)
+    }
+
+    /// Inserts `value` at `index` (from 0) of the list value `name`, after this step.
+    pub fn tree_list_insert(self, name: &str, index: usize, value: EventValue<'_>) -> bool {
+        tree_list_put(self, name, 1, index, value)
+    }
+
+    /// Puts `value` in place of the item at `index` of the list value `name`, after this step.
+    pub fn tree_list_set(self, name: &str, index: usize, value: EventValue<'_>) -> bool {
+        tree_list_put(self, name, 2, index, value)
+    }
+
+    /// Takes the item at `index` out of the list value `name`, after this step.
+    pub fn tree_list_remove(self, name: &str, index: usize) -> bool {
+        abi::tree_list_remove(self.0, name, i32::try_from(index).unwrap_or(i32::MAX))
+    }
+
+    /// Takes every item out of the list value `name`, after this step.
+    pub fn tree_list_clear(self, name: &str) -> bool {
+        abi::tree_list_clear(self.0, name)
     }
 
     /// Finishes the Run Function task the object's behaviour tree waits on (one whose Finishes is
@@ -656,6 +1005,33 @@ impl Object {
         abi::timeline_stop(self.0)
     }
 
+    /// Plays the cutscene of its Cutscene Player from the start after this step; its scripts hear
+    /// `cutsceneStarted`. False when this call asked too often.
+    pub fn play_cutscene(self) -> bool {
+        abi::cutscene_play(self.0)
+    }
+
+    /// Stops its cutscene where it is after this step; the scene's own camera shows again.
+    pub fn stop_cutscene(self) -> bool {
+        abi::cutscene_stop(self.0)
+    }
+
+    /// Pauses its cutscene where it is (`true`), or goes on with it (`false`), after this step.
+    pub fn pause_cutscene(self, paused: bool) -> bool {
+        abi::cutscene_pause(self.0, paused)
+    }
+
+    /// Moves its cutscene to `seconds` from its start after this step. Going forward sends the
+    /// messages it passes, in order, and plays none of its sounds.
+    pub fn seek_cutscene(self, seconds: f32) -> bool {
+        abi::cutscene_seek(self.0, seconds)
+    }
+
+    /// Whether its cutscene plays, as of the last step (not once stopped, paused or at its end).
+    pub fn cutscene_playing(self) -> bool {
+        abi::cutscene_playing(self.0)
+    }
+
     /// Its name, as the step began.
     pub fn name(self) -> String {
         abi::name_of(self.0)
@@ -722,6 +1098,12 @@ impl Object {
     /// Makes its character jump with an upward speed after this step, if it stands on something.
     pub fn jump(self, speed: f32) -> bool {
         abi::character_jump(self.0, speed)
+    }
+
+    /// Lets its 2D character drop down through the one-way colliders and tiles it stands on, for
+    /// `seconds` after this step (at most 5; a quarter of a second is usually enough).
+    pub fn drop_through(self, seconds: f32) -> bool {
+        abi::character_drop_through(self.0, seconds)
     }
 
     /// True while its character stands on something (as the step began).
@@ -855,6 +1237,144 @@ impl ValueKind {
     }
 }
 
+/// A function a script lets others call ([`Script::FUNCTIONS`]): its name, its inputs and outputs
+/// in order, whether other scripts call it through the script's component (`invoke`: a visual
+/// script's Call Function, or [`Component::call`]; [`Script::call`] runs it at once and gives back
+/// its outputs) and whether a behaviour tree's Run Function does (`tree`: the message `call:` and
+/// the name, in [`Script::message`]).
+///
+/// Only functions whose inputs and outputs are each one value (not a list, a map or a component)
+/// can be called through a component.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Function {
+    pub name: &'static str,
+    pub inputs: &'static [(&'static str, ValueKind)],
+    pub outputs: &'static [(&'static str, ValueKind)],
+    pub invoke: bool,
+    pub tree: bool,
+}
+
+/// A value a function gives back, or that [`Component::call`] brings back from one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CallValue {
+    Number(f32),
+    Whole(i32),
+    Flag(bool),
+    /// A vector or a colour.
+    Vector([f32; 3]),
+    Text(String),
+    Object(Option<Object>),
+}
+
+impl CallValue {
+    /// As an event's value, to give it to the host.
+    fn as_event(&self) -> abi::EventSlot<'_> {
+        match self {
+            CallValue::Number(v) => abi::EventSlot::Number(*v),
+            CallValue::Whole(v) => abi::EventSlot::Whole(*v),
+            CallValue::Flag(v) => abi::EventSlot::Flag(*v),
+            CallValue::Vector(v) => abi::EventSlot::Vector(*v),
+            CallValue::Text(t) => abi::EventSlot::Text(t),
+            CallValue::Object(o) => abi::EventSlot::Object(o.map_or(0, |o| o.0)),
+        }
+    }
+}
+
+/// What a function another script ran gave back ([`Component::call`]), in the order it declares
+/// its outputs. Each reader converts as an event's values do (a whole number reads as a number) and
+/// gives the type's zero for an output that is not there.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Outputs(Vec<CallValue>);
+
+impl Outputs {
+    /// The output at `index`, as given.
+    pub fn get(&self, index: usize) -> Option<&CallValue> {
+        self.0.get(index)
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn number(&self, index: usize) -> f32 {
+        match self.get(index) {
+            Some(CallValue::Number(v)) => *v,
+            Some(CallValue::Whole(v)) => *v as f32,
+            Some(CallValue::Flag(v)) => f32::from(u8::from(*v)),
+            _ => 0.0,
+        }
+    }
+
+    pub fn whole(&self, index: usize) -> i32 {
+        match self.get(index) {
+            Some(CallValue::Whole(v)) => *v,
+            _ => self.number(index) as i32,
+        }
+    }
+
+    pub fn flag(&self, index: usize) -> bool {
+        match self.get(index) {
+            Some(CallValue::Flag(v)) => *v,
+            _ => self.number(index) != 0.0,
+        }
+    }
+
+    pub fn vector(&self, index: usize) -> [f32; 3] {
+        match self.get(index) {
+            Some(CallValue::Vector(v)) => *v,
+            _ => [0.0; 3],
+        }
+    }
+
+    pub fn text(&self, index: usize) -> &str {
+        match self.get(index) {
+            Some(CallValue::Text(t)) => t,
+            _ => "",
+        }
+    }
+
+    pub fn object(&self, index: usize) -> Option<Object> {
+        match self.get(index) {
+            Some(CallValue::Object(o)) => *o,
+            _ => None,
+        }
+    }
+
+    /// The outputs, as given.
+    pub fn into_vec(self) -> Vec<CallValue> {
+        self.0
+    }
+}
+
+/// Why [`Component::call`] ran nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallError {
+    /// The component's object is gone, or its script does not run (or not yet).
+    NoComponent,
+    /// Its script declares no such function that others may call.
+    NoFunction,
+    /// Its script declares the function but was built before such calls (an older SDK).
+    NotCallable,
+    /// Calls do not run here: a drawing event changes nothing.
+    NotHere,
+}
+
+/// Runs the function at `function` in `T::FUNCTIONS` for a script that calls it through this
+/// script's component (used by [`script!`]): its outputs go back to the host. False when the
+/// script does not answer it.
+#[doc(hidden)]
+pub fn answer_call<T: Script>(script: &mut T, function: i32) -> bool {
+    let Some(declared) = usize::try_from(function).ok().and_then(|i| T::FUNCTIONS.get(i)) else { return false };
+    let Some(outputs) = script.call(declared.name) else { return false };
+    let values: Vec<abi::EventSlot<'_>> = outputs.iter().map(CallValue::as_event).collect();
+    abi::call_return(&values);
+    true
+}
+
 /// An event a script declares ([`Script::EVENTS`]): its name and its values, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Event {
@@ -898,6 +1418,36 @@ impl Component {
     pub fn unsubscribe(self, name: &str) -> bool {
         abi::event_subscribe(self.object.0, self.script, name, false)
     }
+
+    /// Runs the function `name` of this component's script now, with `inputs` in the order it
+    /// declares them, and gives back its outputs; it may be a visual script or a Rust one. The
+    /// function sees the objects as the step began, and what it changes happens after the step, as
+    /// for any script. Calls may nest 16 deep; calling a script that is running higher up the chain
+    /// (this one, say) stops the calling script with an error, as does a function that fails. A
+    /// script that calls functions of other scripts runs alone when a step runs on several threads
+    /// (a Rust script built into a game natively declares [`Script::ALONE`] for that).
+    pub fn call(self, name: &str, inputs: &[EventValue<'_>]) -> Result<Outputs, CallError> {
+        let (answer, outputs) = abi::call_function(self.object.0, self.script, name, &event_slots(inputs));
+        match answer {
+            1 => Ok(Outputs(
+                outputs
+                    .into_iter()
+                    .map(|slot| match slot {
+                        abi::CallSlot::Number(v) => CallValue::Number(v),
+                        abi::CallSlot::Whole(v) => CallValue::Whole(v),
+                        abi::CallSlot::Flag(v) => CallValue::Flag(v),
+                        abi::CallSlot::Vector(v) => CallValue::Vector(v),
+                        abi::CallSlot::Text(t) => CallValue::Text(t),
+                        abi::CallSlot::Object(h) => CallValue::Object(Some(h).filter(|h| *h != 0).map(Object)),
+                    })
+                    .collect(),
+            )),
+            -1 => Err(CallError::NoFunction),
+            -2 => Err(CallError::NotCallable),
+            -3 => Err(CallError::NotHere),
+            _ => Err(CallError::NoComponent),
+        }
+    }
 }
 
 fn event_slots<'a>(values: &[EventValue<'a>]) -> Vec<abi::EventSlot<'a>> {
@@ -912,6 +1462,37 @@ fn event_slots<'a>(values: &[EventValue<'a>]) -> Vec<abi::EventSlot<'a>> {
             EventValue::Object(o) => abi::EventSlot::Object(o.map_or(0, |o| o.0)),
         })
         .collect()
+}
+
+/// An item of a tree's list or a value of its map, as scripts read it.
+fn tree_item(slot: abi::TreeSlot) -> TreeItem {
+    match slot {
+        abi::TreeSlot::Number(v) => TreeItem::Number(v),
+        abi::TreeSlot::Whole(v) => TreeItem::Whole(v),
+        abi::TreeSlot::Flag(v) => TreeItem::Flag(v),
+        abi::TreeSlot::Vector(v) => TreeItem::Vector(v),
+        abi::TreeSlot::Text(t) => TreeItem::Text(t),
+        abi::TreeSlot::Object(h) => TreeItem::Object(Some(h).filter(|h| *h != 0).map(Object)),
+    }
+}
+
+/// Asks to change a tree's list value with `tree_list_put`.
+fn tree_list_put(object: Object, name: &str, op: i32, index: usize, value: EventValue<'_>) -> bool {
+    let slot = event_slots(&[value]).pop();
+    slot.is_some_and(|slot| abi::tree_list_put(object.0, name, op, i32::try_from(index).unwrap_or(i32::MAX), &slot))
+}
+
+/// An item of a behaviour tree's list value, or a value of its map, as [`Object::tree_list`] and
+/// [`Object::tree_map`] read them: a number list's items are numbers, a text or file list's text,
+/// and so on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TreeItem {
+    Number(f32),
+    Whole(i32),
+    Flag(bool),
+    Vector([f32; 3]),
+    Text(String),
+    Object(Option<Object>),
 }
 
 /// A value an event brings: what a visual script's Trigger Event sends and On Event gives.
@@ -1196,6 +1777,150 @@ pub fn set_input_map(map: &str) -> bool {
     abi::input_map_set(0, map)
 }
 
+/// Starts listening for a new binding for an action of the project's Input Map (`Jump`, or
+/// `Player/Jump` for a map that is not active): the next key, mouse button, gamepad button or
+/// stick pressed takes its binding at `slot` (0 the first; one past the last adds one). What is
+/// held when listening begins counts only once let go, Esc cancels, and no action reads while it
+/// listens. The player's bindings are kept between plays. False for an unknown action or a slot
+/// past the end.
+pub fn rebind_action(action: &str, slot: usize) -> bool {
+    abi::binding_listen(action, slot)
+}
+
+/// Stops listening for a new binding; false when it was not listening.
+pub fn cancel_rebind() -> bool {
+    abi::binding_cancel()
+}
+
+/// Whether rebinding listens for the next input now.
+pub fn rebinding() -> bool {
+    abi::binding_listening()
+}
+
+/// Gives an action its bindings from the Input Map again (`None`: every action), and keeps that.
+pub fn reset_bindings(action: Option<&str>) -> bool {
+    abi::binding_reset(action.unwrap_or(""))
+}
+
+/// The action's bindings as a player reads them (`Space`, `Gamepad South`, `Left Stick Up`);
+/// `None` for an action the project's Input Map does not have.
+pub fn binding_names(action: &str) -> Option<Vec<String>> {
+    abi::bindings(action, true)
+}
+
+/// The action's bindings as an Input Map writes them (`key:Space`, `pad:South`).
+pub fn bindings(action: &str) -> Option<Vec<String>> {
+    abi::bindings(action, false)
+}
+
+/// The actions of the same map that share a binding with this one (`Player/Fire`), so a menu can
+/// say so after a rebinding.
+pub fn binding_conflicts(action: &str) -> Vec<String> {
+    abi::binding_conflicts(action)
+}
+
+/// One finger on the game view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Touch {
+    /// The finger's number while it is down, from 1; a finger put down later gets a new one.
+    pub id: u32,
+    /// Where it is, from -1 to 1 across the view (x right, y up).
+    pub position: [f32; 2],
+}
+
+/// The fingers on the game view, in the order they went down.
+pub fn touches() -> Vec<Touch> {
+    (0..abi::touch_count()).filter_map(|i| abi::touch_point(i).map(|(id, position)| Touch { id, position })).collect()
+}
+
+/// How many fingers are on the game view.
+pub fn touch_count() -> usize {
+    abi::touch_count()
+}
+
+/// Which way a swipe went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Swipe {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// True in the step a finger tapped (down and up quickly without moving).
+pub fn tapped() -> bool {
+    abi::gesture(0) != 0.0
+}
+
+/// True in the step a second tap came soon after the first, near it.
+pub fn double_tapped() -> bool {
+    abi::gesture(1) != 0.0
+}
+
+/// True in the step a finger has rested long enough without moving (once per press).
+pub fn long_pressed() -> bool {
+    abi::gesture(2) != 0.0
+}
+
+/// The way a finger swept across the view and lifted, in that step.
+pub fn swiped() -> Option<Swipe> {
+    match abi::gesture(3) as i32 {
+        1 => Some(Swipe::Left),
+        2 => Some(Swipe::Right),
+        3 => Some(Swipe::Up),
+        4 => Some(Swipe::Down),
+        _ => None,
+    }
+}
+
+/// While one finger drags: how far it moved in this step, in the view's units (+Y up).
+pub fn drag() -> Option<[f32; 2]> {
+    (abi::gesture(8) != 0.0).then(|| [abi::gesture(4), abi::gesture(5)])
+}
+
+/// Two fingers: how far apart they are now over how far they were at the last step (above 1
+/// spreading, below 1 pinching; 1 otherwise). Multiply a zoom by it.
+pub fn pinch() -> f32 {
+    abi::gesture(6)
+}
+
+/// Two fingers: how far they turned in this step, in radians, counterclockwise positive.
+pub fn two_finger_turn() -> f32 {
+    abi::gesture(7)
+}
+
+/// Where this step's gesture is (the tap, the long press, where a swipe started, the dragging
+/// finger, between two fingers), in the view's units.
+pub fn gesture_position() -> Option<[f32; 2]> {
+    abi::gesture_at()
+}
+
+/// What asking a gamepad to vibrate came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Vibration {
+    /// It vibrates after this step.
+    Asked,
+    /// No gamepad here can vibrate: none is connected, or this system or browser cannot.
+    NotSupported,
+    /// This call asked too much already.
+    TooMany,
+}
+
+/// Makes the gamepad vibrate after this step: its strong (low, heavy) and weak (high, light)
+/// motors, each 0 to 1, for `seconds` (at most 10); a new ask replaces the one before.
+pub fn vibrate_pad(strong: f32, weak: f32, seconds: f32) -> Vibration {
+    match abi::pad_vibrate(strong, weak, seconds) {
+        1 => Vibration::Asked,
+        -1 => Vibration::NotSupported,
+        _ => Vibration::TooMany,
+    }
+}
+
+/// Whether a gamepad that can vibrate is connected here.
+pub fn pad_can_vibrate() -> bool {
+    abi::pad_can_vibrate()
+}
+
 /// A value of the game's state, shared by every script while the game runs; `None` until a
 /// script or an agent sets it (the state starts empty).
 pub fn game_value(name: &str) -> Option<f64> {
@@ -1267,6 +1992,12 @@ pub trait Script: Default + Send + 'static {
     /// Events this script declares: what other scripts (Rust or visual) and the interface can
     /// trigger on its component, and subscribe to. They arrive in [`Script::message`] under their name.
     const EVENTS: &'static [Event] = &[];
+    /// Functions other scripts and behaviour trees can call (see [`Function`]): [`Script::call`]
+    /// runs those other scripts call through its component, [`Script::message`] answers a tree's.
+    const FUNCTIONS: &'static [Function] = &[];
+    /// The script this one derives from, by name (`"Mover"`): its components are then of that
+    /// script's type too. Empty for none.
+    const BASE: &'static str = "";
     /// Runs alone: when the engine runs a step's updates on several threads, this script waits for
     /// the updates before it and runs by itself, with all its objects in one call, seeing what they
     /// set this step, as on one thread. Otherwise its objects may be split across several instances
@@ -1274,6 +2005,11 @@ pub trait Script: Default + Send + 'static {
     /// Set it when the script reads, in the same step, what scripts of other objects set (other
     /// objects' transforms, or the game's state), or works on all its objects together.
     const ALONE: bool = false;
+    /// Draws each time the Scene view does: [`Script::draw`] runs for every object of the script,
+    /// in the editor outside play too (see [`draw`]).
+    const DRAWS: bool = false;
+    /// Draws while the object is selected: [`Script::draw_selected`] runs for it.
+    const DRAWS_SELECTED: bool = false;
 
     /// Reads the properties the script uses into its own fields. Runs before `init`, and again
     /// before the script next runs whenever they may have changed: set in the Inspector during
@@ -1300,6 +2036,21 @@ pub trait Script: Default + Send + 'static {
     fn message(&mut self, name: &str, value: f32) {
         let _ = (name, value);
     }
+    /// Runs the function `name` of [`Script::FUNCTIONS`] that another script calls through this
+    /// script's component, at once, nested in its call: read the inputs with [`event`]
+    /// (`event::number(0)` is the first) and give back the outputs in the order the function
+    /// declares them. Text given back is copied to the caller. `None` when the script does not
+    /// answer `name`: the caller then gets nothing back.
+    fn call(&mut self, name: &str) -> Option<Vec<CallValue>> {
+        let _ = name;
+        None
+    }
+    /// Runs each time the Scene view draws, when [`Script::DRAWS`] is set: in the editor (outside
+    /// play too, where `init` and `start` have not run) and while playing. Draw with [`draw`]; what
+    /// it changes of the scene or the game is left out.
+    fn draw(&mut self) {}
+    /// As [`Script::draw`], only while the object is selected, when [`Script::DRAWS_SELECTED`] is set.
+    fn draw_selected(&mut self) {}
 }
 
 /// Exports `ty` (a [`Script`]) to the host. Use once per script crate. Built for WebAssembly it
@@ -1330,12 +2081,20 @@ macro_rules! script {
         pub extern "C" fn bayleaf_describe() -> u64 {
             static DESCRIPTION: ::std::sync::OnceLock<String> = ::std::sync::OnceLock::new();
             let text = DESCRIPTION.get_or_init(|| {
-                $crate::describe(
-                    <$ty as $crate::Script>::PROPERTIES,
-                    <$ty as $crate::Script>::MENU,
-                    <$ty as $crate::Script>::INSPECTOR,
-                    <$ty as $crate::Script>::EVENTS,
-                    <$ty as $crate::Script>::ALONE,
+                $crate::with_callable(
+                    $crate::with_drawing(
+                        $crate::describe(
+                            <$ty as $crate::Script>::PROPERTIES,
+                            <$ty as $crate::Script>::MENU,
+                            <$ty as $crate::Script>::INSPECTOR,
+                            <$ty as $crate::Script>::EVENTS,
+                            <$ty as $crate::Script>::ALONE,
+                        ),
+                        <$ty as $crate::Script>::DRAWS,
+                        <$ty as $crate::Script>::DRAWS_SELECTED,
+                    ),
+                    <$ty as $crate::Script>::BASE,
+                    <$ty as $crate::Script>::FUNCTIONS,
                 )
             });
             $crate::pack(text)
@@ -1394,6 +2153,40 @@ macro_rules! script {
                 <$ty as $crate::Script>::update_many(&mut many, dt);
             }
             $crate::batch::end();
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn bayleaf_draw_slot(slot: i32) {
+            let mut slots = BAYLEAF_SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(Some(script)) = usize::try_from(slot).ok().and_then(|slot| slots.get_mut(slot))
+                && $crate::ready(script, slot)
+            {
+                $crate::Script::draw(script);
+            }
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn bayleaf_draw_selected_slot(slot: i32) {
+            let mut slots = BAYLEAF_SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(Some(script)) = usize::try_from(slot).ok().and_then(|slot| slots.get_mut(slot))
+                && $crate::ready(script, slot)
+            {
+                $crate::Script::draw_selected(script);
+            }
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn bayleaf_call_slot(slot: i32, function: i32) -> i32 {
+            let mut slots = BAYLEAF_SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(Some(script)) = usize::try_from(slot).ok().and_then(|slot| slots.get_mut(slot))
+                && $crate::ready(script, slot)
+            {
+                return i32::from($crate::answer_call(script, function));
+            }
+            0
         }
 
         #[cfg(target_arch = "wasm32")]
@@ -1975,6 +2768,13 @@ mod tests {
         let text = super::describe(&[], "", &[], &events, false);
         assert_eq!(text, r#"{"properties": [], "events": [{"name": "Died", "params": ["by:object", "amount:number"]}]}"#, "events as visual scripts list them");
         assert_eq!(super::describe(&[], "", &[], &[], true), r#"{"properties": [], "alone": true}"#, "a script that runs alone says so");
+        let hurt = [super::Function { name: "hurt", inputs: &[("amount", super::ValueKind::Number)], outputs: &[], invoke: true, tree: false }];
+        let text = super::with_callable(super::describe(&[], "", &[], &[], false), "Mover", &hurt);
+        assert_eq!(
+            text,
+            r#"{"properties": [], "base": "Mover", "functions": [{"name": "hurt", "inputs": ["amount:number"], "outputs": [], "invoke": true, "tree": false}]}"#,
+            "a base and functions as the host reads them"
+        );
     }
 
     /// The same cases as the engine's own filling (`bayleaf_scene::text::fill`), so a text reads

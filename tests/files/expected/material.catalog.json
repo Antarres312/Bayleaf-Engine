@@ -6,7 +6,7 @@
   "nodes": [
     {
       "category": "Output",
-      "description": "What the surface looks like, lit by the engine. A material has one output: this or Custom Lighting Output.",
+      "description": "What the surface looks like, lit by the engine. Normal, when linked or set, turns the surface the way a normal map says (x along its texture's right, y up it, z out of it; a Normal Map node gives it from an image), for meshes and for sprites in the light of 2D lights. A material has one output: this or Custom Lighting Output.",
       "inputs": [
         {
           "default": {
@@ -55,6 +55,18 @@
           "label": "Opacity",
           "name": "opacity",
           "type": "float"
+        },
+        {
+          "default": {
+            "vec3": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          },
+          "label": "Normal",
+          "name": "normal",
+          "type": "vec3"
         }
       ],
       "kind": "output",
@@ -625,6 +637,74 @@
     },
     {
       "category": "Inputs",
+      "description": "Where the pixel is in the object's own space: from the object's origin, before its rotation and scale, so a pattern stays on the object as it moves.",
+      "inputs": [],
+      "kind": "localPosition",
+      "label": "Local Position",
+      "outputs": [
+        {
+          "default": null,
+          "label": "Position",
+          "name": "position",
+          "type": "vec3"
+        }
+      ],
+      "settings": [],
+      "unique": false
+    },
+    {
+      "category": "Inputs",
+      "description": "Where the object's origin is in the world.",
+      "inputs": [],
+      "kind": "objectPosition",
+      "label": "Object Position",
+      "outputs": [
+        {
+          "default": null,
+          "label": "Position",
+          "name": "position",
+          "type": "vec3"
+        }
+      ],
+      "settings": [],
+      "unique": false
+    },
+    {
+      "category": "Inputs",
+      "description": "How the object is turned in the world, in degrees about X, Y and Z, as its Transform gives it.",
+      "inputs": [],
+      "kind": "objectRotation",
+      "label": "Object Rotation",
+      "outputs": [
+        {
+          "default": null,
+          "label": "Rotation",
+          "name": "rotation",
+          "type": "vec3"
+        }
+      ],
+      "settings": [],
+      "unique": false
+    },
+    {
+      "category": "Inputs",
+      "description": "How much the object is scaled in the world along its own axes; on a sprite, its width and height in the world.",
+      "inputs": [],
+      "kind": "objectScale",
+      "label": "Object Scale",
+      "outputs": [
+        {
+          "default": null,
+          "label": "Scale",
+          "name": "scale",
+          "type": "vec3"
+        }
+      ],
+      "settings": [],
+      "unique": false
+    },
+    {
+      "category": "Inputs",
       "description": "Where on the shape's surface the pixel is: 0 to 1 across each face, as a vector (u, v, 0).",
       "inputs": [],
       "kind": "uv",
@@ -671,6 +751,12 @@
       ],
       "settings": [
         {
+          "files": [
+            "png",
+            "jpg",
+            "jpeg",
+            "exr"
+          ],
           "kind": {
             "text": ""
           },
@@ -686,6 +772,44 @@
       "inputs": [],
       "kind": "normal",
       "label": "Normal",
+      "outputs": [
+        {
+          "default": null,
+          "label": "Normal",
+          "name": "normal",
+          "type": "vec3"
+        }
+      ],
+      "settings": [],
+      "unique": false
+    },
+    {
+      "category": "Inputs",
+      "description": "A normal map's colour (from an Image whose import settings read it as plain numbers) as the way the surface faces across it, for the Material Output's Normal: x along the image's right, y up it, z out of the surface. Strength tilts it more (above 1) or less (0 is flat).",
+      "inputs": [
+        {
+          "default": {
+            "color": [
+              0.5,
+              0.5,
+              1.0
+            ]
+          },
+          "label": "Color",
+          "name": "color",
+          "type": "color"
+        },
+        {
+          "default": {
+            "float": 1.0
+          },
+          "label": "Strength",
+          "name": "strength",
+          "type": "float"
+        }
+      ],
+      "kind": "normalMap",
+      "label": "Normal Map",
       "outputs": [
         {
           "default": null,

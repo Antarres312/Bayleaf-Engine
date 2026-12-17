@@ -23,7 +23,7 @@ editor snaps keys to.
 ```json
 {
   "format": "bayleaf.timeline",
-  "version": 2,
+  "version": 4,
   "prefab": "props/lamp.bprefab",
   "length": 2.0,
   "looping": true,
@@ -80,3 +80,79 @@ prefab copy's root plays the file on that copy. `timeline.play {id}` and `timeli
 `timeline_play` and `timeline_stop` host functions (Rust: `Object::play_keyframes`,
 `Object::stop_keyframes`) and the Play and Stop Keyframe Animation nodes start it from the beginning
 and stop it where it is.
+
+## Cutscenes
+
+A cutscene is a timeline (version 3 and on) made for a whole scene rather than a prefab: it has no `prefab`,
+its parts are the scene's own objects by their ids, and it has a `cutscene` with tracks of its own.
+
+- `cuts`: camera cuts, `{time, camera, blend}`. From its moment the game shows what `camera` (a scene
+  object with a Camera) sees; with `blend` seconds it goes over from the camera of the cut before
+  (position, turn, field of view). Before the first cut the scene's own camera shows; the first cut
+  has nothing to blend from.
+- `sounds`: named tracks of `{time, sound, volume}`: a sound file played once, heard the same
+  everywhere, as the Cutscene Player object's sound. A track with `at: {object, range}` (version 4)
+  plays its sounds from that scene object's place in the world, following it as it moves, heard up
+  to `range` world units away (30 when left out), through the listener as other placed sounds are;
+  its sounds do not play while the object is gone.
+- `post` (version 4): post-processing tracks `{value, keys}`, one per `value` of `exposure`,
+  `bloom`, `contrast`, `saturation` and `vignette`, with keys like a property track's. Each keyed
+  value goes over the scene's own and its areas' while the cutscene shows, as far as the project's
+  graphics allow the effect; it is never saved with the scene.
+- `events`: named tracks of `{time, target?, message, value}` or `{time, target?, function, value}`:
+  the message sent to the scripts of `target` (every object's when left out), or a visual script's
+  function called (the message `call:<function>`).
+- A part's `active`: `{time, on}` keys: from each the object and what is under it are drawn or not.
+  Its scripts, physics and sounds go on; only drawing stops.
+- A part's `clips`: `{time, clip, fade, looping}` or `{time, state, fade}` keys: the part's Animator
+  plays the clip, or goes to the animation state.
+- A part's `lights` (version 4): tracks `{value, keys}` of `color` (three numbers 0 to 1),
+  `intensity` or `range` (a 2D Light's radius; a Directional Light has none), keyed and eased like a
+  property track, on whichever light the object has (Point, Spot, Directional or 2D).
+
+A part's property tracks are those of any timeline, so a cutscene moves objects, turns cameras, and
+changes the `start` of a Follow Spline (a camera on a path: keyed with speed 0 it is placed along the
+spline; a new start puts it there) or the target and framing of a Frame Target. The Frame Target
+component (`frameTarget`: `target` by name, `offset`, `framing`, `damping`) turns its object so that
+the target, raised by `offset`, shows at `framing` on the picture (-1 to 1 across and up, 0 the
+middle), catching up over `damping` seconds in play.
+
+### Playing a cutscene
+
+A Cutscene Player component (`cutscenePlayer`: `cutscene`, `playOnStart`, `end`, `speed`,
+`skippable`, `skipAction`) plays the file over the scene. At its end it stops (`once`, the scene's
+own camera shows again), starts over (`loop`) or keeps its last moment on show (`hold`). Its
+object's scripts hear `cutsceneStarted` when it starts and `cutsceneFinished` when it ends (the
+value 1 when it was skipped; a stop is not an end). A skippable one is skipped by the input action
+`skipAction` (as the object's scripts read input) or `cutscene.skip`.
+
+Played through, each key of a sound, event or clip track happens once, as the playhead passes it;
+a loop passes them again each time round. Moved forward (`cutscene.seek`, a skip), a cutscene sends
+the messages and starts the clips it passes over, in order, so the game is where it would be, and
+plays none of the sounds; a skip also stops the sounds it started. Moved back, it sends nothing.
+Its parts stay where it left them when it stops, and come back as they were when play stops.
+
+`cutscene.play`, `stop`, `pause` (`{id, paused?}`), `seek` (`{id, time}`), `skip` and `status`
+control it in play mode; scripts use the `cutscene_*` host functions (`docs/script-abi.md`; Rust:
+`Object::play_cutscene` and the others) and the Play, Stop, Pause and Move Cutscene To nodes and
+Cutscene Playing.
+
+### Editing a cutscene
+
+`timeline.new {cutscene: true, length?, path?}` starts one for the open scene. The `timeline.*`
+commands edit its parts' tracks; `cutscene.track.add` (`{kind: sound | event, name}`, `{kind: post,
+value}`, `{kind: active | clips, part}` or `{kind: light, part, value}`), `cutscene.track.set`
+(`{track, name?, at?, range?}`: a track's name, a sound track's place), `cutscene.track.remove`,
+`cutscene.key.set`, `cutscene.key.remove` and `cutscene.key.move` its scene tracks, each one undo
+step. A track is named `{kind: "cuts"}`, `{kind: "sound" | "event", index}`, `{kind: "post",
+value}`, `{kind: "active" | "clips", part}` or `{kind: "light", part, value}`. The playhead
+(`timeline.seek`) also shows the cut's camera, hides what is off and turns Frame Targets and Follow
+Spline objects, and `scene.render` right after it draws that camera's picture; the editor's playhead
+sends no messages and plays no sounds. It also sets the light and post-processing tracks' values,
+putting the lights back as they were when the pose ends.
+
+In the editor, the Keyframes panel's Add Cutscene Track adds a Post-processing Track of a value, and
+a Light Track for a selected object with a light; a sound key's settings choose where the track is
+Heard From (Everywhere, or an object) and its Range. The Scene view's Cut Camera, shown while a
+cutscene is open, looks through the camera the cutscene cuts to at the playhead, with that camera's
+post-processing, so the shot is seen as the game will show it while it is keyed.

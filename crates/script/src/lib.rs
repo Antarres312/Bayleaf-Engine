@@ -8,7 +8,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bayleaf_core::StableId;
@@ -18,8 +18,10 @@ use bayleaf_scene::components::Transform;
 use bayleaf_scene::components::{DeclaredProperty, PropertyShape, PropertyType, PropertyValue};
 
 pub mod actions;
+pub mod drawing;
 mod native;
 pub use native::NativeScript;
+pub mod touch;
 pub mod visual;
 
 /// File extension of visual scripts, which compile to modules when loaded.
@@ -31,6 +33,12 @@ pub const WASM_MAGIC: &[u8] = b"\0asm";
 /// The WebAssembly module of a script file: a `.wasm` file as it is, a visual script compiled (or
 /// as it is, when an export already compiled it).
 pub fn module_bytes(path: &Path) -> Result<Vec<u8>, ScriptError> {
+    module_bytes_with(path, false)
+}
+
+/// As [`module_bytes`]; with `traced`, a visual script compiles with trace points
+/// (`visual::compile_traced`), which a debugging host turns on for the files it watches.
+pub fn module_bytes_with(path: &Path, traced: bool) -> Result<Vec<u8>, ScriptError> {
     let read_error = |e: std::io::Error| ScriptError::Read { path: path.display().to_string(), message: e.to_string() };
     if path.extension().is_some_and(|e| e == VISUAL_EXTENSION) {
         let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
@@ -40,8 +48,9 @@ pub fn module_bytes(path: &Path) -> Result<Vec<u8>, ScriptError> {
             return Ok(bytes);
         }
         let text = String::from_utf8(bytes).map_err(|e| ScriptError::Invalid(name.clone(), e.to_string()))?;
-        let graph = bayleaf_graph::Graph::from_json(&text, &visual::CATALOG).map_err(|e| ScriptError::Invalid(name.clone(), e.to_string()))?;
-        return visual::compile(&graph).map_err(|p| ScriptError::Invalid(name, bayleaf_graph::summary(&p)));
+        let graph = bayleaf_graph::Graph::from_json(&text, visual::catalog()).map_err(|e| ScriptError::Invalid(name.clone(), e.to_string()))?;
+        let compiled = if traced { visual::compile_traced(&graph) } else { visual::compile(&graph) };
+        return compiled.map_err(|p| ScriptError::Invalid(name, bayleaf_graph::summary(&p)));
     }
     bayleaf_core::files::read(path).map_err(read_error)
 }
@@ -97,6 +106,19 @@ pub enum InterfaceChange {
     Remove,
 }
 
+/// What a script asks of a Cutscene Player (`cutscene_*` host functions), done after the step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CutsceneAction {
+    /// Play its cutscene from the start.
+    Play,
+    /// Stop it where it is; the scene's own camera shows again.
+    Stop,
+    /// Pause it where it is (`true`), or go on (`false`).
+    Pause(bool),
+    /// Move it to this many seconds from its start.
+    Seek(f32),
+}
+
 /// What a script asks of an object's animation (`animation_*` host functions), done after the step
 /// as the `animation.*` commands do it.
 #[derive(Clone, Debug, PartialEq)]
@@ -128,6 +150,21 @@ pub enum AnimationAction {
         name: String,
         weight: Option<f32>,
     },
+    /// Set how much the limb of the object's Inverse Kinematics that ends at `joint` reaches, from
+    /// 0 to 1.
+    LimbWeight {
+        joint: String,
+        weight: f32,
+    },
+    /// Set the object that limb reaches for (`None` for none).
+    LimbTarget {
+        joint: String,
+        target: Option<StableId>,
+    },
+    /// Turn the object's skeleton bodies limp, or back to following its animation.
+    Limp {
+        limp: bool,
+    },
 }
 
 /// What scripts read of the animated objects: each one's animation state, and its joints' places in
@@ -149,13 +186,45 @@ pub struct AnimatedView {
 }
 
 /// A behaviour tree value as scripts read and set it: whole numbers and true or false read as
-/// numbers (true is 1), and a number set on them is rounded or tested against zero.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// numbers (true is 1), and a number set on them is rounded or tested against zero. Text and lists
+/// are shared, so handing them to scripts each step copies nothing.
+#[derive(Clone, Debug, PartialEq)]
 pub enum TreeValue {
     Number(f64),
     Vector([f32; 3]),
     /// An object, or none.
     Object(Option<StableId>),
+    /// Text, or a file of the project by its path (empty for none).
+    Text(Arc<str>),
+    /// A list: its items as `tree_list_get` gives them, each of the list's type (never a list).
+    List(Arc<[EventArg]>),
+    /// A map by text: its keys in order, each with its value as `tree_map_get` gives it (never a
+    /// list or map).
+    Map(Arc<[(String, EventArg)]>),
+}
+
+/// How a script changes a map tree value (`tree_map_put`, `tree_map_remove`, `tree_map_clear`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum TreeMapChange {
+    /// The value under the key, in place of what was there.
+    Set(String, EventArg),
+    /// The key and its value out.
+    Remove(String),
+    Clear,
+}
+
+/// How a script changes a list tree value (`tree_list_put`, `tree_list_remove`, `tree_list_clear`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum TreeListChange {
+    /// At the end.
+    Add(EventArg),
+    /// At the index, the items from there on moving along.
+    Insert(usize, EventArg),
+    /// In place of the item at the index.
+    Replace(usize, EventArg),
+    /// The item at the index out.
+    Remove(usize),
+    Clear,
 }
 
 /// What a script asks of an object's behaviour tree (`tree_*` host functions), done after the step.
@@ -163,6 +232,10 @@ pub enum TreeValue {
 pub enum BehaviourRequest {
     /// Set a tree value.
     Set { name: String, value: TreeValue },
+    /// Change a list tree value.
+    List { name: String, change: TreeListChange },
+    /// Change a map tree value.
+    Map { name: String, change: TreeMapChange },
     /// Finish the Run Function task the tree waits on, as succeeded or failed.
     Finish { succeeded: bool },
 }
@@ -176,8 +249,8 @@ pub struct BehaviourView {
 
 impl BehaviourView {
     /// The value `name` of the tree on `object`, when it has one.
-    pub fn value(&self, object: StableId, name: &str) -> Option<TreeValue> {
-        self.objects.get(&object)?.iter().find(|(n, _)| n == name).map(|(_, v)| *v)
+    pub fn value(&self, object: StableId, name: &str) -> Option<&TreeValue> {
+        self.objects.get(&object)?.iter().find(|(n, _)| n == name).map(|(_, v)| v)
     }
 }
 
@@ -206,6 +279,93 @@ pub struct LogLine {
     /// Display name of the script, e.g. `Spinner`.
     pub script: String,
     pub text: String,
+}
+
+/// What a visual script with trace points did while the host watched its file (see
+/// [`ScriptHost::set_debug`] and `visual::compile_traced`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DebugEvent {
+    /// The object whose script it was.
+    pub object: StableId,
+    /// The script's module file, as it was loaded.
+    pub path: PathBuf,
+    pub kind: DebugKind,
+}
+
+/// One thing a watched visual script did, in the order it did them.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DebugKind {
+    /// A node with a breakpoint is about to run on this object; what the object's script does next
+    /// in the step is recorded from here on, watched or not.
+    Hit(u32),
+    /// A node ran, its flow coming from node `from` (`None`: an event or a function begins there).
+    Ran { node: u32, from: Option<u32> },
+    /// An input of `node` read this value through its link.
+    Value { node: u32, pin: String, value: DebugValue },
+}
+
+/// A value a link carried, as the script had it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DebugValue {
+    Number(f32),
+    /// Part 0, 1 or 2 (X, Y, Z, or red, green, blue) of three numbers.
+    Part(usize, f32),
+    Whole(i32),
+    Bool(bool),
+    /// An object, or none (also one gone since).
+    Object(Option<StableId>),
+    Text(String),
+}
+
+/// What the host watches of one module file: the object whose every node and value is recorded,
+/// and the nodes whose running stops play.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DebugWatch {
+    pub object: Option<StableId>,
+    pub breakpoints: Vec<u32>,
+}
+
+/// Events one store keeps between two takes; more are dropped.
+const MAX_DEBUG_EVENTS: usize = 10_000;
+/// Longest text value a trace keeps, in bytes.
+const MAX_DEBUG_TEXT: usize = 200;
+
+/// What a store of a watched file records ([`HostState::debug`]).
+struct DebugRecord {
+    path: PathBuf,
+    watch: DebugWatch,
+    /// Objects that ran a breakpoint since the last take: from then on they are followed too.
+    hit: Vec<StableId>,
+    events: Vec<DebugEvent>,
+}
+
+impl DebugRecord {
+    fn new(path: PathBuf, watch: DebugWatch) -> Self {
+        Self { path, watch, hit: Vec::new(), events: Vec::new() }
+    }
+
+    /// Whether what `object`'s script does is recorded.
+    fn follows(&self, object: StableId) -> bool {
+        self.watch.object == Some(object) || self.hit.contains(&object)
+    }
+
+    fn push(&mut self, object: StableId, kind: DebugKind) {
+        if self.events.len() < MAX_DEBUG_EVENTS {
+            self.events.push(DebugEvent { object, path: self.path.clone(), kind });
+        }
+    }
+
+    /// Node `node` runs on `object`, its flow from `from` (negative: none).
+    fn ran(&mut self, object: StableId, node: i32, from: i32) {
+        let Ok(node) = u32::try_from(node) else { return };
+        if self.watch.breakpoints.contains(&node) && !self.hit.contains(&object) {
+            self.hit.push(object);
+            self.push(object, DebugKind::Hit(node));
+        }
+        if self.follows(object) {
+            self.push(object, DebugKind::Ran { node, from: u32::try_from(from).ok() });
+        }
+    }
 }
 
 /// Largest description text a script may return from `bayleaf_describe`.
@@ -237,6 +397,26 @@ pub struct Input {
     pub motion_raw: [f32; 2],
     /// The pointer is locked to the game: hidden and held, with only `motion_raw` moving.
     pub pointer_locked: bool,
+    /// The fingers on the game view, in the order they went down.
+    pub touches: Vec<touch::Touch>,
+    /// What the fingers did in this step.
+    pub gestures: touch::Gestures,
+    /// The on-screen controls (interface sticks and buttons) by element name, as the player holds
+    /// them now.
+    pub screen: BTreeMap<String, ScreenControl>,
+    /// The connected gamepad can vibrate here (the system and the gamepad allow it).
+    pub pad_vibrates: bool,
+}
+
+/// Longest a gamepad vibrates for one ask, in seconds.
+pub const MAX_VIBRATION_SECONDS: f32 = 10.0;
+
+/// An on-screen control as the player holds it: a stick's lean (x right, y up, each -1 to 1, at
+/// most 1 long) and whether it, or a button, is pressed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScreenControl {
+    pub value: [f32; 2],
+    pub pressed: bool,
 }
 
 /// A gamepad: sticks and triggers (by [`PAD_AXES`]) and the buttons held (bit i: [`PAD_BUTTONS`][i]).
@@ -281,12 +461,16 @@ pub enum Request {
     Push { by: StableId, object: StableId, impulse: [f32; 3] },
     /// Lock the pointer to the game (hide and hold it) or free it.
     PointerLock { by: StableId, on: bool },
+    /// Make the gamepad vibrate: its strong (low) and weak (high) motors, each 0 to 1, for a time.
+    Vibrate { by: StableId, strong: f32, weak: f32, seconds: f32 },
     /// Set a physics body's velocity (world units per second).
     SetVelocity { by: StableId, object: StableId, velocity: [f32; 3] },
     /// Set a character's walking velocity (world units per second).
     Walk { by: StableId, object: StableId, velocity: [f32; 3] },
     /// Make a character on the ground jump with an upward speed.
     Jump { by: StableId, object: StableId, speed: f32 },
+    /// Let a 2D character drop through the one-way colliders under it, for some seconds.
+    DropThrough { by: StableId, object: StableId, seconds: f32 },
     /// Set a character's carried velocity (jumps, falls, pushes), or add to it.
     CharacterVelocity { by: StableId, object: StableId, velocity: [f32; 3], add: bool },
     /// Send the object's Navigation Agent to a point (world space) along a path.
@@ -307,6 +491,8 @@ pub enum Request {
     StopSound { by: StableId, object: StableId },
     /// Play the object's Keyframe Animation from its start, or stop it where it is.
     KeyframeAnimation { by: StableId, object: StableId, play: bool },
+    /// Play, stop, pause or move the cutscene of the object's Cutscene Player.
+    Cutscene { by: StableId, object: StableId, action: CutsceneAction },
     /// Play a sound file once (relative to the project folder) from a world position, at a volume.
     PlaySoundAt { by: StableId, path: String, position: [f32; 3], volume: f32 },
     /// Load a scene file (relative to the project folder): in place of the playing one, or added to it.
@@ -318,9 +504,19 @@ pub enum Request {
     SetField { by: StableId, object: StableId, component: &'static str, field: String, value: [f32; 3] },
     /// Put an object on a layer, 0 to 31.
     SetLayer { by: StableId, object: StableId, layer: u8 },
+    /// Show another image (relative to the project folder; `/` between folders; empty for none) on
+    /// the object's Sprite, all of it; an exported game's packed image shows from its sheet.
+    SpriteImage { by: StableId, object: StableId, image: String },
     /// Set a value of the scene's lighting (one of [`LIGHTING_FIELDS`]), the way `SetField` sets a
     /// component's field.
     SetLighting { by: StableId, field: String, value: [f32; 3] },
+    /// Save the game to a slot: the playing scene's kept objects, with the game's label and, when
+    /// `picture`, a small picture of the game.
+    SaveSlot { by: StableId, name: String, label: String, picture: bool },
+    /// Load a slot: its scene again, and the state it kept.
+    LoadSlot { by: StableId, name: String },
+    /// Delete a slot.
+    DeleteSlot { by: StableId, name: String },
 }
 
 /// Finds a path on the baked navigation from one world point to another: its corners, the first
@@ -490,10 +686,112 @@ impl GameText {
     pub fn text(&self, key: &str) -> String {
         self.texts.text(key, &self.language())
     }
+
+    /// Counted text `key`'s form for `count` in the language now, `{count}` filled in
+    /// ([`bayleaf_scene::text::GameTexts::text_count`]).
+    pub fn text_count(&self, key: &str, count: i64) -> String {
+        self.texts.text_count(key, &self.language(), count)
+    }
 }
 
 /// The game's text, shared by every script of a play session.
 pub type SharedText = Arc<GameText>;
+
+/// Longest sound group name a script may give, in bytes; a longer one is a fault.
+pub const MAX_GROUP_NAME_BYTES: usize = 128;
+
+/// The volumes of the project's sound groups as the game's settings set them while it plays
+/// (`sound_group_volume`, `sound_group_set_volume`); shared by every script of a play session.
+#[derive(Debug, Default)]
+pub struct SoundVolumes {
+    volumes: std::sync::Mutex<Vec<(String, f32)>>,
+    /// A script changed a volume since the engine last asked ([`SoundVolumes::take_changed`]).
+    changed: std::sync::atomic::AtomicBool,
+}
+
+impl SoundVolumes {
+    /// The project's groups, by name, with the volumes they start at.
+    pub fn new(volumes: Vec<(String, f32)>) -> Self {
+        Self { volumes: std::sync::Mutex::new(volumes), changed: std::sync::atomic::AtomicBool::new(false) }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<(String, f32)>> {
+        self.volumes.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The group's volume, 0 to 1, when the project has a group of that name.
+    pub fn volume(&self, group: &str) -> Option<f32> {
+        self.lock().iter().find(|(name, _)| name == group).map(|(_, volume)| *volume)
+    }
+
+    /// Sets the group's volume (kept between 0 and 1); false when the project has no such group.
+    pub fn set(&self, group: &str, volume: f32) -> bool {
+        let mut volumes = self.lock();
+        let Some((_, now)) = volumes.iter_mut().find(|(name, _)| name == group) else { return false };
+        let volume = volume.clamp(0.0, 1.0);
+        if *now != volume {
+            *now = volume;
+            self.changed.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// Every group and its volume now.
+    pub fn all(&self) -> Vec<(String, f32)> {
+        self.lock().clone()
+    }
+
+    /// Whether a volume changed since the last call.
+    pub fn take_changed(&self) -> bool {
+        self.changed.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// The sound groups' volumes, shared by every script of a play session.
+pub type SharedVolumes = Arc<SoundVolumes>;
+
+/// A save slot as scripts list it (`list_slots`): its name, the game's label and when it was saved
+/// (RFC 3339, UTC).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SlotInfo {
+    pub name: String,
+    pub label: String,
+    pub saved_at: String,
+}
+
+/// The game's save slots as scripts see them, newest first. The engine sets them when play starts
+/// and again after each save or delete, so a slot saved in a step is listed from the next.
+#[derive(Debug, Default)]
+pub struct SaveSlots {
+    list: std::sync::Mutex<Vec<SlotInfo>>,
+}
+
+impl SaveSlots {
+    pub fn set(&self, list: Vec<SlotInfo>) {
+        *self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = list;
+    }
+
+    pub fn list(&self) -> Vec<SlotInfo> {
+        self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// The slot at `index`, newest first.
+    pub fn get(&self, index: usize) -> Option<SlotInfo> {
+        self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(index).cloned()
+    }
+
+    /// Whether there is a slot of this name, in any letter case (as file names on Windows and
+    /// macOS are).
+    pub fn has(&self, name: &str) -> bool {
+        self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|slot| slot.name.to_lowercase() == name.to_lowercase())
+    }
+}
+
+/// The game's save slots, shared by every script of a play session.
+pub type SharedSlots = Arc<SaveSlots>;
+
+/// The message every script gets after a save is loaded (value 0).
+pub const LOADED_MESSAGE: &str = "gameLoaded";
 
 /// The state shared by every script of a play session.
 pub type SharedState = Arc<std::sync::Mutex<GameState>>;
@@ -511,6 +809,22 @@ const MAX_REQUESTS_PER_CALL: usize = 64;
 const MAX_MESSAGES_PER_CALL: usize = 64;
 /// Longest message name, in bytes.
 pub const MAX_MESSAGE_NAME: usize = 64;
+/// How deep calls of other scripts' functions (`call_function`) may nest: a call made while this
+/// many are running faults, and the console names the chain.
+pub const MAX_CALL_DEPTH: usize = 16;
+/// Most calls of other scripts' functions one call the host makes into a script (an update, a
+/// message, a start) may make, nested ones included, so a loop of calls cannot hold up the step.
+pub const MAX_CALLS_PER_CALL: u32 = 1024;
+/// What `call_function` answers: the function ran and its outputs were written.
+pub const CALL_DONE: i32 = 1;
+/// The component is none, its object is gone, or its script does not run (or not yet).
+pub const CALL_NO_COMPONENT: i32 = 0;
+/// The component's script declares no function of that name that others may call.
+pub const CALL_NO_FUNCTION: i32 = -1;
+/// The script declares the function, but its module takes no calls (built before `bayleaf_call`).
+pub const CALL_NOT_CALLABLE: i32 = -2;
+/// Calls do not run here: a drawing event changes nothing.
+pub const CALL_NOT_HERE: i32 = -3;
 /// Most objects one script keeps with `object_ref`.
 pub const MAX_OBJECT_REFS: usize = 4096;
 /// `send`'s handle for every object.
@@ -746,6 +1060,8 @@ struct WorldView {
     lighting: Arc<serde_json::Value>,
     /// The gravity physics uses, in world units per second squared; zeros when no physics world runs.
     gravity: [f32; 3],
+    /// The script each loaded script derives from, by their search keys.
+    bases: Arc<HashMap<String, String>>,
 }
 
 impl WorldView {
@@ -911,11 +1227,24 @@ impl WorldView {
         Some((*self.layout()?.ids.get(index)?, index))
     }
 
+    /// Whether the script at `place` (plus one) on the object with `handle` is the script named `name`
+    /// or derives from it.
+    fn script_is(&self, handle: i32, place: i32, name: &str) -> bool {
+        let Some((_, index)) = self.object(handle) else { return false };
+        let Some(place) = usize::try_from(place).ok().and_then(|p| p.checked_sub(1)) else { return false };
+        let Some(key) = self.layout().and_then(|l| l.script_names.get(index)?.get(place).cloned()) else { return false };
+        is_or_derives(&self.bases, &key, &kind_key(name))
+    }
+
     /// The place (plus one) of the first script named `name` on the object with `handle`; 0 for none.
     fn script_on(&self, handle: i32, name: &str) -> i32 {
         let key = kind_key(name);
         self.object(handle)
-            .and_then(|(_, index)| self.layout()?.script_names.get(index)?.iter().position(|k| *k == key))
+            .and_then(|(_, index)| {
+                let names = self.layout()?.script_names.get(index)?;
+                // The script of that name, else the first deriving from it.
+                names.iter().position(|k| *k == key).or_else(|| names.iter().position(|k| is_or_derives(&self.bases, k, &key)))
+            })
             .map_or(0, |place| i32::try_from(place + 1).unwrap_or(0))
     }
 
@@ -949,6 +1278,29 @@ struct PropertyWrite {
 }
 
 /// The search keys of a script: its shown name and its file name without the extension.
+/// Whether the script kind `key` is `goal` or derives from it, through the bases scripts declare
+/// (`bases`, by kind key), at most [`bayleaf_graph::MAX_TYPE_DEPTH`] deep.
+fn is_or_derives(bases: &HashMap<String, String>, key: &str, goal: &str) -> bool {
+    let mut at = key;
+    for _ in 0..bayleaf_graph::MAX_TYPE_DEPTH {
+        if at == goal {
+            return true;
+        }
+        match bases.get(at) {
+            Some(base) => at = base,
+            None => return false,
+        }
+    }
+    false
+}
+
+impl ScriptValues {
+    /// Whether it is the script `key` names, or derives from it.
+    fn answers(&self, bases: &HashMap<String, String>, key: &str) -> bool {
+        self.keys.iter().any(|k| is_or_derives(bases, k, key))
+    }
+}
+
 fn script_keys(name: &str, path: &Path) -> [String; 2] {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     [kind_key(name), kind_key(&stem)]
@@ -997,7 +1349,7 @@ pub fn with_field(value: &serde_json::Value, numbers: [f32; 3]) -> Option<serde_
 
 /// A search key for a kind of object: lowercase, without spaces, `_` or `-`, so `pointLight`, `Point
 /// Light` and `point_light` all match.
-pub(crate) fn kind_key(text: &str) -> String {
+pub fn kind_key(text: &str) -> String {
     text.chars().filter(|c| !matches!(c, ' ' | '_' | '-')).flat_map(char::to_lowercase).collect()
 }
 
@@ -1056,6 +1408,8 @@ struct HostState<L> {
     seeds: HashMap<String, DeclaredProperty>,
     velocities: Arc<Velocities>,
     grounded: Arc<HashSet<StableId>>,
+    /// The Cutscene Players whose cutscene plays, for `cutscene_playing`.
+    cutscenes: Arc<HashSet<StableId>>,
     /// Characters' carried velocities, for `character_velocity`.
     carried: Arc<Velocities>,
     /// Agents' statuses and paths, for `nav_status` and `nav_path`.
@@ -1072,6 +1426,10 @@ struct HostState<L> {
     data: SharedData,
     /// The game's text and the language it plays in, for `text_get` and `language_*`.
     text: SharedText,
+    /// The sound groups' volumes, for `sound_group_*`.
+    volumes: SharedVolumes,
+    /// The save slots, for `list_slots`, `load_slot` and `delete_slot`.
+    slots: SharedSlots,
     transform: [f32; 9],
     transform_changed: bool,
     properties: Properties,
@@ -1109,6 +1467,34 @@ struct HostState<L> {
     /// never depends on which thread ran first. It reads its own waiting writes.
     defer: bool,
     deferred: Vec<Deferred>,
+    /// What this store's objects drew since the host last swept it (see [`drawing`]).
+    draw: drawing::Pad,
+    /// What this store records for a watched file (one whose module has trace points); `None`
+    /// while it is not watched.
+    debug: Option<Box<DebugRecord>>,
+    /// The scripts whose functions `call_function` can run now, as the host last listed them
+    /// (each runtime's own list, see `host::Callees`).
+    callees: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    /// Which store this is, so a call into a store already running is refused.
+    store_key: usize,
+    /// While this store answers a call from another script: the calls running above it, the first
+    /// the host's (empty otherwise).
+    chain: Vec<CallLink>,
+    /// Calls of other scripts' functions this call may still make (see [`MAX_CALLS_PER_CALL`]).
+    calls_left: u32,
+    /// What the function this store answers gave back (`call_return`).
+    call_outputs: Option<Vec<EventArg>>,
+    /// What the last `call_function` of this store gave back, as written, for `call_text`.
+    call_results: Vec<EventArg>,
+    /// Log lines of the scripts this store's calls called, and its own written before them, in order.
+    nested_logs: Vec<LogLine>,
+}
+
+/// One call running above a nested one: the store it runs in, and how the console names it.
+#[derive(Clone, Debug)]
+struct CallLink {
+    store: usize,
+    label: String,
 }
 
 /// Bytes of one object's entry in a frame (`frame_get`, `frame_set`): its transform (nine `f32`),
@@ -1360,6 +1746,7 @@ impl<L> HostState<L> {
             seeds: HashMap::new(),
             velocities: Arc::new(Velocities::new()),
             grounded: Arc::new(HashSet::new()),
+            cutscenes: Arc::new(HashSet::new()),
             carried: Arc::new(Velocities::new()),
             navigation: Arc::default(),
             splines: Arc::default(),
@@ -1370,6 +1757,8 @@ impl<L> HostState<L> {
             state: SharedState::default(),
             data: SharedData::default(),
             text: crate::SharedText::default(),
+            volumes: crate::SharedVolumes::default(),
+            slots: crate::SharedSlots::default(),
             transform,
             transform_changed: false,
             properties,
@@ -1390,6 +1779,15 @@ impl<L> HostState<L> {
             properties_pending: Vec::new(),
             defer: false,
             deferred: Vec::new(),
+            draw: drawing::Pad::default(),
+            debug: None,
+            callees: None,
+            store_key: 0,
+            chain: Vec::new(),
+            calls_left: MAX_CALLS_PER_CALL,
+            call_outputs: None,
+            call_results: Vec::new(),
+            nested_logs: Vec::new(),
         }
     }
 
@@ -1433,6 +1831,24 @@ impl<L> HostState<L> {
 
     /// Makes `map` the active Input Map of `object` (the project's for `None`), or keeps the switch
     /// for the step's end while writes wait. False when there is no such map.
+    /// Asks rebinding of the Input Map the script's object reads (its own, else the project's): at
+    /// once, or after the step's updates when they run on several threads. False when it cannot be
+    /// done.
+    fn rebind(&mut self, ask: actions::RebindAsk) -> bool {
+        let mut maps = actions::lock(&self.input_maps);
+        let owner = maps.owner(self.object);
+        let Some(state) = maps.get_mut(owner) else { return false };
+        if !self.defer {
+            return state.rebind(&ask);
+        }
+        let would = state.clone().rebind(&ask);
+        drop(maps);
+        if would {
+            self.deferred.push(Deferred::Rebind(owner, ask));
+        }
+        would
+    }
+
     fn switch_input_map(&mut self, object: Option<StableId>, map: &str) -> bool {
         let mut maps = actions::lock(&self.input_maps);
         if !self.defer {
@@ -1457,6 +1873,8 @@ pub(crate) enum Deferred {
     End(bool),
     /// `input_map_set`: an object's Input Map (`None` for the project's) and the map to make active.
     InputMap(Option<StableId>, String),
+    /// `binding_*`: rebinding an object's own Input Map (`None` for the project's).
+    Rebind(Option<StableId>, actions::RebindAsk),
 }
 
 /// Applies deferred writes to the shared state and Input Maps, in their order.
@@ -1472,6 +1890,11 @@ pub(crate) fn apply_deferred(deferred: Vec<Deferred>, state: &SharedState, input
             Deferred::InputMap(object, map) => {
                 if let Some(maps) = actions::lock(input_maps).get_mut(object) {
                     maps.set_active(&map);
+                }
+            }
+            Deferred::Rebind(owner, ask) => {
+                if let Some(maps) = actions::lock(input_maps).get_mut(owner) {
+                    maps.rebind(&ask);
                 }
             }
         }
@@ -1521,6 +1944,28 @@ pub struct Description {
     /// The script runs alone: when updates run on several threads, after every update before it and
     /// by itself, seeing what they set (`"alone": true`).
     pub alone: bool,
+    /// It draws each time the Scene view does (`"draw": true`; `bayleaf_draw`).
+    pub draw: bool,
+    /// It draws while its object is selected (`"drawSelected": true`; `bayleaf_draw_selected`).
+    pub draw_selected: bool,
+    /// The script it derives from, by name (`"base": "Mover"`): its components are of that script's
+    /// type too, so they go wherever a component of that type goes.
+    pub base: Option<String>,
+    /// The functions it lets other scripts and behaviour trees call.
+    pub functions: Vec<DeclaredFunction>,
+}
+
+/// Most characters a declared base script's name has.
+pub const MAX_BASE_NAME: usize = 64;
+
+/// A base script's name as a description declares it: 1 to [`MAX_BASE_NAME`] characters, none of
+/// them `<`, `:`, `,`, `/` or a control character (so it can be a component type).
+pub fn declared_base(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MAX_BASE_NAME || name.chars().any(|c| c.is_control() || matches!(c, '<' | ':' | ',' | '/')) {
+        return Err(format!("base {name:?} must be a script's name of 1 to {MAX_BASE_NAME} characters, without < : , or /"));
+    }
+    Ok(name.to_owned())
 }
 
 /// An event a script declares: its name and its values, each `name:type` (`amount:number`).
@@ -1529,6 +1974,22 @@ pub struct DeclaredEvent {
     pub name: String,
     pub params: Vec<String>,
 }
+
+/// A function a script lets others call (`"functions"` in its description): its name, inputs and
+/// outputs as `name:type`, whether another script calls it through its component (`invoke`: the
+/// host runs it at once through `bayleaf_call`, see `call_function`) and whether a behaviour
+/// tree's Run Function does (the message `call:` and the name).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeclaredFunction {
+    pub name: String,
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
+    pub invoke: bool,
+    pub tree: bool,
+}
+
+/// Most functions a description lists.
+pub const MAX_DECLARED_FUNCTIONS: usize = 64;
 
 /// Most events a description lists.
 pub const MAX_DECLARED_EVENTS: usize = 64;

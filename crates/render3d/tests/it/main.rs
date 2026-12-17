@@ -141,6 +141,10 @@ fn every_node_material() -> Graph {
         if def.kind == "texture" {
             g.set_value(&CATALOG, id, "image", json!("any.png")).unwrap();
         }
+        // The output's Normal too, so the bent normal is drawn.
+        if def.kind == "normalMap" {
+            link(&mut g, id, "normal", out, "normal");
+        }
         // Feed the previous node into the first input that accepts it, then chain onwards.
         if let Some(prev) = previous {
             let prev_def = CATALOG.get(&g.node(prev).unwrap().kind).unwrap();
@@ -215,8 +219,125 @@ fn materials_change_the_drawn_colour_and_every_node_is_valid_on_the_gpu() {
     }
 
     let every = Arc::new(compile(&every_node_material()).unwrap());
-    let frame = extract_with(&scene, camera, OPTIONS, &mut Materials(None, Arc::clone(&every)));
+    let mut frame = extract_with(&scene, camera, OPTIONS, &mut Materials(None, Arc::clone(&every)));
     gpu.render(&frame, 32, 32).unwrap_or_else(|e| panic!("the GPU refused the generated shader: {e}\n{}", every.surface));
+    // Screen reflections draw every material's surfaces once more, with the same shader.
+    frame.post.reflections = 1.0;
+    gpu.render(&frame, 32, 32).unwrap_or_else(|e| panic!("the GPU refused the surface pass's shader: {e}\n{}", every.surface));
+}
+
+/// The object nodes read the object being drawn: its rotation and scale as its Transform gives
+/// them, its origin, and the pixel's place from that origin, which moves with the object.
+#[test]
+fn material_object_nodes_read_the_drawn_object() {
+    let Some(gpu) = gpu() else { return };
+    // A graph showing one node's output as it is, times a factor so it fits 0 to 1.
+    let showing = |kind: &str, pin: &str, factor: f32| {
+        let mut g = Graph::empty(&CATALOG);
+        let out = g.add_node(&CATALOG, "customLighting", [0.0, 0.0]).unwrap();
+        let node = g.add_node(&CATALOG, kind, [0.0, 0.0]).unwrap();
+        let times = g.add_node(&CATALOG, "multiply", [0.0, 0.0]).unwrap();
+        g.set_value(&CATALOG, times, "b", json!(factor)).unwrap();
+        link(&mut g, node, pin, times, "a");
+        link(&mut g, times, "result", out, "color");
+        Arc::new(compile(&g).unwrap_or_else(|p| panic!("{p:?}")))
+    };
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 6.0), Vec3::ZERO, 50.0, 1.0);
+    let drawn = |scene: &Scene, material: &Arc<bayleaf_render::CompiledMaterial>, at: Vec3| {
+        let frame = extract_with(scene, camera, OPTIONS, &mut Materials(None, Arc::clone(material)));
+        let image = gpu.render(&frame, 64, 64).unwrap_or_else(|e| panic!("{e}: {}", material.surface));
+        let (x, y) = camera_pixel(&frame.camera, at, 64);
+        image.pixel(x, y).unwrap()
+    };
+    let placed = |position: [f32; 3], rotation: [f32; 3], scale: [f32; 3]| {
+        let mut scene = Scene::new();
+        let id = mesh(&mut scene, "cube", position);
+        scene.set_component(id, "transform", json!({"position": position, "rotation": rotation, "scale": scale})).unwrap();
+        let model = bayleaf_scene::components::Shape::named("cube").unwrap().model();
+        scene.set_component(id, "mesh", json!({"model": model, "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5, "material": "m.bmaterial"})).unwrap();
+        scene
+    };
+
+    // Turned 40, 20 and 60 degrees: green least, then red, then blue, each about its share.
+    let turned = placed([0.0; 3], [40.0, 20.0, 60.0], [1.0; 3]);
+    let [r, g, b, _] = drawn(&turned, &showing("objectRotation", "rotation", 0.01), Vec3::ZERO);
+    assert!(g + 20 < r && r + 20 < b, "rotation (40, 20, 60) as colour: {:?}", [r, g, b]);
+    // The same turn in another order of axes reads differently, so the order is the Transform's.
+    let swapped = placed([0.0; 3], [60.0, 20.0, 40.0], [1.0; 3]);
+    let [r2, _, b2, _] = drawn(&swapped, &showing("objectRotation", "rotation", 0.01), Vec3::ZERO);
+    assert!(r2 > b2 + 20, "rotation (60, 20, 40): {:?}", [r2, b2]);
+
+    // Scaled 1, 2 and 3: the colour rises from red to blue.
+    let scaled = placed([0.0; 3], [0.0; 3], [1.0, 2.0, 3.0]);
+    let [r, g, b, _] = drawn(&scaled, &showing("objectScale", "scale", 0.25), Vec3::ZERO);
+    assert!(r + 20 < g && g + 20 < b, "scale (1, 2, 3) as colour: {:?}", [r, g, b]);
+
+    // The local position a quarter of the way right of the front face's middle is the same
+    // wherever the cube stands, while the world position there changes with it.
+    let local = showing("localPosition", "position", 1.0);
+    let world = showing("position", "position", 1.0);
+    let left = placed([-1.5, 0.0, 0.0], [0.0; 3], [1.0; 3]);
+    let right = placed([1.5, 0.0, 0.0], [0.0; 3], [1.0; 3]);
+    let (on_left, on_right) = (Vec3::new(-1.25, 0.0, 0.5), Vec3::new(1.75, 0.0, 0.5));
+    let (a, b) = (drawn(&left, &local, on_left), drawn(&right, &local, on_right));
+    assert!(a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 12), "local position: {a:?} and {b:?}");
+    assert!(a[0] > 100 && a[2] > 100, "a quarter along X, half a unit out along Z: {a:?}");
+    let (a, b) = (drawn(&left, &world, on_left), drawn(&right, &world, on_right));
+    assert!(b[0] > a[0] + 100, "world position: {a:?} and {b:?}");
+    // Object Position is the origin: the right cube's is further along X.
+    let origin = showing("objectPosition", "position", 0.5);
+    let (a, b) = (drawn(&left, &origin, on_left), drawn(&right, &origin, on_right));
+    assert!(b[0] > a[0] + 100, "object position: {a:?} and {b:?}");
+}
+
+/// Gives each material path its own compiled material.
+struct ByPath(Vec<(&'static str, Arc<bayleaf_render::CompiledMaterial>)>);
+
+impl bayleaf_render::AssetSource for ByPath {
+    fn material(&mut self, path: &str) -> Option<Arc<bayleaf_render::CompiledMaterial>> {
+        self.0.iter().find(|(p, _)| *p == path).map(|(_, m)| Arc::clone(m))
+    }
+    fn image(&mut self, _: &str) -> Option<Arc<bayleaf_assets::Image>> {
+        None
+    }
+    fn model(&mut self, _: &str) -> Option<Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn model_node(&mut self, _: &str, _: &str) -> Option<Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+}
+
+/// Two materials that differ only in a colour share a shader, and each object still shows its
+/// own colour: the values are bound per material, not written into the shader.
+#[test]
+fn materials_differing_only_in_values_share_a_shader_and_keep_their_colours() {
+    let Some(gpu) = gpu() else { return };
+    let glowing = |color: [f32; 3]| {
+        let mut g = Graph::new(&CATALOG);
+        let out = g.nodes[0].id;
+        g.set_value(&CATALOG, out, "baseColor", json!([0.0, 0.0, 0.0])).unwrap();
+        g.set_value(&CATALOG, out, "emissive", json!(color)).unwrap();
+        Arc::new(compile(&g).unwrap())
+    };
+    let (red, blue) = (glowing([1.0, 0.0, 0.0]), glowing([0.0, 0.0, 1.0]));
+    assert_eq!(red.key, blue.key, "one shader for both");
+    let mut scene = Scene::new();
+    for (x, path) in [(-1.2, "red.bmaterial"), (1.2, "blue.bmaterial")] {
+        let id = mesh(&mut scene, "cube", [x, 0.0, 0.0]);
+        let model = bayleaf_scene::components::Shape::named("cube").unwrap().model();
+        scene.set_component(id, "mesh", json!({"model": model, "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "material": path})).unwrap();
+    }
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 6.0), Vec3::ZERO, 50.0, 1.0);
+    let frame = extract_with(&scene, camera, OPTIONS, &mut ByPath(vec![("red.bmaterial", red), ("blue.bmaterial", blue)]));
+    let image = gpu.render(&frame, 64, 64).unwrap();
+    let at = |x: f32| {
+        let (px, py) = camera_pixel(&frame.camera, Vec3::new(x, 0.0, 0.5), 64);
+        image.pixel(px, py).unwrap()
+    };
+    let (left, right) = (at(-1.2), at(1.2));
+    assert!(left[0] > left[2] + 100, "the left cube is red: {left:?}");
+    assert!(right[2] > right[0] + 100, "the right cube is blue: {right:?}");
 }
 
 /// A wide floor seen from above at an angle, with the given lights.
@@ -333,6 +454,39 @@ fn a_shadow_caster_2d_stops_a_2d_light_behind_it_and_soft_shadows_blur_their_edg
     let soft_edge = shade(&scene, 2.0, 1.8);
     assert!(soft_edge > hard_edge + 30, "a soft edge blurs: hard {hard_edge}, soft {soft_edge}");
     assert!(shade(&scene, behind.0, behind.1) + 200 < lit, "deep behind the box it is still dark");
+}
+
+#[test]
+fn a_shadow_caster_2d_s_opacity_lets_some_light_through_and_a_wider_light_blurs_its_shadow_wider() {
+    let Some(gpu) = gpu() else { return };
+    let camera = CameraView::flat(DVec3::ZERO, 5.0, 1.0);
+    let at = |x: f64, y: f64| camera_pixel(&camera, camera.relative_point(DVec3::new(x, y, 0.0)), 64);
+    let mut scene = Scene::new();
+    object(&mut scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [10, 10]}), [0.0; 3], [0.0; 3]);
+    let wall = json!({"shape": "box", "size": [1, 2], "offset": [0, 0], "points": [], "friction": 0.5, "restitution": 0, "trigger": false});
+    let caster = object(&mut scene, "collider2d", wall, [0.0; 3], [0.0; 3]);
+    scene.add_component(caster, "shadowCaster2d").unwrap();
+    let light = |shadows: &str, size: f32| json!({"kind": "point", "color": [1, 1, 1], "intensity": 1, "radius": 8, "falloff": 0.2, "angle": 60, "softness": 0.3, "shadows": shadows, "size": size});
+    let lamp = object(&mut scene, "light2d", light("hard", 0.0), [-3.0, 0.0, 0.0], [0.0; 3]);
+    let shade = |scene: &Scene, x: f64, y: f64| {
+        let image = gpu.render(&extract(scene, camera, OPTIONS), 64, 64).unwrap();
+        let (px, py) = at(x, y);
+        brightness(image.pixel(px, py).unwrap())
+    };
+    let (dark, lit) = (shade(&scene, 2.0, 0.0), shade(&scene, -3.0, 4.5));
+    scene.set_component(caster, "shadowCaster2d", json!({"opacity": 0.5})).unwrap();
+    let half = shade(&scene, 2.0, 0.0);
+    assert!(half > dark + 100 && half + 100 < lit, "half the light comes through: dark {dark}, half {half}, lit {lit}");
+    scene.set_component(caster, "shadowCaster2d", json!({"opacity": 1})).unwrap();
+
+    // Further inside the shadow's top edge (y = 2 at x = 2) than a light a tenth of its radius wide
+    // blurs, a light 2 units wide still reaches.
+    scene.set_component(lamp, "light2d", light("soft", 0.0)).unwrap();
+    let narrow = shade(&scene, 2.0, 1.4);
+    scene.set_component(lamp, "light2d", light("soft", 2.0)).unwrap();
+    let wide = shade(&scene, 2.0, 1.4);
+    assert!(wide > narrow + 30, "a wider light blurs the edge further in: narrow {narrow}, wide {wide}");
+    assert!(shade(&scene, 2.0, 0.0) + 200 < lit, "deep behind the box it is still dark");
 }
 
 #[test]
@@ -1835,9 +1989,9 @@ fn baked_light_darkens_a_ball_under_a_roof_that_the_even_sky_light_leaves_bright
     let even = gpu.render(&frame, 64, 64).unwrap();
     // The light baked in a box around the ball.
     let to_frame = bayleaf_render::bake::box_to(frame.camera.relative(bayleaf_core::math::DMat4::IDENTITY), [4.0, 1.4, 4.0]);
-    let settings = bayleaf_render::bake::BakeSettings { counts: [4, 3, 4], bounces: 1, rays: 128 };
+    let settings = bayleaf_render::bake::BakeSettings { counts: [4, 3, 4], bounces: 1, rays: 128, light_map_detail: 0.0 };
     let baked = Arc::new(bayleaf_render::bake::bake(&frame, to_frame, settings));
-    frame.baked_light = Some(bayleaf_render::BakedLightItem { to_box: to_frame.inverse(), baked });
+    frame.baked_lights = vec![bayleaf_render::BakedLightItem { to_box: to_frame.inverse(), baked }];
     let roofed = gpu.render(&frame, 64, 64).unwrap();
     let (even, roofed) = (brightness(even.pixel(top.0, top.1).unwrap()), brightness(roofed.pixel(top.0, top.1).unwrap()));
     assert!(even > roofed + 80, "the even light lights the ball's top ({even}); the baked light knows the roof hides the sky ({roofed})");
@@ -2070,4 +2224,964 @@ fn every_material_node_works_in_the_sprite_shader() {
     renderer.render(&gpu.device, &gpu.queue, &target, &frame);
     renderer.render(&gpu.device, &gpu.queue, &target, &frame);
     assert!(!renderer.refused(&material), "{:?}", renderer.material_error());
+}
+
+#[test]
+fn a_text_label_draws_its_letters_and_an_outline_widens_them() {
+    let Some(gpu) = gpu() else { return };
+    let Some(fonts) = std::env::var_os("CRAFT_FONTS_DIR").filter(|d| !d.is_empty()) else {
+        eprintln!("skipped: set CRAFT_FONTS_DIR to a craft-fonts checkout to draw text");
+        return;
+    };
+    let face = std::path::PathBuf::from(fonts).join("fonts/source-sans-3/SourceSans3-Regular.ttf");
+    if !face.is_file() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("bayleaf-render-text-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(&face, dir.join("Body.ttf")).unwrap();
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 50.0, 1.0);
+    let lit = |outline: f32| {
+        let mut scene = Scene::new();
+        let label = json!({"text": "HI", "size": 1.2, "color": [1, 1, 1, 1], "font": "Body.ttf", "outline": outline, "outlineColor": [1, 0, 0, 1]});
+        object(&mut scene, "textLabel", label, [0.0; 3], [0.0; 3]);
+        let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+        let (mut white, mut red) = (0, 0);
+        for y in 0..64 {
+            for x in 0..64 {
+                let [r, g, b, _] = image.pixel(x, y).unwrap();
+                if r > 200 && g > 200 && b > 200 {
+                    white += 1;
+                } else if r > 150 && g < 80 && b < 80 {
+                    red += 1;
+                }
+            }
+        }
+        (white, red)
+    };
+    let (white, red) = lit(0.0);
+    assert!(white > 20 && red == 0, "the letters, in their colour: {white} white, {red} red");
+    let (_, outlined) = lit(0.08);
+    assert!(outlined > 10, "an outline round them: {outlined} red pixels");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn shapes_behind_a_wall_are_left_out_and_the_picture_stays_the_same() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    // A floor, a wall across the middle, boxes of many colours behind it and two beside it.
+    let floor = mesh(&mut scene, "plane", [0.0, -1.0, 0.0]);
+    scene.set_component(floor, "transform", json!({"position": [0, -1, 0], "rotation": [0, 0, 0], "scale": [40, 1, 40]})).unwrap();
+    let wall = mesh(&mut scene, "cube", [0.0, 1.0, 0.0]);
+    scene.set_component(wall, "transform", json!({"position": [0, 1, 0], "rotation": [0, 20, 0], "scale": [8, 4, 0.5]})).unwrap();
+    for i in 0..12 {
+        let colour = [(i % 3) as f32 * 0.4 + 0.1, (i % 4) as f32 * 0.25, 0.9 - (i % 5) as f32 * 0.2, 1.0];
+        let at = [(i % 4) as f32 * 1.2 - 1.8, (i / 4) as f32 * 0.8, -2.0 - (i % 3) as f32];
+        object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": colour, "metallic": 0, "roughness": 0.5}), at, [0.0, i as f32 * 15.0, 0.0]);
+    }
+    mesh(&mut scene, "cube", [6.5, 0.0, -2.0]);
+    mesh(&mut scene, "sphere", [-6.5, 0.0, -2.0]);
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-50.0, 160.0, 0.0]);
+    let camera = CameraView::look_at(Vec3::new(1.0, 1.5, 9.0), Vec3::new(0.0, 0.5, 0.0), 60.0, 1.5);
+    let render = |hide: bool| {
+        let mut frame = extract(&scene, camera, OPTIONS);
+        frame.hide_covered = hide;
+        gpu.render_counted(&frame, 96, 64, 1).unwrap()
+    };
+    let (shown, all) = render(false);
+    let (hid, some) = render(true);
+    assert_eq!(all.hidden, 0, "with hiding off nothing is hidden");
+    assert!(some.hidden >= 8, "most boxes behind the wall are left out: {}", some.hidden);
+    assert!(some.triangles < all.triangles, "fewer triangles are drawn: {} against {}", some.triangles, all.triangles);
+    assert!(hid.pixels == shown.pixels, "and the picture is the same: nothing that shows was left out");
+}
+
+#[test]
+fn see_through_still_shapes_draw_merged_in_fewer_calls_and_look_the_same_from_any_side() {
+    let Some(gpu) = gpu() else { return };
+    let scene_with = |still: bool| {
+        let mut scene = Scene::new();
+        mesh(&mut scene, "cube", [11.5, -0.5, 0.0]);
+        for i in 0..6u8 {
+            let (x, z) = (10.0 + f32::from(i % 3) * 1.5, f32::from(i / 3) * 1.5 - 0.75);
+            let id = mesh(&mut scene, "cube", [x, 0.6, z]);
+            let value = json!({"model": "shapes/Cube.glb", "color": [0.3, 0.6, 1.0, 0.45], "metallic": 0, "roughness": 0.5, "still": still});
+            scene.set_component(id, "mesh", value).unwrap();
+        }
+        object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-50.0, 30.0, 0.0]);
+        scene
+    };
+    let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let mut apart_renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 96, 96);
+    let (merged_scene, apart_scene) = (scene_with(true), scene_with(false));
+    let mut bytes = Vec::new();
+    for eye in [Vec3::new(11.5, 4.0, 7.0), Vec3::new(11.5, 4.0, -7.0), Vec3::new(18.0, 3.0, 0.5), Vec3::new(11.5, 4.0, 7.0)] {
+        let camera = CameraView::look_at(eye, Vec3::new(11.5, 0.3, 0.0), 50.0, 1.0);
+        let draw = |renderer: &mut bayleaf_render::Renderer, scene: &Scene| {
+            renderer.render(&gpu.device, &gpu.queue, &target, &extract(scene, camera, OPTIONS));
+            (gpu.read_back(&target).unwrap(), renderer.stats())
+        };
+        let (apart, apart_stats) = draw(&mut apart_renderer, &apart_scene);
+        let (merged, merged_stats) = draw(&mut renderer, &merged_scene);
+        assert!(merged_stats.draw_calls < apart_stats.draw_calls, "merged in fewer calls from {eye}");
+        let differing = (0..96)
+            .flat_map(|y| (0..96).map(move |x| (x, y)))
+            .filter(|(x, y)| brightness(apart.pixel(*x, *y).unwrap()).abs_diff(brightness(merged.pixel(*x, *y).unwrap())) > 24)
+            .count();
+        assert!(differing < 96 * 96 / 100, "the same picture from {eye}: {differing} pixels differ");
+        bytes.push(merged_stats.mesh_bytes);
+    }
+    assert!(bytes[3] <= bytes[0], "meshes joined in another order are let go: {bytes:?}");
+}
+
+#[test]
+fn two_levels_of_detail_fading_into_each_other_leave_no_holes_between_them() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    let id = mesh(&mut scene, "cube", [0.0; 3]);
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-50.0, 30.0, 0.0]);
+    let camera = CameraView::look_at(Vec3::new(1.5, 1.5, 3.0), Vec3::ZERO, 50.0, 1.0);
+    let whole = extract(&scene, camera, OPTIONS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 64, 64);
+    let draw = |frame: &bayleaf_render::Frame| {
+        let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+        renderer.render(&gpu.device, &gpu.queue, &target, frame);
+        let image = gpu.read_back(&target).unwrap();
+        (0..64).flat_map(|y| (0..64).map(move |x| (x, y))).map(|(x, y)| brightness(image.pixel(x, y).unwrap())).collect::<Vec<_>>()
+    };
+    // The same cube as both levels, 0.4 of the way through the switch.
+    let mut fading = whole.clone();
+    let cube = fading.items.iter().position(|i| i.object == id).unwrap();
+    let mut leaving = fading.items[cube].clone();
+    fading.items[cube].fade = Some(bayleaf_render::detail_fade(0.4, true));
+    leaving.fade = Some(bayleaf_render::detail_fade(0.4, false));
+    let mut alone = fading.clone();
+    fading.items.push(leaving);
+    let (before, during, half) = (draw(&whole), draw(&fading), draw(&alone.clone()));
+    let differing = before.iter().zip(&during).filter(|(a, b)| a.abs_diff(**b) > 12).count();
+    assert!(differing < 64 * 64 / 200, "together they draw the cube whole: {differing} pixels differ");
+    let lost = before.iter().zip(&half).filter(|(a, b)| a.abs_diff(**b) > 12).count();
+    assert!(lost > 64 * 64 / 20, "the level fading in alone leaves pixels out: {lost} differ");
+    alone.items[cube].fade = Some(bayleaf_render::detail_fade(0.4, false));
+    let other = draw(&alone);
+    let both_lost = half.iter().zip(&other).zip(&before).filter(|((a, b), c)| a.abs_diff(**c) > 12 && b.abs_diff(**c) > 12).count();
+    assert!(both_lost < 64 * 64 / 200, "a pixel one leaves out the other keeps: {both_lost} lost by both");
+}
+
+#[test]
+fn blended_particles_on_the_gpu_draw_the_nearer_over_the_farther_whatever_order_they_started_in() {
+    use bayleaf_render::particle_system::{GpuParticle, Motion, OVER_LIFE_STEPS, ParticleRing, ParticleSystem};
+    let Some(gpu) = gpu() else { return };
+    let scene = Scene::new();
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 6.0), Vec3::ZERO, 60.0, 1.0);
+    let mut frame = extract(&scene, camera, OPTIONS);
+    // Blue early in a life, red late: the near one started first (old, red), the far one
+    // later (young, blue), so in the order they started the far one would cover the near.
+    let start = |z: f32, born: f32| GpuParticle { position: [0.0, 0.0, z], born, velocity: [0.0; 3], life: 10.0, rotation: 0.0, spin: 0.0 };
+    let mut ring = ParticleRing { slots: vec![GpuParticle::EMPTY; 4], started: 2 };
+    ring.slots[0] = start(1.0, 0.0);
+    ring.slots[1] = start(-1.0, 8.0);
+    let mut over_life: Vec<[f32; 4]> =
+        (0..OVER_LIFE_STEPS).map(|i| if i < OVER_LIFE_STEPS / 2 { [0.0, 0.0, 1.0, 1.0] } else { [1.0, 0.0, 0.0, 1.0] }).collect();
+    over_life.extend(vec![[1.5, 0.0, 0.0, 0.0]; OVER_LIFE_STEPS]);
+    frame.particle_systems.push(ParticleSystem {
+        key: 1,
+        ring: Arc::new(ring),
+        model: bayleaf_core::math::Mat4::from_translation(-frame.camera.origin.as_vec3()),
+        time: 9.0,
+        motion: Motion { pull: Vec3::ZERO, drag: 0.0 },
+        over_life: Arc::new(over_life),
+        over_life_key: 1,
+        image: Arc::new(bayleaf_render::assets::Image::new(1, 1, 1, vec![255; 4])),
+        frames: [1, 1],
+        additive: false,
+        stretched: false,
+    });
+    let image = gpu.render(&frame, 64, 64).unwrap();
+    let middle = image.pixel(32, 32).unwrap().map(u32::from);
+    assert!(middle[0] > middle[2] + 80, "the near (red) one is over the far (blue) one: {middle:?}");
+}
+
+#[test]
+fn two_baked_areas_side_by_side_each_light_their_half_and_blend_where_they_meet() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    let floor = mesh(&mut scene, "plane", [0.0; 3]);
+    scene.set_component(floor, "mesh", json!({"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1})).unwrap();
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [8, 1, 4]})).unwrap();
+    let camera = CameraView::look_at(Vec3::new(0.0, 6.0, 0.01), Vec3::ZERO, 60.0, 1.0);
+    let mut frame = extract(&scene, camera, OPTIONS);
+    frame.lights.clear();
+    frame.sky_image = None;
+    frame.ambient = Vec3::splat(0.6);
+    frame.ambient_ground = Vec3::splat(0.6);
+    // Even light of `level` a matte surface gives back, whichever way it faces.
+    let even = |level: f32| {
+        let mut light = Vec::new();
+        for _ in 0..2 * 2 * 2 {
+            for _ in 0..3 {
+                light.extend([level / 0.282_095, 0.0, 0.0, 0.0]);
+            }
+        }
+        Arc::new(bayleaf_scene::baked::BakedLight { counts: [2, 2, 2], light, light_map: None })
+    };
+    // As bright as the even light on the left, dark on the right, touching at x = 0.
+    let area = |x: f64, level: f32| bayleaf_render::BakedLightItem {
+        to_box: bayleaf_render::bake::box_to(frame.camera.relative(bayleaf_core::math::DMat4::from_translation(DVec3::new(x, 0.0, 0.0))), [3.0, 2.0, 3.0])
+            .inverse(),
+        baked: even(level),
+    };
+    frame.baked_lights = vec![area(-1.5, 0.6), area(1.5, 0.0)];
+    let image = gpu.render(&frame, 64, 64).unwrap();
+    let at = |x: f32| {
+        let (px, py) = camera_pixel(&frame.camera, Vec3::new(x, 0.0, 0.0), 64);
+        brightness(image.pixel(px, py).unwrap())
+    };
+    let (left, seam, right) = (at(-1.5), at(0.0), at(1.5));
+    assert!(left > seam + 30 && seam > right + 30, "bright on the left, dark on the right, between where they meet: {left}, {seam}, {right}");
+}
+
+/// The one baked light file every Baked Light Area reads.
+struct BakedAssets(Arc<bayleaf_scene::baked::BakedLight>);
+
+impl bayleaf_render::AssetSource for BakedAssets {
+    fn material(&mut self, _: &str) -> Option<Arc<bayleaf_render::CompiledMaterial>> {
+        None
+    }
+    fn image(&mut self, _: &str) -> Option<Arc<bayleaf_assets::Image>> {
+        None
+    }
+    fn model(&mut self, _: &str) -> Option<Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn model_node(&mut self, _: &str, _: &str) -> Option<Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn baked_light(&mut self, _: &str) -> Option<Arc<bayleaf_scene::baked::BakedLight>> {
+        Some(Arc::clone(&self.0))
+    }
+}
+
+#[test]
+fn a_light_map_draws_a_roofs_shadow_on_a_still_floor_that_the_points_alone_blur_away() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    let floor = mesh(&mut scene, "plane", [0.0; 3]);
+    scene.set_component(floor, "mesh", json!({"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "still": true})).unwrap();
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [8, 1, 8]})).unwrap();
+    // A small roof low over the floor's middle, and the sky's even light all around above.
+    let roof = mesh(&mut scene, "cube", [0.0, 0.6, 0.0]);
+    scene.set_component(roof, "transform", json!({"position": [0, 0.6, 0], "rotation": [0, 0, 0], "scale": [2, 0.2, 2]})).unwrap();
+    let env = json!({"skyColor": [1, 1, 1], "horizonColor": [1, 1, 1], "groundColor": [0, 0, 0], "ambient": 2, "showSky": false});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let area = json!({"size": [8, 2, 8], "spacing": 4, "bounces": 1, "rays": 128, "baked": "room.bbake", "lightMapDetail": 8});
+    object(&mut scene, "bakedLightArea", area, [0.0, 0.5, 0.0], [0.0; 3]);
+    // Seen low from the side, under the roof's edge.
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.3, 6.0), Vec3::ZERO, 50.0, 1.0);
+    let mut plain = extract(&scene, camera, OPTIONS);
+    plain.lights.clear();
+    let to_frame = bayleaf_render::bake::box_to(plain.camera.relative(bayleaf_core::math::DMat4::from_translation(DVec3::new(0.0, 0.5, 0.0))), [8.0, 2.0, 8.0]);
+    let settings = bayleaf_render::bake::BakeSettings { counts: [2, 1, 2], bounces: 1, rays: 128, light_map_detail: 8.0 };
+    let baked = Arc::new(bayleaf_render::bake::bake(&plain, to_frame, settings));
+    let mut mapped = extract_with(&scene, camera, OPTIONS, &mut BakedAssets(baked));
+    mapped.lights.clear();
+    assert!(mapped.items.iter().any(|i| i.object == floor && i.look.light_map == Some(0)), "the still floor draws with the area's light map");
+    assert!(mapped.items.iter().all(|i| i.object != roof || i.look.light_map.is_none()), "the roof, not still, does not");
+    let mut points = mapped.clone();
+    for item in &mut points.items {
+        item.look.light_map = None;
+    }
+    let (with_map, without) = (gpu.render(&mapped, 64, 64).unwrap(), gpu.render(&points, 64, 64).unwrap());
+    let at = |image: &bayleaf_render::Image, point: Vec3| {
+        let (x, y) = camera_pixel(&mapped.camera, point, 64);
+        brightness(image.pixel(x, y).unwrap())
+    };
+    let (under, open) = (at(&with_map, Vec3::new(0.0, 0.0, 0.0)), at(&with_map, Vec3::new(0.0, 0.0, 3.0)));
+    assert!(under + 60 < open, "under the roof darker than in the open: {under} against {open}");
+    let blurred = at(&without, Vec3::ZERO);
+    assert!(under + 40 < blurred, "the points alone leave it brighter there: {blurred} against {under}");
+}
+
+#[test]
+fn each_drawing_mode_shows_what_it_names() {
+    use bayleaf_render::DrawMode;
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    // A red cube seen face on, lit from the side by a sun.
+    let cube = mesh(&mut scene, "cube", [0.0; 3]);
+    scene.set_component(cube, "mesh", json!({"model": "shapes/Cube.glb", "color": [0.9, 0.1, 0.1, 1], "metallic": 0, "roughness": 0.8})).unwrap();
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-30.0, 40.0, 0.0]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 50.0, 1.0);
+    let draw = |mode: DrawMode| {
+        let mut frame = extract(&scene, camera, OPTIONS);
+        frame.draw_as(mode);
+        gpu.render(&frame, 64, 64).unwrap()
+    };
+    let lit = draw(DrawMode::Lit);
+    // A point on the face toward the camera, off its diagonal (where a line of the wireframe runs).
+    let (x, y) = (24, 36);
+    let [r, g, b, _] = lit.pixel(x, y).unwrap();
+    assert!(r > g + 30 && r > b + 30, "lit, the cube is red: {r} {g} {b}");
+
+    let [r, g, b, _] = draw(DrawMode::Lighting).pixel(x, y).unwrap();
+    assert!(r.abs_diff(g) < 6 && g.abs_diff(b) < 6 && r > 20, "the light alone falls on grey: {r} {g} {b}");
+
+    let [r, g, b, _] = draw(DrawMode::Normals).pixel(x, y).unwrap();
+    assert!(b > r + 60 && b > g + 60, "a face toward the camera (+Z) shows blue: {r} {g} {b}");
+
+    // Unlit, the cube shows its own colour, the same in the dark: no light changes it.
+    let unlit = draw(DrawMode::Unlit).pixel(x, y).unwrap();
+    let mut dark = extract(&scene, camera, OPTIONS);
+    dark.lights.clear();
+    dark.ambient = Vec3::ZERO;
+    dark.ambient_ground = Vec3::ZERO;
+    dark.draw_as(DrawMode::Unlit);
+    assert_eq!(gpu.render(&dark, 64, 64).unwrap().pixel(x, y), Some(unlit), "unlit, light changes nothing");
+    assert!(unlit[0] > 200 && unlit[1] < 120, "its own red: {unlit:?}");
+
+    // The bare wireframe: the background inside the face, and lines along its edges and diagonals.
+    let wire = draw(DrawMode::Wireframe);
+    let background = lit.pixel(1, 1).unwrap();
+    assert_eq!(wire.pixel(x, y), Some(background), "no surface is filled");
+    let lines = (0..64 * 64).filter(|i| wire.pixel(i % 64, i / 64) != Some(background)).count();
+    assert!(lines > 50 && lines < 64 * 64 / 3, "the edges show as lines: {lines} pixels");
+    // Lit with wireframe: the lit picture with dark lines over it.
+    let both = draw(DrawMode::LitWireframe);
+    assert_eq!(both.pixel(x, y), lit.pixel(x, y), "away from the edges, as lit");
+    assert_ne!(both.pixels, lit.pixels, "with lines over it");
+    // Unlit keeps the material's shading under the even light: a smooth metal shows the sky it
+    // reflects, not the flat colour, and the scene's lights still change nothing.
+    scene.set_component(cube, "mesh", json!({"model": "shapes/Cube.glb", "color": [0.9, 0.1, 0.1, 1], "metallic": 1, "roughness": 0.05})).unwrap();
+    let mut metal = extract(&scene, camera, OPTIONS);
+    // A blue sky, which the face toward the camera reflects at its horizon.
+    let blue = Vec3::new(0.1, 0.3, 0.9);
+    metal.sky = Some(bayleaf_render::Sky { zenith: blue, horizon: blue, ground: blue });
+    metal.draw_as(DrawMode::Unlit);
+    let metal_lit = gpu.render(&metal, 64, 64).unwrap().pixel(x, y).unwrap();
+    metal.lights.clear();
+    assert_eq!(gpu.render(&metal, 64, 64).unwrap().pixel(x, y), Some(metal_lit), "unlit metal, light changes nothing");
+    // A red metal tints what it reflects: the blue sky through red is dark, the matte red bright.
+    assert!(metal_lit[0] + 60 < unlit[0], "the metal reflects the sky, unlike the matte red: {metal_lit:?} against {unlit:?}");
+}
+
+/// A sprite's material turns it toward or away from 2D lights by its Normal, as a sprite's own
+/// normal map does; a flat Normal takes the light a material without one takes.
+#[test]
+fn a_sprite_s_material_normal_turns_it_toward_or_away_from_2d_lights() {
+    let Some(gpu) = gpu() else { return };
+    let dir = asset_folder("material-normals");
+    let material = |name: &str, normal: Option<[f32; 3]>| {
+        let mut graph = Graph::new(&CATALOG);
+        let out = graph.nodes[0].id;
+        graph.set_value(&CATALOG, out, "baseColor", json!([0.4, 0.4, 0.4])).unwrap();
+        if let Some(normal) = normal {
+            // Through a Normal Map node, as a normal map's colour would come.
+            let map = graph.add_node(&CATALOG, "normalMap", [0.0, 0.0]).unwrap();
+            graph.set_value(&CATALOG, map, "color", json!(normal.map(|v| v * 0.5 + 0.5))).unwrap();
+            link(&mut graph, map, "normal", out, "normal");
+        }
+        std::fs::write(dir.join(format!("{name}.bmaterial")), graph.to_json()).unwrap();
+    };
+    material("plain", None);
+    material("flat", Some([0.0, 0.0, 1.0]));
+    material("left", Some([-0.7, 0.0, 0.7]));
+    material("right", Some([0.7, 0.0, 0.7]));
+    let camera = CameraView::flat(DVec3::ZERO, 5.0, 1.0);
+    let (x, y) = camera_pixel(&camera, camera.relative_point(DVec3::ZERO), 64);
+    // A sprite 4 wide, lit by a point light off to its left.
+    let shade = |name: &str| {
+        let mut scene = Scene::new();
+        let sprite = json!({"color": [1, 1, 1, 1], "size": [4, 2], "material": format!("{name}.bmaterial")});
+        object(&mut scene, "sprite", sprite, [0.0; 3], [0.0; 3]);
+        let light = json!({"kind": "point", "color": [1, 1, 1], "intensity": 1, "radius": 10, "falloff": 0.2, "angle": 60, "softness": 0.3});
+        object(&mut scene, "light2d", light, [-4.0, 0.0, 0.0], [0.0; 3]);
+        let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+        brightness(image.pixel(x, y).unwrap())
+    };
+    let (plain, flat, toward, away) = (shade("plain"), shade("flat"), shade("left"), shade("right"));
+    assert!(plain > 60, "the light reaches the sprite: {plain}");
+    assert!(plain.abs_diff(flat) < 8, "a flat Normal takes the light a material without one takes: {plain} {flat}");
+    assert!(toward > plain + 30, "turned toward the light it takes more: {toward} {plain}");
+    assert!(away + 30 < plain, "turned away it takes less: {away} {plain}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A mirror facing the camera, a red cube behind the camera that it should show, lit by a sun
+/// shining toward the mirror from above, under a blue sky, with a Reflection Volume around both when `volume`
+/// says so.
+fn mirror_scene(volume: Option<serde_json::Value>) -> (Scene, CameraView) {
+    let mut scene = Scene::new();
+    let env = json!({"skyColor": [0.0, 0.1, 1.0], "horizonColor": [0.0, 0.2, 1.0], "groundColor": [0.0, 0.1, 0.8], "ambient": 1, "showSky": true});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let mirror = object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0.05}), [0.0; 3], [0.0; 3]);
+    scene.set_component(mirror, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [3, 3, 0.2]})).unwrap();
+    let red = object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 0, 0, 1], "metallic": 0, "roughness": 0.9}), [0.0; 3], [0.0; 3]);
+    scene.set_component(red, "transform", json!({"position": [0, 0, 8], "rotation": [0, 0, 0], "scale": [6, 6, 1]})).unwrap();
+    // Slanting down, so the mirror's shadow falls below the cube.
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-40.0, 180.0, 0.0]);
+    if let Some(volume) = volume {
+        object(&mut scene, "reflectionVolume", volume, [0.0, 0.0, 3.0], [0.0; 3]);
+    }
+    (scene, CameraView::look_at(Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO, 30.0, 1.0))
+}
+
+fn volume_settings(intensity: f32, update: &str) -> serde_json::Value {
+    json!({"size": [20, 20, 20], "blendDistance": 1, "intensity": intensity, "resolution": 64, "update": update})
+}
+
+#[test]
+fn a_mirror_inside_a_reflection_volume_shows_the_shapes_around_it_not_only_the_sky() {
+    let Some(gpu) = gpu() else { return };
+    let centre = |volume: Option<serde_json::Value>| {
+        let (scene, camera) = mirror_scene(volume);
+        let mut frame = extract(&scene, camera, OPTIONS);
+        // Only the volume reflects the scene (Scene Reflections would show the cube too).
+        frame.scene_reflections = false;
+        let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+        let target = bayleaf_render::RenderTarget::new(&gpu.device, 48, 48);
+        renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+        (gpu.read_back(&target).unwrap().pixel(24, 24).unwrap(), renderer.stats().captured)
+    };
+    let (sky, none) = centre(None);
+    assert!(sky[2] > sky[0] + 60, "without a volume the mirror shows the blue sky: {sky:?}");
+    assert_eq!(none, 0, "with no volume nothing is drawn again");
+    let (room, captured) = centre(Some(volume_settings(1.0, "once")));
+    assert_eq!(captured, 1, "the volume drew the scene around it");
+    assert!(room[0] > room[2] + 60, "inside the volume it shows the red cube behind the camera: {room:?}");
+    let (dark, _) = centre(Some(volume_settings(0.0, "once")));
+    assert!(u32::from(dark[0]) + 60 < u32::from(room[0]), "at no intensity the volume shows nothing: {dark:?} {room:?}");
+}
+
+#[test]
+fn a_reflection_volume_whose_update_is_once_is_drawn_again_only_when_the_scene_asks() {
+    let Some(gpu) = gpu() else { return };
+    let (mut scene, camera) = mirror_scene(Some(volume_settings(1.0, "once")));
+    let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 32, 32);
+    let mut captured = |scene: &Scene| {
+        renderer.render(&gpu.device, &gpu.queue, &target, &extract(scene, camera, OPTIONS));
+        renderer.stats().captured
+    };
+    assert_eq!(captured(&scene), 1, "drawn the first time it is seen");
+    assert_eq!(captured(&scene), 0, "not again while nothing changes");
+    scene.capture_reflections(None);
+    assert_eq!(captured(&scene), 1, "again when asked");
+    let volume =
+        scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.get::<bayleaf_scene::components::ReflectionVolume>(*id).is_some()).unwrap();
+    scene.capture_reflections(Some(volume));
+    assert_eq!(captured(&scene), 1, "again when it alone is asked");
+    scene.set_component(volume, "reflectionVolume", volume_settings(1.0, "everyFrame")).unwrap();
+    assert_eq!(captured(&scene), 1, "every frame when its update says so");
+    assert_eq!(captured(&scene), 1, "every frame when its update says so");
+}
+
+/// The average colour of `image` over `columns` and `rows`, 0 to 255 each.
+fn average(image: &bayleaf_render::Image, columns: std::ops::Range<u32>, rows: std::ops::Range<u32>) -> Vec3 {
+    let mut sum = Vec3::ZERO;
+    let mut count = 0.0f32;
+    for y in rows {
+        for x in columns.clone() {
+            let p = image.pixel(x, y).unwrap();
+            sum += Vec3::new(f32::from(p[0]), f32::from(p[1]), f32::from(p[2]));
+            count += 1.0;
+        }
+    }
+    sum / count.max(1.0)
+}
+
+#[test]
+fn scene_reflections_are_drawn_again_once_an_edited_scene_keeps_still() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0}), [0.0; 3], [0.0; 3]);
+    let mut frame = extract(&scene, CameraView::look_at(Vec3::new(0.0, 1.0, 4.0), Vec3::ZERO, 50.0, 1.0), OPTIONS);
+    let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 32, 32);
+    renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+    assert!(renderer.stats().scene_captured, "the first frame draws them at once");
+    renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+    assert!(!renderer.stats().scene_captured && !renderer.stats().scene_waiting, "an unchanged scene is not drawn again");
+    // An edit, as each frame of a drag makes one: the reflections wait for the scene to keep still.
+    frame.scene_version = frame.scene_version.wrapping_add(1);
+    renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+    let stats = renderer.stats();
+    assert!(!stats.scene_captured && stats.scene_waiting, "right after an edit they wait");
+    std::thread::sleep(bayleaf_render::SCENE_REFLECTION_SETTLE * 2);
+    renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+    let stats = renderer.stats();
+    assert!(stats.scene_captured && !stats.scene_waiting, "once the scene kept still they are drawn again");
+    // Another size is drawn at once.
+    frame.scene_reflection_size = 256;
+    renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+    assert!(renderer.stats().scene_captured, "a new size is drawn at once");
+}
+
+#[test]
+fn a_mirror_without_a_reflection_volume_shows_the_floor_behind_the_camera() {
+    let Some(gpu) = gpu() else { return };
+    // A mirror facing the camera on a red floor under a blue sky, with no Reflection Volume and no
+    // screen reflections: what its lower half reflects is the floor behind the camera.
+    let mut scene = Scene::new();
+    let env = json!({"skyColor": [0.0, 0.1, 1.0], "horizonColor": [0.0, 0.2, 1.0], "groundColor": [0.0, 0.1, 0.8], "ambient": 1, "showSky": true});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let floor =
+        object(&mut scene, "mesh", json!({"model": "shapes/Plane.glb", "color": [0.9, 0.12, 0.08, 1], "metallic": 0, "roughness": 0.9}), [0.0; 3], [0.0; 3]);
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 4], "rotation": [0, 0, 0], "scale": [24, 1, 24]})).unwrap();
+    let mirror = object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0}), [0.0; 3], [0.0; 3]);
+    scene.set_component(mirror, "transform", json!({"position": [0, 1.5, 0], "rotation": [0, 0, 0], "scale": [3, 3, 0.2]})).unwrap();
+    // From behind the camera, on the mirror and the floor before it.
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-40.0, 0.0, 0.0]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 1.5, 6.0), Vec3::new(0.0, 1.5, 0.0), 40.0, 1.0);
+    let size = 64;
+    let mut frame = extract(&scene, camera, OPTIONS);
+    let (on, stats) = gpu.render_counted(&frame, size, size, 4).unwrap();
+    assert!(stats.scene_captured, "the scene's picture was drawn for its reflections");
+    frame.scene_reflections = false;
+    let (off, stats) = gpu.render_counted(&frame, size, size, 4).unwrap();
+    assert!(!stats.scene_captured, "turned off, it is not drawn");
+    // The mirror's lower half (below the camera's height), the sky above the mirror and the floor
+    // in front of it.
+    let (left, top) = camera_pixel(&camera, Vec3::new(-1.2, 1.3, 0.1), size);
+    let (right, bottom) = camera_pixel(&camera, Vec3::new(1.2, 0.2, 0.1), size);
+    let sky = average(&on, size / 2 - 4..size / 2 + 4, 0..2);
+    let ground = average(&on, size / 2 - 4..size / 2 + 4, size - 2..size);
+    assert!(ground.x > ground.z + 60.0 && sky.z > sky.x + 60.0, "the floor is red and the sky blue: {ground} {sky}");
+    let (lower_on, lower_off) = (average(&on, left..right, top..bottom), average(&off, left..right, top..bottom));
+    assert!(
+        lower_on.distance(ground) < lower_on.distance(sky),
+        "the mirror's lower half shows the floor behind the camera: {lower_on} (floor {ground}, sky {sky})"
+    );
+    assert!(lower_off.distance(sky) < lower_off.distance(ground), "without Scene Reflections it shows only the sky: {lower_off}");
+}
+
+#[test]
+fn screen_reflections_show_a_shape_above_a_mirror_floor_where_the_sky_was() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    let env = json!({"skyColor": [0.0, 0.1, 1.0], "horizonColor": [0.0, 0.2, 1.0], "groundColor": [0.0, 0.1, 0.8], "ambient": 1, "showSky": true});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let floor = object(&mut scene, "mesh", json!({"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0.05}), [0.0; 3], [0.0; 3]);
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [20, 1, 20]})).unwrap();
+    let cube = object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 0, 0, 1], "metallic": 0, "roughness": 0.9}), [0.0; 3], [0.0; 3]);
+    scene.set_component(cube, "transform", json!({"position": [0, 1.5, 0], "rotation": [0, 0, 0], "scale": [2, 2, 2]})).unwrap();
+    // A sun from behind the camera, on the cube's front.
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-20.0, 0.0, 0.0]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 2.0, 7.0), Vec3::new(0.0, 0.5, 0.0), 50.0, 1.0);
+    let mut frame = extract(&scene, camera, OPTIONS);
+    // Screen reflections against the sky's reflection alone (Scene Reflections are drawn from
+    // behind the cube here, where they show the sky too, a little brighter).
+    frame.scene_reflections = false;
+    // Where the floor mirrors the cube's front face, seen from the camera (a little above its
+    // bottom edge, which the floor at z 2.2 mirrors).
+    let at = camera_pixel(&frame.camera, Vec3::new(0.0, 0.0, 2.6), 64);
+    let plain = gpu.render(&frame, 64, 64).unwrap();
+    frame.post.reflections = 1.0;
+    frame.post.reflection_distance = 20.0;
+    frame.post.reflection_steps = 64;
+    let reflected = gpu.render(&frame, 64, 64).unwrap();
+    let (before, after) = (plain.pixel(at.0, at.1).unwrap(), reflected.pixel(at.0, at.1).unwrap());
+    assert!(before[2] > before[0] + 60, "without screen reflections the floor mirrors the sky: {before:?}");
+    assert!(after[0] > after[2] + 30, "with them it mirrors the red cube: {after:?}");
+    // The cube itself, which is rough, stays as it was.
+    let top = camera_pixel(&frame.camera, Vec3::new(0.0, 1.5, 1.0), 64);
+    let (before, after) = (plain.pixel(top.0, top.1).unwrap(), reflected.pixel(top.0, top.1).unwrap());
+    assert!(brightness(before).abs_diff(brightness(after)) < 12, "a rough shape is left alone: {before:?} {after:?}");
+}
+
+/// A mirror cube (metallic 1, roughness 0) turned so one face looks toward a red cube beside it, a
+/// green and a blue cube about, on a grey floor under a blue sky; and a camera that sees the face
+/// turned toward the red cube, and the red cube itself.
+fn mirror_cube_scene() -> (Scene, CameraView) {
+    let mut scene = Scene::new();
+    let env = json!({"skyColor": [0.0, 0.1, 1.0], "horizonColor": [0.0, 0.2, 1.0], "groundColor": [0.0, 0.1, 0.8], "ambient": 1, "showSky": true});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let floor =
+        object(&mut scene, "mesh", json!({"model": "shapes/Plane.glb", "color": [0.5, 0.5, 0.5, 1], "metallic": 0, "roughness": 0.9}), [0.0; 3], [0.0; 3]);
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [30, 1, 30]})).unwrap();
+    let mirror = object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0}), [0.0; 3], [0.0; 3]);
+    scene.set_component(mirror, "transform", json!({"position": [0, 1, 0], "rotation": [0, 45, 0], "scale": [2, 2, 2]})).unwrap();
+    for (color, position) in [([1, 0, 0, 1], [3.2, 0.75, 0.0]), ([0, 1, 0, 1], [-3.2, 0.75, 0.0]), ([0, 0, 1, 1], [0.0, 0.75, -3.5])] {
+        let cube = object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": color, "metallic": 0, "roughness": 0.9}), [0.0; 3], [0.0; 3]);
+        scene.set_component(cube, "transform", json!({"position": position, "rotation": [0, 0, 0], "scale": [1.5, 1.5, 1.5]})).unwrap();
+    }
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-35.0, -40.0, 0.0]);
+    (scene, CameraView::look_at(Vec3::new(0.0, 2.0, 9.0), Vec3::new(0.5, 0.8, 0.0), 50.0, 1.0))
+}
+
+/// The middle of the mirror cube's face turned toward the red cube (+X and +Z, the cube turned 45
+/// degrees), in the world.
+const MIRROR_FACE: Vec3 = Vec3::new(std::f32::consts::FRAC_1_SQRT_2, 1.0, std::f32::consts::FRAC_1_SQRT_2);
+
+/// Screen reflections as the user's settings have them: few steps.
+fn screen_reflections(frame: &mut bayleaf_render::Frame) {
+    frame.post.reflections = 1.0;
+    frame.post.reflection_distance = 20.0;
+    frame.post.reflection_steps = 5;
+}
+
+#[test]
+fn screen_reflections_show_a_neighbouring_cube_in_a_mirror_cube_s_face() {
+    let Some(gpu) = gpu() else { return };
+    let (scene, camera) = mirror_cube_scene();
+    let mut frame = extract(&scene, camera, OPTIONS);
+    let at = camera_pixel(&frame.camera, MIRROR_FACE, 128);
+    let plain = gpu.render(&frame, 128, 128).unwrap().pixel(at.0, at.1).unwrap();
+    screen_reflections(&mut frame);
+    let reflected = gpu.render(&frame, 128, 128).unwrap().pixel(at.0, at.1).unwrap();
+    assert!(plain[0] < plain[2], "without screen reflections the face mirrors the sky and the floor: {plain:?}");
+    assert!(reflected[0] > reflected[1] + 40 && reflected[0] > reflected[2] + 40, "with them it mirrors the red cube beside it: {reflected:?}");
+}
+
+/// How many times the brightness down a column turns back on itself by more than a few levels each
+/// way: stripes across a reflection make many, a reflected shape's edge only one or two.
+fn wiggles(column: &[u32]) -> usize {
+    let steps: Vec<i64> = column.windows(2).map(|w| i64::from(w[1]) - i64::from(w[0])).filter(|d| d.abs() > 6).collect();
+    steps.windows(2).filter(|s| s[0].signum() != s[1].signum()).count()
+}
+
+#[test]
+fn screen_reflections_on_a_mirror_are_free_of_stripes_across_it() {
+    let Some(gpu) = gpu() else { return };
+    let (scene, camera) = mirror_cube_scene();
+    let mut frame = extract(&scene, camera, OPTIONS);
+    let size = 256;
+    let at = camera_pixel(&frame.camera, MIRROR_FACE, size);
+    let plain = gpu.render(&frame, size, size).unwrap();
+    screen_reflections(&mut frame);
+    let reflected = gpu.render(&frame, size, size).unwrap();
+    // Columns down the middle of the face, from its upper part (the sky past the red cube) through
+    // the red cube to the floor.
+    let column = |image: &bayleaf_render::Image, x: u32| -> Vec<u32> { (at.1 - 20..at.1 + 20).map(|y| brightness(image.pixel(x, y).unwrap())).collect() };
+    for x in [at.0 - 4, at.0, at.0 + 4] {
+        let (before, after) = (wiggles(&column(&plain, x)), wiggles(&column(&reflected, x)));
+        assert!(after <= before + 4, "column {x}: {after} turns down the reflection, {before} without it: {:?}", column(&reflected, x));
+    }
+}
+
+/// How much the brightness changes from each pixel to the next one down, on average over `columns`
+/// and `rows` of `image`.
+fn changes_down(image: &bayleaf_render::Image, columns: std::ops::Range<u32>, rows: std::ops::Range<u32>) -> f32 {
+    let (mut sum, mut count) = (0u64, 0u64);
+    for y in rows {
+        for x in columns.clone() {
+            sum += u64::from(brightness(image.pixel(x, y).unwrap()).abs_diff(brightness(image.pixel(x, y + 1).unwrap())));
+            count += 1;
+        }
+    }
+    sum as f32 / count.max(1) as f32
+}
+
+#[test]
+fn a_mirror_beside_a_cube_side_the_camera_does_not_see_shows_no_striped_ghost_of_it() {
+    let Some(gpu) = gpu() else { return };
+    // A mirror cube on a floor, and nearer the camera a green cube whose side toward the mirror
+    // the camera does not see (only its front and its side away from the mirror): the mirror's
+    // right part reflects that hidden side. Screen reflections as the user had them.
+    let mut scene = Scene::new();
+    let env = json!({"skyColor": [0.45, 0.62, 0.85], "horizonColor": [0.75, 0.8, 0.86], "groundColor": [0.3, 0.3, 0.3], "ambient": 1, "showSky": true});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let floor =
+        object(&mut scene, "mesh", json!({"model": "shapes/Plane.glb", "color": [0.3, 0.36, 0.32, 1], "metallic": 0, "roughness": 0.9}), [0.0; 3], [0.0; 3]);
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [20, 1, 20]})).unwrap();
+    let mirror = object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0}), [0.0; 3], [0.0; 3]);
+    scene.set_component(mirror, "transform", json!({"position": [-0.8, 0.45, -1.45], "rotation": [0, 0, 0], "scale": [1, 1, 1]})).unwrap();
+    let green =
+        object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [0.28, 0.6, 0.27, 1], "metallic": 0, "roughness": 0.45}), [0.0; 3], [0.0; 3]);
+    scene.set_component(green, "transform", json!({"position": [0, 0.39, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]})).unwrap();
+    object(&mut scene, "directionalLight", json!({"color": [1, 0.96, 0.9], "intensity": 3}), [0.0; 3], [-50.0, 30.0, 0.0]);
+    let eye = Vec3::new(-1.3, 0.75, 1.6);
+    let (pitch, yaw) = (4.0f32.to_radians(), 8.0f32.to_radians());
+    let camera = CameraView::look_at(eye, eye + Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), -yaw.cos() * pitch.cos()), 60.0, 1.6);
+    let (width, height) = (640, 400);
+    let mut frame = extract(&scene, camera, OPTIONS);
+    let plain = gpu.render(&frame, width, height).unwrap();
+    frame.post.reflections = 1.0;
+    frame.post.reflection_distance = 20.0;
+    frame.post.reflection_steps = 32;
+    let reflected = gpu.render(&frame, width, height).unwrap();
+    // The right part of the mirror's face toward the camera, which reflects the green cube's
+    // hidden side.
+    let pixel = |point: Vec3| {
+        let ndc = camera.view_proj().project_point3(point);
+        (((ndc.x * 0.5 + 0.5) * width as f32) as u32, ((0.5 - ndc.y * 0.5) * height as f32) as u32)
+    };
+    let (left, top) = pixel(Vec3::new(-0.58, 0.85, -0.94));
+    let (right, bottom) = pixel(Vec3::new(-0.38, 0.1, -0.94));
+    assert!(right > left + 4 && bottom > top + 10, "the region is on the picture: {left}..{right}, {top}..{bottom}");
+    let (down_plain, down) = (changes_down(&plain, left..right, top..bottom), changes_down(&reflected, left..right, top..bottom));
+    assert!(down <= down_plain * 1.5 + 2.0, "screen reflections add no stripes from row to row: {down} down, {down_plain} without them");
+    for x in [left + 1, (left + right) / 2, right - 1] {
+        let column = |image: &bayleaf_render::Image| -> Vec<u32> { (top..bottom).map(|y| brightness(image.pixel(x, y).unwrap())).collect() };
+        let (before, after) = (wiggles(&column(&plain)), wiggles(&column(&reflected)));
+        assert!(after <= before + 2, "column {x}: {after} turns down the reflection, {before} without it: {:?}", column(&reflected));
+    }
+}
+
+#[test]
+fn a_flat_mirror_floor_shows_what_is_off_the_picture_and_nothing_below_it() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    let env = json!({"skyColor": [0.0, 0.1, 1.0], "horizonColor": [0.0, 0.2, 1.0], "groundColor": [0.0, 0.1, 0.8], "ambient": 1, "showSky": true});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let floor = object(&mut scene, "mesh", json!({"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0}), [0.0; 3], [0.0; 3]);
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [20, 1, 20]})).unwrap();
+    // A large red block above the camera, which looks straight down: off the picture, but in the floor.
+    let red = object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 0, 0, 1], "metallic": 0, "roughness": 0.9}), [0.0; 3], [0.0; 3]);
+    scene.set_component(red, "transform", json!({"position": [0, 12, 0], "rotation": [0, 0, 0], "scale": [12, 12, 12]})).unwrap();
+    // A green post mostly below the floor, poking out of it beside the middle: below the floor it
+    // stands between the mirrored camera and the floor to its right, which must not show it.
+    let green = object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [0, 1, 0, 1], "metallic": 0, "roughness": 0.9}), [0.0; 3], [0.0; 3]);
+    scene.set_component(green, "transform", json!({"position": [1, -1.25, 0], "rotation": [0, 0, 0], "scale": [0.4, 3.5, 1]})).unwrap();
+    // A light shining up, on the cubes' undersides.
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3, "shadows": false}), [0.0; 3], [90.0, 0.0, 0.0]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 5.0, 0.0), Vec3::ZERO, 50.0, 1.0);
+    // The middle of the floor, and a place right of the post, past it from the mirrored camera.
+    let beside = camera_pixel(&camera, Vec3::new(1.6, 0.0, 0.0), 64);
+    let seen = |scene: &Scene| {
+        let mut frame = extract(scene, camera, OPTIONS);
+        screen_reflections(&mut frame);
+        // Only the Flat Mirror shows what is off the picture (Scene Reflections would show the
+        // block too).
+        frame.scene_reflections = false;
+        let (image, stats) = gpu.render_counted(&frame, 64, 64, 4).unwrap();
+        (image.pixel(32, 32).unwrap(), image.pixel(beside.0, beside.1).unwrap(), stats.mirrored)
+    };
+    let (screen, _, none) = seen(&scene);
+    assert_eq!(none, 0, "no mirror, nothing drawn again");
+    assert!(screen[0] < screen[2], "screen reflections cannot show what is off the picture: {screen:?}");
+    scene.add_component(floor, "flatMirror").unwrap();
+    let (middle, right, drawn) = seen(&scene);
+    assert_eq!(drawn, 1, "the mirror drew the scene again");
+    let red = |p: [u8; 4]| p[0] > p[1] + 60 && p[0] > p[2] + 60;
+    assert!(red(middle), "the flat mirror shows the red block: {middle:?}");
+    assert!(red(right), "and not the post below the floor between them: {right:?}");
+}
+
+/// A mirror cube between a green and a red cube on a checker floor (or one of dark tiles only),
+/// seen close from in front and a little above, the picture wide and Screen Reflections at the
+/// user's few steps: the cubes' reflections fill the mirror's faces, their tops just below where
+/// the faces reflect the sky, and the floor's reflection fills the faces' lower part, up to where
+/// its rays leave the picture.
+fn close_mirror_frame(checker: bool) -> bayleaf_render::Frame {
+    let eye = Vec3::new(0.0, 2.2, 4.0);
+    let pitch = (-12.0f32).to_radians();
+    mirror_frame(checker, CameraView::look_at(eye, eye + Vec3::new(0.0, pitch.sin(), -pitch.cos()), 35.0, 16.0 / 9.0))
+}
+
+/// The scene of [`close_mirror_frame`] seen from further back and higher, so the mirror cube is
+/// small and what it reflects is far.
+fn wide_mirror_frame() -> bayleaf_render::Frame {
+    let eye = Vec3::new(0.0, 3.2, 10.0);
+    let pitch = (-14.0f32).to_radians();
+    mirror_frame(true, CameraView::look_at(eye, eye + Vec3::new(0.0, pitch.sin(), -pitch.cos()), 55.0, 16.0 / 9.0))
+}
+
+fn mirror_frame(checker: bool, camera: CameraView) -> bayleaf_render::Frame {
+    let mut scene = Scene::new();
+    let env = json!({"skyColor": [0.25, 0.45, 0.85], "horizonColor": [0.7, 0.78, 0.88], "groundColor": [0.25, 0.22, 0.2], "ambient": 1, "showSky": true});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let put = |scene: &mut Scene, color: [f32; 4], metallic: f32, roughness: f32, position: [f32; 3], turn: f32, scale: [f32; 3]| {
+        let shape = json!({"model": "shapes/Cube.glb", "color": color, "metallic": metallic, "roughness": roughness});
+        let id = object(scene, "mesh", shape, [0.0; 3], [0.0; 3]);
+        scene.set_component(id, "transform", json!({"position": position, "rotation": [0, turn, 0], "scale": scale})).unwrap();
+    };
+    for x in -6..6 {
+        for z in -9..0 {
+            let color = if checker && (x + z) % 2 == 0 { [0.85, 0.85, 0.85, 1.0] } else { [0.12, 0.12, 0.14, 1.0] };
+            put(&mut scene, color, 0.0, 0.7, [x as f32 + 0.5, -0.05, z as f32 + 0.5], 0.0, [1.0, 0.1, 1.0]);
+        }
+    }
+    put(&mut scene, [1.0; 4], 1.0, 0.0, [0.0, 1.0, -3.0], 45.0, [2.0; 3]);
+    put(&mut scene, [0.9, 0.08, 0.08, 1.0], 0.0, 0.6, [3.2, 0.75, -3.0], 0.0, [1.5; 3]);
+    put(&mut scene, [0.1, 0.8, 0.15, 1.0], 0.0, 0.6, [-3.2, 0.75, -3.0], 0.0, [1.5; 3]);
+    object(&mut scene, "directionalLight", json!({"color": [1, 0.96, 0.9], "intensity": 3}), [0.0; 3], [-40.0, -35.0, 0.0]);
+    let mut frame = extract(&scene, camera, OPTIONS);
+    screen_reflections(&mut frame);
+    // Screen reflections against the sky's reflection, which has no edges of its own (Scene
+    // Reflections would put the floor's and the cubes' there).
+    frame.scene_reflections = false;
+    frame
+}
+
+const CLOSE_SIZE: (u32, u32) = (1280, 720);
+
+/// Where `point` shows in the close mirror picture, in pixels.
+fn close_pixel(frame: &bayleaf_render::Frame, point: Vec3) -> (u32, u32) {
+    let ndc = frame.camera.view_proj().project_point3(point);
+    (((ndc.x * 0.5 + 0.5) * CLOSE_SIZE.0 as f32) as u32, ((0.5 - ndc.y * 0.5) * CLOSE_SIZE.1 as f32) as u32)
+}
+
+fn red(p: [u8; 4]) -> bool {
+    u32::from(p[0]) > u32::from(p[1]) + 50 && u32::from(p[0]) > u32::from(p[2]) + 50
+}
+
+#[test]
+fn a_cube_s_reflection_in_a_mirror_keeps_a_straight_top_edge() {
+    let Some(gpu) = gpu() else { return };
+    let frame = close_mirror_frame(true);
+    let image = gpu.render(&frame, CLOSE_SIZE.0, CLOSE_SIZE.1).unwrap();
+    // Across the red cube's reflection in the mirror's right face, where its red ends going up.
+    let (middle, middle_y) = close_pixel(&frame, Vec3::new(1.0, 1.0, -2.6));
+    let tops: Vec<u32> = (middle - 50..middle + 50)
+        .map(|x| {
+            assert!(red(image.pixel(x, middle_y).unwrap()), "column {x} shows the red cube in the mirror at row {middle_y}");
+            (0..middle_y).rev().find(|&y| !red(image.pixel(x, y).unwrap())).unwrap_or(0)
+        })
+        .collect();
+    let worst = tops.windows(2).map(|w| w[0].abs_diff(w[1])).max().unwrap_or(0);
+    assert!(worst <= 2, "the top edge of the reflected cube steps by {worst} rows between neighbouring columns: {tops:?}");
+}
+
+/// How far down from `top` the edge where green ends lies in column `x` of `image`, to a fraction
+/// of a pixel: the green share of each row (0 to 1, by how much greener than red it is against
+/// `full`, the green of the middle) summed down to `bottom`, taken from the rows in all.
+fn green_edge(image: &bayleaf_render::Image, x: u32, top: u32, bottom: u32, full: f32) -> f32 {
+    let green = |p: [u8; 4]| ((f32::from(p[1]) - f32::from(p[0])) / full).clamp(0.0, 1.0);
+    let rows = (top..bottom).map(|y| green(image.pixel(x, y).unwrap())).sum::<f32>();
+    (bottom - top) as f32 - rows
+}
+
+#[test]
+fn a_far_cube_s_reflection_in_a_small_mirror_keeps_a_smooth_straight_edge() {
+    let Some(gpu) = gpu() else { return };
+    let frame = wide_mirror_frame();
+    let image = gpu.render(&frame, CLOSE_SIZE.0, CLOSE_SIZE.1).unwrap();
+    // The green cube's top edge as the mirror cube's front left face shows it: a line across a
+    // few dozen columns, whose height in each column (to a fraction of a pixel, from how green
+    // the pixels across it are) goes along a straight line, without notches.
+    let (middle, middle_y) = close_pixel(&frame, Vec3::new(-0.75, 0.9, -2.25));
+    let full = {
+        let p = image.pixel(middle, middle_y).unwrap();
+        assert!(u32::from(p[1]) > u32::from(p[0]) + 40, "the mirror shows the green cube at {middle}, {middle_y}: {p:?}");
+        f32::from(p[1]) - f32::from(p[0])
+    };
+    let greenish = |y: u32| {
+        let p = image.pixel(middle, y).unwrap();
+        f32::from(p[1]) - f32::from(p[0]) > full * 0.5
+    };
+    let edge = (0..middle_y).rev().find(|&y| !greenish(y)).unwrap_or(0);
+    let (top, bottom) = (edge.saturating_sub(8), edge + 8);
+    let columns: Vec<u32> = (middle - 10..middle + 10).collect();
+    let edges: Vec<f32> = columns.iter().map(|&x| green_edge(&image, x, top, bottom, full)).collect();
+    // Fit a straight line and see how far the edge strays from it.
+    let n = edges.len() as f32;
+    let mean_x = (n - 1.0) / 2.0;
+    let mean_y = edges.iter().sum::<f32>() / n;
+    let slope = edges.iter().enumerate().map(|(i, e)| (i as f32 - mean_x) * (e - mean_y)).sum::<f32>()
+        / edges.iter().enumerate().map(|(i, _)| (i as f32 - mean_x).powi(2)).sum::<f32>();
+    let worst = edges.iter().enumerate().map(|(i, e)| (e - (mean_y + slope * (i as f32 - mean_x))).abs()).fold(0.0, f32::max);
+    assert!(worst < 0.35, "the reflected edge strays {worst} pixels from a straight line: {edges:?}");
+}
+
+#[test]
+fn a_mirror_s_reflection_of_the_floor_has_no_stray_pixels() {
+    let Some(gpu) = gpu() else { return };
+    let frame = close_mirror_frame(true);
+    let image = gpu.render(&frame, CLOSE_SIZE.0, CLOSE_SIZE.1).unwrap();
+    let bright = |x: u32, y: u32| brightness(image.pixel(x, y).unwrap()) as i64;
+    // The lower middle of the mirror cube, where its faces reflect the floor, down past where it
+    // stands on the floor.
+    let (left, right) = (close_pixel(&frame, Vec3::new(-1.2, 0.0, -2.0)).0, close_pixel(&frame, Vec3::new(1.2, 0.0, -2.0)).0);
+    let mut stray = Vec::new();
+    for y in 400..600 {
+        for x in left..right {
+            let here = bright(x, y);
+            let others = [bright(x - 1, y), bright(x + 1, y), bright(x, y - 1), bright(x, y + 1)];
+            if others.iter().all(|&o| here > o + 40) || others.iter().all(|&o| here + 40 < o) {
+                stray.push((x, y));
+            }
+        }
+    }
+    assert!(stray.len() <= 4, "pixels much darker or brighter than all four neighbours: {} of them, {:?}", stray.len(), &stray[..stray.len().min(12)]);
+}
+
+/// The pixels in `xs` by `ys` much darker or brighter (by more than `by`, red, green and blue
+/// summed) than all four of their neighbours.
+fn stray_pixels(image: &bayleaf_render::Image, xs: std::ops::Range<u32>, ys: std::ops::Range<u32>, by: i64) -> Vec<(u32, u32)> {
+    let bright = |x: u32, y: u32| brightness(image.pixel(x, y).unwrap()) as i64;
+    let mut stray = Vec::new();
+    for y in ys {
+        for x in xs.clone() {
+            let here = bright(x, y);
+            let others = [bright(x - 1, y), bright(x + 1, y), bright(x, y - 1), bright(x, y + 1)];
+            if others.iter().all(|&o| here > o + by) || others.iter().all(|&o| here + by < o) {
+                stray.push((x, y));
+            }
+        }
+    }
+    stray
+}
+
+#[test]
+fn ambient_occlusion_leaves_a_mirror_s_reflection_free_of_grain() {
+    let Some(gpu) = gpu() else { return };
+    let plain = close_mirror_frame(true);
+    let mut occluded = plain.clone();
+    occluded.post.occlusion = 1.0;
+    occluded.post.occlusion_radius = 0.5;
+    // The whole of the mirror cube as it shows.
+    let (left, right) = (close_pixel(&plain, Vec3::new(-1.3, 1.0, -2.0)).0, close_pixel(&plain, Vec3::new(1.3, 1.0, -2.0)).0);
+    let (top, bottom) = (close_pixel(&plain, Vec3::new(0.0, 2.0, -3.0)).1, close_pixel(&plain, Vec3::new(0.0, 0.0, -1.6)).1);
+    let count = |frame: &bayleaf_render::Frame| {
+        let image = gpu.render(frame, CLOSE_SIZE.0, CLOSE_SIZE.1).unwrap();
+        stray_pixels(&image, left..right, top..bottom, 30)
+    };
+    let (without, with) = (count(&plain), count(&occluded));
+    assert!(
+        with.len() <= without.len() + 2,
+        "occlusion adds grain to the mirror: {} stray pixels with it, {} without; {:?}",
+        with.len(),
+        without.len(),
+        &with[..with.len().min(12)]
+    );
+}
+
+#[test]
+fn a_mirror_s_reflection_fades_where_its_rays_leave_the_picture() {
+    let Some(gpu) = gpu() else { return };
+    // The floor all dark, so the floor's reflection has no edges of its own.
+    let frame = close_mirror_frame(false);
+    let image = gpu.render(&frame, CLOSE_SIZE.0, CLOSE_SIZE.1).unwrap();
+    // A column through the mirror's left face near its front edge: going down, its rays first
+    // leave the picture past its left side (the sky's reflection shows), then meet the dark floor.
+    // The change from one to the other is spread over many rows, not a hard line.
+    let x = close_pixel(&frame, Vec3::new(-0.15, 1.0, -2.0)).0;
+    let column: Vec<i64> = (300..440).map(|y| brightness(image.pixel(x, y).unwrap()) as i64).collect();
+    let (from, to) = (column[0], column[column.len() - 1]);
+    assert!(from - to > 60, "the sky's reflection above is brighter than the floor tile's below: {from} and {to}");
+    let between = column.iter().filter(|&&b| b < from - (from - to) / 10 && b > to + (from - to) / 10).count();
+    let steepest = column.windows(2).map(|w| (w[0] - w[1]).abs()).max().unwrap_or(0);
+    assert!(between >= 16, "the change takes {between} rows: {column:?}");
+    assert!(steepest <= (from - to) / 10, "no row changes by more than a tenth of it at once: {steepest}, {column:?}");
+}
+
+#[test]
+fn fine_antialiasing_blends_only_the_colours_that_meet_at_a_pixel() {
+    // Where a tile seam ends against the mirror's outline, averaging along the seam must not carry
+    // the red reflection beside it out onto the floor: each pixel stays within the colours around
+    // it in the picture without antialiasing.
+    let Some(gpu) = gpu() else { return };
+    let mut frame = close_mirror_frame(true);
+    let plain = gpu.render(&frame, CLOSE_SIZE.0, CLOSE_SIZE.1).unwrap();
+    frame.post.antialiasing = bayleaf_scene::post::Antialiasing::Fine;
+    let smoothed = gpu.render(&frame, CLOSE_SIZE.0, CLOSE_SIZE.1).unwrap();
+    let changed = smoothed.pixels.iter().zip(&plain.pixels).filter(|(a, b)| a.abs_diff(**b) > 4).count();
+    assert!(changed > 0, "antialiasing softens edges");
+    let mut strays = Vec::new();
+    for y in 1..CLOSE_SIZE.1 - 1 {
+        for x in 1..CLOSE_SIZE.0 - 1 {
+            let p = smoothed.pixel(x, y).unwrap();
+            let outside = (0..3).any(|c| {
+                let around: Vec<u8> = (y - 1..=y + 1).flat_map(|v| (x - 1..=x + 1).map(move |u| (u, v))).map(|(u, v)| plain.pixel(u, v).unwrap()[c]).collect();
+                let (low, high) = (*around.iter().min().unwrap(), *around.iter().max().unwrap());
+                p[c] + 12 < low || p[c] > high.saturating_add(12)
+            });
+            if outside {
+                strays.push((x, y));
+            }
+        }
+    }
+    assert!(strays.is_empty(), "{} pixels take a colour from further than their neighbours: {:?}", strays.len(), &strays[..strays.len().min(12)]);
 }

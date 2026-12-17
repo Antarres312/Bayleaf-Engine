@@ -19,9 +19,10 @@ bytemuck = { workspace = true }
 pollster = { workspace = true }
 png = { workspace = true }
 thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }
 
 [lints]
 workspace = true

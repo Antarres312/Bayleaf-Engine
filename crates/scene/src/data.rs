@@ -4,7 +4,7 @@
 //!
 //! A shape declares fields, each with a name, a type (the script property types, lists and maps of
 //! them, and paths of prefabs, sounds, materials and other data files) and a default, plus how the
-//! Inspector shows it (label, hint, range, slider, group). A data file names its shape and keeps
+//! Inspector shows it (label, hint, range, overridable, slider, group). A data file names its shape and keeps
 //! the values that differ from the defaults; a field it leaves out reads as the default, and a
 //! value that no longer fits its field (the shape changed) reads as the default too, and is
 //! reported. Scripts read data files as they were saved; play mode never writes them.
@@ -29,8 +29,8 @@ pub const DATA_FORMAT: &str = "bayleaf.data";
 /// Current version of data files.
 pub const VERSION: u32 = 1;
 /// Current version of shape files: 2 adds the Create menu path (`menu`) and `description`, 3 a
-/// field's `choicesFrom`.
-pub const SHAPE_VERSION: u32 = 3;
+/// field's `choicesFrom`, 4 a ranged field's `overridable`.
+pub const SHAPE_VERSION: u32 = 4;
 /// Most fields a shape declares.
 pub const MAX_FIELDS: usize = 256;
 /// Largest shape or data file read, in bytes.
@@ -65,6 +65,9 @@ pub struct DataField {
     /// Shown as a slider across `range`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub slider: bool,
+    /// Dragging (and a slider) keep to `range`, but a value typed in may go past it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overridable: bool,
     /// The group the field shows in; fields of one group show together, in the order of the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
@@ -85,6 +88,7 @@ impl DataField {
             hint: String::new(),
             range: None,
             slider: false,
+            overridable: false,
             group: None,
             choices_from: None,
         }
@@ -131,6 +135,9 @@ impl DataField {
         }
         if self.slider && self.range.is_none() {
             return Err(format!("field {} is a slider without a range", self.name));
+        }
+        if self.overridable && self.range.is_none() {
+            return Err(format!("field {} is overridable without a range to go past", self.name));
         }
         if let Some(path) = &self.choices_from {
             if !matches!(ty, PropertyType::WholeNumber | PropertyType::Text) || shape != PropertyShape::Single {
@@ -226,6 +233,7 @@ impl DataShape {
                 hint: f.hint.clone(),
                 range: f.range.map(|[low, high]| (low, high)),
                 slider: f.slider,
+                overridable: f.overridable,
                 choices_from: f.choices_from.clone(),
                 ..PropertyLayout::default()
             })

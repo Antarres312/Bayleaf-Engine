@@ -30,9 +30,18 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// version 19 the game's languages for its text tables (`settings.text`); version 20 the basic
 /// shapes as model files the project holds (`shapes/Cube.glb`, `Sphere.glb`, `Plane.glb`,
 /// `Quad.glb`), which meshes name as their models; version 21 the Project panel's folder colours
-/// and badges (`folders`, see `crate::folder_styles`).
+/// and badges (`folders`, see `crate::folder_styles`); version 22 the sound groups, their volumes,
+/// effects and ducking (`settings.sound`, see `crate::sound_groups`; older projects have Master
+/// with Music, Effects and Voices in it); version 23 the pictures and sounds read in place of others
+/// per language (`settings.text.files`, see `crate::language_files`); version 24 the game's fonts:
+/// the one its text draws in and one for each language that needs its own (`settings.text.font`,
+/// `settings.text.fonts`); version 25 the project's plugins, each with its folder, whether it is on,
+/// how it runs in the editor and what it was granted (`plugins`, see `crate::plugins`); version 26
+/// a plugin granted writing the project's files (`writeProjectFiles`); version 27 Scene Reflections
+/// turned off or drawn at another size (`settings.graphics.sceneReflections` and
+/// `sceneReflectionSize`, each written only when not as it starts).
 /// Older files still open; opening one moves its actions and writes the shapes' files it lacks.
-pub(crate) const PROJECT_VERSION: u32 = 21;
+pub(crate) const PROJECT_VERSION: u32 = 27;
 /// The first project version whose projects hold the basic shapes' files.
 const SHAPES_SINCE: u32 = 20;
 /// The modules a list written before they existed gains, as what they hold was always on then:
@@ -61,6 +70,9 @@ pub struct ProjectFile {
     /// path relative to the project folder (`crate::folder_styles`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub folders: crate::folder_styles::FolderStyles,
+    /// The project's plugins (`crate::plugins`), in the order they were added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<crate::plugins::Entry>,
 }
 
 /// Settings for the whole project. Play mode reads them when it starts.
@@ -86,6 +98,9 @@ pub struct ProjectSettings {
     /// The languages the game's text tables are written in (`crate::game_text`).
     #[serde(default)]
     pub text: TextSettings,
+    /// The groups sounds play into (`crate::sound_groups`).
+    #[serde(default)]
+    pub sound: crate::sound_groups::SoundSettings,
 }
 
 /// The game's languages: the ones its text tables are written in, and the one a key without text in
@@ -97,11 +112,30 @@ pub struct TextSettings {
     pub languages: Vec<String>,
     /// One of `languages`.
     pub default_language: String,
+    /// The font file (`.ttf`, `.otf`, relative to the project folder) game text draws in when an
+    /// interface style or Text Label names none; empty for the built-in face.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub font: String,
+    /// A font for each language that needs its own (a CJK face for `ja`, `ko` or `zh`), by
+    /// language code: used in place of `font` while the game plays in that language, and to draw
+    /// the language's name in a language menu.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub fonts: std::collections::BTreeMap<String, String>,
+    /// Pictures and sounds read in place of others in some languages (`crate::language_files`): by
+    /// file, its stand-in per language, paths relative to the project folder.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub files: crate::language_files::LanguageFiles,
 }
 
 impl Default for TextSettings {
     fn default() -> Self {
-        Self { languages: vec!["en".to_owned()], default_language: "en".to_owned() }
+        Self {
+            languages: vec!["en".to_owned()],
+            default_language: "en".to_owned(),
+            font: String::new(),
+            fonts: Default::default(),
+            files: crate::language_files::LanguageFiles::new(),
+        }
     }
 }
 
@@ -114,8 +148,38 @@ impl TextSettings {
         if !self.languages.contains(&self.default_language) {
             return Err(format!("the default language {:?} is not one of the languages", self.default_language));
         }
-        Ok(())
+        check_font("font", &self.font)?;
+        for (language, font) in &self.fonts {
+            if !self.languages.contains(language) {
+                return Err(format!("fonts: {language:?} is not one of the languages"));
+            }
+            check_font(&format!("fonts.{language}"), font)?;
+        }
+        crate::language_files::check(&self.files).map_err(|e| format!("files: {e}"))
     }
+
+    /// The font game text draws in while the game plays in `language`: the language's own, else
+    /// the game's; `None` for the built-in face.
+    pub fn font_for(&self, language: &str) -> Option<&str> {
+        let own = self.fonts.iter().find(|(code, _)| code.eq_ignore_ascii_case(language)).map(|(_, font)| font.as_str());
+        own.or_else(|| self.fonts.iter().find(|(code, _)| code.eq_ignore_ascii_case(bayleaf_scene::text::primary(language))).map(|(_, f)| f.as_str()))
+            .filter(|f| !f.is_empty())
+            .or_else(|| Some(self.font.as_str()).filter(|f| !f.is_empty()))
+    }
+}
+
+/// A font setting: empty, or a relative path to a `.ttf` or `.otf` file inside the project.
+fn check_font(field: &str, path: &str) -> Result<(), String> {
+    if path.is_empty() {
+        return Ok(());
+    }
+    let named = std::path::Path::new(path);
+    // Relative on every system: no drive, no root, no step up.
+    let inside = !path.contains(':') && !path.starts_with(['/', '\\']) && !path.split(['/', '\\']).any(|part| part == "..") && named.is_relative();
+    if path.len() > 512 || !inside || !bayleaf_render::assets::font::is_font(named) {
+        return Err(format!("{field}: a font is a .ttf or .otf file inside the project, named relative to it"));
+    }
+    Ok(())
 }
 
 /// How the editor and the game draw every scene of the project.
@@ -142,6 +206,33 @@ pub struct GraphicsSettings {
     /// `true` (4) or `false` (1).
     #[serde(default = "default_samples", deserialize_with = "samples_or_switch")]
     pub multisampling: u32,
+    /// Hide Covered Shapes: shapes hidden behind large solid ones are left out of the picture (they
+    /// still cast shadows); on unless turned off. Written only when off, so projects that keep it on
+    /// read in earlier versions.
+    #[serde(default = "yes", skip_serializing_if = "is_on")]
+    pub hide_covered: bool,
+    /// Scene Reflections: shiny surfaces no Reflection Volume covers reflect one picture of the whole
+    /// scene, drawn again when the scene changes; off, they reflect only the sky. On unless turned
+    /// off; written only when off (project version 27).
+    #[serde(default = "yes", skip_serializing_if = "is_on")]
+    pub scene_reflections: bool,
+    /// Pixels along each side of Scene Reflections' six pictures, one of
+    /// [`bayleaf_render::SCENE_REFLECTION_SIZES`]; written only when not
+    /// [`bayleaf_render::DEFAULT_SCENE_REFLECTION_SIZE`] (project version 27).
+    #[serde(default = "default_scene_reflection_size", skip_serializing_if = "is_default_scene_reflection_size")]
+    pub scene_reflection_size: u32,
+}
+
+fn default_scene_reflection_size() -> u32 {
+    bayleaf_render::DEFAULT_SCENE_REFLECTION_SIZE
+}
+
+fn is_default_scene_reflection_size(size: &u32) -> bool {
+    *size == bayleaf_render::DEFAULT_SCENE_REFLECTION_SIZE
+}
+
+fn is_on(value: &bool) -> bool {
+    *value
 }
 
 fn default_samples() -> u32 {
@@ -186,11 +277,14 @@ pub struct EffectsAllowed {
     pub occlusion: bool,
     #[serde(default = "yes")]
     pub antialiasing: bool,
+    /// Screen reflections (projects written before them read as on).
+    #[serde(default = "yes")]
+    pub reflections: bool,
 }
 
 impl Default for EffectsAllowed {
     fn default() -> Self {
-        Self { tone_mapping: true, bloom: true, color: true, vignette: true, depth_fog: true, occlusion: true, antialiasing: true }
+        Self { tone_mapping: true, bloom: true, color: true, vignette: true, depth_fog: true, occlusion: true, antialiasing: true, reflections: true }
     }
 }
 
@@ -205,6 +299,7 @@ impl EffectsAllowed {
             depth_fog: self.depth_fog,
             occlusion: self.occlusion,
             antialiasing: self.antialiasing,
+            reflections: self.reflections,
         }
     }
 }
@@ -236,6 +331,9 @@ impl Default for GraphicsSettings {
             shadow_lights: shadows.lights,
             effects: EffectsAllowed::default(),
             multisampling: bayleaf_render::DEFAULT_SAMPLES,
+            hide_covered: true,
+            scene_reflections: true,
+            scene_reflection_size: bayleaf_render::DEFAULT_SCENE_REFLECTION_SIZE,
         }
     }
 }
@@ -246,6 +344,12 @@ impl GraphicsSettings {
     /// below it ([`bayleaf_render::usable_samples`]).
     pub fn samples(&self) -> u32 {
         self.multisampling
+    }
+
+    /// Gives `frame` the project's Scene Reflections: whether they are drawn, and at what size.
+    pub fn reflect_scene(&self, frame: &mut bayleaf_render::Frame) {
+        frame.scene_reflections = self.scene_reflections;
+        frame.scene_reflection_size = self.scene_reflection_size;
     }
 
     pub fn shadows(&self) -> bayleaf_render::ShadowSettings {
@@ -270,6 +374,9 @@ impl GraphicsSettings {
         }
         if !(1..=4).contains(&self.shadow_lights) {
             return Err(CommandError::BadParams("graphics.shadowLights must be between 1 and 4".to_owned()));
+        }
+        if !bayleaf_render::SCENE_REFLECTION_SIZES.contains(&self.scene_reflection_size) {
+            return Err(CommandError::BadParams("graphics.sceneReflectionSize must be 128, 256, 512 or 1024".to_owned()));
         }
         if !bayleaf_render::SAMPLE_COUNTS.contains(&self.multisampling) {
             return Err(CommandError::BadParams("graphics.multisampling must be 1 (off), 2, 4 or 8".to_owned()));
@@ -439,6 +546,7 @@ impl ProjectSettings {
         self.import.validate().map_err(|e| CommandError::BadParams(format!("import: {e}")))?;
         self.layers.check().map_err(|e| CommandError::BadParams(format!("layers: {e}")))?;
         self.text.check().map_err(|e| CommandError::BadParams(format!("text: {e}")))?;
+        self.sound.check().map_err(|e| CommandError::BadParams(format!("sound: {e}")))?;
         let icon = &self.game.icon;
         if !(icon.is_empty() || (icon.len() <= 512 && icon.to_ascii_lowercase().ends_with(".png"))) {
             return Err(CommandError::BadParams("game.icon must be the path of a .png file".to_owned()));
@@ -578,7 +686,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Project Settings",
             menu: "",
             shortcut: "",
-            params: "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}, layers: {names: {\"3\" to \"31\": name}, apart: [[a, b]] pairs of layers whose objects do not meet}, text: {languages: [code], defaultLanguage: code}: the languages of the game's text tables), or the defaults and project: false outside a project",
+            params: "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}, layers: {names: {\"3\" to \"31\": name}, apart: [[a, b]] pairs of layers whose objects do not meet}, text: {languages: [code], defaultLanguage: code, files?: {file: {language: stand-in}}, font?: the font file game text draws in, fonts?: {code: font file}}: the languages of the game's text tables, the pictures and sounds read in place of others per language (see text.file.list), and the game's font and each language's own (see text.font.set)), or the defaults and project: false outside a project",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -689,6 +797,7 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         modules: Some(modules),
         packs: crate::packs::Packs::default(),
         folders: Default::default(),
+        plugins: Vec::new(),
     };
     write(&format!("{file_stem}.{PROJECT_EXTENSION}"), &serde_json::to_string_pretty(&project).unwrap_or_default())?;
     let scene_text = match start.map_or(crate::modules::StartScene::Lit, |s| s.scene) {
@@ -705,7 +814,10 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     write(STARTER_INPUT_MAP, &crate::input_cmds::InputAsset::starter().to_text())?;
     write_shapes(session, &dir)?;
     write("assets/README.md", "Images, sounds and other files the game uses go here.\n")?;
-    write(".gitignore", "# Files the editor or build tools make again.\n/build/\n/.build/\n*.wasm\n")?;
+    write(
+        ".gitignore",
+        "# Files the editor or build tools make again.\n/build/\n/.build/\n*.wasm\n# Each person's own settings, such as breakpoints.\n/.user/\n",
+    )?;
     write(
         "README.md",
         &format!(

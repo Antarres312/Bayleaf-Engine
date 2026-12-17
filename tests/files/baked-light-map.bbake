@@ -1,0 +1,37 @@
+{
+  "format": "bayleaf.bakedLight",
+  "version": 2,
+  "baked": {
+    "counts": [
+      1,
+      1,
+      1
+    ],
+    "light": [
+      0.5,
+      0,
+      0,
+      0,
+      0.5,
+      0,
+      0,
+      0,
+      0.5,
+      0,
+      0,
+      0
+    ],
+    "lightMap": {
+      "width": 2,
+      "height": 1,
+      "texels": "ADwAOAA0ADgAOAA4",
+      "objects": [
+        {
+          "object": "00000000000000000000000000000007",
+          "vertices": 4,
+          "corners": "AAAAAP//AAAAAP////8AAP////8AAP//"
+        }
+      ]
+    }
+  }
+}

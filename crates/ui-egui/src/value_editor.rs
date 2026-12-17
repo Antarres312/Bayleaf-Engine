@@ -31,26 +31,87 @@ impl Outcome {
 const AXES: [&str; 4] = ["X", "Y", "Z", "W"];
 const AXIS_LABEL_WIDTH: f32 = 14.0;
 
+/// What the rows of [`edit_fields`] carry besides their values.
+#[derive(Default)]
+pub(crate) struct RowExtras<'a, 'b> {
+    /// While a keyframe animation records: each field it can key gets a button that adds its
+    /// track, and the field whose button was pressed is put here.
+    pub keyed: Option<&'a mut Option<String>>,
+    /// A Transform's: the `scale` field gets a toggle that keeps its proportions.
+    pub link_scale: Option<&'a mut bool>,
+    /// In a variant: the fields that differ from the base, marked in their own rows.
+    pub marks: Option<&'a mut FieldMarks<'b>>,
+}
+
+/// The fields of a component that differ from a variant's base. Each one's row is marked (a bar
+/// and a bold label, and "changed from the base" in its name), with Revert and Apply to Base
+/// under it.
+pub(crate) struct FieldMarks<'b> {
+    /// The changed fields, by key.
+    pub fields: &'b [String],
+    /// The card's title: the buttons are named with it, as two cards may both have a changed Color.
+    pub component: &'b str,
+    /// The marked fields that had a row of their own.
+    pub shown: Vec<String>,
+    /// A field's button pressed: the field, and whether it was Apply to Base (else Revert).
+    pub asked: Option<(String, bool)>,
+}
+
+impl<'b> FieldMarks<'b> {
+    pub(crate) fn new(fields: &'b [String], component: &'b str) -> Self {
+        Self { fields, component, shown: Vec::new(), asked: None }
+    }
+
+    fn marked(&self, key: &str) -> bool {
+        self.fields.iter().any(|f| f == key)
+    }
+}
+
+/// Revert and Apply to Base for one changed field of a variant's component, each named with the
+/// field and the card. Returns the field's button pressed: whether it was Apply to Base.
+pub(crate) fn variant_field_buttons(ui: &mut egui::Ui, field: &str, component: &str) -> Option<bool> {
+    let mut asked = None;
+    let label = tl(&title_case(field)).to_owned();
+    ui.horizontal_wrapped(|ui| {
+        let revert = crate::i18n::tf("Revert {field}", &[("field", &label)]);
+        let response = ui.button(&revert).on_hover_text(tl("Give it the base's value again"));
+        let name = crate::i18n::tf("{action} of {component}", &[("action", &revert), ("component", component)]);
+        response.ctx.accesskit_node_builder(response.id, |node| node.set_label(name));
+        if response.clicked() {
+            asked = Some(false);
+        }
+        let apply = crate::i18n::tf("Apply {field} to Base", &[("field", &label)]);
+        let response = ui.button(&apply).on_hover_text(tl("Write this value to the base's file, so its other variants and copies get it"));
+        let name = crate::i18n::tf("{action} of {component}", &[("action", &apply), ("component", component)]);
+        response.ctx.accesskit_node_builder(response.id, |node| node.set_label(name));
+        if response.clicked() {
+            asked = Some(true);
+        }
+    });
+    asked
+}
+
 /// Edits the fields of a component: one row per field, label column on the left.
-/// Text fields with a fixed set of allowed values (`options`) get a choice list. With `keyed`,
-/// each field a keyframe animation can key gets a button that adds its track (while recording),
-/// and the field whose button was pressed is put there. With `link_scale` (a Transform), the
-/// `scale` field gets a toggle that keeps its proportions.
-pub(crate) fn edit_fields(
+/// Text fields with a fixed set of allowed values (`options`) get a choice list. `extras` adds
+/// key buttons, Scale's proportions toggle and a variant's marks (see [`RowExtras`]).
+pub(crate) fn edit_fields<'n>(
     ui: &mut egui::Ui,
     value: &mut Value,
     salt: &str,
     options: &dyn Fn(&str) -> &'static [&'static str],
-    mut keyed: Option<&mut Option<String>>,
-    mut link_scale: Option<&mut bool>,
+    named: &dyn Fn(&str) -> Option<&'n [String]>,
+    extras: RowExtras<'_, '_>,
 ) -> Outcome {
+    let RowExtras { mut keyed, mut link_scale, mut marks } = extras;
     let t = theme::tokens(ui);
     let mut outcome = Outcome::default();
     ui.push_id(salt, |ui| match value {
         Value::Object(fields) => {
             for (key, field) in fields.iter_mut() {
                 let title = title_case(key);
-                outcome.merge(row(ui, t, &title, |ui, label, width| {
+                let marked = marks.as_deref().is_some_and(|m| m.marked(key));
+                let mark = marked.then(|| crate::i18n::tf("{field}, changed from the base", &[("field", tl(&title))]));
+                outcome.merge(marked_row(ui, t, &title, mark.as_deref(), |ui, label, width| {
                     let mut width = width;
                     let start = ui.cursor().min;
                     if let Some(keyed) = keyed.as_deref_mut().filter(|_| crate::timeline_view::keyable(field)) {
@@ -84,11 +145,24 @@ pub(crate) fn edit_fields(
                     }
                     match field {
                         Value::String(current) if !choices.is_empty() => choose(ui, current, choices, key, label, width),
+                        Value::String(current) if let Some(names) = named(key) => choose_named(ui, current, names, key, label, width),
                         _ if is_color(key, field) => edit_color(ui, field, label, width),
                         Value::Object(map) if key == "properties" => edit_named_numbers(ui, map, width),
                         _ => edit(ui, field, key.as_str(), label, width),
                     }
                 }));
+                if let Some(marks) = marks.as_deref_mut().filter(|_| marked) {
+                    marks.shown.push(key.clone());
+                    // Under the value, where the row's own controls start.
+                    let indent = if ui.available_width() < LABEL_WIDTH + GAP + MIN_BESIDE { 0.0 } else { LABEL_WIDTH + GAP };
+                    let asked = ui.horizontal(|ui| {
+                        ui.add_space(indent);
+                        ui.vertical(|ui| variant_field_buttons(ui, key, marks.component)).inner
+                    });
+                    if let Some(apply) = asked.inner {
+                        marks.asked = Some((key.clone(), apply));
+                    }
+                }
             }
         }
         other => {
@@ -207,16 +281,60 @@ const MIN_BESIDE: f32 = 150.0;
 /// narrow panel the label takes a line of its own and the value the full width under it, so
 /// nothing runs past the panel's edge.
 pub(crate) fn row<R>(ui: &mut egui::Ui, t: &Tokens, label: &str, body: impl FnOnce(&mut egui::Ui, egui::Id, f32) -> R) -> R {
-    let text = egui::RichText::new(crate::i18n::tl(label)).color(t.text_muted);
+    marked_row(ui, t, label, None, body)
+}
+
+/// Width of the bar that marks a row.
+const MARK_WIDTH: f32 = 3.0;
+
+/// [`row`], marked when `mark` says how (a variant's field that differs from the base): a bar
+/// before its label, the label bold in the text colour, and the value's control named by `mark`
+/// (which starts with the label) in place of the label alone.
+fn marked_row<R>(ui: &mut egui::Ui, t: &Tokens, label: &str, mark: Option<&str>, body: impl FnOnce(&mut egui::Ui, egui::Id, f32) -> R) -> R {
+    labelled_row(ui, t, crate::i18n::tl(label), mark, body)
+}
+
+/// [`row`] with `label` shown as it is given, not translated: a plugin's own words.
+pub(crate) fn given_row<R>(ui: &mut egui::Ui, t: &Tokens, label: &str, body: impl FnOnce(&mut egui::Ui, egui::Id, f32) -> R) -> R {
+    labelled_row(ui, t, label, None, body)
+}
+
+/// [`marked_row`] with its label as it is to be shown.
+fn labelled_row<R>(ui: &mut egui::Ui, t: &Tokens, label: &str, mark: Option<&str>, body: impl FnOnce(&mut egui::Ui, egui::Id, f32) -> R) -> R {
+    let text = match mark {
+        Some(_) => egui::RichText::new(label).strong().color(t.text),
+        None => egui::RichText::new(label).color(t.text_muted),
+    };
+    // The bar takes its room from the label column, so the values still line up.
+    let bar = |ui: &mut egui::Ui| {
+        if mark.is_some() {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(MARK_WIDTH, ROW_HEIGHT), egui::Sense::hover());
+            let rect = egui::Rect::from_center_size(rect.center(), egui::vec2(MARK_WIDTH, ROW_HEIGHT - 8.0));
+            ui.painter().rect_filled(rect, theme::RADIUS, t.accent);
+        }
+    };
+    // What names the value's control: the mark, laid over the label, or the label itself.
+    let name = |ui: &egui::Ui, label: &egui::Response| match mark {
+        Some(mark) => {
+            let named = ui.interact(label.rect, label.id.with("mark"), egui::Sense::hover());
+            named.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, mark));
+            named.id
+        }
+        None => label.id,
+    };
     if ui.available_width() < LABEL_WIDTH + GAP + MIN_BESIDE {
         return ui
             .vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let label = ui.add(egui::Label::new(text).truncate());
+                let label = ui.horizontal(|ui| {
+                    bar(ui);
+                    ui.add(egui::Label::new(text).truncate())
+                });
+                let named = name(ui, &label.inner);
                 ui.horizontal(|ui| {
                     ui.set_min_height(ROW_HEIGHT);
                     let width = (ui.available_width() - 1.0).max(16.0);
-                    body(ui, label.id, width)
+                    body(ui, named, width)
                 })
                 .inner
             })
@@ -224,9 +342,12 @@ pub(crate) fn row<R>(ui: &mut egui::Ui, t: &Tokens, label: &str, body: impl FnOn
     }
     ui.horizontal(|ui| {
         ui.set_min_height(ROW_HEIGHT);
-        let label = ui.add_sized([LABEL_WIDTH, ROW_HEIGHT], egui::Label::new(text).truncate());
+        bar(ui);
+        let room = if mark.is_some() { LABEL_WIDTH - MARK_WIDTH - ui.spacing().item_spacing.x } else { LABEL_WIDTH };
+        let label = ui.add_sized([room, ROW_HEIGHT], egui::Label::new(text).truncate());
+        let named = name(ui, &label);
         let width = (ui.available_width() - 1.0).max(16.0);
-        body(ui, label.id, width)
+        body(ui, named, width)
     })
     .inner
 }
@@ -249,12 +370,18 @@ pub(crate) fn removable_text(ui: &mut egui::Ui, value: &mut String, label: egui:
 /// left for whatever else may take it. Returns the dropped file's path (relative to the project).
 pub(crate) fn file_drop(ui: &egui::Ui, response: &egui::Response, accepts: impl Fn(&str) -> bool) -> Option<String> {
     let asset = response.dnd_hover_payload::<crate::project::DraggedAsset>()?;
+    // A field names one file: several dragged together are refused, with the reason.
+    if crate::project::refuse_many(ui.ctx(), &asset) {
+        return None;
+    }
     if !accepts(&asset.relative) {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::NoDrop);
+        crate::project::drop_feedback(ui.ctx(), egui::CursorIcon::NoDrop, None);
         return None;
     }
     let t = theme::tokens(ui);
     ui.painter().rect_stroke(response.rect, theme::RADIUS, egui::Stroke::new(2.0, t.focus), egui::StrokeKind::Inside);
+    // The field takes the file's path: a link to it, not a copy.
+    crate::project::drop_feedback(ui.ctx(), egui::CursorIcon::Alias, None);
     if !ui.input(|i| i.pointer.any_released()) {
         return None;
     }
@@ -332,7 +459,7 @@ fn edit_number(ui: &mut egui::Ui, n: &mut Number, label: egui::Id, width: f32) -
 }
 
 /// Short number lists (positions, rotations, scales) on one row with coloured axis letters.
-fn edit_vector(ui: &mut egui::Ui, items: &mut [Value], width: f32) -> Outcome {
+pub(crate) fn edit_vector(ui: &mut egui::Ui, items: &mut [Value], width: f32) -> Outcome {
     let t = theme::tokens(ui);
     let colors = [t.axis_x, t.axis_y, t.axis_z, t.text_muted];
     let count = items.len() as f32;
@@ -412,12 +539,33 @@ fn edit_list(ui: &mut egui::Ui, items: &mut Vec<Value>, label: egui::Id, width: 
     outcome
 }
 
-fn choose(ui: &mut egui::Ui, current: &mut String, choices: &[&str], salt: &str, label: egui::Id, width: f32) -> Outcome {
+pub(crate) fn choose(ui: &mut egui::Ui, current: &mut String, choices: &[&str], salt: &str, label: egui::Id, width: f32) -> Outcome {
     let mut changed = false;
     let response = craft_ui::ComboBox::from_id_salt(("choice", salt)).width(width).truncate().selected_text(choice_label(current)).show_ui(ui, |ui| {
         for choice in choices {
             if ui.selectable_label(current == choice, choice_label(choice)).clicked() && current != choice {
                 *current = (*choice).to_owned();
+                changed = true;
+            }
+        }
+    });
+    response.response.labelled_by(label);
+    Outcome { changed, ended: changed }
+}
+
+/// A choice among names the project gives (its sound groups, say), shown as they are written;
+/// one that is none of them shows as such, and empty as the first.
+fn choose_named(ui: &mut egui::Ui, current: &mut String, names: &[String], salt: &str, label: egui::Id, width: f32) -> Outcome {
+    let shown = match names.iter().find(|n| *n == current) {
+        Some(name) => name.clone(),
+        None if current.is_empty() => names.first().cloned().unwrap_or_default(),
+        None => crate::i18n::tf("{value} (not a choice)", &[("value", current)]),
+    };
+    let mut changed = false;
+    let response = craft_ui::ComboBox::from_id_salt(("named", salt)).width(width).truncate().selected_text(shown).show_ui(ui, |ui| {
+        for name in names {
+            if ui.selectable_label(current == name, name).clicked() && current != name {
+                name.clone_into(current);
                 changed = true;
             }
         }
@@ -437,7 +585,7 @@ fn is_color(key: &str, value: &Value) -> bool {
         && matches!(value, Value::Array(items) if (3..=4).contains(&items.len()) && items.iter().all(|v| v.as_f64().is_some_and(|x| (0.0..=1.0).contains(&x))))
 }
 
-fn edit_color(ui: &mut egui::Ui, value: &mut Value, label: egui::Id, width: f32) -> Outcome {
+pub(crate) fn edit_color(ui: &mut egui::Ui, value: &mut Value, label: egui::Id, width: f32) -> Outcome {
     let Value::Array(items) = value else { return Outcome::default() };
     let channels: Vec<f32> = items.iter().map(|v| v.as_f64().unwrap_or(0.0) as f32).collect();
     let has_alpha = channels.len() == 4;
@@ -840,6 +988,7 @@ fn property_field(
     layout: Option<&bayleaf_engine::scene::inspector::PropertyLayout>,
 ) -> Outcome {
     let range = layout.and_then(|l| l.range);
+    let overridable = layout.is_some_and(|l| l.overridable);
     let choices = layout.map_or(&[][..], |l| l.choices.as_slice());
     if !choices.is_empty() && matches!((ty, &*value), (PropertyType::WholeNumber, PropertyValue::Number(_)) | (PropertyType::Text, PropertyValue::Text(_))) {
         if layout.is_some_and(|l| l.flags) {
@@ -852,26 +1001,32 @@ fn property_field(
             let response = match range {
                 Some((low, high)) if layout.is_some_and(|l| l.slider) => {
                     ui.spacing_mut().slider_width = (width - 64.0).max(40.0);
-                    ui.add(egui::Slider::new(n, low..=high).max_decimals(3))
+                    ui.add(egui::Slider::new(n, low..=high).max_decimals(3).clamping(slider_clamping(overridable)))
                 }
-                Some((low, high)) => ui.add_sized([width, ROW_HEIGHT], egui::DragValue::new(n).speed(0.02).max_decimals(3).range(low..=high)).wrap_drag(),
+                Some(range) => ranged_field(ui, width, n, range, overridable, false),
                 None => ui.add_sized([width, ROW_HEIGHT], egui::DragValue::new(n).speed(0.02).max_decimals(3)).wrap_drag(),
             }
             .labelled_by(label);
             Outcome::from_response(&response)
         }
         (PropertyType::WholeNumber, PropertyValue::Number(n)) => {
-            let mut whole = *n as i32;
-            let (low, high) = range.map_or((i32::MIN, i32::MAX), |(low, high)| (low.ceil() as i32, high.floor() as i32));
             let response = match range {
-                Some(_) if layout.is_some_and(|l| l.slider) => {
+                Some((low, high)) if layout.is_some_and(|l| l.slider) => {
+                    let mut whole = *n as i32;
                     ui.spacing_mut().slider_width = (width - 64.0).max(40.0);
-                    ui.add(egui::Slider::new(&mut whole, low..=high))
+                    let response = ui.add(egui::Slider::new(&mut whole, low.ceil() as i32..=high.floor() as i32).clamping(slider_clamping(overridable)));
+                    *n = f64::from(whole);
+                    response
                 }
-                _ => ui.add_sized([width, ROW_HEIGHT], crate::number::whole(&mut whole, |d| d.speed(0.1).range(low..=high))).wrap_drag(),
+                Some(range) => ranged_field(ui, width, n, range, overridable, true),
+                None => {
+                    let mut whole = *n as i32;
+                    let response = ui.add_sized([width, ROW_HEIGHT], crate::number::whole(&mut whole, |d| d.speed(0.1))).wrap_drag();
+                    *n = f64::from(whole);
+                    response
+                }
             }
             .labelled_by(label);
-            *n = f64::from(whole);
             Outcome::from_response(&response)
         }
         (PropertyType::TrueFalse, PropertyValue::Flag(b)) => {
@@ -934,6 +1089,83 @@ fn property_field(
             Outcome::default()
         }
     }
+}
+
+/// How a ranged slider keeps to its range: always, or (overridable) only while dragged, so a value
+/// typed into its number may go past it.
+fn slider_clamping(overridable: bool) -> egui::SliderClamping {
+    if overridable { egui::SliderClamping::Never } else { egui::SliderClamping::Always }
+}
+
+/// Where `value` sits in `low..=high`, from 0 to 1: a value past the range fills the bar or
+/// empties it, and says so (see [`ranged_field`]).
+pub(crate) fn range_share(value: f64, (low, high): (f64, f64)) -> f32 {
+    let share = (value - low) / (high - low);
+    if share.is_finite() { share.clamp(0.0, 1.0) as f32 } else { 0.0 }
+}
+
+/// A number field across `low..=high` (`whole` for a whole number) with a bar in its background
+/// filled to where the value sits in the range. Dragging keeps to the range; a typed value does
+/// too unless the range is `overridable`. A value past its range fills the bar (or leaves it
+/// empty) and says it is past its range on hover and to screen readers.
+pub(crate) fn ranged_field(ui: &mut egui::Ui, width: f32, n: &mut f64, (low, high): (f64, f64), overridable: bool, whole: bool) -> egui::Response {
+    // The bar goes under the field: its place is kept before the field is drawn.
+    let slot = ui.painter().add(egui::Shape::Noop);
+    let response = ui
+        .scope(|ui| {
+            // The field's own fill gives way to the one painted with the bar.
+            let widgets = &mut ui.visuals_mut().widgets;
+            for state in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
+                state.weak_bg_fill = egui::Color32::TRANSPARENT;
+                state.bg_fill = egui::Color32::TRANSPARENT;
+            }
+            if whole {
+                let mut value = *n as i32;
+                let (lo, hi) = (low.ceil() as i32, high.floor() as i32);
+                let field = crate::number::whole(&mut value, move |d| if overridable { d.speed(0.1) } else { d.speed(0.1).range(lo..=hi) });
+                let response = ui.add_sized([width, ROW_HEIGHT], field).wrap_drag();
+                *n = f64::from(value);
+                response
+            } else {
+                let field = egui::DragValue::new(n).speed(0.02).max_decimals(3);
+                let field = if overridable { field } else { field.range(low..=high) };
+                ui.add_sized([width, ROW_HEIGHT], field).wrap_drag()
+            }
+        })
+        .inner;
+    // Dragging keeps to the range even where typing may go past it.
+    if overridable && response.dragged() {
+        // A whole number keeps to the whole numbers inside the range, where there are any.
+        let (lo, hi) = if whole && low.ceil() <= high.floor() { (low.ceil(), high.floor()) } else { (low, high) };
+        *n = n.clamp(lo, hi);
+    }
+    let visuals = ui.style().interact(&response);
+    let rect = response.rect;
+    let bar = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width() * range_share(*n, (low, high)), rect.height()));
+    let radius = visuals.corner_radius;
+    let bar_radius = egui::CornerRadius {
+        nw: radius.nw,
+        sw: radius.sw,
+        ne: if bar.width() >= rect.width() { radius.ne } else { 0 },
+        se: if bar.width() >= rect.width() { radius.se } else { 0 },
+    };
+    let fill = egui::Shape::rect_filled(rect, radius, visuals.weak_bg_fill);
+    let filled = egui::Shape::rect_filled(bar, bar_radius, theme::range_bar(theme::tokens(ui)));
+    ui.painter().set(slot, egui::Shape::Vec(vec![fill, filled]));
+    let (low_text, high_text) = (format_number(low), format_number(high));
+    let past = *n < low || *n > high;
+    let about = if past {
+        crate::i18n::tf("Past its range of {low} to {high}", &[("low", &low_text), ("high", &high_text)])
+    } else {
+        crate::i18n::tf("Range {low} to {high}", &[("low", &low_text), ("high", &high_text)])
+    };
+    ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(about.clone()));
+    response.on_hover_text(about)
+}
+
+/// A number as the range's hover text writes it: whole numbers without a fraction.
+fn format_number(value: f64) -> String {
+    if value.fract() == 0.0 && value.abs() < 1e15 { format!("{value:.0}") } else { format!("{value}") }
 }
 
 /// A square button with a circular-arrow icon that puts `name` back to its default; greyed out and

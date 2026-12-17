@@ -24,6 +24,8 @@ pub(crate) struct Running {
     /// Set to stop the export.
     pub(crate) stop: Arc<AtomicBool>,
     pub(crate) answer: mpsc::Receiver<Result<Finished, bayleaf_engine::CommandError>>,
+    /// It is a web export: what it builds is the game's web player with its plugins.
+    pub(crate) web: bool,
 }
 
 impl Running {
@@ -88,7 +90,8 @@ pub(crate) fn start(editor: &mut Editor, params: &Value) {
         };
         let _ = sender.send(bayleaf_engine::export::run(&job, &mut report, &stopping));
     });
-    editor.exports.running = Some(Running { started: Instant::now(), progress, stop, answer });
+    let web = params["platform"] == "web";
+    editor.exports.running = Some(Running { started: Instant::now(), progress, stop, answer, web });
 }
 
 /// Takes the export's answer once it came: the outcome, the status bar's line, the console's, and
@@ -223,14 +226,16 @@ pub(crate) fn panel(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens) {
         if stopping {
             ui.label(egui::RichText::new(tl("Stopping…")).color(t.text_muted));
         } else if progress.step == Step::Building {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(tl("The game's player builds with its Rust scripts; the first build takes several minutes. You can close this window: the status bar shows how far it is."))
-                        .small()
-                        .color(t.text_muted),
+            let said = if running.web {
+                tl(
+                    "The game's web player builds with its plugins; the first build takes many minutes. You can close this window: the status bar shows how far it is.",
                 )
-                .wrap(),
-            );
+            } else {
+                tl(
+                    "The game's player builds with its Rust scripts; the first build takes several minutes. You can close this window: the status bar shows how far it is.",
+                )
+            };
+            ui.add(egui::Label::new(egui::RichText::new(said).small().color(t.text_muted)).wrap());
         }
     }
     ui.add_space(theme::GAP);

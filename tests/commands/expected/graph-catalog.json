@@ -7,7 +7,7 @@
       "nodes": [
         {
           "category": "Output",
-          "description": "What the surface looks like, lit by the engine. A material has one output: this or Custom Lighting Output.",
+          "description": "What the surface looks like, lit by the engine. Normal, when linked or set, turns the surface the way a normal map says (x along its texture's right, y up it, z out of it; a Normal Map node gives it from an image), for meshes and for sprites in the light of 2D lights. A material has one output: this or Custom Lighting Output.",
           "inputs": [
             {
               "label": "Base Color",
@@ -33,6 +33,11 @@
               "label": "Opacity",
               "name": "opacity",
               "type": "float"
+            },
+            {
+              "label": "Normal",
+              "name": "normal",
+              "type": "vec3"
             }
           ],
           "kind": "output",
@@ -40,14 +45,25 @@
           "outputs": [],
           "settings": [
             {
+              "kind": {
+                "float": 0.0
+              },
               "label": "Outline Width",
               "name": "outlineWidth"
             },
             {
+              "kind": {
+                "color": [
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              },
               "label": "Outline Color",
               "name": "outlineColor"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Output",
@@ -69,14 +85,25 @@
           "outputs": [],
           "settings": [
             {
+              "kind": {
+                "float": 0.0
+              },
               "label": "Outline Width",
               "name": "outlineWidth"
             },
             {
+              "kind": {
+                "color": [
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              },
               "label": "Outline Color",
               "name": "outlineColor"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lights",
@@ -101,7 +128,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Lights",
@@ -116,7 +144,8 @@
               "type": "color"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -131,7 +160,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -146,7 +176,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -172,7 +203,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -193,7 +225,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -219,7 +252,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -250,7 +284,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -276,7 +311,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -317,7 +353,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Values",
@@ -334,10 +371,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "float": 1.0
+              },
               "label": "Value",
               "name": "value"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Values",
@@ -354,10 +395,18 @@
           ],
           "settings": [
             {
+              "kind": {
+                "color": [
+                  1.0,
+                  1.0,
+                  1.0
+                ]
+              },
               "label": "Color",
               "name": "color"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Values",
@@ -388,7 +437,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Values",
@@ -419,7 +469,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -439,7 +490,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -454,7 +506,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -469,7 +522,72 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Inputs",
+          "description": "Where the pixel is in the object's own space: from the object's origin, before its rotation and scale, so a pattern stays on the object as it moves.",
+          "inputs": [],
+          "kind": "localPosition",
+          "label": "Local Position",
+          "outputs": [
+            {
+              "label": "Position",
+              "name": "position",
+              "type": "vec3"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Inputs",
+          "description": "Where the object's origin is in the world.",
+          "inputs": [],
+          "kind": "objectPosition",
+          "label": "Object Position",
+          "outputs": [
+            {
+              "label": "Position",
+              "name": "position",
+              "type": "vec3"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Inputs",
+          "description": "How the object is turned in the world, in degrees about X, Y and Z, as its Transform gives it.",
+          "inputs": [],
+          "kind": "objectRotation",
+          "label": "Object Rotation",
+          "outputs": [
+            {
+              "label": "Rotation",
+              "name": "rotation",
+              "type": "vec3"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Inputs",
+          "description": "How much the object is scaled in the world along its own axes; on a sprite, its width and height in the world.",
+          "inputs": [],
+          "kind": "objectScale",
+          "label": "Object Scale",
+          "outputs": [
+            {
+              "label": "Scale",
+              "name": "scale",
+              "type": "vec3"
+            }
+          ],
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -484,7 +602,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -512,10 +631,20 @@
           ],
           "settings": [
             {
+              "files": [
+                "png",
+                "jpg",
+                "jpeg",
+                "exr"
+              ],
+              "kind": {
+                "text": ""
+              },
               "label": "Image File",
               "name": "image"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -530,7 +659,35 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Inputs",
+          "description": "A normal map's colour (from an Image whose import settings read it as plain numbers) as the way the surface faces across it, for the Material Output's Normal: x along the image's right, y up it, z out of the surface. Strength tilts it more (above 1) or less (0 is flat).",
+          "inputs": [
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            },
+            {
+              "label": "Strength",
+              "name": "strength",
+              "type": "float"
+            }
+          ],
+          "kind": "normalMap",
+          "label": "Normal Map",
+          "outputs": [
+            {
+              "label": "Normal",
+              "name": "normal",
+              "type": "vec3"
+            }
+          ],
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -551,7 +708,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -577,7 +735,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -603,7 +762,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -629,7 +789,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -655,7 +816,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -686,7 +848,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -717,7 +880,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -743,7 +907,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -764,7 +929,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -785,7 +951,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -806,7 +973,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -827,7 +995,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -848,7 +1017,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Patterns",
@@ -874,7 +1044,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Patterns",
@@ -900,7 +1071,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Patterns",
@@ -943,10 +1115,18 @@
           ],
           "settings": [
             {
+              "kind": {
+                "choice": [
+                  "Smooth",
+                  "Ridged",
+                  "Billowy"
+                ]
+              },
               "label": "Kind",
               "name": "kind"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Patterns",
@@ -987,7 +1167,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Patterns",
@@ -1020,10 +1201,17 @@
           ],
           "settings": [
             {
+              "kind": {
+                "choice": [
+                  "Bands",
+                  "Rings"
+                ]
+              },
               "label": "Kind",
               "name": "kind"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Patterns",
@@ -1046,10 +1234,19 @@
           ],
           "settings": [
             {
+              "kind": {
+                "choice": [
+                  "Linear",
+                  "Quadratic",
+                  "Spherical",
+                  "Radial"
+                ]
+              },
               "label": "Kind",
               "name": "kind"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Patterns",
@@ -1080,7 +1277,8 @@
               "type": "color"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         }
       ]
     },
@@ -1102,7 +1300,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Events",
@@ -1117,7 +1316,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Events",
@@ -1137,7 +1337,425 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Events",
+          "description": "Runs each time the Scene view draws, for every object with this script, in the editor outside play too. Draw with the Draw nodes; what it changes of the scene or the game does not happen.",
+          "inputs": [],
+          "kind": "draw",
+          "label": "On Draw",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Events",
+          "description": "As On Draw, only while the object is selected.",
+          "inputs": [],
+          "kind": "drawSelected",
+          "label": "On Draw Selected",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Actions",
+          "description": "Draws a line for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "From",
+              "name": "from",
+              "type": "vec3"
+            },
+            {
+              "label": "To",
+              "name": "to",
+              "type": "vec3"
+            },
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            }
+          ],
+          "kind": "drawLine",
+          "label": "Draw Line",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "choice": [
+                  "Dashed When Hidden",
+                  "Solid",
+                  "Dashed"
+                ]
+              },
+              "label": "Line Style",
+              "name": "style"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Actions",
+          "description": "Draws a line from a point, as long as Direction, for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "From",
+              "name": "from",
+              "type": "vec3"
+            },
+            {
+              "label": "Direction",
+              "name": "direction",
+              "type": "vec3"
+            },
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            }
+          ],
+          "kind": "drawRay",
+          "label": "Draw Ray",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "choice": [
+                  "Dashed When Hidden",
+                  "Solid",
+                  "Dashed"
+                ]
+              },
+              "label": "Line Style",
+              "name": "style"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Actions",
+          "description": "Draws a line with a head at To, for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "From",
+              "name": "from",
+              "type": "vec3"
+            },
+            {
+              "label": "To",
+              "name": "to",
+              "type": "vec3"
+            },
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            }
+          ],
+          "kind": "drawArrow",
+          "label": "Draw Arrow",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "choice": [
+                  "Dashed When Hidden",
+                  "Solid",
+                  "Dashed"
+                ]
+              },
+              "label": "Line Style",
+              "name": "style"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Actions",
+          "description": "Draws the edges of a box lined up with the world's axes (its centre and full size) for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Center",
+              "name": "center",
+              "type": "vec3"
+            },
+            {
+              "label": "Size",
+              "name": "size",
+              "type": "vec3"
+            },
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            }
+          ],
+          "kind": "drawWireBox",
+          "label": "Draw Wire Box",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "choice": [
+                  "Dashed When Hidden",
+                  "Solid",
+                  "Dashed"
+                ]
+              },
+              "label": "Line Style",
+              "name": "style"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Actions",
+          "description": "Draws a sphere's outline (three circles across the axes) for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Center",
+              "name": "center",
+              "type": "vec3"
+            },
+            {
+              "label": "Radius",
+              "name": "radius",
+              "type": "float"
+            },
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            }
+          ],
+          "kind": "drawWireSphere",
+          "label": "Draw Wire Sphere",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "choice": [
+                  "Dashed When Hidden",
+                  "Solid",
+                  "Dashed"
+                ]
+              },
+              "label": "Line Style",
+              "name": "style"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Actions",
+          "description": "Draws a circle around Normal (a direction; up lays it on the ground) for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Center",
+              "name": "center",
+              "type": "vec3"
+            },
+            {
+              "label": "Normal",
+              "name": "normal",
+              "type": "vec3"
+            },
+            {
+              "label": "Radius",
+              "name": "radius",
+              "type": "float"
+            },
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            }
+          ],
+          "kind": "drawWireCircle",
+          "label": "Draw Wire Circle",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "choice": [
+                  "Dashed When Hidden",
+                  "Solid",
+                  "Dashed"
+                ]
+              },
+              "label": "Line Style",
+              "name": "style"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Actions",
+          "description": "Draws a dot Size pixels across at any distance (0 for the usual size) for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Position",
+              "name": "position",
+              "type": "vec3"
+            },
+            {
+              "label": "Size",
+              "name": "size",
+              "type": "float"
+            },
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            }
+          ],
+          "kind": "drawPoint",
+          "label": "Draw Point",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "choice": [
+                  "Dashed When Hidden",
+                  "Solid",
+                  "Dashed"
+                ]
+              },
+              "label": "Line Style",
+              "name": "style"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Actions",
+          "description": "Draws text at a point in the world, facing the view, for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Position",
+              "name": "position",
+              "type": "vec3"
+            },
+            {
+              "label": "Text",
+              "name": "text",
+              "type": "text"
+            },
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            }
+          ],
+          "kind": "drawText",
+          "label": "Draw Text",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Events",
@@ -1159,10 +1777,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "hit"
+              },
               "label": "Message",
               "name": "message"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -1182,7 +1804,8 @@
               "type": "object"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -1202,7 +1825,8 @@
               "type": "object"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -1222,7 +1846,8 @@
               "type": "object"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -1242,7 +1867,8 @@
               "type": "object"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -1275,14 +1901,21 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "hit"
+              },
               "label": "Message",
               "name": "message"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -1304,10 +1937,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Jump"
+              },
               "label": "Action",
               "name": "action"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Events",
@@ -1324,10 +1961,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Jump"
+              },
               "label": "Action",
               "name": "action"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Events",
@@ -1344,10 +1985,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Jump"
+              },
               "label": "Action",
               "name": "action"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Events",
@@ -1364,10 +2009,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "Space"
+              },
               "label": "Key",
               "name": "key"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Events",
@@ -1384,10 +2033,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "float": 1.0
+              },
               "label": "Seconds",
               "name": "seconds"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Variables",
@@ -1415,14 +2068,19 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "count"
+              },
               "label": "Name",
               "name": "name"
             },
             {
+              "kind": "names",
               "label": "Type",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Variables",
@@ -1439,18 +2097,23 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "count"
+              },
               "label": "Name",
               "name": "name"
             },
             {
+              "kind": "names",
               "label": "Type",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
-          "description": "Writes the message, and the value if one is linked, to the console.",
+          "description": "Writes the message, and the value if one is linked (any one value: a number, vector, true/false, whole number, text or object's name), to the console.",
           "inputs": [
             {
               "label": "Run",
@@ -1465,7 +2128,7 @@
             {
               "label": "Value",
               "name": "value",
-              "type": "float"
+              "type": "value"
             }
           ],
           "kind": "log",
@@ -1479,10 +2142,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Hello"
+              },
               "label": "Message",
               "name": "message"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -1508,7 +2175,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -1534,7 +2202,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -1560,7 +2229,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -1586,7 +2256,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -1612,7 +2283,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Flow",
@@ -1643,7 +2315,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Values",
@@ -1660,10 +2333,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "float": 1.0
+              },
               "label": "Value",
               "name": "value"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Values",
@@ -1694,7 +2371,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Values",
@@ -1725,7 +2403,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Properties",
@@ -1742,14 +2421,19 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Property",
               "name": "name"
             },
             {
+              "kind": "names",
               "label": "Type",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Properties",
@@ -1777,14 +2461,19 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Property",
               "name": "name"
             },
             {
+              "kind": "names",
               "label": "Type",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Functions",
@@ -1801,18 +2490,24 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Function",
               "name": "function"
             },
             {
+              "kind": "names",
               "label": "Inputs",
               "name": "inputs"
             },
             {
+              "kind": "names",
               "label": "Outputs",
               "name": "outputs"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Functions",
@@ -1829,27 +2524,38 @@
           "outputs": [],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Function",
               "name": "function"
             },
             {
+              "kind": "names",
               "label": "Inputs",
               "name": "inputs"
             },
             {
+              "kind": "names",
               "label": "Outputs",
               "name": "outputs"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Functions",
-          "description": "Runs a function of this script with its inputs, then goes on; its outputs are what the function gave back.",
+          "description": "Runs a function of this script with its inputs, then goes on; its outputs are what the function gave back. With a component linked, a function of that component's script (Script), at once with these inputs: its outputs are what it gave back, and Called says whether it ran (a component that is none or gone gives zeros).",
           "inputs": [
             {
               "label": "Run",
               "name": "run",
               "type": "flow"
+            },
+            {
+              "label": "Component",
+              "name": "component",
+              "type": "component"
             }
           ],
           "kind": "callFunction",
@@ -1863,18 +2569,36 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Function",
               "name": "function"
             },
             {
+              "kind": "names",
               "label": "Inputs",
               "name": "inputs"
             },
             {
+              "kind": "names",
               "label": "Outputs",
               "name": "outputs"
+            },
+            {
+              "kind": {
+                "text": ""
+              },
+              "label": "Script",
+              "name": "script"
+            },
+            {
+              "kind": "names",
+              "label": "Bases",
+              "name": "bases"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Events",
@@ -1891,14 +2615,19 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Event",
               "name": "event"
             },
             {
+              "kind": "names",
               "label": "Values",
               "name": "params"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -1926,18 +2655,26 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Event",
               "name": "event"
             },
             {
+              "kind": "names",
               "label": "Values",
               "name": "params"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Find",
@@ -1952,7 +2689,152 @@
               "type": "component"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Find",
+          "description": "The linked component as one of the type named in Type, and whether it is one: a component of that type or of a type derived from it. A component of any type goes in; one of another type, or none, gives none and Found false.",
+          "inputs": [
+            {
+              "label": "Component",
+              "name": "component",
+              "type": "component"
+            }
+          ],
+          "kind": "asComponent",
+          "label": "As Component",
+          "outputs": [
+            {
+              "label": "Found",
+              "name": "found",
+              "type": "bool"
+            },
+            {
+              "label": "Component",
+              "name": "component",
+              "type": "component"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "text": "Character"
+              },
+              "label": "Type",
+              "name": "type"
+            },
+            {
+              "kind": "names",
+              "label": "Bases",
+              "name": "bases"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Components",
+          "description": "Reads one field of a component of the type named in Type: the linked component, else this object's. A built-in component's field, or a script's number, whole number, true/false, vector or colour property. 0 (false) when there is none.",
+          "inputs": [
+            {
+              "label": "Component",
+              "name": "component",
+              "type": "component"
+            }
+          ],
+          "kind": "componentField",
+          "label": "Get Field",
+          "outputs": [
+            {
+              "label": "Value",
+              "name": "value",
+              "type": "float"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "text": "Transform"
+              },
+              "label": "Type",
+              "name": "type"
+            },
+            {
+              "kind": {
+                "text": "position"
+              },
+              "label": "Field",
+              "name": "field"
+            },
+            {
+              "kind": "names",
+              "label": "Fields",
+              "name": "fields"
+            },
+            {
+              "kind": "names",
+              "label": "Bases",
+              "name": "bases"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Components",
+          "description": "Sets one field of a component of the type named in Type (the linked component, else this object's), for the rest of play. Rigid Body, Collider and Character fields are read only in play: physics reads them when play starts.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Component",
+              "name": "component",
+              "type": "component"
+            },
+            {
+              "label": "Value",
+              "name": "value",
+              "type": "float"
+            }
+          ],
+          "kind": "setComponentField",
+          "label": "Set Field",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "text": "Transform"
+              },
+              "label": "Type",
+              "name": "type"
+            },
+            {
+              "kind": {
+                "text": "position"
+              },
+              "label": "Field",
+              "name": "field"
+            },
+            {
+              "kind": "names",
+              "label": "Fields",
+              "name": "fields"
+            },
+            {
+              "kind": "names",
+              "label": "Bases",
+              "name": "bases"
+            }
+          ],
+          "version": 1
         },
         {
           "category": "Find",
@@ -1973,7 +2855,8 @@
               "type": "object"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -2001,18 +2884,26 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Script",
               "name": "script"
             },
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Event",
               "name": "event"
             },
             {
+              "kind": "names",
               "label": "Values",
               "name": "params"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -2040,18 +2931,26 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Script",
               "name": "script"
             },
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Event",
               "name": "event"
             },
             {
+              "kind": "names",
               "label": "Values",
               "name": "params"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -2079,18 +2978,26 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Script",
               "name": "script"
             },
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Event",
               "name": "event"
             },
             {
+              "kind": "names",
               "label": "Values",
               "name": "params"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Events",
@@ -2107,22 +3014,30 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Script",
               "name": "script"
             },
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Event",
               "name": "event"
             },
             {
+              "kind": "names",
               "label": "Values",
               "name": "params"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lists",
-          "description": "The list itself, to pass on: into a list node, a function or an event.",
+          "description": "A list this script declares, named in List, to pass on: into a list node, a function or an event.",
           "inputs": [],
           "kind": "getList",
           "label": "Get List",
@@ -2137,18 +3052,23 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "List",
               "name": "name"
             },
             {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lists",
-          "description": "Puts the value at the end of the list: the one linked in, else the one named.",
+          "description": "Puts the value at the end of the list linked in.",
           "inputs": [
             {
               "label": "Run",
@@ -2179,14 +3099,12 @@
           ],
           "settings": [
             {
-              "label": "List",
-              "name": "name"
-            },
-            {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lists",
@@ -2226,14 +3144,12 @@
           ],
           "settings": [
             {
-              "label": "List",
-              "name": "name"
-            },
-            {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lists",
@@ -2273,14 +3189,12 @@
           ],
           "settings": [
             {
-              "label": "List",
-              "name": "name"
-            },
-            {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lists",
@@ -2315,14 +3229,12 @@
           ],
           "settings": [
             {
-              "label": "List",
-              "name": "name"
-            },
-            {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lists",
@@ -2352,14 +3264,12 @@
           ],
           "settings": [
             {
-              "label": "List",
-              "name": "name"
-            },
-            {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lists",
@@ -2394,14 +3304,12 @@
           ],
           "settings": [
             {
-              "label": "List",
-              "name": "name"
-            },
-            {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lists",
@@ -2426,14 +3334,12 @@
           ],
           "settings": [
             {
-              "label": "List",
-              "name": "name"
-            },
-            {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lists",
@@ -2463,14 +3369,12 @@
           ],
           "settings": [
             {
-              "label": "List",
-              "name": "name"
-            },
-            {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Lists",
@@ -2515,18 +3419,16 @@
           ],
           "settings": [
             {
-              "label": "List",
-              "name": "name"
-            },
-            {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Maps",
-          "description": "The map itself, to pass on: into a map node, a function or an event.",
+          "description": "A map this script declares, named in Map, to pass on: into a map node, a function or an event.",
           "inputs": [],
           "kind": "getMap",
           "label": "Get Map",
@@ -2544,18 +3446,23 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Map",
               "name": "name"
             },
             {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Maps",
-          "description": "Keeps the value under the key, in place of what was there, in the map linked in, else the one named.",
+          "description": "Keeps the value under the key, in place of what was there, in the map linked in.",
           "inputs": [
             {
               "label": "Run",
@@ -2594,14 +3501,12 @@
           ],
           "settings": [
             {
-              "label": "Map",
-              "name": "name"
-            },
-            {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Maps",
@@ -2639,14 +3544,12 @@
           ],
           "settings": [
             {
-              "label": "Map",
-              "name": "name"
-            },
-            {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Maps",
@@ -2679,14 +3582,12 @@
           ],
           "settings": [
             {
-              "label": "Map",
-              "name": "name"
-            },
-            {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Maps",
@@ -2724,14 +3625,12 @@
           ],
           "settings": [
             {
-              "label": "Map",
-              "name": "name"
-            },
-            {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Maps",
@@ -2759,14 +3658,12 @@
           ],
           "settings": [
             {
-              "label": "Map",
-              "name": "name"
-            },
-            {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Maps",
@@ -2814,14 +3711,12 @@
           ],
           "settings": [
             {
-              "label": "Map",
-              "name": "name"
-            },
-            {
+              "kind": "names",
               "label": "Holds",
               "name": "item"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Object",
@@ -2836,7 +3731,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Object",
@@ -2851,7 +3747,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Object",
@@ -2866,7 +3763,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -2881,7 +3779,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -2906,7 +3805,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -2926,7 +3826,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -2952,7 +3853,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -2969,10 +3871,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "Left"
+              },
               "label": "Button",
               "name": "button"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Object",
@@ -2995,10 +3901,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -3031,10 +3941,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -3067,10 +3981,17 @@
           ],
           "settings": [
             {
+              "files": [
+                "bprefab"
+              ],
+              "kind": {
+                "text": ""
+              },
               "label": "Prefab File",
               "name": "prefab"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Find",
@@ -3085,7 +4006,8 @@
               "type": "object"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Values",
@@ -3102,14 +4024,22 @@
           "outputs": [],
           "settings": [
             {
+              "files": [
+                "bshape"
+              ],
+              "kind": {
+                "text": ""
+              },
               "label": "Shape",
               "name": "shape"
             },
             {
+              "kind": "names",
               "label": "Fields",
               "name": "fields"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Find",
@@ -3137,10 +4067,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Player"
+              },
               "label": "Name",
               "name": "name"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Find",
@@ -3168,10 +4102,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Point Light"
+              },
               "label": "Component, Tag or Script",
               "name": "kind"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Find",
@@ -3188,10 +4126,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Point Light"
+              },
               "label": "Component, Tag or Script",
               "name": "kind"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Find",
@@ -3229,10 +4171,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Point Light"
+              },
               "label": "Component, Tag or Script",
               "name": "kind"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -3258,7 +4204,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Find",
@@ -3275,14 +4222,24 @@
           "outputs": [],
           "settings": [
             {
+              "kind": {
+                "text": "Point Light"
+              },
               "label": "Component",
               "name": "component"
             },
             {
+              "kind": "names",
               "label": "Fields",
               "name": "fields"
+            },
+            {
+              "kind": "names",
+              "label": "Bases",
+              "name": "bases"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Find",
@@ -3305,18 +4262,28 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Point Light"
+              },
               "label": "Component",
               "name": "component"
             },
             {
+              "kind": "names",
               "label": "Fields",
               "name": "fields"
+            },
+            {
+              "kind": "names",
+              "label": "Bases",
+              "name": "bases"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
-          "description": "Sets the linked fields of a component on the linked object (else this object), after this step. Fields without a link keep their values.",
+          "description": "Sets the values of the linked fields of a component on the linked object (else this object), after this step; the component stays, and fields without a link keep their values.",
           "inputs": [
             {
               "label": "Run",
@@ -3330,7 +4297,7 @@
             }
           ],
           "kind": "setComponent",
-          "label": "Set Component",
+          "label": "Set Component Values",
           "outputs": [
             {
               "label": "Then",
@@ -3340,14 +4307,24 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Point Light"
+              },
               "label": "Component",
               "name": "component"
             },
             {
+              "kind": "names",
               "label": "Fields",
               "name": "fields"
+            },
+            {
+              "kind": "names",
+              "label": "Bases",
+              "name": "bases"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -3373,7 +4350,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -3399,7 +4377,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -3425,7 +4404,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -3451,7 +4431,148 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Actions",
+          "description": "Plays the cutscene of the linked object's Cutscene Player (else this object's) from its start, after this step. Its scripts hear cutsceneStarted.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
+          "kind": "playCutscene",
+          "label": "Play Cutscene",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Actions",
+          "description": "Stops the cutscene of the linked object's Cutscene Player (else this object's) where it is, after this step; the scene's own camera shows again.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
+          "kind": "stopCutscene",
+          "label": "Stop Cutscene",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Actions",
+          "description": "Pauses the cutscene of the linked object's Cutscene Player (else this object's) where it is, or with Paused off goes on with it, after this step.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Paused",
+              "name": "paused",
+              "type": "bool"
+            }
+          ],
+          "kind": "pauseCutscene",
+          "label": "Pause Cutscene",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Actions",
+          "description": "Moves the cutscene of the linked object's Cutscene Player (else this object's) to Seconds from its start, after this step. Going forward sends the messages it passes, in order, and plays none of its sounds.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Seconds",
+              "name": "seconds",
+              "type": "float"
+            }
+          ],
+          "kind": "seekCutscene",
+          "label": "Move Cutscene To",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Actions",
+          "description": "True while the cutscene of the linked object's Cutscene Player (else this object's) plays, as of the last step: not once it was stopped, paused, or reached its end.",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
+          "kind": "cutscenePlaying",
+          "label": "Cutscene Playing",
+          "outputs": [
+            {
+              "label": "Playing",
+              "name": "playing",
+              "type": "bool"
+            }
+          ],
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -3489,10 +4610,25 @@
           ],
           "settings": [
             {
+              "files": [
+                "wav",
+                "ogg",
+                "flac",
+                "mp3",
+                "aif",
+                "aiff",
+                "opus",
+                "m4a",
+                "aac"
+              ],
+              "kind": {
+                "text": ""
+              },
               "label": "Sound File",
               "name": "sound"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -3520,10 +4656,17 @@
           ],
           "settings": [
             {
+              "files": [
+                "bscene"
+              ],
+              "kind": {
+                "text": ""
+              },
               "label": "Scene File",
               "name": "scene"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -3546,10 +4689,17 @@
           ],
           "settings": [
             {
+              "files": [
+                "bscene"
+              ],
+              "kind": {
+                "text": ""
+              },
               "label": "Scene File",
               "name": "scene"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -3570,7 +4720,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Game",
@@ -3592,18 +4743,33 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "score"
+              },
               "label": "Name",
               "name": "name"
             },
             {
+              "kind": {
+                "choice": [
+                  "Game",
+                  "Player",
+                  "This Object",
+                  "Saved"
+                ]
+              },
               "label": "Scope",
               "name": "scope"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Player",
               "name": "player"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Game",
@@ -3631,18 +4797,33 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "score"
+              },
               "label": "Name",
               "name": "name"
             },
             {
+              "kind": {
+                "choice": [
+                  "Game",
+                  "Player",
+                  "This Object",
+                  "Saved"
+                ]
+              },
               "label": "Scope",
               "name": "scope"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Player",
               "name": "player"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Game",
@@ -3670,18 +4851,33 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "score"
+              },
               "label": "Name",
               "name": "name"
             },
             {
+              "kind": {
+                "choice": [
+                  "Game",
+                  "Player",
+                  "This Object",
+                  "Saved"
+                ]
+              },
               "label": "Scope",
               "name": "scope"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Player",
               "name": "player"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -3704,14 +4900,24 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "Menu"
+              },
               "label": "Map",
               "name": "map"
             },
             {
+              "kind": {
+                "choice": [
+                  "Project",
+                  "This Object"
+                ]
+              },
               "label": "Scope",
               "name": "scope"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Game",
@@ -3737,7 +4943,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Game",
@@ -3758,7 +4965,35 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Game",
+          "description": "The text of Key for Count things, in the form the language the game plays in uses for that many: the key with .one, .few, .other and so on after it (each language has its own forms), else the key's text; {count} in it becomes Count.",
+          "inputs": [
+            {
+              "label": "Key",
+              "name": "key",
+              "type": "text"
+            },
+            {
+              "label": "Count",
+              "name": "count",
+              "type": "int"
+            }
+          ],
+          "kind": "gameTextCount",
+          "label": "Game Text by Count",
+          "outputs": [
+            {
+              "label": "Text",
+              "name": "text",
+              "type": "text"
+            }
+          ],
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Game",
@@ -3773,7 +5008,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Game",
@@ -3799,7 +5035,206 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Game",
+          "description": "The volume of the project's sound group named Group (Music, Effects, Voices or one of its own), 0 to 1, as the game's settings set it; 0 when the project has no such group.",
+          "inputs": [
+            {
+              "label": "Group",
+              "name": "group",
+              "type": "text"
+            }
+          ],
+          "kind": "groupVolume",
+          "label": "Group Volume",
+          "outputs": [
+            {
+              "label": "Volume",
+              "name": "volume",
+              "type": "float"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Game",
+          "description": "Saves the game to the slot named Slot after this step, with Label to show in a list of saves (and a small picture of the game when With Picture is on): the objects with a Saved Object keep what it says, and the game's and players' values. A slot of that name is saved over. A name that cannot be a slot's (1 to 64 letters, digits, spaces, - _ and ., starting with a letter or digit) saves nothing.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Slot",
+              "name": "slot",
+              "type": "text"
+            },
+            {
+              "label": "Label",
+              "name": "label",
+              "type": "text"
+            },
+            {
+              "label": "With Picture",
+              "name": "picture",
+              "type": "bool"
+            }
+          ],
+          "kind": "saveGame",
+          "label": "Save Game",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Game",
+          "description": "Sets the volume of the sound group named Group, 0 to 1, as a settings menu does: its sounds and the groups in it follow at once, and the game keeps it for its next plays. A group the project does not have changes nothing.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Group",
+              "name": "group",
+              "type": "text"
+            },
+            {
+              "label": "Volume",
+              "name": "volume",
+              "type": "float"
+            }
+          ],
+          "kind": "setGroupVolume",
+          "label": "Set Group Volume",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Game",
+          "description": "Loads the slot named Slot after this step: its scene starts again and its objects take the state the slot kept; then every script runs On Loaded. A slot not listed when the step began loads nothing.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Slot",
+              "name": "slot",
+              "type": "text"
+            }
+          ],
+          "kind": "loadGame",
+          "label": "Load Game",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Game",
+          "description": "Deletes the slot named Slot after this step. A slot not listed when the step began is left alone.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Slot",
+              "name": "slot",
+              "type": "text"
+            }
+          ],
+          "kind": "deleteSave",
+          "label": "Delete Save",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Game",
+          "description": "The game's save slots, newest first: how many there are, and the name, label and time (as 2026-12-15T10:30:00Z, UTC) of the one at Index (0 the newest; empty past the last). A slot saved in this step is listed from the next.",
+          "inputs": [
+            {
+              "label": "Index",
+              "name": "index",
+              "type": "int"
+            }
+          ],
+          "kind": "saveSlots",
+          "label": "Slots",
+          "outputs": [
+            {
+              "label": "Count",
+              "name": "count",
+              "type": "int"
+            },
+            {
+              "label": "Name",
+              "name": "name",
+              "type": "text"
+            },
+            {
+              "label": "Label",
+              "name": "label",
+              "type": "text"
+            },
+            {
+              "label": "Saved At",
+              "name": "savedAt",
+              "type": "text"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Events",
+          "description": "Runs when a save was loaded, after the objects took the state it kept, in every script.",
+          "inputs": [],
+          "kind": "gameLoaded",
+          "label": "On Loaded",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Effects",
@@ -3827,10 +5262,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Effects",
@@ -3858,10 +5297,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Effects",
@@ -3894,10 +5337,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Animation",
@@ -3940,10 +5387,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Animation",
@@ -3976,10 +5427,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Animation",
@@ -4012,14 +5467,21 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "speed"
+              },
               "label": "Parameter",
               "name": "parameter"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Animation",
@@ -4052,14 +5514,155 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "Smile"
+              },
               "label": "Morph Target",
               "name": "morph"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
+        },
+        {
+          "category": "Animation",
+          "description": "Sets how much the limb of the object's Inverse Kinematics that ends at the joint in Limb Ends At reaches: 0 as animated, 1 all the way. Which object: as Play Clip.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Weight",
+              "name": "weight",
+              "type": "float"
+            }
+          ],
+          "kind": "setLimbWeight",
+          "label": "Set Limb Weight",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "text": "Hand.L"
+              },
+              "label": "Limb Ends At",
+              "name": "joint"
+            },
+            {
+              "kind": {
+                "text": ""
+              },
+              "label": "Object Name",
+              "name": "object"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Animation",
+          "description": "Sets the object that the limb ending at the joint in Limb Ends At reaches for (none when Reach For is not linked). Which object: as Play Clip.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Reach For",
+              "name": "reach",
+              "type": "object"
+            }
+          ],
+          "kind": "setLimbTarget",
+          "label": "Set Limb Target",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "text": "Hand.L"
+              },
+              "label": "Limb Ends At",
+              "name": "joint"
+            },
+            {
+              "kind": {
+                "text": ""
+              },
+              "label": "Object Name",
+              "name": "object"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Animation",
+          "description": "Turns the object's Skeleton Bodies limp, so they fall and the model follows them, or back to following its animation. Which object: as Play Clip.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Limp",
+              "name": "limp",
+              "type": "bool"
+            }
+          ],
+          "kind": "setLimp",
+          "label": "Set Limp",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "text": ""
+              },
+              "label": "Object Name",
+              "name": "object"
+            }
+          ],
+          "version": 1
         },
         {
           "category": "Animation",
@@ -4092,14 +5695,21 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "speed"
+              },
               "label": "Parameter",
               "name": "parameter"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Animation",
@@ -4127,14 +5737,21 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "speed"
+              },
               "label": "Parameter",
               "name": "parameter"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Animation",
@@ -4162,10 +5779,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Animation",
@@ -4193,14 +5814,21 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Joint",
               "name": "joint"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Interface",
@@ -4217,10 +5845,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Start"
+              },
               "label": "Element",
               "name": "element"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Interface",
@@ -4242,10 +5874,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Start"
+              },
               "label": "Element",
               "name": "element"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Interface",
@@ -4278,18 +5914,31 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Start"
+              },
               "label": "Element",
               "name": "element"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             },
             {
+              "kind": {
+                "choice": [
+                  "Number",
+                  "Text"
+                ]
+              },
               "label": "Type",
               "name": "type"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Interface",
@@ -4322,14 +5971,21 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Element",
               "name": "element"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Interface",
@@ -4362,18 +6018,28 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Into",
               "name": "into"
             },
             {
+              "kind": {
+                "text": "button"
+              },
               "label": "What",
               "name": "what"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Interface",
@@ -4401,18 +6067,31 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Start"
+              },
               "label": "Element",
               "name": "element"
             },
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             },
             {
+              "kind": {
+                "choice": [
+                  "Number",
+                  "Text"
+                ]
+              },
               "label": "Type",
               "name": "type"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Interface",
@@ -4445,10 +6124,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -4481,10 +6164,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -4517,15 +6204,65 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
-          "description": "True while this object's character stands on something.",
-          "inputs": [],
+          "description": "Lets a 2D character (the linked object, else the first one named in Object Name, else this object) drop down through the one-way colliders and tiles it stands on, for some seconds (at most 5).",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Seconds",
+              "name": "seconds",
+              "type": "float"
+            }
+          ],
+          "kind": "dropThrough",
+          "label": "Drop Through",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "text": ""
+              },
+              "label": "Object Name",
+              "name": "object"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Physics",
+          "description": "True while a character stands on something (the linked object or Character, else the first one named in Object Name, else this object).",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
           "kind": "onGround",
           "label": "On Ground",
           "outputs": [
@@ -4535,12 +6272,27 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [
+            {
+              "kind": {
+                "text": ""
+              },
+              "label": "Object Name",
+              "name": "object"
+            }
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
-          "description": "The velocity this object's character carries from step to step, as the step began: what jumps, gravity and pushes gave it, without its walking (0 when it is not a character).",
-          "inputs": [],
+          "description": "The velocity a character carries from step to step (the linked object or Character, else the first one named in Object Name, else this object), as the step began: what jumps, gravity and pushes gave it, without its walking (0 when it is not a character).",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
           "kind": "characterVelocity",
           "label": "Character Velocity",
           "outputs": [
@@ -4550,7 +6302,16 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [
+            {
+              "kind": {
+                "text": ""
+              },
+              "label": "Object Name",
+              "name": "object"
+            }
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -4583,10 +6344,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -4619,10 +6384,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -4637,7 +6406,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -4670,10 +6440,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
@@ -4706,15 +6480,25 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Physics",
-          "description": "This object's physics velocity as the step began (0 without a body).",
-          "inputs": [],
+          "description": "A physics body's velocity as the step began (the linked object or Rigid Body, else the first one named in Object Name, else this object; 0 without a body).",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
           "kind": "velocity",
           "label": "Velocity",
           "outputs": [
@@ -4724,7 +6508,16 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [
+            {
+              "kind": {
+                "text": ""
+              },
+              "label": "Object Name",
+              "name": "object"
+            }
+          ],
+          "version": 1
         },
         {
           "category": "Navigation",
@@ -4760,7 +6553,8 @@
               "type": "int"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Navigation",
@@ -4793,10 +6587,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Navigation",
@@ -4824,10 +6622,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Object Name",
               "name": "object"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Navigation",
@@ -4852,79 +6654,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
-        },
-        {
-          "category": "Splines",
-          "description": "Where the Spline of the linked object (else the first one named in Object Name, else this object) is, Distance world units along it from its first point, as the step began: the point, the way the spline runs there and its up, in world space. A closed spline goes round again; an open one holds at its ends. Found is false when the object has no Spline (or the Splines module is off), and the rest is 0.",
-          "inputs": [
-            {
-              "label": "Object",
-              "name": "target",
-              "type": "object"
-            },
-            {
-              "label": "Distance",
-              "name": "distance",
-              "type": "float"
-            }
-          ],
-          "kind": "splineAt",
-          "label": "Point on Spline",
-          "outputs": [
-            {
-              "label": "Found",
-              "name": "found",
-              "type": "bool"
-            },
-            {
-              "label": "Point",
-              "name": "point",
-              "type": "vec3"
-            },
-            {
-              "label": "Direction",
-              "name": "direction",
-              "type": "vec3"
-            },
-            {
-              "label": "Up",
-              "name": "up",
-              "type": "vec3"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Object Name",
-              "name": "object"
-            }
-          ]
-        },
-        {
-          "category": "Splines",
-          "description": "How long the Spline of the linked object (else the first one named in Object Name, else this object) is, in world units, as the step began; 0 without one.",
-          "inputs": [
-            {
-              "label": "Object",
-              "name": "target",
-              "type": "object"
-            }
-          ],
-          "kind": "splineLength",
-          "label": "Spline Length",
-          "outputs": [
-            {
-              "label": "Length",
-              "name": "length",
-              "type": "float"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Object Name",
-              "name": "object"
-            }
-          ]
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Object",
@@ -4972,10 +6703,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Layers",
               "name": "layers"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Object",
@@ -5023,10 +6758,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Layers",
               "name": "layers"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Object",
@@ -5079,10 +6818,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Layers",
               "name": "layers"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Object",
@@ -5150,10 +6893,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Layers",
               "name": "layers"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Object",
@@ -5179,7 +6926,8 @@
               "type": "int"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -5207,10 +6955,60 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": "Default"
+              },
               "label": "Layer",
               "name": "layer"
             }
-          ]
+          ],
+          "version": 1
+        },
+        {
+          "category": "Actions",
+          "description": "Shows another image (PNG or JPEG) on the linked object's (else this object's) Sprite after this step, all of it: a file linked into File, else the one chosen here. In an exported game whose images went into sheets, the sprite shows the image's part of its sheet. An object without a Sprite says so in the console.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "File",
+              "name": "file",
+              "type": "text"
+            }
+          ],
+          "kind": "setSpriteImage",
+          "label": "Set Sprite Image",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "files": [
+                "png",
+                "jpg",
+                "jpeg",
+                "exr"
+              ],
+              "kind": {
+                "text": ""
+              },
+              "label": "Image File",
+              "name": "image"
+            }
+          ],
+          "version": 1
         },
         {
           "category": "Find",
@@ -5270,7 +7068,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Actions",
@@ -5341,7 +7140,8 @@
               "type": "flow"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -5363,10 +7163,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "Left"
+              },
               "label": "Stick",
               "name": "stick"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -5383,10 +7187,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "Right"
+              },
               "label": "Trigger",
               "name": "trigger"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -5403,10 +7211,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "South"
+              },
               "label": "Button",
               "name": "button"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Inputs",
@@ -5423,10 +7235,284 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": "Space"
+              },
               "label": "Key",
               "name": "key"
             }
-          ]
+          ],
+          "version": 1
+        },
+        {
+          "category": "Inputs",
+          "description": "How many fingers are on the game view, and where the one at Index is (0 the first down), from -1 to 1 (x right, y up); Down is false past the last finger.",
+          "inputs": [
+            {
+              "label": "Index",
+              "name": "index",
+              "type": "int"
+            }
+          ],
+          "kind": "touches",
+          "label": "Touches",
+          "outputs": [
+            {
+              "label": "Count",
+              "name": "count",
+              "type": "int"
+            },
+            {
+              "label": "Position",
+              "name": "position",
+              "type": "vec3"
+            },
+            {
+              "label": "Down",
+              "name": "down",
+              "type": "bool"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Inputs",
+          "description": "What the fingers did in this step: a tap, a double tap, a long press (each true in the step it happens), a swipe's way (1 left, 2 right, 3 up, 4 down, 0 none), one finger dragging and how far it moved (in the view's units, y up), two fingers pinching (how far apart they are now over the last step: above 1 spreading) and turning (radians, counterclockwise), and where it happened.",
+          "inputs": [],
+          "kind": "gestures",
+          "label": "Gestures",
+          "outputs": [
+            {
+              "label": "Tapped",
+              "name": "tapped",
+              "type": "bool"
+            },
+            {
+              "label": "Double Tapped",
+              "name": "doubleTapped",
+              "type": "bool"
+            },
+            {
+              "label": "Long Pressed",
+              "name": "longPressed",
+              "type": "bool"
+            },
+            {
+              "label": "Swipe",
+              "name": "swipe",
+              "type": "int"
+            },
+            {
+              "label": "Dragging",
+              "name": "dragging",
+              "type": "bool"
+            },
+            {
+              "label": "Drag",
+              "name": "drag",
+              "type": "vec3"
+            },
+            {
+              "label": "Pinch",
+              "name": "pinch",
+              "type": "float"
+            },
+            {
+              "label": "Turn",
+              "name": "turn",
+              "type": "float"
+            },
+            {
+              "label": "Position",
+              "name": "position",
+              "type": "vec3"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Inputs",
+          "description": "Makes the gamepad vibrate after this step: its strong (low, heavy) and weak (high, light) motors, each 0 to 1, for Seconds (at most 10); a new one replaces the one before. Nothing happens where no gamepad can vibrate (Gamepad Can Vibrate says so).",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Strong",
+              "name": "strong",
+              "type": "float"
+            },
+            {
+              "label": "Weak",
+              "name": "weak",
+              "type": "float"
+            },
+            {
+              "label": "Seconds",
+              "name": "seconds",
+              "type": "float"
+            }
+          ],
+          "kind": "vibratePad",
+          "label": "Vibrate Gamepad",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Inputs",
+          "description": "True while a gamepad that can vibrate is connected here; false without one, or where the system or the browser cannot make it vibrate.",
+          "inputs": [],
+          "kind": "padCanVibrate",
+          "label": "Gamepad Can Vibrate",
+          "outputs": [
+            {
+              "label": "Can Vibrate",
+              "name": "can",
+              "type": "bool"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Inputs",
+          "description": "Listens for a new binding for the action (Jump, or Player/Jump for a map that is not active) of the project's Input Map: the next key, mouse button, gamepad button or stick the player presses takes its binding at Slot (0 the first; one past the last adds one). What is held as it begins counts only once let go, Esc cancels, and no action reads while it listens. The player's bindings are kept between plays.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Slot",
+              "name": "slot",
+              "type": "int"
+            }
+          ],
+          "kind": "rebindAction",
+          "label": "Rebind Action",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "text": "Jump"
+              },
+              "label": "Action",
+              "name": "action"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Actions",
+          "description": "Stops listening for a new binding.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            }
+          ],
+          "kind": "cancelRebind",
+          "label": "Cancel Rebind",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Actions",
+          "description": "Gives the action named in Action its bindings from the Input Map again, or every action when Action is empty, and keeps that for the next plays.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Action",
+              "name": "action",
+              "type": "text"
+            }
+          ],
+          "kind": "resetBindings",
+          "label": "Reset Bindings",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Inputs",
+          "description": "The action's bindings as a player reads them (Space, Gamepad South, Left Stick Up): how many, and the one at Index; whether rebinding listens now; and the actions of its map that share a binding with it (map/action, separated by commas), to warn the player.",
+          "inputs": [
+            {
+              "label": "Index",
+              "name": "index",
+              "type": "int"
+            }
+          ],
+          "kind": "actionBindings",
+          "label": "Action Bindings",
+          "outputs": [
+            {
+              "label": "Count",
+              "name": "count",
+              "type": "int"
+            },
+            {
+              "label": "Name",
+              "name": "name",
+              "type": "text"
+            },
+            {
+              "label": "Listening",
+              "name": "listening",
+              "type": "bool"
+            },
+            {
+              "label": "Shared With",
+              "name": "conflicts",
+              "type": "text"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "text": "Jump"
+              },
+              "label": "Action",
+              "name": "action"
+            }
+          ],
+          "version": 1
         },
         {
           "category": "Math",
@@ -5452,7 +7538,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -5478,7 +7565,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -5504,7 +7592,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -5525,7 +7614,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -5551,7 +7641,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -5572,7 +7663,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -5598,7 +7690,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -5619,7 +7712,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -5640,7 +7734,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -5661,7 +7756,8 @@
               "type": "vec3"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -5692,7 +7788,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -5723,7 +7820,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -5754,7 +7852,8 @@
               "type": "any"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Logic",
@@ -5780,7 +7879,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Logic",
@@ -5806,7 +7906,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Logic",
@@ -5832,7 +7933,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Logic",
@@ -5853,7 +7955,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Values",
@@ -5874,7 +7977,8 @@
               "type": "int"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Values",
@@ -5891,23 +7995,30 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Enum",
               "name": "enum"
             },
             {
+              "kind": {
+                "float": 0.0
+              },
               "label": "Name",
               "name": "value"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Math",
-          "description": "A number made whole: Nearest (halves away from zero), Down, Up or Toward Zero. Numbers past the 32-bit range stop at its ends.",
+          "description": "A number made whole: Nearest (halves away from zero), Down, Up or Toward Zero. Numbers past the 32-bit range stop at its ends. A whole number stays as it is; true is 1 and false 0.",
           "inputs": [
             {
               "label": "Value",
               "name": "value",
-              "type": "float"
+              "type": "value"
             }
           ],
           "kind": "toWhole",
@@ -5921,10 +8032,19 @@
           ],
           "settings": [
             {
+              "kind": {
+                "choice": [
+                  "Nearest",
+                  "Down",
+                  "Up",
+                  "Toward Zero"
+                ]
+              },
               "label": "Rounding",
               "name": "rounding"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Math",
@@ -5950,7 +8070,8 @@
               "type": "int"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -5976,7 +8097,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -6002,7 +8124,8 @@
               "type": "int"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Math",
@@ -6028,7 +8151,8 @@
               "type": "int"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -6049,7 +8173,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -6075,7 +8200,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -6096,16 +8222,17 @@
               "type": "int"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
-          "description": "A number (up to three decimals), a whole number (every digit) or a vector, as (x, y, z), written as text.",
+          "description": "Any one value written as text: a number (up to three decimals), a whole number (every digit), a vector as (x, y, z), true or false, an object's name (none when there is no object) or text as it is.",
           "inputs": [
             {
               "label": "Value",
               "name": "value",
-              "type": "any"
+              "type": "value"
             }
           ],
           "kind": "numberToText",
@@ -6117,7 +8244,52 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Math",
+          "description": "A whole number or true/false as a number: true is 1 and false 0. A number stays as it is; for text use Text to Number.",
+          "inputs": [
+            {
+              "label": "Value",
+              "name": "value",
+              "type": "value"
+            }
+          ],
+          "kind": "toNumber",
+          "label": "To Number",
+          "outputs": [
+            {
+              "label": "Result",
+              "name": "result",
+              "type": "float"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Logic",
+          "description": "Whether the value is something: a number or whole number other than 0, text that is not empty, or an object that is there.",
+          "inputs": [
+            {
+              "label": "Value",
+              "name": "value",
+              "type": "value"
+            }
+          ],
+          "kind": "toTrueFalse",
+          "label": "To True/False",
+          "outputs": [
+            {
+              "label": "Result",
+              "name": "result",
+              "type": "bool"
+            }
+          ],
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -6143,7 +8315,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -6169,7 +8342,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -6195,7 +8369,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -6221,7 +8396,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -6247,7 +8423,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -6273,7 +8450,8 @@
               "type": "int"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -6304,7 +8482,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -6335,7 +8514,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -6356,7 +8536,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -6377,7 +8558,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -6398,7 +8580,8 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Text",
@@ -6419,7 +8602,226 @@
               "type": "text"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Behaviour Trees",
+          "description": "The value named in Name of the behaviour tree of the linked object, else this object, as the last step left it (while its tree calls this script with Run Function, as the tree holds it now), of the type chosen in Type: a number, whole number, true/false, vector, object or text (a file value gives its path). Zero, none or empty when the tree has no such value.",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
+          "kind": "treeValue",
+          "label": "Tree Value",
+          "outputs": [
+            {
+              "label": "Value",
+              "name": "value",
+              "type": "float"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "name": ""
+              },
+              "label": "Name",
+              "name": "name"
+            },
+            {
+              "kind": {
+                "choice": [
+                  "Number",
+                  "Whole Number",
+                  "True/False",
+                  "Vector",
+                  "Object",
+                  "Text"
+                ]
+              },
+              "label": "Type",
+              "name": "type"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Behaviour Trees",
+          "description": "Sets the value named in Name of the behaviour tree of the linked object, else this object, to Value, of the type chosen in Type, after this step (while its tree calls this script with Run Function, at once). A value the tree does not have, or of another type, is an error in the console.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Value",
+              "name": "value",
+              "type": "float"
+            }
+          ],
+          "kind": "setTreeValue",
+          "label": "Set Tree Value",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "name": ""
+              },
+              "label": "Name",
+              "name": "name"
+            },
+            {
+              "kind": {
+                "choice": [
+                  "Number",
+                  "Whole Number",
+                  "True/False",
+                  "Vector",
+                  "Object",
+                  "Text"
+                ]
+              },
+              "label": "Type",
+              "name": "type"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Behaviour Trees",
+          "description": "Finishes the Run Function task this object's behaviour tree waits on (one whose Finishes is When the Script Says): as succeeded when Succeeded is true, else as failed. While the tree calls this script, the tree goes on in the same tick. Nothing happens when no task waits.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Succeeded",
+              "name": "succeeded",
+              "type": "bool"
+            }
+          ],
+          "kind": "finishTreeTask",
+          "label": "Finish Tree Task",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Splines",
+          "description": "Where the Spline of the linked object (else the first one named in Object Name, else this object) is, Distance world units along it from its first point, as the step began: the point, the way the spline runs there and its up, in world space. A closed spline goes round again; an open one holds at its ends. Found is false when the object has no Spline (or the Splines module is off), and the rest is 0.",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Distance",
+              "name": "distance",
+              "type": "float"
+            }
+          ],
+          "kind": "splineAt",
+          "label": "Point on Spline",
+          "module": "splines",
+          "outputs": [
+            {
+              "label": "Found",
+              "name": "found",
+              "type": "bool"
+            },
+            {
+              "label": "Point",
+              "name": "point",
+              "type": "vec3"
+            },
+            {
+              "label": "Direction",
+              "name": "direction",
+              "type": "vec3"
+            },
+            {
+              "label": "Up",
+              "name": "up",
+              "type": "vec3"
+            }
+          ],
+          "search": [
+            "curve",
+            "path",
+            "along",
+            "sample"
+          ],
+          "settings": [
+            {
+              "kind": {
+                "text": ""
+              },
+              "label": "Object Name",
+              "name": "object"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Splines",
+          "description": "How long the Spline of the linked object (else the first one named in Object Name, else this object) is, in world units, as the step began; 0 without one.",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
+          "kind": "splineLength",
+          "label": "Spline Length",
+          "module": "splines",
+          "outputs": [
+            {
+              "label": "Length",
+              "name": "length",
+              "type": "float"
+            }
+          ],
+          "search": [
+            "curve",
+            "path",
+            "distance"
+          ],
+          "settings": [
+            {
+              "kind": {
+                "text": ""
+              },
+              "label": "Object Name",
+              "name": "object"
+            }
+          ],
+          "version": 1
         }
       ]
     },
@@ -6437,10 +8839,14 @@
           "outputs": [],
           "settings": [
             {
+              "kind": {
+                "name": "Idle"
+              },
               "label": "State",
               "name": "state"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "States",
@@ -6457,10 +8863,14 @@
           "outputs": [],
           "settings": [
             {
+              "kind": {
+                "name": "Idle"
+              },
               "label": "Name",
               "name": "name"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "States",
@@ -6477,18 +8887,28 @@
           "outputs": [],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "From",
               "name": "from"
             },
             {
+              "kind": {
+                "name": ""
+              },
               "label": "To",
               "name": "to"
             },
             {
+              "kind": {
+                "float": 0.25
+              },
               "label": "Fade",
               "name": "fade"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Motions",
@@ -6505,18 +8925,31 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Clip",
               "name": "clip"
             },
             {
+              "kind": {
+                "float": 1.0
+              },
               "label": "Speed",
               "name": "speed"
             },
             {
+              "kind": {
+                "choice": [
+                  "Loop",
+                  "Once"
+                ]
+              },
               "label": "Play",
               "name": "play"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Motions",
@@ -6549,14 +8982,129 @@
           ],
           "settings": [
             {
+              "kind": {
+                "float": 0.0
+              },
               "label": "At A",
               "name": "atA"
             },
             {
+              "kind": {
+                "float": 1.0
+              },
               "label": "At B",
               "name": "atB"
             }
-          ]
+          ],
+          "version": 1
+        },
+        {
+          "category": "Motions",
+          "description": "Up to eight motions, each at a point of a plane, by where (X, Y) lies among the points (walk direction and speed): all of one standing on its point, moving smoothly from one to the next between them. Each point is placed in the node's panel. They play in step.",
+          "inputs": [
+            {
+              "label": "Motion 1",
+              "name": "m1",
+              "type": "motion"
+            },
+            {
+              "label": "Motion 2",
+              "name": "m2",
+              "type": "motion"
+            },
+            {
+              "label": "Motion 3",
+              "name": "m3",
+              "type": "motion"
+            },
+            {
+              "label": "Motion 4",
+              "name": "m4",
+              "type": "motion"
+            },
+            {
+              "label": "Motion 5",
+              "name": "m5",
+              "type": "motion"
+            },
+            {
+              "label": "Motion 6",
+              "name": "m6",
+              "type": "motion"
+            },
+            {
+              "label": "Motion 7",
+              "name": "m7",
+              "type": "motion"
+            },
+            {
+              "label": "Motion 8",
+              "name": "m8",
+              "type": "motion"
+            },
+            {
+              "label": "X",
+              "name": "x",
+              "type": "float"
+            },
+            {
+              "label": "Y",
+              "name": "y",
+              "type": "float"
+            }
+          ],
+          "kind": "mixPlane",
+          "label": "Mix on a Plane",
+          "outputs": [
+            {
+              "label": "Motion",
+              "name": "motion",
+              "type": "motion"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "points": [
+                  [
+                    0.0,
+                    0.0
+                  ],
+                  [
+                    0.0,
+                    1.0
+                  ],
+                  [
+                    1.0,
+                    0.0
+                  ],
+                  [
+                    0.0,
+                    -1.0
+                  ],
+                  [
+                    -1.0,
+                    0.0
+                  ],
+                  [
+                    0.0,
+                    2.0
+                  ],
+                  [
+                    2.0,
+                    0.0
+                  ],
+                  [
+                    0.0,
+                    -2.0
+                  ]
+                ]
+              },
+              "label": "Points",
+              "name": "points"
+            }
+          ],
+          "version": 1
         },
         {
           "category": "Motions",
@@ -6589,10 +9137,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "text": ""
+              },
               "label": "Joint",
               "name": "joint"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Parameters",
@@ -6609,10 +9161,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Name",
               "name": "name"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Parameters",
@@ -6629,10 +9185,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Name",
               "name": "name"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Parameters",
@@ -6649,10 +9209,14 @@
           ],
           "settings": [
             {
+              "kind": {
+                "name": ""
+              },
               "label": "Name",
               "name": "name"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Conditions",
@@ -6672,7 +9236,8 @@
               "type": "float"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Conditions",
@@ -6700,10 +9265,21 @@
           ],
           "settings": [
             {
+              "kind": {
+                "choice": [
+                  "Greater",
+                  "Less",
+                  "At Least",
+                  "At Most",
+                  "Equal",
+                  "Not Equal"
+                ]
+              },
               "label": "Test",
               "name": "test"
             }
-          ]
+          ],
+          "version": 1
         },
         {
           "category": "Conditions",
@@ -6729,7 +9305,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Conditions",
@@ -6755,7 +9332,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         },
         {
           "category": "Conditions",
@@ -6776,7 +9354,8 @@
               "type": "bool"
             }
           ],
-          "settings": []
+          "settings": [],
+          "version": 1
         }
       ]
     }

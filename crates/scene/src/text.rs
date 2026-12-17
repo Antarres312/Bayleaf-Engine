@@ -72,6 +72,70 @@ pub fn valid_language(code: &str) -> bool {
         && parts.all(|p| (1..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
+/// A language's name in that language, for a language menu (`Polski` for `pl`): the code's own
+/// entry, else its language part's; `None` for a language this table does not name.
+pub fn own_name(code: &str) -> Option<&'static str> {
+    const NAMES: &[(&str, &str)] = &[
+        ("ar", "العربية"),
+        ("bg", "Български"),
+        ("ca", "Català"),
+        ("cs", "Čeština"),
+        ("da", "Dansk"),
+        ("de", "Deutsch"),
+        ("el", "Ελληνικά"),
+        ("en", "English"),
+        ("es", "Español"),
+        ("et", "Eesti"),
+        ("fi", "Suomi"),
+        ("fr", "Français"),
+        ("he", "עברית"),
+        ("hi", "हिन्दी"),
+        ("hr", "Hrvatski"),
+        ("hu", "Magyar"),
+        ("id", "Bahasa Indonesia"),
+        ("it", "Italiano"),
+        ("ja", "日本語"),
+        ("ko", "한국어"),
+        ("lt", "Lietuvių"),
+        ("lv", "Latviešu"),
+        ("nb", "Norsk bokmål"),
+        ("nl", "Nederlands"),
+        ("no", "Norsk"),
+        ("pl", "Polski"),
+        ("pt", "Português"),
+        ("pt-br", "Português (Brasil)"),
+        ("pt-pt", "Português (Portugal)"),
+        ("ro", "Română"),
+        ("ru", "Русский"),
+        ("sk", "Slovenčina"),
+        ("sl", "Slovenščina"),
+        ("sr", "Српски"),
+        ("sv", "Svenska"),
+        ("th", "ไทย"),
+        ("tr", "Türkçe"),
+        ("uk", "Українська"),
+        ("vi", "Tiếng Việt"),
+        ("zh", "中文"),
+        ("zh-hans", "简体中文"),
+        ("zh-hant", "繁體中文"),
+    ];
+    let lower = code.to_ascii_lowercase();
+    let find = |c: &str| NAMES.iter().find(|(k, _)| *k == c).map(|(_, name)| *name);
+    find(&lower).or_else(|| script_of(&lower).and_then(|script| find(&format!("{}-{script}", primary(&lower))))).or_else(|| find(primary(&lower)))
+}
+
+/// Whether a language is read from right to left: Arabic, Hebrew, Persian, Urdu and the others
+/// written in those scripts, by the code's script subtag when it has one (`az-Arab`, `ku-Latn`),
+/// else by its language part.
+pub fn right_to_left(code: &str) -> bool {
+    const LANGUAGES: &[&str] = &["ar", "ckb", "dv", "fa", "he", "iw", "ks", "ps", "sd", "syr", "ug", "ur", "yi"];
+    let lower = code.to_ascii_lowercase();
+    match script_of(&lower) {
+        Some(script) => matches!(script.as_str(), "arab" | "hebr" | "syrc" | "thaa" | "nkoo" | "adlm" | "rohg"),
+        None => LANGUAGES.contains(&primary(&lower)),
+    }
+}
+
 /// The language part of a code: `pt` of `pt-BR`.
 pub fn primary(code: &str) -> &str {
     code.split('-').next().unwrap_or(code)
@@ -309,6 +373,19 @@ impl GameTexts {
         clashes
     }
 
+    /// Every text written in `language`, one after another: the letters the language's font needs.
+    pub fn written_in(&self, language: &str) -> String {
+        let mut keys: Vec<&String> = self.texts.keys().collect();
+        keys.sort();
+        let mut all = String::new();
+        for texts in keys.into_iter().filter_map(|k| self.texts.get(k)) {
+            if let Some((_, text)) = texts.iter().find(|(code, _)| code.eq_ignore_ascii_case(language)) {
+                all.push_str(text);
+            }
+        }
+        all
+    }
+
     /// How many keys there are.
     pub fn len(&self) -> usize {
         self.texts.len()
@@ -335,6 +412,28 @@ impl GameTexts {
         self.get(key, language).unwrap_or(key).to_owned()
     }
 
+    /// The text of counted text `key` for `count` in `language`, with `{count}` filled in: the key
+    /// of the form the language uses for the count (`apples.few`, [`crate::plural`]), else its
+    /// `other` form, else `key` itself; tried in `language`, then in the default language (with
+    /// its own form for the count). `None` when neither has one.
+    pub fn get_count(&self, key: &str, language: &str, count: i64) -> Option<String> {
+        let in_language = |code: &str| {
+            let form = crate::plural::form(code, count);
+            [format!("{key}.{form}"), format!("{key}.other"), key.to_owned()].into_iter().find_map(|k| {
+                let texts = self.texts.get(&k)?;
+                texts.iter().find(|(c, t)| c.eq_ignore_ascii_case(code) && !t.is_empty()).map(|(_, t)| t.clone())
+            })
+        };
+        let text = in_language(language).or_else(|| in_language(&self.default_language))?;
+        let count = count.to_string();
+        Some(fill(&text, &|name| (name == "count").then(|| count.clone())))
+    }
+
+    /// What a player sees for counted text `key`: [`get_count`](Self::get_count), else the key.
+    pub fn text_count(&self, key: &str, language: &str, count: i64) -> String {
+        self.get_count(key, language, count).unwrap_or_else(|| key.to_owned())
+    }
+
     /// The project's spelling of `code` when it is one of its languages.
     pub fn offered(&self, code: &str) -> Option<&str> {
         self.languages.iter().find(|l| l.eq_ignore_ascii_case(code)).map(String::as_str)
@@ -348,11 +447,16 @@ pub struct Missing {
     pub key: String,
 }
 
-/// The keys of `table` that have no text in each of `languages`, by language, then key.
+/// The keys of `table` that have no text in each of `languages`, by language, then key. A counted
+/// text's form a language does not use (`apples.few` in English) is not missing in it.
 pub fn missing(table: &TextTable, languages: &[String]) -> Vec<Missing> {
     let mut out = Vec::new();
     for language in languages {
+        let forms = crate::plural::forms_of(language);
         for key in table.texts.keys() {
+            if crate::plural::split(key).is_some_and(|(_, form)| !forms.contains(&form)) {
+                continue;
+            }
             if table.get(key, language).is_none_or(str::is_empty) {
                 out.push(Missing { language: language.clone(), key: key.clone() });
             }

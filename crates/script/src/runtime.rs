@@ -207,6 +207,11 @@ impl ScriptHost {
         each!(&mut self.0, host => host.set_grounded(grounded))
     }
 
+    /// The Cutscene Players whose cutscene plays, as scripts see them (`cutscene_playing`).
+    pub fn set_cutscenes(&mut self, playing: impl IntoIterator<Item = StableId>) {
+        each!(&mut self.0, host => host.set_cutscenes(playing))
+    }
+
     /// The interface elements as they show, as scripts read them (`ui_value`, `ui_text`).
     /// The project's data files as scripts read them (`data_*`): set before scripts load.
     pub fn set_data(&mut self, data: std::collections::HashMap<String, crate::DataValues>) {
@@ -221,6 +226,39 @@ impl ScriptHost {
     /// The game's text and the language it plays in now.
     pub fn game_text(&self) -> crate::SharedText {
         each!(&self.0, host => host.game_text())
+    }
+
+    /// The sound groups' volumes as scripts read and set them; scripts loaded after this share it.
+    pub fn set_sound_volumes(&mut self, volumes: crate::SharedVolumes) {
+        each!(&mut self.0, host => host.set_sound_volumes(volumes))
+    }
+
+    /// The sound groups' volumes now.
+    pub fn sound_volumes(&self) -> crate::SharedVolumes {
+        each!(&self.0, host => host.sound_volumes())
+    }
+
+    /// The game's save slots as scripts list them; setting the list in it reaches every script.
+    pub fn save_slots(&self) -> crate::SharedSlots {
+        each!(&self.0, host => host.save_slots())
+    }
+
+    /// The properties holding one value of the running scripts of `object`, by each script's
+    /// place on the object: its module's file name and the values now.
+    pub fn script_properties(&self, object: StableId) -> Vec<(usize, String, std::collections::BTreeMap<String, bayleaf_scene::components::PropertyValue>)> {
+        each!(&self.0, host => host.script_properties(object))
+    }
+
+    /// Sets properties of the running script at `index` on `object` when its module's file is the
+    /// one `module` names; returns how many were set.
+    pub fn set_script_properties(
+        &mut self,
+        object: StableId,
+        index: usize,
+        module: &str,
+        values: &std::collections::BTreeMap<String, bayleaf_scene::components::PropertyValue>,
+    ) -> usize {
+        each!(&mut self.0, host => host.set_script_properties(object, index, module, values))
     }
 
     /// The tile sets of the scene's Tile Maps, by the path each map gives, so rays meet their solid tiles.
@@ -289,6 +327,31 @@ impl ScriptHost {
     }
 
     /// Whether to time each script's update (for the profiler, while it records).
+    /// Whether visual scripts loaded from now get trace points (see `visual::compile_traced`).
+    pub fn set_debugging(&mut self, on: bool) {
+        each!(&mut self.0, host => host.set_debugging(on))
+    }
+
+    /// Watches these module files and no others: their trace points tell what they do.
+    pub fn set_debug(&mut self, watches: Vec<(PathBuf, crate::DebugWatch)>) {
+        each!(&mut self.0, host => host.set_debug(watches))
+    }
+
+    /// What the watched files' scripts did since this was last asked.
+    pub fn take_debug(&mut self) -> Vec<crate::DebugEvent> {
+        each!(&mut self.0, host => host.take_debug())
+    }
+
+    /// The objects whose scripts load the module file `path` and still run, in load order.
+    pub fn objects_running(&self, path: &Path) -> Vec<StableId> {
+        each!(&self.0, host => host.objects_running(path))
+    }
+
+    /// Whether the module file `path` was loaded with trace points.
+    pub fn traced(&self, path: &Path) -> bool {
+        each!(&self.0, host => host.traced(path))
+    }
+
     pub fn set_timing(&mut self, on: bool) {
         each!(&mut self.0, host => host.set_timing(on))
     }
@@ -319,5 +382,43 @@ impl ScriptHost {
 
     pub fn take_logs(&mut self) -> Vec<LogLine> {
         each!(&mut self.0, host => host.take_logs())
+    }
+
+    /// Keeps what scripts draw (the editor), or not (a game, the default): off, drawing calls
+    /// answer 0 and the drawing events never run (see [`crate::drawing`]).
+    pub fn set_drawing(&mut self, on: bool) {
+        each!(&mut self.0, host => host.set_drawing(on))
+    }
+
+    /// Loads scripts only to draw (the editor outside play), without running their init or start.
+    /// Returns the scripts that could not load.
+    pub fn load_drawing(&mut self, scripts: &[(StableId, usize, PathBuf, ScriptRef)], scene: &Scene) -> Vec<(StableId, usize, ScriptError)> {
+        each!(&mut self.0, host => host.load_drawing(scripts, scene))
+    }
+
+    /// Takes out every script, keeping the modules compiled.
+    pub fn unload(&mut self) {
+        each!(&mut self.0, host => host.unload())
+    }
+
+    /// What scripts drew for this frame: the last step's drawings, then what the drawing events
+    /// draw now, `bayleaf_draw_selected` for the `selected` objects too. The events change nothing.
+    pub fn draw(&mut self, scene: &Scene, selected: &[StableId], time: f64, input: &Arc<Input>) -> Vec<crate::drawing::Drawn> {
+        each!(&mut self.0, host => host.draw(scene, selected, time, input))
+    }
+
+    /// Scripts that drew past the limit since the last call, once each: the object and the script.
+    pub fn take_draw_notices(&mut self) -> Vec<(StableId, String)> {
+        each!(&mut self.0, host => host.take_draw_notices())
+    }
+
+    /// The module file of each script loaded, and whether it draws (has a drawing event).
+    pub fn modules_drawing(&self) -> Vec<(PathBuf, bool)> {
+        each!(&self.0, host => host.modules_drawing())
+    }
+
+    /// The name of the script at `index` of `object`, as the console says it.
+    pub fn script_name(&self, object: StableId, index: usize) -> Option<&str> {
+        each!(&self.0, host => host.script_name(object, index))
     }
 }

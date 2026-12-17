@@ -4,7 +4,9 @@
 //! the picture on the panel, so the panel hides behind what stands in front of it. The pointer
 //! reaches it through the scene: a ray from the pointer finds the nearest panel, and the spot it
 //! hits is where the panel's own pointer is, so its buttons, toggles, sliders and On Click
-//! elements answer as on the screen and the scripts hear the same messages. Each panel's own
+//! elements answer as on the screen and the scripts hear the same messages. A finger that touches
+//! down where a panel's element takes the pointer is the panel's, not the game's (the first finger
+//! drives the pointer, as on the screen). Each panel's own
 //! accessibility tree is kept too, and the view puts its elements in the window's tree where they
 //! show on the screen ([`WorldInterfaces::accessible`]), so assistive technology finds them.
 
@@ -38,6 +40,8 @@ struct Panel {
     image: Arc<bayleaf_render::assets::Image>,
     /// The pointer was over it last frame.
     hovered: bool,
+    /// The boxes of its elements that took the pointer last frame, in its points.
+    taking: Vec<egui::Rect>,
 }
 
 /// The world panels of the scene a view shows, and the renderer that draws their interfaces.
@@ -145,14 +149,26 @@ pub struct PointerInput {
     pub buttons: Vec<(egui::PointerButton, bool)>,
     /// Keys and typed text this frame, for the panel that has the keyboard.
     pub keys: Vec<egui::Event>,
+    /// Fingers that touched down over the view this frame: their numbers and where, as `ndc`.
+    pub touches: Vec<(u64, Vec2)>,
 }
 
 impl PointerInput {
     /// The pointer over `rect` (a view's picture) as `ui` saw it this frame.
     pub fn of(ui: &egui::Ui, rect: egui::Rect) -> Self {
-        let ndc = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p)).map(|p| {
+        let to_ndc = |p: egui::Pos2| {
             let local = (p - rect.min) / rect.size();
             Vec2::new(local.x * 2.0 - 1.0, 1.0 - local.y * 2.0)
+        };
+        let ndc = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p)).map(to_ndc);
+        let touches = ui.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Touch { id, phase: egui::TouchPhase::Start, pos, .. } if rect.contains(*pos) => Some((id.0, to_ndc(*pos))),
+                    _ => None,
+                })
+                .collect()
         });
         let buttons = ui.input(|i| {
             i.events
@@ -164,7 +180,7 @@ impl PointerInput {
                 .collect()
         });
         let keys = ui.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { .. } | egui::Event::Text(_))).cloned().collect());
-        Self { ndc, buttons, keys }
+        Self { ndc, buttons, keys, touches }
     }
 }
 
@@ -206,6 +222,26 @@ fn hit(model: bayleaf_core::math::Mat4, origin: Vec3, direction: Vec3) -> Option
     (t > 0.0 && p.x.abs() <= 0.5 && p.y.abs() <= 0.5).then(|| (t, Vec2::new(p.x + 0.5, 0.5 - p.y)))
 }
 
+/// The panel a ray (measured from the view's origin) meets first, of `models` (each panel's object
+/// and matrix), unless something else the view draws stands in front of it: how far along the
+/// ray, the panel's object, and the spot as in [`hit`].
+fn nearest_panel(models: &[(StableId, bayleaf_core::math::Mat4)], items: &[DrawItem], ray: bayleaf_render::Ray) -> Option<(f32, StableId, Vec2)> {
+    let mut nearest: Option<(f32, StableId, Vec2)> = None;
+    for (id, model) in models {
+        if let Some((t, spot)) = hit(*model, ray.origin, ray.direction)
+            && nearest.is_none_or(|(best, _, _)| t < best)
+        {
+            nearest = Some((t, *id, spot));
+        }
+    }
+    let (t, id, _) = nearest?;
+    let others: Vec<DrawItem> = items.iter().filter(|i| i.object != id).cloned().collect();
+    if bayleaf_render::nearest_hit(&others, ray).is_some_and(|(_, wall)| wall < t) {
+        return None;
+    }
+    nearest
+}
+
 /// The picture's id, apart from images read from files (theirs are hashes of their paths).
 pub(crate) fn picture_id(object: StableId, points: [u32; 2]) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -223,26 +259,24 @@ impl WorldInterfaces {
         let list = shown(session);
         self.panels.retain(|id, _| list.iter().any(|(l, _, _)| l == id));
         let eye = camera.origin + camera.position.as_dvec3();
-        let ray = pointer.ndc.map(|ndc| camera.ray(ndc));
-        // Each panel's matrix, picture size, and where the pointer's ray meets it.
-        let mut placed = Vec::new();
-        let mut nearest: Option<(f32, StableId, Vec2)> = None;
-        for (id, component, world) in list {
-            let model = camera.relative(panel_matrix(world, &component, eye));
-            let points = panel_points(&component);
-            if let Some(ray) = ray.filter(|_| interactive)
-                && let Some((t, spot)) = hit(model, ray.origin, ray.direction)
-                && nearest.is_none_or(|(best, _, _)| t < best)
+        // Each panel's matrix and picture size.
+        let placed: Vec<_> = list
+            .into_iter()
+            .map(|(id, component, world)| {
+                let model = camera.relative(panel_matrix(world, &component, eye));
+                let points = panel_points(&component);
+                (id, component, model, points)
+            })
+            .collect();
+        let models: Vec<_> = placed.iter().map(|(id, _, model, _)| (*id, *model)).collect();
+        let nearest = pointer.ndc.filter(|_| interactive).and_then(|ndc| nearest_panel(&models, items, camera.ray(ndc)));
+        // A finger touching down where a panel's element took the pointer last frame is the panel's.
+        for (finger, ndc) in pointer.touches.iter().filter(|_| interactive) {
+            if let Some((_, id, spot)) = nearest_panel(&models, items, camera.ray(*ndc))
+                && let Some(panel) = self.panels.get(&id)
+                && panel.taking.iter().any(|r| r.contains(egui::pos2(spot.x * panel.points[0] as f32, spot.y * panel.points[1] as f32)))
             {
-                nearest = Some((t, id, spot));
-            }
-            placed.push((id, component, model, points));
-        }
-        // Something in the scene in front of the panel keeps the pointer from it.
-        if let (Some((t, id, _)), Some(ray)) = (nearest, ray) {
-            let others: Vec<DrawItem> = items.iter().filter(|i| i.object != id).cloned().collect();
-            if bayleaf_render::nearest_hit(&others, ray).is_some_and(|(_, wall)| wall < t) {
-                nearest = None;
+                cache.world_fingers.insert(*finger);
             }
         }
         // A press lands on a panel (it then has the keyboard and the gamepad) or elsewhere.
@@ -280,15 +314,17 @@ impl WorldInterfaces {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(points[0] as f32, points[1] as f32));
             let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
             let mut blocks_here = false;
+            cache.taking = Some(Vec::new());
             let output = panel.ctx.run_ui(input, |ui| {
                 let one = vec![(id, component.clone())];
                 // Only the panel that has the keyboard follows the gamepad.
                 blocks_here = if has_keyboard {
-                    crate::game_interface::show_list(ui, screen, session, cache, interactive, one)
+                    crate::game_interface::show_list(ui, screen, 1.0, session, cache, interactive, one)
                 } else {
-                    cache.without_pad(|cache| crate::game_interface::show_list(ui, screen, session, cache, interactive, one))
+                    cache.without_pad(|cache| crate::game_interface::show_list(ui, screen, 1.0, session, cache, interactive, one))
                 };
             });
+            panel.taking = cache.taking.take().unwrap_or_default();
             blocked |= blocks_here && over.is_some();
             if let Some(update) = &output.platform_output.accesskit_update {
                 self.accessible.extend(world_nodes(update, id, points, model, camera, rect));
@@ -337,6 +373,7 @@ pub(crate) fn panel_item(object: StableId, model: bayleaf_core::math::Mat4, pict
         skin: None,
         sprite: None,
         fade: None,
+        text: None,
     }
 }
 
@@ -358,7 +395,7 @@ fn new_panel(device: &wgpu::Device, id: StableId, points: [u32; 2]) -> Panel {
     ctx.enable_accesskit();
     let image = Arc::new(bayleaf_render::assets::Image { mipmaps: false, ..bayleaf_render::assets::Image::new(picture_id(id, points), 1, 1, vec![0; 4]) });
     let painter = egui_wgpu::Renderer::new(device, FORMAT, egui_wgpu::RendererOptions::default());
-    Panel { ctx, painter, texture, view, points, image, hovered: false }
+    Panel { ctx, painter, texture, view, points, image, hovered: false, taking: Vec::new() }
 }
 
 /// Puts what the panel's context drew into its picture.

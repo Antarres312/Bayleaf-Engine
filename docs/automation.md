@@ -32,6 +32,24 @@ scripts must be inside the readable folders. Scripts that `play.start` would loa
 be inside a readable folder. `play.start` takes `{scripts?}`: `interpreted` (the default) or
 `compiled` (machine code, in programs built with the `compiled-scripts` feature, as the player is);
 a program without it interprets them and says so in the console. Its result names the `runtime` used.
+Save games live in the project's `saves/slots/<name>.bsave`: `save.slot.list` lists them (at any time,
+from a readable folder), `save.slot.save` (`{name, label?, picture?}`) and `save.slot.load`
+(`{name, keepScene?}`) save and load the playing game, and `save.slot.delete` (`{name}`) deletes one.
+Saving and deleting need `saves/slots` inside a write root; a slot name that is not 1 to 64 letters,
+digits, spaces, `-`, `_` and `.` (so no `/`, `\` or `..`) is refused before any file is touched.
+Players' own bindings for the project's Input Map, and for each object's own Input Map file, live in the project's `saves/input.json`:
+`input.bindings` lists each action's bindings now (with readable names, the Input Map's defaults and the
+actions of its map that share a binding), `input.bindings.set` (`{action, bindings}`) and
+`input.bindings.reset` (`{action?}`) change them as a player would (at once while playing) and keep them (each also takes `object`, for that object's own Input Map),
+which needs `saves` inside a write root; while playing, `input.bindings.listen` (`{action, slot?}` or
+`{cancel: true}`) waits for the next input pressed, as a game's rebinding menu does. `play.input` takes
+fingers (`touches: [{id, x, y}]`; fingers not listed lift, and the steps tell the gestures), on-screen
+controls held (`screen: {name: {x, y, pressed}}`) and whether the gamepad can vibrate (`padVibrates`);
+`input.state` tells the fingers, this step's gestures and the last vibration the game asked for.
+While playing, `cutscene.play`, `cutscene.stop`, `cutscene.pause`, `cutscene.seek`, `cutscene.skip` and
+`cutscene.status` drive a Cutscene Player; its cutscene file must be inside the readable folders, or it
+does not play and the command says why. The `cutscene.track.*` and `cutscene.key.*` edits change the open
+cutscene in memory; `timeline.save` writes it, inside the write roots.
 
 The limits apply only to the agent's requests: in the editor, your own commands are not limited.
 
@@ -44,6 +62,9 @@ bayleaf-cli mcp --automation-read-root examples/demo --automation-write-root out
 The server speaks the Model Context Protocol over stdio (JSON-RPC 2.0, one message per line). Each
 command is one tool, named with `_` for `.` (`scene_object_create`). Commands that change nothing
 are marked read-only. A failed command returns a tool result with `isError: true` and the reason.
+
+Merging scenes and prefabs and mending their conflicts are commands too (`merge.files`,
+`merge.conflicts`, `merge.resolve`; `docs/version-control.md`), so an agent can finish a merge.
 
 ### Resources
 
@@ -66,6 +87,59 @@ so in `warnings`). `time` picks the moment, in seconds: the particles are run up
 (scripts and physics do not run); while the game plays it defaults to the game's moment and its own
 particles. An orthographic camera with `pixelsPerUnit` (image pixels per scene unit, 0 for none) shows each image
 pixel as a whole number of the picture's pixels and stands on whole pixels, as in the Game view and the player.
+`mode` draws the shapes as the Scene view's view palette does: `lit` (the default), `unlit`,
+`wireframe`, `litWireframe`, `normals` or `lighting` (only the light, on plain grey); all but the
+lit ones leave post-processing out, as the palette's do. `view` draws through a Scene view camera
+the scene keeps by name in place of a camera object. `width` and `height` are the game's screen, as
+the Game view's Size menu sets it in the editor: the camera's view and the interfaces over the
+screen lay out at that size (an interface point a pixel), so a picture at `{"width": 390, "height":
+844}` shows what the menu's upright phone shows. The menu itself has no command; it is how the
+editor shows the game, kept with its layout.
+
+`overlays: true` draws, over the picture, every physics shape's lines and every point and spot
+light's reach (a point light's three rings, a spot's cone), as the Scene view draws a selected
+object's: where a surface covers a line, that part is drawn in the same colour at 35% of its
+opacity and dashed, as in the Scene view, so a picture shows what is behind what. The result says
+how many parts of the lines showed each way, `{overlays: {seen, hidden}}`. The picture's own
+colours stand in for the editor's theme: green for physics shapes, orange for triggers, yellow for
+lights. In the Scene view every overlay has the two looks: collider wires, camera lines, lights'
+reach, area boxes, navigation, splines, skeletons, the tools' outlines and grips, script drawings
+(their text excepted, so it stays readable), icons (hollow and fainter behind a surface) and the
+move, turn and resize handles (the one held or under the pointer always whole, and the middle dot,
+inside the object, always as seen). The view tests a line against a small picture of the depth the
+GPU drew, read back a frame or so late and kept with the camera it was drawn from; a line lying on a
+surface counts as seen.
+
+What scripts draw (`docs/script-abi.md`, Drawing) is not in `scene.render`'s picture, as it is not
+in the game's; `scene.drawings` (`{id?, selected?}`) gives it as numbers, as the Scene view draws it
+now: `{drawings: [{object, name, script, kind, ..., color, style}]}`, each shape with its object's id and
+name, the script's name, its `kind` and that kind's points and sizes in world space (`line` {from,
+to}, `ray` {from, direction}, `arrow` {from, to}, `wireBox` {center, size}, `wireSphere` {center,
+radius}, `wireCircle` {center, normal, radius}, `point` {at, size}, `text` {at, text}), its colour
+(red, green, blue, opacity, 0 to 1) and, for every kind but `text`, which always shows whole, its line
+`style`: `dashedWhenHidden`, `solid` or `dashed` (how the Scene view draws it where a surface covers
+it, `docs/script-abi.md`, Drawing). It runs the drawing events, as the Scene view does each frame:
+outside play the scripts with drawing events run them without starting (the headless server too,
+so an agent sees them without the editor), and while playing it gives what the last step drew as
+well. `id` keeps one object's shapes; `selected` lists the objects that count as selected, whose
+On Draw Selected events run too. Scripts whose modules are outside the read roots are left out. It
+changes nothing, records no undo step and is refused, with a reason, where drawings are off (a
+game). A script past the limit, and a script that stops, are said in `engine.console` once.
+
+The undo history: `edit.undo` and `edit.redo` go back and forward a step, and `edit.history` lists
+the steps, `{undo: [...], redo: [...], bytes, budgetBytes, maxSteps}`, the oldest step to undo
+first and the next to redo first, each `{command, kind, bytes}` (`kind` is `scene`, `graph`,
+`timeline` or `terrain`; a scene step also says how many `objects` it holds). A scene step keeps
+only the objects its command touched, so its `bytes` follow the edit, not the scene's size.
+
+Placing and saved views: `scene.object.align {ids, axis, to}` moves objects along `x`, `y` or `z`
+so the boxes around their shapes (children included) share the lowest side (`min`), middle
+(`center`) or highest side (`max`) of the box around them all, and `scene.object.spread {ids,
+axis}` leaves equal gaps between three or more, the first and last staying; each is one undo step,
+and an object inside another listed one moves with it. `scene.view.save {name, target, yaw,
+pitch, distance, flat?}` keeps a Scene view camera with the scene (in its settings, so saving the
+scene keeps it), replacing one of the same name; `scene.view.list` gives them in order (the
+editor's Ctrl+1 to Ctrl+9 go to the first nine) and `scene.view.delete {name}` forgets one.
 
 To add it to Claude Code, put this in the project's `.mcp.json` (paths are examples):
 
@@ -136,10 +210,80 @@ agents can do it too; they read the console with `console.read` and list the pro
 layout (and maximised panels), recent projects, opening files with other programs, and building a
 Rust script, which `script.build` refuses for agents because it runs the crate's own build code.
 
+Files and folders of the project move and copy in one call each, as the Project panel does with the
+items selected there: `asset.move` (`{paths, folder}`) moves them into a folder, keeping their names,
+and `asset.duplicate` (`{paths}`) copies each beside itself as `name 2`, `name 3`, … `asset.delete`
+takes `paths` for several as well as `path` for one. Each checks every path first (inside the write
+roots, inside the project, not the project folder or the project file, nothing written over) and does
+nothing when one is refused; a path inside another one listed goes along with it. A moved Rust
+script takes its built module and its workspace entry along; a folder its colour and badge; a file
+its import settings; the open scene and graph follow their files. None of them records an undo
+step, as `asset.rename` does not.
+
+Moving or renaming mends the project's files that name what moved, in the same call: scenes,
+prefabs and their variants, graphs, interfaces, timelines, data files, input maps, tile sets, the
+project file and every other JSON format, each keeping its format, version and layout (only the
+names change), and models naming files beside them (glTF `uri`s, OBJ and MTL lines). The result
+lists them in `mended`. A model can only name files in its own folder or below, so a name that
+would have to leave it is not written and is listed in `notMended` (`{file, named, why}`);
+`notRead` counts files that could not be read. When a file to mend is outside the write roots, the
+call is refused before anything moves. The open scene and graphs follow the new names without
+becoming changed.
+
+`asset.usages` (`{path}`) lists every project file naming a file or folder (a folder: the files in
+it): `{path, usages: [{file, where, kind, named, object?, node?}], truncated}`, where `where` says
+the place in words (`Crate > mesh.material`, `node 4 (texture) > image`, `settings.input`) and
+`object` or `node` gives the object's or node's id. The path need not exist, so names left behind
+by a deleted file are found too. `asset.unused` (`{folder?}`) lists the files of kinds a file may
+name that nothing names, leaving out scripts and game text tables, and scenes when the project
+does not list the game's scenes (the game then takes them all; listed ones are named by the
+project file). Both read from an index kept in the session, which reads again only the
+files whose size or time changed, and both need the project folder inside the read roots.
+
+Visual scripts are debugged through commands too (`docs/graphs.md`, Debugging visual scripts).
+`script.debug.watch` (`{file, object?}`; `{file: null}` stops) follows a `.bscript` of the project
+on an object (in play mode, the first running it unless named). `script.debug.state` gives what that
+object's script did: `{watching, objects, traced, paused, breakpoints, stopped, path, ran, links,
+values}`, with each node that ran and each flow link that carried flow (`ago`: seconds of play
+since), the step's nodes in order, and each linked input's last value with its type.
+`script.debug.breakpoint.set` (`{file, node, on}`) keeps a breakpoint for this user in the project's
+`.user/breakpoints.json` (refused when that file is outside the write roots, and the file must be
+inside the read roots to be read); play then stops after the step in which the node ran, on any
+object: `play.step` returns early, and `stopped` says the node, the object and its place in the
+step. `script.debug.step` moves to the next node the script ran, then plays on in steps of 1/60 s to
+the next one (up to 10 s), and `script.debug.continue` plays on. None of them records an undo step.
+
+Dropping a file on a graph in the editor has its commands too (`docs/graphs.md`).
+`graph.node.fileChoices` (`{path}` for a file of the project, relative to its folder, `{object}`
+for an object of the scene, or `{variable}` for a list or map variable or property of the visual
+script in use) lists what the graph in use can make that uses it, the likeliest first:
+`{choices: [{index, label, kinds, note}]}`, where `note` says when a node does not name the file
+itself (Play Keyframe Animation plays the object's own). `graph.node.fromFile` (the same, with
+`position` and `choice`, the first when left out) makes that choice's nodes, already naming the file
+or object and linked to each other, as one undo step, and returns `{node, nodes, label}`. Both read
+the file (a script's properties and events, a data file's shape, an Input Map's actions, a model's
+clips) inside the read roots, and refuse a path outside the project folder and a file no node of
+the graph uses yet, saying why. A visual script's list and map nodes, but Get List and Get Map, work
+only on the list or map linked into them (graph version 15), so an agent makes one from a declared
+list or map with `graph.node.fromFile` and `{variable}`: Get List (or Get Map) alone is choice 0,
+and each other choice is that node with a Get List (or Get Map) naming it linked in, in one undo step.
+`graph.node.set` refuses `name` on them, and with nothing linked in the script does not compile.
+
+Component types (`docs/graphs.md`) work the same way for agents: `graph.types` lists every type a
+pin or value may be of (each built-in component, then each script of the project with the scripts
+it derives from, read inside the read roots) with the nodes a component of it goes into, each as
+the `kind` and `values` to give `graph.node.add` and the `input` to link it into; `graph.base.set`
+names the script a visual script derives from, and a variable or a function's input or output of a
+type takes the type's `valueType` (`component/Character`) as its `type`. `graph.functions` lists the
+functions scripts let others call (of a script, of the scripts on an object, or of every script);
+a Call Function calls one on a component once `graph.node.set` names its `script`, then its
+`function` (which fills in its inputs, and is refused when the script declares no such function),
+and a component is linked into its `component` input.
+
 `scene.script.setProperty` takes a value of the property's type: a number, `true`/`false`, three numbers or text
 (an object property's object name); `null` goes back to the script's default.
 
-`project.export` (`{folder, platform?, mode?, player?}`) writes the open project as a game into a new
+`project.export` (`{folder, platform?, mode?, player?, build?}`) writes the open project as a game into a new
 folder inside `folder`, named after the game: the player program under the game's name, and `game.pack`,
 its scenes, assets and scripts in one file (visual scripts compiled, and sprites' images packed into
 sheets in `sheets/`, each sprite showing its part of a sheet by `sprite.region`), which the player reads into
@@ -159,11 +303,29 @@ the export writes it as the packed project's main scene. `project.export.check` 
 and returns `{ready, findings, scripts, files, startScene, scenes}` (each scene's `path`, whether it is `included`
 and whether it is the `start`); it warns of a file that names a scene the game leaves out: each finding an `error`, `warning` or `note` with
 its message and file, and how each script would run. The export refuses while the check finds an
-error. For another desktop system, `player` must be a player built there (the check reads its first
+error, and gives the check's warnings again in its result (`warnings`). A game takes only the
+project's files, so the check warns of every file the game's files name outside the project folder
+(a full path, or a path that climbs above the project folder): an image a material's node names, a
+model, sound, font, script or prefab a scene or prefab names, a file a model names beside it. Each
+warning names the file that names it and the outside path, on every platform, and carries a `fix`:
+`{command: "project.files.bringIn", params: {path}}`. A path an older editor wrote with doubled
+separators (`C:/\/Folder/…`) reads as the plain one.
+
+`project.files.bringIn` (`{path?}`, Copy Into Project) copies those files into `assets/imported`,
+keeping each name (a number added when it is taken; a file already there with the same contents is
+used again; a model brings the files it names beside it), and names the copies instead in every
+project file, the open graphs and the open scene. A file a model names goes beside that model. A
+full path that leads into the project is written relative to it, with nothing copied. The open
+scene changes in memory as one undo step (save it to keep it); an open graph whose file was
+written stays saved. With `path` (the outside file's full path) it copies that file only, also when
+nothing names it yet: the editor does that when a file from outside the project is picked for a
+field, after asking (Copy or Link Anyway). It returns `{copied: [{from, to, new}], changed, scene,
+missing: [{file, by}], notChanged?}`; the outside files must be inside the read roots and the
+project files it writes inside the write roots, or it refuses before copying anything. For another desktop system, `player` must be a player built there (the check reads its first
 bytes to tell which system a program is for), since this computer cannot build one. A desktop player program carries the newest project and scene versions it reads, and the check refuses one that reads older versions than the editor writes, or that carries none (built before players said so): such a player would close as the game starts. A player that cannot open its game shows why in its window. For `web` the folder holds `index.html`, the web player
 (`bayleaf_player.js` and `bayleaf_player_bg.wasm`, copied from `player`, a folder, by default the
 one `cargo xtask web-player` built) and `game.pack`, the game's files in one file, which the web
-player reads into memory when the page loads; saved values are kept in the browser's storage. The page keeps a hidden copy of the game's interface beside the canvas, so screen readers read its text and controls and the one with focus. A Windows game's program file shows the game's icon (`settings.game.icon`): the export writes it over the player's own, which needs a player built with the Microsoft linker. A Linux game also gets `<game>.desktop`, its icon as `icon.png`, and `install.sh`, which
+player reads into memory when the page loads; saved values are kept in the browser's storage. A web game's plugins run as in the editor (`docs/plugins.md`, "Web games"): isolated ones from `game.pack`, built-in ones compiled into a web player of the game's own, kept per set of plugins. The check's `webPlayer` says whether that player must be built first and why (`needed`, `reasons`, `cannotBuild`); `project.export` refuses until `build: true` asks for the build (many minutes the first time: ask the person first), and its result's `plugins` says which plugins went and whether the player was built or `kept`. The page keeps a hidden copy of the game's interface beside the canvas, so screen readers read its text and controls and the one with focus. A Windows game's program file shows the game's icon (`settings.game.icon`): the export writes it over the player's own, which needs a player built with the Microsoft linker. A Linux game also gets `<game>.desktop`, its icon as `icon.png`, and `install.sh`, which
 makes the program runnable (a copy made on Windows loses that) and adds the game to the applications
 menu. `compiled` needs a desktop system and `native` the engine's source and cargo (and this
 computer's system), and the check says when they are missing. In native mode
@@ -188,18 +350,150 @@ they reflect. `skyTurn` turns it around the up axis (degrees, -360 to 360) and `
 (0 to 100, 1 unless set) makes it brighter or darker; the fog keeps the horizon colour.
 
 A Baked Light Area (`bakedLightArea`: `size` [x, y, z] in the object's units, `spacing` between
-points (0.05 to 1000), `bounces` (1 to 4), `rays` from each point (16 to 1024), and `baked`, the
-`.bbake` file holding its light) lights what is inside its box with light worked out ahead: the
-sky past what hides it and light bounced off shapes, in place of the sky's even light. The first
-area in the scene whose file reads lights the frame; it fades out over the outer half of its edge
-points. `light.bake` (`{id?}`, while not playing) works it out on the CPU from the scene as it
+points (0.05 to 1000), `bounces` (1 to 4), `rays` from each point (16 to 1024), `baked`, the
+`.bbake` file holding its light, and `lightMapDetail`, texels of its light map a world unit, 0 to
+32, 0 for none and in areas from older scenes) lights what is inside its box with light worked out ahead: the
+sky past what hides it and light bounced off shapes, in place of the sky's even light. Up to four
+areas whose files read light a frame, those nearest the camera (the one it is in first); each
+fades out over half its points' spacing past its sides, and where areas meet or overlap their
+light is blended, so areas side by side light the seam between them with both. `light.bake` (`{id?}`, while not playing) works it out on the CPU from the scene as it
 stands (its shapes, their colours, lights and sky) for the area on object `id`, or for every one,
 and writes each file: the one the area names, else `<scene> light.bbake` beside the saved scene,
 which the area then names as an undo step. It returns `{baked: [{id, path, points, seconds}]}`;
-files outside the write roots are refused before any work. A `.bbake` file is JSON:
+files outside the write roots are refused before any work. Light bounced off a shape with an image
+takes the image's colour where the ray met it. In the editor the command runs on a thread of its
+own, with its progress in the status bar and Cancel Bake; cancelled, the areas it finished keep
+their new light and the others the light they had. A `.bbake` file is JSON:
 `{format: "bayleaf.bakedLight", version: 1, baked: {counts: [x, y, z], light}}`, twelve numbers a
 point (x fastest), red's four, then green's, then blue's: constant, up, ahead, right, the light a
 matte surface there gives back facing each way, over pi. Bake again after moving shapes or lights.
+
+With `lightMapDetail` above 0 the bake also makes a light map, for sharper shadows of the sky on
+large surfaces: the still, solid, lit 3D shapes whose box's middle is inside the area (not skinned,
+morphed, see-through, unlit or using second texture coordinates for an image) are cut into flat
+pieces where their faces turn, laid out in one map of at most 1024 texels a side (with fewer texels
+a unit where they would not fit), and the light reaching their surfaces is worked out a texel at a
+time. Those shapes then take that light in place of the points'; a shape whose mesh has a
+different number of vertices than when it was baked keeps the points' light until the next bake.
+The texels count as steps of the bake's progress. The file is then version 2, with
+`baked.lightMap: {width, height, texels, objects: [{object, vertices, corners}]}`: `texels` the
+red, green and blue of each texel, rows from the top, and `corners` where each corner of the
+shape's triangles lies in the map, across then down as shares of 65535, both base64 text of
+little-endian 16-bit numbers (half floats for `texels`).
+
+A Reflection Volume (`reflectionVolume`: `size` [x, y, z] in the object's units, `blendDistance`
+inside its sides over which it fades out, `intensity` 0 to 4, `resolution` of each of the six
+pictures it takes, 16 to 1024, and `update`, `once` or `everyFrame`; scene format 80) lets shiny
+shapes inside its box reflect the shapes around them, not only the sky. From the object's place it
+draws the scene six times, one picture each way, and keeps them with blurred copies for rougher
+surfaces; a shape inside reads the picture in the direction it reflects, corrected for the box (as if
+what it shows lay on the box's sides), so the reflection keeps its place as the shape moves. The
+volume's own object and shapes too small to show at its resolution are left out of its pictures,
+and the shapes in them reflect the sky, not other volumes. Where volumes overlap, the smaller one is
+in front and the larger shows where the smaller fades out; up to 8 volumes, those nearest the
+camera, light a frame. A volume whose `update` is `once` draws its pictures when the scene is first
+drawn, after each edit to the scene or to the volume (not while the game plays), and when
+`render.reflections.capture` (`{id?}`, the volume on object `id` or every one) asks; it returns
+`{volumes: [id], everyFrame: [id]}` and the pictures are drawn with the next frame a view or
+`scene.render` draws. `everyFrame` draws them every frame, six more pictures of the scene each:
+keep it for volumes where things move, with a low resolution. A scene without volumes draws none.
+
+Scene Reflections stand in where no volume covers a shiny surface, so a scene without any volume
+still reflects its shapes, not only the sky: the renderer adds one volume of its own, a box around
+all of the frame's shapes (not its sprites or text; a little room around them, at least 2 units
+high), with the same blurred copies for rough surfaces. Its pictures are
+`settings.graphics.sceneReflectionSize` pixels a side: 128, 256, 512 (unless set; sharp enough for
+a mirror) or 1024 (written to the project only when not 512); its maps are twice that, so at 512
+each layer of the maps takes about 11 MB, and every volume's layer is as large as the sharpest
+volume's. It is drawn from a
+point up to 1.5 units above the box's bottom (half its height if lower), clear of the shapes
+standing in the box by up to 1.5 units and, of such points, nearest their middle; it sees only the
+shapes' fronts and leaves the sky out, so where it shows no shape the sky is reflected in the
+ray's own direction. A mirror then shows the floor behind the camera and the shapes around it
+where the picture cannot (as if what it shows lay on the box's sides: right for the floor and far
+walls, near enough for the shapes inside; a shape's side turned away from that point shows what is
+behind it). It is behind every
+placed volume (they cover it where they overlap; with 8 volumes in the frame there is none), and is
+drawn when the scene is first drawn, after each edit and when `render.reflections.capture` without
+an `id` asks: never because the camera moved or the game plays, so it costs six pictures of the
+scene only then. After an edit a view waits until the scene has kept still for 150 ms
+(`SCENE_REFLECTION_SETTLE`), so dragging an object stays smooth and the reflection follows when it
+stops; meanwhile it shows the scene before the edit and `RenderStats.scene_waiting` asks for another
+frame. A single picture (`scene.render`) draws it at once. A scene whose shapes spread far (a large world) gets a blurrier, less well
+placed reflection: place Reflection Volumes there. `settings.graphics.sceneReflections` (true unless
+set; written to the project only when false, project version 27) turns it off for the editor's
+views, `scene.render` and the exported game, which then reflect the sky outside volumes as before;
+`scene.render` says so in its `warnings`. Only the lit views draw it (as Flat Mirrors). A frame
+that drew it again says so in
+`RenderStats.scene_captured`. It works in the web player too, as volumes do.
+
+Screen reflections (a post-processing asset's `reflections`) follow each smooth pixel's reflected
+ray across the drawn picture's depth; where it meets a shape the picture shows, that shape's colour
+takes the place of the reflection (a volume's or the sky's). Each frame keeps the picture's depth
+with smaller copies, each pixel of one the nearest of the four below it (the first holding the
+nearest depth anywhere on each pixel, not only at its middle), and the ray is followed in the
+picture's pixels through them: over a copy's pixel at once where the ray stays in front of
+everything in it, a pixel at a time near a surface (after McGuire and Mara 2014, "Efficient GPU
+Screen-Space Ray Tracing", and Uludag 2014, "Hi-Z Screen-Space Cone-Traced Reflections"). Each
+pixel it comes to is taken as a small flat piece of surface across its normal, and the ray meets
+it exactly where it crosses the piece's plane; failing that, a shape whose front lies just
+in front of the ray, within a thickness that grows with its distance, counts too. So contact
+reflections are sharp, a mirror shows no stripes, and surfaces seen at a slant (a cube's top) are
+met along a straight edge. Where a mirror's neighbouring rays find sharply different colours (an
+edge in what it reflects), the pixel sends eight rays from across itself, so reflected edges are
+smoothed as the picture's own are. At a shape's outline, where the picture's pixel is part one shape and
+part another, each part's reflection changes by its share of the pixel (from the colours of the
+neighbours on each side it lies between), so outlines show no dots. Rougher surfaces follow two to four rays spread by their
+roughness, read a blurred copy of the picture as wide as their spread, and are smoothed with their
+neighbours of the same surface, so one picture (`scene.render`) is already settled; nothing is
+carried over from frame to frame. They fade out toward the picture's edges, for what a ray meets near
+where it would have left the picture or near the end of its steps (so where some rays leave the
+picture and their neighbours do not, the reflection fades over many pixels instead of ending in a
+hard line), toward the ray's end (`maxDistance`) and for rougher surfaces (none above roughness
+0.6); what is off the picture or hidden behind another shape is not reflected, and the volume's,
+Scene Reflections' or the sky's reflection stays there, blended into it. A ray found just behind a
+shape counts as meeting it only where it went in through a surface the picture shows: the one it
+shows a pixel or so back along the ray (a side seen nearly edge on, which the ray slipped past), or
+the front the pixel shows, facing the ray, where the picture holds the point the ray went through
+it. Else it went in through a side the picture does not hold (the shape's back, or a side turned
+away from the eye) and misses. So a mirror beside such a side shows the reflection it was drawn
+with there, not a faded, striped copy of the sides the picture shows, and a ray coming back toward
+the camera is as sure as any other: a shape beside a mirror shows in it whole, not faded. Where a
+mirror's ray meets a shape at its outline, whose pixel is part shape and part what lies beside it,
+it takes the shape's own colour from the pixel just inside, so the reflected edge has no pale or
+dark line. `steps`
+(the Quality in the editor) sets how far a ray may go before it gives up: 128 plus three times
+`steps` moves through the copies, more in proportion for pictures taller than 720 pixels, at most
+1024, so the old meaning (fixed steps along the ray) maps onto the new one and old files keep
+loading unchanged; the default 32 and low values such as 5 both look clean, and higher ones let a
+ray go on behind more shapes. With them on, each frame draws the solid shapes once more, into buffers of normals,
+roughness and depth. `settings.graphics.effects.reflections` turns them off for every scene. They
+work in the web player too (WebGL 2 draws into several targets at once).
+
+A Flat Mirror (`flatMirror`: `resolutionScale` 0.1 to 1 of the view's size, `intensity` 0 to 4,
+`distortion` 0 to 1; scene format 81) makes the object's own mesh a true mirror, for flat surfaces
+such as mirrors, still water and polished floors. Each frame it draws the scene again from the
+camera mirrored in the mesh's plane, cut off at that plane so nothing behind or below it shows
+(the near plane is the mirror's, as in Lengyel 2005, "Oblique View Frustum Depth Projection and
+Clipping"), and the mesh shows that picture in place of the sky, a Reflection Volume and screen
+reflections; rough meshes read blurred copies of it, and `distortion` lets a normal map's ripples
+move what it shows. The plane is the side of the mesh's bounds across its thinnest axis that faces
+the camera, so it is for flat shapes: a curved or thick shape shows a wrong reflection. Up to 2
+mirrors, those nearest the camera that it sees, draw each frame; others show their usual
+reflection. A mirror's picture shows no other mirror's reflection (no mirrors in mirrors), and the
+mirror's own object is left out of it. A frame drawn with mirrors says how many in
+`RenderStats.mirrored`. They work in the web player too.
+
+Everything about reflections has a command, so an agent does what the editor's panels do:
+`scene.object.create` with `components: {reflectionVolume: …}` (or `scene.component.add`) makes a
+volume and `scene.component.set` changes it (out-of-range values are refused);
+`render.reflections.capture` draws its pictures again (the Inspector's Capture Now); the same
+component commands add and set a Flat Mirror (`flatMirror`);
+`asset.create` (kind `postProcessing`), `post.get` and `post.set` make and set Screen Reflections
+(`reflections`; out-of-range values are refused), `scene.settings.set` (`postProcessing`) or a
+camera's `postProcessing` field chooses the asset, and `project.settings.set`
+(`settings.graphics.effects.reflections`) turns them off or on for the project; `scene.render`
+(with `camera` or `view`) shows the result.
 
 A Decal (`decal`: `image`, a project PNG or JPEG, empty for the colour alone; `color` RGBA, which
 tints the image and whose alpha fades it; `size` [width, height, depth] in the object's units
@@ -213,10 +507,11 @@ Data files (`.bdata`) and their shapes (`.bshape`) hold values scripts share (`d
 Data files). `asset.create` with kind `dataShape` makes a shape with one number field and kind
 `dataFile` a data file with no shape yet, or of the shape `shape` names (a `.bshape` from the
 project folder). `data.shape.get` (`{path}`) reads a shape's fields (each
-`{name, type, default, label?, hint?, range?, slider?, group?, choicesFrom?}`, `type` as scripts declare property
+`{name, type, default, label?, hint?, range?, slider?, overridable?, group?, choicesFrom?}`, `type` as scripts declare property
 types: `number`, `list:whole`, `map:text:number`, `prefab`, `data`…), its `menu` and its
 `description`, and
-`data.shape.set` (`{path, shape}`) writes them. A shape's `menu` (`Enemies/Enemy Type`: up to four
+`data.shape.set` (`{path, shape}`) writes them (a field's `overridable` needs its `range`; shape
+version 4). A shape's `menu` (`Enemies/Enemy Type`: up to four
 names separated by `/`) is where the Project panel's Create menu offers a new data file of it, as
 Add Component lists a script by its menu path; `data.shape.menus` lists the project's shapes that
 name one (`{shapes: [{path, menu, description}]}`); the entry's second line is the shape's
@@ -298,7 +593,10 @@ then says so in its `warnings`.
 `play.message` (`{name, value?, id?}`) sends the scripts of object `id`, or of every object, a message
 while the game plays, as an Inspector button of a script does. A script's description may lay out its
 Inspector card (`inspector`, see `docs/script-abi.md`); `graph.property.set` takes a visual script
-property's `inspector` options, `choicesFrom` among them (graph version 10).
+property's `inspector` options, `choicesFrom` among them (graph version 10) and `overridable`
+(graph version 14: with a `range`, dragging and the slider keep to it but a typed value may go past
+it), and `graph.get` gives them back in each of the graph's `properties`. Commands and play keep a
+value as set, past its range or not; the range is the Inspector's.
 
 `prefab.open` (`{path}`) edits a prefab on its own: the scene (and its undo history) waits
 underneath, and the open scene's commands then act on the prefab's objects, its root at the origin.
@@ -307,12 +605,34 @@ innermost one to its file, and `prefab.close` (`{discard?}`) goes back a level, 
 changes unless `discard`; the copies underneath then follow the file, keeping their own changes.
 While a prefab is open, play mode, saving the scene and opening another scene or project wait.
 
+A variant is a prefab made from another, its base (scene format 69). `prefab.variant.create`
+(`{base, path}`) writes a new `.bprefab` that names its `base` and keeps only its `changes`: changed
+fields of the base's components (`values`, each `{object, component, fields}`, or `value` for a
+whole component the base lacks), `removedComponents`, `removedObjects`, `moved` (base objects under
+another parent), `added` (its own objects) and `order` (scene format 74: `{parent, children}`, the
+base's children of a parent in the variant's own order; the listed children take the places they
+had in the base, so ones the base adds later keep theirs). Objects are named by their ids in the base's file,
+which opening, saving and `scene.prefab.apply` keep; objects inside a copy of another prefab are
+matched by their place in it. Reading a variant reads its base (which may be a variant too) and
+makes its changes, so a change to the base reaches the variant and its placed copies; a change
+that no longer fits (its object went) is left out, and a variant made from itself is refused.
+`prefab.open` of a variant returns its `base`; saving it, or applying a copy of it, writes only what
+differs from the base. In the open variant, `prefab.variant.revert` (`{id, component, field?}`)
+gives a component or one field the base's value again (an undo step) and `prefab.variant.apply`
+(the same params) writes it to the base's file instead; `prefab.variant.changes` (`{path?}`) lists
+the changes of the open variant or of a file, with its `bases` nearest first. The base of an open
+variant cannot be opened on top of it. The base's files are checked against the confinement roots.
+
 A post-processing asset (`.bpost`) says what a camera does to the drawn picture: `toneMapping`
 (`enabled`, `exposure`), `bloom` (`enabled`, `strength`, `threshold`), `color` (`enabled`, `contrast`,
 `saturation`, `lookup`, `lookupStrength`), `vignette` (`enabled`, `strength`, `smoothness`), `depthFog` (`enabled`, `color`,
-`start`, `end`), `occlusion` (`enabled`, `strength`, `radius`) and `antialiasing` (`off`, `fast`: each
+`start`, `end`), `occlusion` (`enabled`, `strength`, `radius`: ambient occlusion, worked out from the
+shapes' surfaces and blurred over each surface, darkens only the light from all around, the diffuse
+part and a surface's reflection as much as it is rough, so mirrors and the light of lights stay), `reflections` (screen reflections:
+`enabled`, `intensity` 0 to 1, `maxDistance` 0.1 to 1000 world units, `steps` 4 to 128, how far a ray
+may search; post-processing version 4, off in older files; see Reflection Volumes below) and `antialiasing` (`off`, `fast`: each
 pixel blended with its neighbours where they differ sharply, or `fine`: along each edge's direction,
-sub-pixel steps too; post-processing version 3, where `true` and `false` still read as fast and off). `post.get`
+sub-pixel steps too, never past the colours around the pixel; post-processing version 3, where `true` and `false` still read as fast and off). `post.get`
 (`{path}`) reads one and `post.set` (`{path, post}`) writes it, inside the write roots; `asset.create`
 with kind `postProcessing` makes one. `scene.settings.set` takes `postProcessing` (the scene's asset),
 a Camera component's `postProcessing` field names its own (used by the Game view, the player and
@@ -357,11 +677,19 @@ and says so: in `scene.render`'s `warnings`, in play's problems for a Collider s
 the Inspector. A model that cannot be read otherwise draws a cube, as before.
 
 A Mesh's `still` (scene format 48) says it never moves: the renderer joins the still shapes that
-look the same (no `material`, the same colour, metallic, roughness and the model's own look) within
-one 32-unit cell of the world into one mesh and draws them in one call. The merged mesh is made
-again only when one of its shapes moves or changes. Selected shapes, models with levels of detail,
-morphs or a skeleton, and see-through shapes draw on their own. Picking and the frame's objects are
-unchanged.
+look the same (the same material graph or none, the same colour, metallic, roughness and the
+model's own look) within one 32-unit cell of the world into one mesh and draws them in one call.
+The merged mesh is made again only when one of its shapes moves or changes. See-through shapes merge
+with each other, farthest from the camera first, made again when the camera's move changes that
+order. Selected shapes and models with levels of detail, morphs or a skeleton draw on their own.
+Picking and the frame's objects are unchanged.
+
+Shapes covered by others are left out of the camera's view (they still cast shadows): each frame
+the largest solid, closed and convex shapes in view, as their model's triangles say (up to 32),
+cover a 128 by 72 picture of the screen, and a shape whose box is behind that picture wherever it
+shows is not drawn. `settings.graphics.hideCovered` (true unless set; written to the project only
+when false) turns it off for the editor's views, `scene.render` and the exported game, and
+`profile.frames` gives `hidden`, how many were left out.
 
 A Particle Emitter component (`particleEmitter`, scene format 19) starts particles while the game
 plays: its cycle (`playing`, `looping`, `duration`, `rate`, `burst`, `maxParticles`), where they start
@@ -372,7 +700,10 @@ and end when there are any; `shape: surface` starts them on the object's own mes
 `flipbookColumns`/`flipbookRows`, `material`, `blend`: `alpha` or `additive`; `space`: `world` or
 `local`). `onGpu` (scene version 47) moves and draws them on the GPU, so `maxParticles` and `burst`
 go up to 1,000,000 and `rate` to 1,000,000 a second; an emitter drawn as `mesh`, with a `material`,
-or in a game without 3D Drawing (as sprites) stays on the CPU. `play.status` counts the particles
+or in a game without 3D Drawing (as sprites) stays on the CPU. Blended (`alpha`) particles on the
+GPU are sorted on the CPU every frame, the farthest drawn first, when the emitter's `maxParticles`
+is at most 4096; an emitter with room for more draws them in the order they started, and
+`profile.frames` counts such emitters (`unsorted`). `play.status` counts the particles
 alive; scripts start, stop and burst emitters.
 
 A Spline component (`spline`, scene format 55: `{points: [{position, in, out, mode?, roll?}], closed}`;
@@ -405,7 +736,8 @@ linked copy of the prefab), removing the component, in one undo step, at most 20
 Spline (`bendAlongSpline`: `{spline, model, material, color, fit: "repeat"|"stretch", scale: [across,
 up], collides}`) bends a model along a spline, the model's length along its Z (its -Z front going
 the way the spline runs), repeated at its own length or stretched once; `spline.bend.get` (`{id}`)
-reads how it is laid: `{copies, wanted, vertices, triangles, limit, capped, message, bounds}`. Past
+reads how it is laid: `{copies, wanted, vertices, triangles, limit, capped, pieces, message, bounds}`. It is
+drawn in pieces of at least 32 units along the spline (at most 256), each left out when out of view. Past
 250,000 vertices it lays fewer copies and says so. With `collides`, physics meets it as a fixed
 triangle surface built when physics starts. Without the module the commands refuse and the
 components do nothing.
@@ -415,20 +747,28 @@ among the project's height maps). `terrain.sculpt` (`{id, tool, points, radius, 
 falloff?, height?}`) shapes it with `raise`, `lower`, `smooth` and `flatten`, and cuts holes with
 `cutHole` (filled again with `fillHole`): a cell with a hole at a corner is not drawn, has no
 collision and grows no scattered things, and `terrain.sample` gives `hole: true` and no `y` there.
+`terrain.split` (`{id, tiles}`) cuts a Terrain into tiles by tiles a side (2 to 16), each a Terrain
+with its own `.bterrain` next to the map (`<map>-tile-<x>-<z>.bterrain`, refused if one is there),
+placed side by side under the same parent where its part of the ground was; the object keeps the
+rest of its components. `terrain.sculpt` and `terrain.paint` on a tile also work on the tiles beside
+it that the brush reaches (same parent, turn, scale, level and height), in the same undo step, and
+make the edges they share agree. `stream.split` with the tiles' size as `cellSize` streams them; a
+Terrain that arrives during play is ground for physics from the next step.
 `terrain.import` (`{id, path}`) sets the heights from a PNG inside the readable folders, its
 brightness the height (8 or 16 bits a sample; a colour picture's red), stretched to the map's
 samples; it keeps the painting and the holes, and is one undo step. The map file is version 2 (it
 keeps the holes); version 1 files still read. `scatter.paint` takes `onto: "surfaces"` to drop each
 thing onto whatever is under it (a Terrain or any object's Mesh, by its model's triangles) instead
-of the Scatter's own ground. A Scatter layer's `wind` sways it in the mesh shader (not at time 0, so
+of the Scatter's own ground, keeping the way the surface faces under each (`paintedUp`) for a
+layer that follows the slope to lean with. A Scatter layer's `wind` sways it in the mesh shader (not at time 0, so
 `scene.render` pictures stay still), `cardDistance` and `cardImage` draw far ones as upright cards
-turned to the camera, and `collisionRadius` gives each an upright cylinder in 3D physics, built
+turned to the camera (without an image, pictures taken round the model), and `collisionRadius` gives each an upright cylinder in 3D physics, built
 when physics starts (also for `physics.raycast` outside play), at most 50 000 in a scene.
 
 The profiler records while asked: `profile.start` and `profile.stop`, `profile.clear`, and
 `profile.frames` (`{last?}`) returning each play step's milliseconds by part (`scripts` with
 `byScript`, slowest first, `physics`, `streaming`, `sound`, `particles`), what the Game view or the
-player drew (`extract`, `draw`, `drawCalls`, `triangles`, `meshBytes`, `imageBytes`), and the
+player drew (`extract`, `draw`, `drawCalls`, `triangles`, `meshBytes`, `imageBytes`, `hidden`), and the
 average. It keeps the last 3000 frames. The player's `--profile <file>` records and writes them
 when the game closes. `gpu` is the GPU's own time for a frame, measured with timestamp queries a frame
 or two behind; `gpuMeasured` is false where the graphics device gives none (some drivers offer
@@ -436,7 +776,9 @@ them and write only zeros), and both are null before a view has drawn. `profile.
 (`{show?}`) shows or hides the Frame Readout over the Game view and returns `{shown}` with, while
 it shows, the numbers it shows: `frames`, `fps`, `frameMs`, `slowestMs` over the frames the Game
 view drew in the last half second, and `drawCalls`, `triangles`, `gpuMs`, `scriptsMs`, `physicsMs`,
-`soundMs`, `meshBytes`, `imageBytes`; it gathers them, recording or not, only while it shows. With
+`soundMs`, `meshBytes`, `imageBytes`; it gathers them, recording or not, only while it shows. The
+player's `--frame-readout` (in a browser, `?frame-readout` after the page's address) shows it over
+the game with every row. With
 no view drawing (headless) `frames` is 0 and the times are null. `HeadlessGpu` and the
 windows take `WGPU_BACKEND` and `WGPU_POWER_PREF` to choose another adapter.
 
@@ -448,13 +790,19 @@ a number, and a file already in the project stays where it is. The files must be
 roots. Models and images get import settings beside them (`robot.glb.bimport`), read with
 `asset.importSettings.get` and written with `asset.importSettings.set` (`{path, settings: {model?:
 {scale, upAxis: "y" | "z", objects?, detailSize?}, image?: {mipmaps, colorSpace: "color" | "data", compression: "none" | "bc1" |
-"bc3", sharp}, sound?: {stream}}}`); scenes using the file read it again. A sharp image shows its pixels
+"bc3", sharp}, sound?: {stream}, font?: {ranges: ["digits" | "latin" | "latinExtended" | "greek" | "cyrillic"], text?,
+atlasSize: 256 to 4096, atlas: "distance" | "coverage"}}}`, import settings version 4); scenes using the file read it again.
+Fonts (`.ttf`, `.otf`; see [fonts](fonts.md)) have their own commands: `asset.font.list` (each font's names,
+weight, slant, glyphs and whether its maker lets a game carry it), `asset.font.rebuild` (`{path}`: bakes
+its atlas into the project's `.build/fonts` now) and `asset.font.covers` (`{path, text}`: the characters it
+lacks); `scene.file.place` puts one in the scene as a Text Label. A sharp image shows its pixels
 sharp when drawn larger, for pixel art. A glTF model whose nodes are named for levels of
 detail (`Rock_LOD0`, `Rock_LOD1`, …; a node without such a name is in every level) draws a simpler
 level when it covers less of the screen's height than `detailSize` (0.4 unless given), and each
 further level below half the size of the one before; placed as objects, a node's simpler levels come
-with its object instead of being objects of their own. A model with animations or skins draws its
-full level and says so. A data image is read as stored numbers, not as
+with its object instead of being objects of their own; animated and skinned models have levels
+too, posed alike. Over the last fifth of a level's sizes the fuller level before it still draws,
+the two dithered into each other, so the switch is not seen. A data image is read as stored numbers, not as
 sRGB colour (a model's normal and metallic-roughness images always are). BC1 and BC3 keep the image in
 4 x 4 blocks on the GPU (half a byte or a byte a pixel) where the device reads them, else as it is;
 they need sides in multiples of 4, which the command checks. A streamed sound is read from its file as
@@ -516,7 +864,7 @@ map, occlusion, cutting out by alpha, hidden back faces, unlit, the second textu
 the console says the same.
 
 Tile maps (the `tilemap` module) paint tiles cut from an image onto a grid. A tile set (`.btileset`,
-version 4: `{format, version, image, normal?, tileSize, columns, rows, solid, clips?, pivot?, pixelsPerUnit?,
+version 5: `{format, version, image, normal?, tileSize, columns, rows, solid, oneWay?, clips?, pivot?, pixelsPerUnit?,
 sequence?, groups?, animated?}`; older versions read as before) cuts its image, relative to
 the project folder, into tiles of `tileSize` pixels, numbered across and then down from 0, leaving
 out a part tile at the right or bottom edge. `tileset.create` (`{image, tileSize?, path?}`, 16 by 16
@@ -525,19 +873,34 @@ over a file; an image of the same size beside it named like it with `_normal` (`
 `walk.png`) becomes its normal map. It returns `{path, relative, columns, rows, normal}`.
 `tileset.get` (`{path}`) reads one, `tileset.solid.set` (`{path, tiles, solid}`) marks tiles solid
 or not, refusing a tile past the last, and `tileset.normal.set` (`{path, normal}`, `""` for none)
-gives it a normal map, refusing one of another size than its image.
+gives it a normal map, refusing one of another size than its image. `tileset.oneWay.set` (`{path,
+tiles, oneWay, angle?}`) makes solid tiles solid from one side only (`oneWay`, each `{tile, angle}`
+by tile, tile set version 5), as a one-way Collider 2D: bodies land on the side `angle` turns the
+tile's top to (degrees counter-clockwise) and pass through from the others, and a Character 2D
+drops down through them when a script asks (`character_drop_through`, the Drop Through node). It
+makes the tiles solid too; `oneWay: false` leaves them solid from every side, and a tile made not
+solid by `tileset.solid.set` stops being one-way. It returns `{oneWay, solid}`.
 
 A tile set's joined groups (`groups`, each `{name, kind, tiles}`) choose a cell's tile by which of
 its neighbours are of the same group. `kind` is `sides` (16 patterns: which of the four sides meet
 a cell of the group) or `sidesAndCorners` (47 patterns: a corner counts only when both its sides
 do); `tiles` lists `[pattern, tile]` sorted by pattern, where a pattern adds 1 for the neighbour
 above, 2 above right, 4 right, 8 below right, 16 below, 32 below left, 64 left and 128 above left
-(up being +y). A pattern without a tile takes the tile of the nearest one the group has (fewest
-neighbours different, then the lowest pattern). `tileset.group.set` (`{path, name, kind, first?,
-tiles?}`) makes or replaces the group `name`: with `first` the kind's patterns take the tiles in
-order from it (the order `JoinKind::patterns` lists, rising), then each `[pattern, tile]` in `tiles`
-replaces or adds one; it returns `{group}`. `tileset.group.remove` (`{path, name}`) returns the
-names left (`{groups}`). Animated tiles (`animated`, each `{tile, frames}` with `frames` a list of
+(up being +y). `hex` (64 patterns, tile set version 5) is for hexagonal grids: its six bits go
+counter-clockwise from the first side right of the cell's middle, on a pointy-top grid 1 east, 2
+north-east, 4 north-west, 8 west, 16 south-west, 32 south-east, on a flat-top grid 1 north-east, 2
+north, 4 north-west, 8 south-west, 16 south, 32 south-east. A pattern without a tile takes the tile
+of the nearest one the group has (fewest neighbours different, then the lowest pattern). A group's
+`variants` (`{pattern, tile, weight}` sorted by pattern, each for a pattern with a tile of its own,
+weight above 0 and at most 1000) are shown now and then in place of the pattern's tile, by weight
+against its 1; a cell picks by a hash of its place, so it shows the same one whenever it is painted.
+A group's `joins` names other groups of the set whose tiles count as its own around its cells, so
+grass runs on into water without an edge while the water keeps its own. `tileset.group.set`
+(`{path, name, kind, first?, tiles?, variants?, joins?}`) makes or replaces the group `name`: with
+`first` the kind's patterns take the tiles in order from it (the order `JoinKind::patterns` lists,
+rising), then each `[pattern, tile]` in `tiles` replaces or adds one, and a group replaced without
+`variants` or `joins` keeps its own; it returns `{group}`. `tileset.group.remove` (`{path, name}`)
+also takes the group out of the others' `joins`, and returns the names left (`{groups}`). Animated tiles (`animated`, each `{tile, frames}` with `frames` a list of
 `{tile, seconds}`, at most 256, each at most an hour) show their frames in turn wherever the tile is
 painted, by the play clock in play and by the editor's clock in the Scene view.
 `tileset.animation.set` (`{path, tile, frames}`; empty `frames` makes the tile still) returns the
@@ -570,7 +933,8 @@ without a normal map, one turned toward the light up to twice that, one turned a
 global 2D light is not changed by it. A mirrored sprite's normals turn with it.
 A Sprite's `material` (scene format 60) names a `.bmaterial` whose graph works out the sprite's
 colour in the 2D path (`docs/graphs.md`): Object Color reads the sprite's colour times its image,
-and the result takes the light of 2D lights; a sprite with a material keeps no normal map. A
+and the result takes the light of 2D lights, turned toward or away from them by the Material
+Output's Normal (a sprite with a material keeps no normal map of its own). A
 material that reads 3D lights (Main Light, Other Lights) is left out for sprites, and
 `scene.render`'s `warnings` say so.
 A Tile Map component (`tileMap`, scene format 56: `{tileSet, cellSize, color, layer, order, grid,
@@ -582,7 +946,9 @@ nothing, and only layers that collide make colliders; at most 262,144 cells in a
 older scene (formats 33 to 55, `cells` in place of `tileLayers`) opens with one layer, "Layer 1".
 `grid` is `square` (cell (x, y) spans x to x + 1 cells across and y to y + 1 up from the object),
 `isometric` (diamonds `cellSize` wide and tall; x goes up and right, y up and left, cell (0, 0)'s
-bottom corner on the object), `hexPointyTop` (odd rows shifted right by half a cell; rows ¾ of a
+bottom corner on the object), `isometricStaggered` (the same diamonds in rows half a cell apart,
+odd rows shifted right by half a cell, so a rectangle of cells fills a rectangle; neighbours lie as
+on `isometric`, north up and left; scene format 63), `hexPointyTop` (odd rows shifted right by half a cell; rows ¾ of a
 cell apart) or `hexFlatTop` (odd columns shifted up by half a cell; columns ¾ of a cell apart). On
 grids other than square a tile is as wide as the cell and stands on the bottom of the cell's box, so
 a tile taller than the cell reaches over the ones behind it. Without a tile set cells draw in the
@@ -592,14 +958,17 @@ the corners `from` and `to`, at most 65,536 a call, refusing a tile past the til
 one undo step and returns how many cells it painted. `tilemap.joined.paint` (`{id, group, cells?,
 from?, to?, tileLayer?}`) paints the cells with the joined group `group` of the map's tile set, or
 empties them when `group` is null, and turns their neighbours: painted cells and the neighbours of
-the group take the tile their pattern picks, and erasing turns the neighbours of any group. It
-returns how many cells changed (`{changed}`) and refuses hexagonal grids. `tilemap.cells` (`{id,
+the group (and of groups joining it) take the tile their pattern picks, or one of its variants, and
+erasing turns the neighbours of any group. It returns how many cells changed (`{changed}`) and
+refuses a group whose kind does not fit the grid (`hex` on hexagonal grids, the others on square
+and isometric ones). `tilemap.cells` (`{id,
 from?, to?, tileLayer?}`) lists one layer's painted cells, inside the rectangle when given, with the
 map's `grid` and its layers' names. `tilemap.locate` (`{id, at?, cell?}`) gives the cell under the
 world point `at` (`{cell}`) and the world centre of `cell` (`{centre}`). `tilemap.layer.add` (`{id,
 name?, index?}`; "Layer N" and the top unless given), `tilemap.layer.remove` (`{id, tileLayer}`;
 never the last), `tilemap.layer.move` (`{id, tileLayer, to}`) and `tilemap.layer.set` (`{id,
-tileLayer, name?, visible?, color?, collides?}`) change the layers, each one undo step. With 2D
+tileLayer, name?, visible?, color?, collides?, depth?}`; `depth` is `{layer, order}` among sprites,
+apart from the map's, or `null` for the map's again) change the layers, each one undo step. With 2D
 Physics on, the solid tiles of each layer that collides are fixed colliders in play: one box per run
 of solid cells in a row on a square grid, one diamond or hexagon per cell on the others, so bodies
 stand on them and pass through the other tiles; a map changed during play is built again. Script
@@ -622,7 +991,7 @@ Behaviour trees (`docs/graphs.md`) are `.bbehaviour` graphs edited with the `gra
 Tree component (`behaviourTree`, scene format 50: `{tree, rate}`; rate 0 to 240 times a second, 0
 every step). In play mode `behaviour.get` (`{id?}`) gives what an object's tree does: each node it
 reached by its graph id with its last result and whether it runs now, and its values (without `id`,
-every object running a tree); `behaviour.value.set` (`{id, name, value}`) sets a value, refused when
+every object running a tree); `behaviour.value.set` (`{id, name, value}`) sets a value (a list as an array, a map as an object of values by key), refused when
 the tree has none of that name or the value does not fit its type, and `behaviour.finish` (`{id,
 succeeded}`) finishes the Run Function task waiting for a script.
 
@@ -635,27 +1004,71 @@ its own, used in its place; `asset.create` makes them (kinds `interface` and `in
 shows (`{visible, elements: [{name, kind, text, value, visible}]}`), `play.ui.press` (`{id,
 element}`) presses a button or flips a toggle, and `play.ui.change` (`{id, element, value | text}`)
 moves a slider or types into a text field, as the player would; the object's scripts hear it.
-An element whose `bind` is `text:<key>` shows that game text in the language the game plays in.
+An element whose `bind` is `text:<key>` shows that game text in the language the game plays in,
+and `text:<key>#<value name>` a counted text in the form the language uses for that game value's
+number (rounded; 0 while not set), with `{count}` filled; one that holds others bound to
+`language:menu` holds a button per language (`language:<code>`, pressed to play in it;
+`ui.element.add` takes `bind`).
 
 Game text (the game's own words, not the editor's) lives in text tables (`.btext`, format
 `bayleaf.text` version 1: `{texts: {key: {language: text}}}`); `asset.create` with kind `gameText`
 makes one with a key in the default language. The project's languages and its default language
 are its settings (`settings.text: {languages, defaultLanguage}`, project format 18); `text.language.add`,
-`text.language.remove` (not the default; tables keep their texts in it), `text.language.setDefault`
+`text.language.remove` (not the default; tables keep their texts in it, and its own font goes), `text.language.setDefault`
 (`{language}`) and `text.language.rename` (`{language, to}`, also in every table of the project;
-refused, changing nothing, while a table does not read or a key has texts in both codes) change them. `text.table.get` (`{path}`) reads a table with the keys missing a project language,
+refused, changing nothing, while a table does not read or a key has texts in both codes) change them.
+`text.font.set` (`{language?, font}`) sets the font the game's text draws in, or a language's own
+(`settings.text.font`, `settings.text.fonts`, project format 24; `""` for none). `text.table.get` (`{path}`) reads a table with the keys missing a project language,
 `text.table.set` (`{path, table}`) writes one, `text.set` (`{path, key, language, text}`) one text
 (an empty text removes it; the language must be the project's), and `text.key.add`,
 `text.key.rename` (`{path, key, to}`) and `text.key.remove` change keys. `text.check` lists, over
 every table of the project, texts missing per language, keys two tables give and texts whose
 `{name}` placeholders differ from the default language's; `export.check` reports the same.
-`text.lookup` (`{key, language?, values?}`) gives what the game shows. For translators,
+`text.lookup` (`{key, language?, values?, count?}`) gives what the game shows. A counted text has a
+key per plural form, the form's name after a dot (`apples.one`, `apples.few`, `apples.other`; the
+forms are zero, one, two, few, many and other, and our own table of each language's rule says which
+a language uses for a count, `crates/scene/src/plural.rs`); with `count`, the lookup takes the form
+the language uses for it, else `.other`, else the key itself, and fills `{count}`. The check of
+missing texts leaves out the forms a language does not use. For translators,
 `text.export` (`{path, to}`) writes a `.csv` or `.tsv` file (a `key` column, then a column per project
 language; a cell holding a quote is quoted, as spreadsheets do) and `text.import` (`{path, from}`) reads
 one back, its non-empty cells only; both stay inside the read and write roots. A table is at most
 4 MiB; a change that would make it larger is refused. While the game plays, `play.language.get` gives the language it
 plays in and `play.language.set` (`{language}`) changes it as a script would: the choice is kept in
 the project's `saves/language.json` for the next plays. None of these records an undo step.
+
+Pictures and sounds per language are the project's settings too (`settings.text.files: {file:
+{language: stand-in}}`, project format 23; paths relative to the project folder). While the game
+plays in a language, every read of a file listed reads its stand-in for that language, else the
+default language's, else the file itself; a stand-in that is not there, or outside the read
+roots, is not read. Pictures shown switch at once when the language changes; sounds already
+playing go on, and each one played after the change is in the new language. `text.file.list`
+gives `{files: [{file, standIns, notThere, reads?}], languages, defaultLanguage}` (`reads`, while
+playing, is the file read now), `text.file.add` (`{file}`) lists a file, `text.file.set` (`{file,
+language, standIn}`: a picture for a picture, a sound for a sound, both inside the project and the
+read roots; an empty `standIn` takes that language's away) and `text.file.remove` (`{file}`)
+change them, writing the project file; `text.language.rename` renames the codes here too.
+`project.export.check` warns of a stand-in that is not there or is in a folder the game leaves
+behind; an exported game takes the stand-ins along and keeps those pictures out of its sprite
+sheets.
+
+Sound groups are in the project's settings (`settings.sound.groups`, Master first, each with `name`,
+`parent`, `volume`, `muted`, `lowPass` and `highPass` (`{on, cutoff}` in Hz), `echo` (`{on, delay,
+feedback, mix}`) and an optional `duck` (`{group, amount, attack, release}`: while the group has
+sounds playing, the other group goes down by `amount` over `attack` seconds, and back over
+`release` once they end)). `sound.groups` lists them; `sound.group.add` (`{name, parent?}`),
+`sound.group.remove` (`{name}`: its groups play into its parent, ducking of it stops) and
+`sound.group.set` (`{name, rename?, parent?, volume?, muted?, lowPass?, highPass?, echo?, duck?}`,
+`duck: null` stops ducking) change them in the project file, refusing a change that would leave no
+tree under Master or a number out of range; `project.settings.set` takes them too. An Audio
+Source's `group` names its group (Effects in scenes from before groups; a name the project lacks
+plays into Master). A Sound Area (`soundArea`: `group`, `size`, `fadeDistance`, `volume`, `lowPass`,
+`highPass`, `echo`) gives its group its volume and the effects that are on while the listener (the
+first camera) is inside its box, blended away to the group's own over `fadeDistance` outside it.
+While playing, `audio.group.setVolume` (`{group, volume}`) sets a group's volume as a game's
+settings do (kept in `saves/sound.json` for the next plays), and `audio.playing` also gives each
+group's `volume` and the `level` it is heard at now (with its parents, mute, Sound Areas and
+ducking).
 
 The Project panel draws each folder in a colour and may put a small badge in its lower-right corner.
 `project.folder.style` (`{path, color?, badge?}`) sets them for a folder of the project (relative to the

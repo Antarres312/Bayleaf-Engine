@@ -16,7 +16,7 @@ pub const STYLE_EXTENSION: &str = "bstyle";
 pub const MAX_RULES: usize = 1024;
 
 /// Every style property, with a value to start from when one is added.
-pub const PROPERTIES: [(&str, &str); 25] = [
+pub const PROPERTIES: [(&str, &str); 30] = [
     ("direction", "row"),
     ("gap", "8px"),
     ("padding", "8px"),
@@ -37,11 +37,16 @@ pub const PROPERTIES: [(&str, &str); 25] = [
     ("borderWidth", "1px"),
     ("radius", "6px"),
     ("fontSize", "18px"),
+    ("fontFamily", "default"),
+    ("fontWeight", "bold"),
+    ("italic", "true"),
     ("textAlign", "center"),
     ("visible", "true"),
     ("opacity", "1"),
     ("accent", "#5fb3f9"),
     ("pointer", "pass"),
+    ("slices", "8px"),
+    ("mirrorInRtl", "true"),
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -76,8 +81,23 @@ impl StyleSheet {
         Ok(sheet)
     }
 
+    /// The file's text; rules that set `slices` make it at least version 3, rules picking an
+    /// on-screen control's kind at least version 4, rules choosing a font at least version 5, and
+    /// rules setting `mirrorInRtl` at least version 6.
     pub fn to_text(&self) -> String {
-        let mut text = serde_json::to_string_pretty(self).unwrap_or_default();
+        let needed = if self.rules.iter().any(|r| r.set.contains_key(MIRROR_PROPERTY)) {
+            crate::MIRROR_VERSION
+        } else if self.rules.iter().any(|r| r.set.keys().any(|p| is_font_property(p))) {
+            crate::FONTS_VERSION
+        } else if self.rules.iter().any(|r| r.kind.is_some_and(Kind::is_on_screen)) {
+            crate::SCREEN_CONTROLS_VERSION
+        } else if self.rules.iter().any(|r| r.set.contains_key("slices")) {
+            crate::SLICES_VERSION
+        } else {
+            0
+        };
+        let written = if self.version < needed { &Self { version: needed, ..self.clone() } } else { self };
+        let mut text = serde_json::to_string_pretty(written).unwrap_or_default();
         text.push('\n');
         text
     }
@@ -195,6 +215,14 @@ pub struct Style {
     pub border_width: f32,
     pub radius: f32,
     pub font_size: f32,
+    /// A font file of the project (`.ttf`, `.otf`), relative to the project folder; empty for the
+    /// game's font (Project Settings > Game Text), else the built-in face.
+    pub font_family: String,
+    /// 100 (thin) to 900 (black); 400 is regular, 700 bold. A weight or slant the named file lacks
+    /// takes the file of its family beside it that has it, when there is one.
+    pub font_weight: u16,
+    /// Slanted letters: the italic file of the family, when there is one.
+    pub italic: bool,
     pub text_align: TextAlign,
     pub visible: bool,
     pub opacity: f32,
@@ -203,6 +231,14 @@ pub struct Style {
     /// Whether it takes the pointer, so a click on it does not also reach the game; `None` for
     /// the default: controls, elements with On Click and boxes with a background take it.
     pub pointer: Option<bool>,
+    /// An image's borders in its own pixels (top, right, bottom, left), cut off so its corners keep
+    /// their size and its edges and middle stretch: drawn in nine parts. All 0 draws it whole.
+    pub slices: [f32; 4],
+    /// How wide the borders are drawn: the slices' pixels, scaled with the layout.
+    pub slice_size: [f32; 4],
+    /// An image that points one way (an arrow, a hand): drawn as in a mirror while the game plays
+    /// in a language read from right to left, as the interface around it is.
+    pub mirror_in_rtl: bool,
 }
 
 const WHITE: Color = Color([255, 255, 255, 255]);
@@ -232,11 +268,17 @@ impl Style {
             border_width: 0.0,
             radius: 0.0,
             font_size: 18.0,
+            font_family: String::new(),
+            font_weight: 400,
+            italic: false,
             text_align: TextAlign::Start,
             visible: true,
             opacity: 1.0,
             accent: ACCENT,
             pointer: None,
+            slices: [0.0; 4],
+            slice_size: [0.0; 4],
+            mirror_in_rtl: false,
         };
         match kind {
             Kind::Row => style.direction = Direction::Row,
@@ -267,6 +309,23 @@ impl Style {
                 style.height = Length::Px(16.0);
                 style.background = Color([40, 40, 40, 200]);
                 style.radius = 8.0;
+            }
+            Kind::Stick => {
+                style.width = Length::Px(140.0);
+                style.height = Length::Px(140.0);
+                style.background = Color([255, 255, 255, 40]);
+                style.border_color = Color([255, 255, 255, 140]);
+                style.border_width = 2.0;
+                style.radius = 70.0;
+            }
+            Kind::ScreenButton => {
+                style.width = Length::Px(72.0);
+                style.height = Length::Px(72.0);
+                style.background = Color([255, 255, 255, 50]);
+                style.border_color = Color([255, 255, 255, 160]);
+                style.border_width = 2.0;
+                style.radius = 36.0;
+                style.text_align = TextAlign::Center;
             }
             Kind::Panel | Kind::Column | Kind::Text | Kind::Image | Kind::Part => {}
         }
@@ -331,6 +390,9 @@ impl Style {
                 }
                 self.font_size = size;
             }
+            "fontFamily" => self.font_family = font_family(value)?,
+            "fontWeight" => self.font_weight = font_weight(value)?,
+            "italic" => self.italic = keyword(value, &[("true", true), ("false", false)])?,
             "textAlign" => self.text_align = keyword(value, &[("start", TextAlign::Start), ("center", TextAlign::Center), ("end", TextAlign::End)])?,
             "visible" => self.visible = keyword(value, &[("true", true), ("false", false)])?,
             "opacity" => {
@@ -342,6 +404,14 @@ impl Style {
             }
             "accent" => self.accent = color(value)?,
             "pointer" => self.pointer = Some(keyword(value, &[("block", true), ("pass", false)])?),
+            "slices" => {
+                let slices = padding(value)?;
+                if slices.iter().any(|s| *s > 4096.0) {
+                    return Err("slices are at most 4096px".to_owned());
+                }
+                (self.slices, self.slice_size) = (slices, slices);
+            }
+            MIRROR_PROPERTY => self.mirror_in_rtl = keyword(value, &[("true", true), ("false", false)])?,
             other => return Err(format!("{other:?} is not a style property; see the list in docs/interface.md")),
         }
         Ok(())
@@ -354,6 +424,44 @@ pub(crate) fn check_property(property: &str, value: &str) -> Result<(), String> 
         return Err(format!("{property}: a value is at most 128 characters"));
     }
     Style::defaults(Kind::Panel).apply(property, value).map_err(|e| if e.starts_with(property) || e.starts_with('"') { e } else { format!("{property}: {e}") })
+}
+
+/// The style property that mirrors a pointing image for languages read from right to left
+/// (version 6).
+pub(crate) const MIRROR_PROPERTY: &str = "mirrorInRtl";
+
+/// Whether a style property chooses the font (version 5).
+pub(crate) fn is_font_property(property: &str) -> bool {
+    matches!(property, "fontFamily" | "fontWeight" | "italic")
+}
+
+/// `default`, or a font file inside the project: a relative path ending in `.ttf` or `.otf`.
+fn font_family(value: &str) -> Result<String, String> {
+    if value == "default" {
+        return Ok(String::new());
+    }
+    let lower = value.to_ascii_lowercase();
+    let path = std::path::Path::new(value);
+    // Relative on every system: no drive, no root, no step up.
+    let inside = !value.contains(':')
+        && !value.starts_with(['/', '\\'])
+        && !value.split(['/', '\\']).any(|part| part == "..")
+        && path.is_relative()
+        && value.len() <= 512;
+    if inside && (lower.ends_with(".ttf") || lower.ends_with(".otf")) {
+        Ok(value.replace('\\', "/"))
+    } else {
+        Err(format!("{value:?} is default, or a .ttf or .otf file of the project, like fonts/Title.ttf"))
+    }
+}
+
+/// `normal` (400), `bold` (700), or a weight from 100 to 900.
+fn font_weight(value: &str) -> Result<u16, String> {
+    match value {
+        "normal" => Ok(400),
+        "bold" => Ok(700),
+        _ => value.parse::<u16>().ok().filter(|w| (100..=900).contains(w)).ok_or_else(|| format!("{value:?} is normal, bold, or a weight from 100 to 900")),
+    }
 }
 
 fn keyword<T: Copy>(value: &str, words: &[(&str, T)]) -> Result<T, String> {

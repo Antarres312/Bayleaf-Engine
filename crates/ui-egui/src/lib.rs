@@ -7,6 +7,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod asset_picker;
+mod bake_progress;
 mod behaviour_panel;
 pub mod brand;
 mod console;
@@ -20,8 +21,10 @@ mod export_window;
 mod file_drop;
 mod file_inspector;
 mod fonts;
-mod frame_readout;
+pub mod frame_readout;
+pub mod game_fonts;
 pub mod game_interface;
+mod game_size;
 mod game_view;
 pub use game_view::picture_rect;
 mod area_select;
@@ -40,20 +43,32 @@ mod inspector;
 pub mod interface_picture;
 mod interface_view;
 mod markdown_view;
+mod merge_window;
 mod modules_window;
 mod new_project_window;
+mod node_inspector;
 mod number;
+mod outside_offer;
+mod overlay;
 mod packs_view;
 pub mod personalization;
+mod placing;
+mod plane_panel;
+mod plugin_parts;
+mod plugins_view;
 pub mod pointer_lock;
 mod profiler_view;
 mod project;
 mod project_settings;
+mod rebuild_view;
+mod saves_section;
 mod scene_settings;
 mod scene_tools;
 mod scene_view;
+mod script_drawings;
 mod script_info;
 mod script_panel;
+mod slice_tool;
 mod spline_tool;
 mod sprite_card;
 mod style_editor;
@@ -62,7 +77,9 @@ mod theme;
 mod thumbnails;
 mod tile_palette;
 mod timeline_view;
+mod usages_view;
 mod value_editor;
+mod view_palette;
 pub mod world_interface;
 
 /// The window's GPU settings: egui's own, also asking for timestamp queries where the adapter has
@@ -123,6 +140,8 @@ pub struct Editor {
     title: String,
     scene_view: scene_view::SceneView,
     game_view: game_view::GameView,
+    /// What scripts drew for the frame, which the Scene and Game views paint.
+    script_drawings: script_drawings::Cache,
     /// Game interfaces drawn over the Game view.
     game_interfaces: game_interface::GameInterfaces,
     /// Interfaces standing in the world, as the Game view and the Scene view draw them.
@@ -138,6 +157,8 @@ pub struct Editor {
     thumbnails: thumbnails::Thumbnails,
     /// Play mode as last frame saw it: starting raises the Game view, stopping the scene view.
     was_playing: bool,
+    /// Where play last stopped in a visual script, so its graph is brought forward once.
+    script_stop: Option<(String, u32)>,
     /// When the model files that objects were placed from last changed, and when they were last
     /// looked at: a model exported again updates its objects.
     model_copies: ModelCopies,
@@ -185,14 +206,22 @@ pub struct Editor {
     pub(crate) scene_selected: bool,
     /// The Export Game window, while it is open.
     export_window: Option<export_window::ExportWindow>,
+    /// An edit naming a file outside the project, held while the editor asks whether to copy it in.
+    outside_offer: Option<outside_offer::Offer>,
+    /// The held edit runs as asked, outside file and all.
+    outside_allowed: bool,
     /// The New Project window, while it is open.
     pub(crate) new_project_window: Option<new_project_window::NewProjectWindow>,
     /// The Modules window, while it is open.
     pub(crate) modules_window: Option<modules_window::ModulesWindow>,
+    /// The Mend Merge Conflicts window, while it is open.
+    pub(crate) mend_window: Option<merge_window::MendWindow>,
     /// The sample counts the window's GPU can draw with, once it is known.
     pub(crate) gpu_samples: Option<Vec<u32>>,
     /// The export running in the background, from Export Game, and how the last one went.
     pub(crate) exports: export_progress::Exports,
+    /// Light baking in the background (Bake Light).
+    pub(crate) bakes: bake_progress::Bakes,
     /// The interface language setting (Window > Language).
     language: String,
     /// How the editor looks to the person using it (Project Settings > Preferences).
@@ -201,16 +230,25 @@ pub struct Editor {
     fonts_language: &'static str,
     /// Closing was confirmed; the next close request is let through.
     close_confirmed: bool,
+    /// The editor rebuilding itself with the project's built-in plugins: what it asked and knows.
+    pub(crate) rebuild: rebuild_view::RebuildView,
+    /// The editor build to start once this editor has closed (`project.plugins.restart`).
+    pub(crate) restarting: Option<bayleaf_engine::plugins::rebuild::Restart>,
     /// Script builds running in the background: the script's name and where the result arrives.
     builds: Vec<(String, std::sync::mpsc::Receiver<Result<bayleaf_engine::code_scripts::Built, String>>)>,
     /// The file clicked in the Project panel, shown in the Inspector while no object is selected.
     inspected_file: Option<file_inspector::Inspected>,
+    /// Nodes selected in the Graph panel, which the Inspector shows until an object or a file is
+    /// selected.
+    inspected_nodes: Option<node_inspector::InspectedNodes>,
     /// Tile sets as shown, and the brush tile maps are painted with.
     tiles: tile_palette::Tiles,
     /// The Scene view's ground brushes (Sculpt Terrain, Paint Terrain, Paint Scatter).
     terrain_brush: terrain_brush::Brush,
     /// The chosen point of the selected Spline, and what the last change to its points did.
     spline: spline_tool::SplineState,
+    /// The plugins' panels' fields, their tools' options, and what their parts showed last.
+    parts: plugin_parts::PartsState,
     /// The Sprite Animation card's clip and frame being edited.
     sprite_clips: sprite_card::ClipEditing,
     /// Gamepads, read in play mode.
@@ -219,6 +257,10 @@ pub struct Editor {
     project_settings: project_settings::Shown,
     /// The open project's packs and what each holds, as last read.
     packs: packs_view::PackCache,
+    /// Which project files name which, as last looked at, and the file Find Usages lists.
+    usages: usages_view::UsageCache,
+    /// A graph node to select and show once its graph (the file) shows, asked by opening a usage.
+    show_node: Option<(std::path::PathBuf, u32)>,
 }
 
 /// `session`, drawing the game's interfaces into the pictures `scene.render` makes.
@@ -243,6 +285,7 @@ impl Default for Editor {
             title: String::new(),
             scene_view: scene_view::SceneView::new(),
             game_view: game_view::GameView::default(),
+            script_drawings: script_drawings::Cache::default(),
             game_interfaces: game_interface::GameInterfaces::default(),
             world_game: world_interface::WorldInterfaces::default(),
             world_scene: world_interface::WorldInterfaces::default(),
@@ -251,6 +294,7 @@ impl Default for Editor {
             interface_preview_screen: 0,
             thumbnails: thumbnails::Thumbnails::default(),
             was_playing: false,
+            script_stop: None,
             model_copies: ModelCopies::default(),
             recent_projects: Vec::new(),
             last_project: None,
@@ -278,23 +322,33 @@ impl Default for Editor {
             form: None,
             scene_selected: false,
             export_window: None,
+            outside_offer: None,
+            outside_allowed: false,
             new_project_window: None,
             modules_window: None,
+            mend_window: None,
             gpu_samples: None,
             exports: export_progress::Exports::default(),
+            bakes: bake_progress::Bakes::default(),
             language: "en".to_owned(),
             personalization: personalization::Personalization::default(),
             fonts_language: "en",
             close_confirmed: false,
+            rebuild: rebuild_view::RebuildView::default(),
+            restarting: None,
             builds: Vec::new(),
             inspected_file: None,
+            inspected_nodes: None,
             tiles: tile_palette::Tiles::default(),
             terrain_brush: terrain_brush::Brush::default(),
             spline: spline_tool::SplineState::default(),
+            parts: plugin_parts::PartsState::default(),
             sprite_clips: sprite_card::ClipEditing::default(),
             gamepads: gamepad::Gamepads::default(),
             project_settings: project_settings::Shown::default(),
             packs: packs_view::PackCache::default(),
+            usages: usages_view::UsageCache::default(),
+            show_node: None,
         }
     }
 }
@@ -335,6 +389,7 @@ impl Editor {
             self.was_playing = self.session.is_playing();
             self.show_panel(if self.was_playing { Panel::Game } else { Panel::Scene });
         }
+        self.show_script_stop();
         egui::Panel::top("menu_bar").frame(egui::Frame::new().fill(t.backdrop).inner_margin(egui::Margin::symmetric(8, 4))).show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 self.logo_mark(ui);
@@ -351,7 +406,13 @@ impl Editor {
                     theme::tag(ui, &crate::i18n::tf("Open to agents: {note}", &[("note", &note.to_string())]), t.accent, t.on_accent);
                 }
                 export_progress::status_indicator(self, ui);
-                ui.label(egui::RichText::new(&self.status).color(t.text_muted));
+                bake_progress::status_indicator(self, ui);
+                rebuild_view::status_indicator(self, ui);
+                let status = ui.label(egui::RichText::new(&self.status).color(t.text_muted));
+                // How a bake went is read out, as it ends away from where the person works.
+                if self.bakes.said.as_ref() == Some(&self.status) {
+                    ui.ctx().accesskit_node_builder(status.id, |node| node.set_live(egui::accesskit::Live::Polite));
+                }
             });
         });
         self.follow_prefab_levels();
@@ -387,8 +448,19 @@ impl Editor {
         }
         if let Some(pressed) = pressed {
             self.graph_view.active = self.graph_view.panel_rect.is_some_and(|panel| panel.contains(pressed));
+            // A press elsewhere (the Scene view, the hierarchy) takes the keyboard from a focused
+            // node or pin, so Delete and the clipboard keys then act on what was pressed.
+            if !self.graph_view.active && self.graph_view.focused {
+                ui.ctx().memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+                self.graph_view.focused = false;
+            }
         }
         file_drop::finish(self, ui.ctx());
+        project::finish_drag(self, ui.ctx());
         self.apply_raise();
         self.update_title(ui.ctx());
         if let Some(text) = self.copy_out.take() {
@@ -396,10 +468,14 @@ impl Editor {
         }
         self.show_form(ui.ctx());
         export_progress::poll(self, ui.ctx());
+        bake_progress::poll(self, ui.ctx());
         export_window::show(self, ui.ctx());
         export_progress::toast(self, ui.ctx());
         new_project_window::show(self, ui.ctx());
         modules_window::show(self, ui.ctx());
+        merge_window::show(self, ui.ctx());
+        rebuild_view::show(self, ui.ctx());
+        outside_offer::show(self, ui.ctx());
         self.guard_close(ui.ctx());
         // Before objects that left with a level are pruned from the selection, it waits for that level.
         self.follow_prefab_levels();
@@ -426,6 +502,7 @@ impl Editor {
     /// Selects only `id` (or nothing).
     pub(crate) fn select_only(&mut self, id: Option<StableId>) {
         self.scene_selected = false;
+        self.inspected_nodes = None;
         self.selected = id;
         self.also_selected.clear();
     }
@@ -445,6 +522,7 @@ impl Editor {
             return;
         }
         self.scene_selected = false;
+        self.inspected_nodes = None;
         if self.selected.is_some() {
             self.also_selected.push(id);
         } else {
@@ -454,6 +532,7 @@ impl Editor {
 
     /// Adds `id` to the selection as the primary object, or takes it out if it is already in.
     pub(crate) fn toggle_selected(&mut self, id: StableId) {
+        self.inspected_nodes = None;
         if self.is_selected(id) {
             if self.selected == Some(id) {
                 self.selected = self.also_selected.pop();
@@ -519,6 +598,11 @@ impl Editor {
         }
         // A project file opens the project's main scene.
         let command = if path.extension().is_some_and(|e| e == bayleaf_engine::project_cmds::PROJECT_EXTENSION) { "project.open" } else { "scene.open" };
+        // A scene a merge left conflicts in is mended first.
+        if command == "scene.open" && merge_window::conflicted(path) {
+            merge_window::open(self, path);
+            return;
+        }
         self.dispatch(command, &json!({ "path": path }), None);
     }
 
@@ -580,6 +664,7 @@ impl Editor {
         let mut keys = if self.session.is_playing() && !ctx.text_edit_focused() { ctx.input(held_keys) } else { Default::default() };
         self.game_view.pointer_lock.begin_frame(ctx, &mut self.session, &mut keys);
         if !self.session.is_playing() {
+            self.gamepads.stop_vibrating();
             // Outside play mode only the animation previews move.
             if self.session.animation_previewing() {
                 self.session.animate(ctx.input(|i| i.stable_dt).min(0.1));
@@ -594,8 +679,13 @@ impl Editor {
         let pad = self.gamepads.read();
         self.game_interfaces.set_pad(pad.as_ref());
         self.session.set_pad(pad);
+        self.session.set_pad_vibrates(self.gamepads.can_vibrate());
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
         self.session.tick(dt);
+        // A vibration the game asked for, where the gamepad can.
+        if let Some(asked) = self.session.take_vibration() {
+            self.gamepads.vibrate(asked.strong, asked.weak, asked.seconds);
+        }
         // The Game view sets the pointer again while it is shown; hidden, the game sees none.
         self.session.set_pointer(None, 0);
         if !self.session.is_paused() {
@@ -664,7 +754,10 @@ impl Editor {
     /// The panel layout as text, for saving between runs.
     pub fn saved_layout(&self) -> Option<String> {
         let readout = frame_readout::Remembered { shown: self.session.profiler().is_watching(), rows: self.game_view.readout.rows };
-        dock::to_text(&self.dock, readout)
+        let view = &self.scene_view;
+        let scene_view = view_palette::Remembered { shown: view.palette_shown, mode: view.mode, overlays: view.overlays };
+        let views = dock::Views { readout, scene_view, game_view: self.game_view.sizes.kept.clone() };
+        dock::to_text(&self.dock, views)
     }
 
     /// Plays sounds out loud in play mode (the app does; tests stay silent).
@@ -676,8 +769,12 @@ impl Editor {
     /// layout when the data is from another version or broken.
     pub fn restore_layout(&mut self, text: &str) -> bool {
         match dock::from_text(text) {
-            Some((dock, readout)) => {
+            Some((dock, dock::Views { readout, scene_view, game_view })) => {
                 self.dock = dock;
+                self.game_view.sizes.restore(game_view);
+                self.scene_view.palette_shown = scene_view.shown;
+                self.scene_view.mode = scene_view.mode;
+                self.scene_view.overlays = scene_view.overlays;
                 self.game_view.readout.rows = readout.rows;
                 if readout.shown {
                     self.dispatch("profile.readout", &json!({ "show": true }), None);
@@ -739,6 +836,18 @@ impl Editor {
                 if panel == Panel::ProjectSettings && ui.button(tl("Modules…")).clicked() {
                     self.open_modules_window();
                     ui.close();
+                }
+            }
+            // The panels of the project's plugins, by the titles they give them.
+            let plugin_panels = plugin_parts::panels(self);
+            if !plugin_panels.is_empty() {
+                ui.separator();
+                for (key, title) in plugin_panels {
+                    let panel = Panel::Plugin(key);
+                    let mut open = dock::is_open(&self.dock, panel);
+                    if ui.checkbox(&mut open, title).changed() {
+                        dock::set_open(&mut self.dock, panel, open);
+                    }
                 }
             }
             ui.separator();
@@ -857,6 +966,29 @@ impl Editor {
             Some("copy") => self.copy_selection(false),
             Some("paste") => self.paste(None),
             _ => {}
+        }
+    }
+
+    /// Lets `project.plugins.restart` end this editor and start another build of it: the editor
+    /// program calls it, and starts [`Self::restart_pending`] once the window has closed.
+    pub fn allow_restart(&mut self) {
+        bayleaf_engine::plugins::rebuild::allow_restart(&mut self.session);
+    }
+
+    /// The editor build to start now that this editor closed for it, if it did.
+    pub fn restart_pending(&self) -> Option<&bayleaf_engine::plugins::rebuild::Restart> {
+        self.restarting.as_ref().filter(|_| self.close_confirmed)
+    }
+
+    /// Starts closing the editor for a restart `project.plugins.restart` asked for, asking about
+    /// unsaved changes first.
+    pub(crate) fn take_restart(&mut self, ctx: &egui::Context) {
+        let Some(restart) = bayleaf_engine::plugins::rebuild::take_restart(&mut self.session) else { return };
+        self.restarting = Some(restart);
+        if self.has_unsaved_changes() {
+            self.close_asked = true;
+        } else {
+            self.close_now(ctx);
         }
     }
 
@@ -1123,7 +1255,8 @@ impl Editor {
         let mut choice = None;
         let modal = egui::Modal::new(egui::Id::unique("unsaved changes")).show(ctx, |ui| {
             ui.set_max_width(420.0);
-            ui.heading(tl("Save changes before closing?"));
+            let restarting = self.restarting.is_some();
+            ui.heading(if restarting { tl("Save changes before restarting?") } else { tl("Save changes before closing?") });
             ui.add_space(theme::GAP);
             if self.session.is_dirty() {
                 let name =
@@ -1136,11 +1269,13 @@ impl Editor {
             }
             ui.add_space(theme::GAP * 2.0);
             ui.horizontal(|ui| {
-                let save = ui.add(egui::Button::new(egui::RichText::new(tl("Save and Close")).color(t.on_accent)).fill(t.accent));
+                let (save_label, discard_label) =
+                    if restarting { (tl("Save and Restart"), tl("Restart Without Saving")) } else { (tl("Save and Close"), tl("Close Without Saving")) };
+                let save = ui.add(egui::Button::new(egui::RichText::new(save_label).color(t.on_accent)).fill(t.accent));
                 if save.clicked() {
                     choice = Some(true);
                 }
-                if ui.button(tl("Close Without Saving")).clicked() {
+                if ui.button(discard_label).clicked() {
                     choice = Some(false);
                 }
                 if ui.button(tl("Cancel")).clicked() {
@@ -1156,6 +1291,9 @@ impl Editor {
             Some(true) => self.close_asked = false,
             Some(false) => self.close_now(ctx),
             None => {}
+        }
+        if !self.close_asked && !self.close_confirmed && self.restarting.take().is_some() {
+            self.status = tl("Restart cancelled").to_owned();
         }
     }
 
@@ -1277,7 +1415,8 @@ impl Editor {
             .into_iter()
             .filter(|c| c.enabled)
             .filter_map(|c| parse_shortcut(c.shortcut).map(|s| (c.id, s)))
-            .filter(|(_, s)| !(panel_keys && s.modifiers.is_none()))
+            // Function keys stay the editor's (Continue on F5 while a graph node has the keyboard).
+            .filter(|(_, s)| !(panel_keys && s.modifiers.is_none() && !function_key(s.logical_key)))
             // A file in the Project panel takes Alt+Left and Alt+Right to go back and forth
             // through its folders, not to move the selected object; a key in the Keyframes panel
             // takes them to move in time.
@@ -1286,6 +1425,9 @@ impl Editor {
                     && s.modifiers == egui::Modifiers::ALT
                     && matches!(s.logical_key, egui::Key::ArrowLeft | egui::Key::ArrowRight))
             })
+            // A file in the Project panel takes Ctrl+A to select every file shown and Ctrl+D to
+            // copy the selected files, not to select or copy objects.
+            .filter(|(_, s)| !(self.project.focused && s.modifiers == egui::Modifiers::COMMAND && matches!(s.logical_key, egui::Key::A | egui::Key::D)))
             .collect();
         for (id, shortcut) in shortcuts {
             if ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
@@ -1323,6 +1465,14 @@ impl Editor {
             Prompt::Dialog => {
                 if id == "project.export" {
                     self.export_window = Some(export_window::ExportWindow::new(self));
+                }
+                // Mend Merge Conflicts asks for the file, then shows its conflicts.
+                if id == "merge.resolve"
+                    && let Some(path) = crate::dialog::FileDialog::new()
+                        .add_filter(tl("Scene or prefab"), &[EXTENSION, bayleaf_engine::prefab_cmds::PREFAB_EXTENSION])
+                        .pick_file()
+                {
+                    merge_window::open(self, &path);
                 }
                 return;
             }
@@ -1370,22 +1520,57 @@ impl Editor {
 
     /// Runs a command and reports the outcome in the status bar. Returns the result on success.
     pub(crate) fn dispatch(&mut self, id: &str, params: &Value, merge_key: Option<&str>) -> Option<Value> {
+        // Light bakes on a thread of its own while the editor stays in use; it answers when done.
+        if id == "light.bake" && self.registry.get(id).is_some_and(|c| (c.enabled)(&self.session).is_ok()) {
+            bake_progress::start(self, params);
+            return None;
+        }
+        // A file picked from outside the project: the editor asks first whether to copy it in.
+        if outside_offer::hold(self, id, params, merge_key) {
+            return None;
+        }
         let label = self.registry.get(id).map_or(id, |c| crate::i18n::tid(c.id, c.label)).trim_end_matches(['…', '.']);
         match self.registry.execute_merging(&mut self.session, id, params, merge_key) {
             Ok(result) => {
                 self.status = crate::i18n::tf("{command}: done", &[("command", label)]);
+                if id.starts_with("tileset.") || id == "asset.sequence.import" {
+                    self.tiles.forget();
+                }
+                // Files moved, made or saved may name others differently: the usages are looked at again.
+                if (id.starts_with("asset.") && !matches!(id, "asset.usages" | "asset.unused" | "asset.uses" | "asset.list" | "asset.info"))
+                    || matches!(id, "scene.save" | "scene.saveAs" | "graph.save" | "graph.saveAs" | "prefab.save" | "project.settings.set")
+                {
+                    self.usages.forget_mended(&result);
+                }
+                // Set Up Scene Merging says when the repository's settings could not be written.
+                if id == "merge.setup"
+                    && result["configured"] == false
+                    && let Some(note) = result["note"].as_str()
+                {
+                    self.status = crate::i18n::tf(
+                        "{command}: .gitattributes is set up, but not the repository's settings: {note}",
+                        &[("command", label), ("note", note)],
+                    );
+                }
                 if matches!(id, "scene.object.duplicate")
                     && let Some(copy) = result.get("id").and_then(Value::as_str).and_then(|s| StableId::parse_hex(s).ok())
                 {
                     self.selected = Some(copy);
+                    self.inspected_nodes = None;
                 }
                 if id == "scene.object.create"
                     && let Some(created) = result.get("id").and_then(Value::as_str).and_then(|s| StableId::parse_hex(s).ok())
                 {
                     self.selected = Some(created);
+                    self.inspected_nodes = None;
                 }
                 if matches!(id, "timeline.new" | "timeline.open") {
                     self.show_panel(Panel::Keyframes);
+                }
+                // What a graph lost to open (values that no longer fit their input) is said.
+                if let Some(warnings) = result.get("warnings").and_then(Value::as_array).filter(|w| id == "graph.open" && !w.is_empty()) {
+                    let said: Vec<&str> = warnings.iter().filter_map(Value::as_str).collect();
+                    self.status = crate::i18n::tf("{command}: {warnings}", &[("command", label), ("warnings", &said.join("; "))]);
                 }
                 if matches!(id, "graph.new" | "graph.open")
                     && let Some(open) = self.session.graph().map(|g| g.id)
@@ -1405,7 +1590,7 @@ impl Editor {
 
     /// When a prefab opens (by a click or a command), the selection waits for its level and the
     /// view frames the prefab; going back restores the selection of the level underneath.
-    fn follow_prefab_levels(&mut self) {
+    pub(crate) fn follow_prefab_levels(&mut self) {
         let depth = self.session.open_prefabs().len();
         while self.prefab_selections.len() < depth {
             self.prefab_selections.push((self.selected, std::mem::take(&mut self.also_selected)));
@@ -1454,6 +1639,41 @@ fn confirm_discard() -> bool {
 }
 
 /// Parses shortcuts such as `Ctrl+Shift+S` or `Delete`. `Ctrl` means Cmd on macOS.
+impl Editor {
+    /// Brings forward the graph of the visual script where play just stopped, opening it if need be.
+    fn show_script_stop(&mut self) {
+        let stop = self.session.script_debug_stop();
+        if stop == self.script_stop {
+            return;
+        }
+        self.script_stop.clone_from(&stop);
+        let Some((file, _)) = stop else { return };
+        let open = self
+            .session
+            .graphs()
+            .iter()
+            .find(|g| g.path.as_deref().and_then(|p| self.session.script_debug_key(p)).as_deref() == Some(file.as_str()))
+            .map(|g| g.id);
+        let id = match open {
+            Some(id) => Some(id),
+            None => {
+                let path = file.split('/').fold(self.session.script_dir(), |path, part| path.join(part));
+                self.dispatch("graph.open", &serde_json::json!({ "path": path }), None);
+                self.session.graph().filter(|g| g.path.as_deref() == Some(path.as_path())).map(|g| g.id)
+            }
+        };
+        if let Some(id) = id {
+            self.show_panel(Panel::Graph(id));
+        }
+    }
+}
+
+/// F1 to F12, which no panel takes for editing.
+fn function_key(key: egui::Key) -> bool {
+    use egui::Key::{F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12};
+    matches!(key, F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 | F9 | F10 | F11 | F12)
+}
+
 fn parse_shortcut(text: &str) -> Option<egui::KeyboardShortcut> {
     let mut parts: Vec<&str> = text.split('+').collect();
     let key = egui::Key::from_name(parts.pop()?)?;

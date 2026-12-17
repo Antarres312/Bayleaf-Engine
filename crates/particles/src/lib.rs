@@ -557,6 +557,7 @@ impl Particles {
                     skin: None,
                     sprite,
                     fade: None,
+                    text: None,
                 });
             }
         }

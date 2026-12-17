@@ -1,0 +1,26 @@
+[package]
+name = "bayleaf-plugin-api"
+description = "L3: the API third-party plugins are written against (docs/plugins.md): components, systems and commands, run built in or isolated as WebAssembly."
+# The API has a version of its own (Semantic Versioning), which plugins' manifests name.
+version = "0.1.1"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+bayleaf-core = { workspace = true }
+bayleaf-ecs = { workspace = true }
+bayleaf-graph = { workspace = true }
+bayleaf-scene = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[features]
+# Plugins built into a program for WebAssembly (a game's web player with its plugins,
+# docs/plugins.md): `export!` gives `bayleaf_plugin()` there, as it does for every other target,
+# instead of the functions an isolated plugin's sandbox calls.
+builtin = []
+
+[lints]
+workspace = true

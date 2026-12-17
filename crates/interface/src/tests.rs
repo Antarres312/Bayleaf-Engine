@@ -4,7 +4,8 @@ use super::*;
 struct Monospace;
 
 impl TextMeasure for Monospace {
-    fn text(&self, text: &str, font_size: f32, wrap: Option<f32>) -> [f32; 2] {
+    fn text(&self, text: &str, style: &Style, wrap: Option<f32>) -> [f32; 2] {
+        let font_size = style.font_size;
         let per = font_size * 0.5;
         let chars = text.chars().count() as f32;
         let line = font_size * 1.25;
@@ -65,6 +66,12 @@ fn layout_files_are_checked_and_say_what_is_wrong() {
     });
     let deep = Layout { root: deep, ..Layout::starter() };
     assert!(deep.validate().is_err(), "nesting has a limit");
+
+    let mut menu = Layout::starter();
+    menu.root.bind = crate::LANGUAGE_MENU.to_owned();
+    assert!(menu.validate().is_ok(), "a panel holds the language menu's buttons");
+    menu.root.children[0].bind = crate::LANGUAGE_MENU.to_owned();
+    assert!(menu.validate().unwrap_err().contains("language menu"), "a text cannot hold them");
 }
 
 #[test]
@@ -360,7 +367,7 @@ fn wrapped_text_in_a_fixed_size_box_keeps_the_height_of_its_lines() {
     };
     let tall_enough = |all: &[Placed<'_>], name: &str| {
         let p = placed(all, name);
-        let needs = Monospace.text(&p.element.text, p.style.font_size, Some(p.rect.w))[1];
+        let needs = Monospace.text(&p.element.text, &p.style, Some(p.rect.w))[1];
         assert!(p.rect.h >= needs - 0.01, "{name} is as tall as its lines at its width: {} against {needs}", p.rect.h);
     };
     // A small sign: a title that wraps over a line of text, in a box too short for both.
@@ -378,4 +385,208 @@ fn wrapped_text_in_a_fixed_size_box_keeps_the_height_of_its_lines() {
     let all = layout(&column, &[], [800.0, 600.0], 1.0, &Monospace);
     tall_enough(&all, "Label");
     assert!(placed(&all, "Label").rect.bottom() <= placed(&all, "Under").rect.y + 0.01, "the row is as tall as its wrapped text");
+}
+
+#[test]
+fn an_image_cut_in_nine_keeps_its_corners_stretches_the_rest_and_shrinks_borders_wider_than_the_box() {
+    let rect = Rect { x: 10.0, y: 20.0, w: 200.0, h: 100.0 };
+    let parts = nine_slices(rect, [32.0, 32.0], [8.0; 4], [16.0; 4]);
+    assert_eq!(parts.len(), 9);
+    let (corner, shows) = parts[0];
+    assert_eq!((corner.w, corner.h), (16.0, 16.0), "a corner is drawn its size however big the box is");
+    assert_eq!((shows.w, shows.h), (0.25, 0.25), "and shows the image's corner, 8 of its 32 pixels");
+    let (middle, shows) = parts[4];
+    assert!(middle.w > 100.0 && shows.w == 0.5, "the middle stretches: {middle:?} {shows:?}");
+    let covered: f32 = parts.iter().map(|(r, _)| r.w * r.h).sum();
+    assert!((covered - rect.w * rect.h).abs() < 1e-3, "the parts fill the box without overlap");
+    // Drawn borders wider than the box shrink alike, leaving no middle column.
+    let narrow = nine_slices(Rect { w: 20.0, ..rect }, [32.0, 32.0], [8.0; 4], [16.0; 4]);
+    assert!(narrow.iter().all(|(r, _)| r.w <= 10.0 + 1e-4), "{narrow:?}");
+    assert_eq!(narrow.len(), 6, "two columns of three");
+    assert_eq!(nine_slices(rect, [32.0, 32.0], [0.0; 4], [0.0; 4]), [(rect, Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 })], "no slices: the image whole");
+
+    // The style property reads as padding does, and the layout scales how wide it is drawn.
+    let mut image = element(Kind::Image, "Frame", &[("slices", "8px 4px"), ("width", "100px"), ("height", "50px")]);
+    image.image = "frame.png".to_owned();
+    let all = layout(&image, &[], [800.0, 600.0], 2.0, &Monospace);
+    let style = &placed(&all, "Frame").style;
+    assert_eq!((style.slices, style.slice_size), ([8.0, 4.0, 8.0, 4.0], [16.0, 8.0, 16.0, 8.0]), "image pixels kept, drawn size scaled");
+    assert!(crate::style::check_property("slices", "-1px").is_err() && crate::style::check_property("slices", "1px 2px 3px").is_err());
+}
+
+#[test]
+fn a_layout_or_style_using_slices_is_written_as_version_3_and_older_ones_keep_theirs() {
+    let mut layout = Layout::starter();
+    layout.version = 1;
+    assert!(layout.to_text().contains("\"version\": 1"), "nothing new in it");
+    layout.root.children[1].style.insert("slices".to_owned(), "6px".to_owned());
+    let written = Layout::from_text(&layout.to_text()).unwrap();
+    assert_eq!(written.version, 3, "an editor that cannot cut images says the file is newer");
+    let mut sheet: StyleSheet =
+        serde_json::from_str(r#"{"format": "bayleaf.style", "version": 2, "rules": [{"kind": "image", "set": {"slices": "4px"}}]}"#).unwrap();
+    assert!(sheet.validate().is_ok());
+    assert_eq!(StyleSheet::from_text(&sheet.to_text()).unwrap().version, 3);
+    sheet.rules.clear();
+    assert_eq!(StyleSheet::from_text(&sheet.to_text()).unwrap().version, 2);
+}
+
+#[test]
+fn a_stick_leans_toward_the_finger_up_to_its_edge_with_a_still_middle() {
+    let rect = Rect { x: 100.0, y: 200.0, w: 100.0, h: 100.0 };
+    let middle = [150.0, 250.0];
+    assert_eq!(stick_value(rect, middle), [0.0, 0.0]);
+    assert_eq!(stick_value(rect, [153.0, 252.0]), [0.0, 0.0], "inside the dead zone");
+    let right = stick_value(rect, [190.0, 250.0]);
+    assert!(right[0] > 0.0 && right[0] < 1.0 && right[1] == 0.0, "partly right: {right:?}");
+    let up = stick_value(rect, [150.0, 210.0]);
+    assert!(up[1] > 0.0 && up[0] == 0.0, "y is up, the screen's down is negative: {up:?}");
+    let far = stick_value(rect, [400.0, -100.0]);
+    assert!((far[0].hypot(far[1]) - 1.0).abs() < 1e-5, "beyond the edge, leaning fully and no further: {far:?}");
+    assert!(far[0] > 0.0 && far[1] > 0.0);
+    let nearer = stick_value(rect, [180.0, 250.0]);
+    assert!(nearer[0] < right[0], "farther from the middle leans more");
+    assert_eq!(stick_value(Rect { w: 0.0, ..rect }, [400.0, 0.0]), [0.0, 0.0], "no room, no lean");
+    assert_eq!(stick_value(rect, [f32::NAN, 0.0]), [0.0, 0.0]);
+}
+
+#[test]
+fn on_screen_controls_are_written_as_version_4_and_only_they_say_when_they_show() {
+    let mut layout = Layout::starter();
+    layout.version = 3;
+    assert!(layout.to_text().contains("\"version\": 3"), "nothing new in it");
+    let mut stick = Element::new(Kind::Stick);
+    stick.name = "Move".to_owned();
+    let mut jump = Element::new(Kind::ScreenButton);
+    jump.name = "Jump".to_owned();
+    jump.shown = Shown::Always;
+    layout.root.children.extend([stick, jump]);
+    let text = layout.to_text();
+    let written = Layout::from_text(&text).unwrap();
+    assert_eq!(written.version, 4, "an editor without on-screen controls says the file is newer");
+    assert_eq!(written.find("Jump").map(|e| e.shown), Some(Shown::Always));
+    assert_eq!(written.find("Move").map(|e| e.shown), Some(Shown::Touch), "on touch devices unless it says");
+    assert!(!text.contains("\"shown\": \"touch\""), "the usual is not written");
+    assert!(Kind::Stick.is_control() && Kind::ScreenButton.is_control(), "keyboard-reachable");
+    // Version 3 files, without them, still read.
+    let mut old = Layout::starter();
+    old.version = 3;
+    assert!(Layout::from_text(&old.to_text()).is_ok());
+    // Only an on-screen control says when it shows.
+    layout.root.children[1].shown = Shown::Always;
+    assert!(layout.validate().is_err());
+}
+
+#[test]
+fn a_style_picking_an_on_screen_control_is_written_as_version_4() {
+    let sheet: StyleSheet =
+        serde_json::from_str(r#"{"format": "bayleaf.style", "version": 3, "rules": [{"kind": "stick", "set": {"width": "120px"}}]}"#).unwrap();
+    assert!(sheet.validate().is_ok());
+    assert_eq!(StyleSheet::from_text(&sheet.to_text()).unwrap().version, 4);
+}
+
+#[test]
+fn a_style_chooses_a_font_file_its_weight_and_slant() {
+    let sheet = StyleSheet::from_text(
+        r#"{"format": "bayleaf.style", "version": 5, "rules": [{"kind": "text", "set": {"fontFamily": "fonts\\Title.TTF", "fontWeight": "bold", "italic": "true"}}, {"name": "Plain", "set": {"fontFamily": "default", "fontWeight": "300"}}]}"#,
+    )
+    .unwrap();
+    let mut title = Element::new(Kind::Text);
+    title.name = "Title".to_owned();
+    let style = Style::of(&title, std::slice::from_ref(&sheet));
+    assert_eq!((style.font_family.as_str(), style.font_weight, style.italic), ("fonts/Title.TTF", 700, true));
+    let mut plain = Element::new(Kind::Text);
+    plain.name = "Plain".to_owned();
+    let style = Style::of(&plain, std::slice::from_ref(&sheet));
+    assert_eq!((style.font_family.as_str(), style.font_weight), ("", 300), "default is the game's font");
+    for (property, value) in
+        [("fontFamily", "../outside.ttf"), ("fontFamily", "C:/Windows/Fonts/arial.ttf"), ("fontFamily", "title.png"), ("fontWeight", "950"), ("italic", "yes")]
+    {
+        assert!(Style::defaults(Kind::Text).apply(property, value).is_err(), "{property}: {value}");
+    }
+}
+
+#[test]
+fn choosing_a_font_writes_version_5_and_older_files_still_read() {
+    let older: StyleSheet =
+        serde_json::from_str(r#"{"format": "bayleaf.style", "version": 4, "rules": [{"kind": "text", "set": {"fontSize": "20px"}}]}"#).unwrap();
+    assert_eq!(StyleSheet::from_text(&older.to_text()).unwrap().version, 4, "nothing new in it");
+    let mut sheet = older.clone();
+    sheet.rules[0].set.insert("fontFamily".to_owned(), "fonts/Title.ttf".to_owned());
+    assert_eq!(StyleSheet::from_text(&sheet.to_text()).unwrap().version, 5, "an editor without fonts says the file is newer");
+    let mut layout = Layout::starter();
+    layout.version = 4;
+    let mut text = Element::new(Kind::Text);
+    text.style.insert("italic".to_owned(), "true".to_owned());
+    layout.root.children.push(text);
+    assert_eq!(Layout::from_text(&layout.to_text()).unwrap().version, 5);
+}
+
+/// A counted text's bind names its key and the game value that counts it; a bind with either part
+/// empty, too long or with a second mark is refused when the layout is checked.
+#[test]
+fn a_counted_text_bind_names_its_key_and_the_value_that_counts_it() {
+    assert_eq!(bind_target("text:apples#apples"), Some((BindScope::Text, "apples#apples")));
+    assert_eq!(text_bind("apples#picked"), ("apples", Some("picked")));
+    assert_eq!(text_bind("menu.start"), ("menu.start", None), "a text without a count");
+    let long = "v".repeat(65);
+    for bad in ["text:apples#", "text:#apples", "text:apples#a#b", "text:apples#\u{7}", &format!("text:apples#{long}")] {
+        let mut layout = Layout::starter();
+        layout.root.children[0].bind = bad.to_owned();
+        assert!(layout.validate().unwrap_err().contains("bind"), "{bad:?} is refused");
+    }
+    let mut layout = Layout::starter();
+    layout.root.children[0].bind = "text:apples#apples".to_owned();
+    assert!(layout.validate().is_ok());
+}
+
+#[test]
+fn a_mirrored_layout_starts_rows_on_the_right_and_keeps_every_box_on_screen() {
+    let mut root = element(Kind::Row, "Bar", &[("width", "200px"), ("height", "40px"), ("padding", "0px 0px 0px 20px"), ("gap", "10px")]);
+    root.children.push(element(Kind::Panel, "First", &[("width", "50px")]));
+    root.children.push(element(Kind::Panel, "Second", &[("width", "30px")]));
+    let mut all = layout(&root, &[], [300.0, 100.0], 1.0, &Monospace);
+    let (first, second) = (placed(&all, "First").rect, placed(&all, "Second").rect);
+    assert!(first.x < second.x, "left to right at first");
+    mirror(&mut all, 300.0);
+    let (bar, first_now, second_now) = (placed(&all, "Bar").rect, placed(&all, "First").rect, placed(&all, "Second").rect);
+    assert!(first_now.x > second_now.x, "the first box is on the right");
+    assert!(bar.right() - first_now.right() > first_now.x - second_now.right(), "the start padding is on the right now");
+    assert!(all.iter().all(|p| inside(p.rect, Rect { x: 0.0, y: 0.0, w: 300.0, h: 100.0 })), "all still on screen");
+    assert_eq!((first_now.w, second_now.w), (first.w, second.w), "sizes stay");
+    let style = &placed(&all, "Bar").style;
+    assert!(style.padding[1] > style.padding[3], "and drawing insets it on the right");
+}
+
+/// A pointing image marked `mirrorInRtl` is drawn as in a mirror: its parts change sides and each
+/// reads its picture from the other edge, so the picture's left border is drawn on the right.
+#[test]
+fn a_pointing_image_mirrors_its_parts_and_the_style_writes_version_6() {
+    let rect = Rect { x: 10.0, y: 20.0, w: 200.0, h: 100.0 };
+    let plain = nine_slices(rect, [32.0, 32.0], [8.0, 4.0, 8.0, 12.0], [16.0, 8.0, 16.0, 24.0]);
+    let mut mirrored = plain.clone();
+    mirror_slices(&mut mirrored, rect);
+    for ((place, shows), (turned, read)) in plain.iter().zip(&mirrored) {
+        assert_eq!(turned.w, place.w, "each part keeps its size");
+        assert!(((turned.x - rect.x) - (rect.right() - place.right())).abs() < 1e-4, "on the other side: {place:?} {turned:?}");
+        assert!(read.w < 0.0 && (read.x + read.w - shows.x).abs() < 1e-6, "read from its other edge: {shows:?} {read:?}");
+    }
+    // The picture's left border (12 pixels, drawn 24 wide) now lies along the right edge.
+    let left_border = mirrored.iter().find(|(_, read)| read.x + read.w == 0.0).unwrap().0;
+    assert!((left_border.right() - rect.right()).abs() < 1e-4 && left_border.w == 24.0, "{left_border:?}");
+    let covered: f32 = mirrored.iter().map(|(r, _)| r.w * r.h).sum();
+    assert!((covered - rect.w * rect.h).abs() < 1e-3, "the parts still fill the box");
+
+    assert!(Style::defaults(Kind::Image).apply("mirrorInRtl", "true").is_ok());
+    assert!(Style::defaults(Kind::Image).apply("mirrorInRtl", "yes").is_err());
+    let mut sheet: StyleSheet =
+        serde_json::from_str(r#"{"format": "bayleaf.style", "version": 5, "rules": [{"class": "arrow", "set": {"width": "20px"}}]}"#).unwrap();
+    assert_eq!(StyleSheet::from_text(&sheet.to_text()).unwrap().version, 5, "nothing new in it");
+    sheet.rules[0].set.insert("mirrorInRtl".to_owned(), "true".to_owned());
+    assert_eq!(StyleSheet::from_text(&sheet.to_text()).unwrap().version, 6, "an editor without it says the file is newer");
+    let mut layout = Layout::starter();
+    layout.version = 5;
+    let mut arrow = Element::new(Kind::Image);
+    arrow.style.insert("mirrorInRtl".to_owned(), "true".to_owned());
+    layout.root.children.push(arrow);
+    assert_eq!(Layout::from_text(&layout.to_text()).unwrap().version, 6);
 }

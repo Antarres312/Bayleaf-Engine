@@ -127,6 +127,12 @@ fn render_components_validate_their_ranges() {
         ("directionalLight", json!({"color": [1, 1, 1], "intensity": -1})),
         ("sprite", json!({"color": [1, 1, 1, 1], "size": [0, 1]})),
         ("sprite", json!({"color": [1, 1, 1, 1], "size": [1, 1], "material": "glow.png"})),
+        ("textLabel", json!({"text": "Hi", "size": 0, "color": [1, 1, 1, 1]})),
+        ("textLabel", json!({"text": "Hi", "size": 1, "color": [1, 1, 1, 1], "font": "title.png"})),
+        ("textLabel", json!({"text": "Hi", "size": 1, "color": [1, 1, 1, 1], "outline": 0.5})),
+        ("textLabel", json!({"text": "Hi", "size": 1, "color": [1, 1, 1, 1], "key": "no spaces"})),
+        ("textLabel", json!({"text": "Hi", "size": 1, "color": [1, 1, 1, 1], "align": "justify"})),
+        ("textLabel", json!({"text": "x".repeat(5000), "size": 1, "color": [1, 1, 1, 1]})),
     ] {
         scene.add_component(a, component).ok();
         assert!(scene.set_component(a, component, bad.clone()).is_err(), "{component} accepted {bad}");
@@ -354,6 +360,9 @@ fn an_inspector_layout_is_checked_against_the_declared_properties() {
     let InspectorItem::Group { closed: true, items: inner, .. } = &items[0] else { panic!("a closed group first: {items:?}") };
     let InspectorItem::Property(speed) = &inner[0] else { panic!("{inner:?}") };
     assert_eq!((speed.range, speed.slider), (Some((0.0, 20.0)), true));
+    assert!(!speed.overridable, "a range holds typed values unless it says otherwise");
+    let past = serde_json::json!([{"property": "speed", "range": [0, 20], "overridable": true}]);
+    assert!(matches!(&parse(&past, &declared).unwrap()[0], InspectorItem::Property(p) if p.overridable), "overridable goes with a range");
     assert!(speed.show_if.as_ref().unwrap().holds(&PropertyValue::Number(1.0)));
     assert!(!speed.show_if.as_ref().unwrap().holds(&PropertyValue::Number(0.0)));
 
@@ -363,6 +372,8 @@ fn an_inspector_layout_is_checked_against_the_declared_properties() {
         (serde_json::json!([{"property": "label", "range": [0, 1]}]), "a range is for numbers"),
         (serde_json::json!([{"property": "speed", "range": [5, 1]}]), "lower first"),
         (serde_json::json!([{"property": "speed", "slider": true}]), "needs a range"),
+        (serde_json::json!([{"property": "speed", "overridable": true}]), "needs a range"),
+        (serde_json::json!([{"note": "x", "overridable": true}]), "does not go with"),
         (serde_json::json!([{"property": "speed", "choices": ["a"]}]), "choices are for"),
         (serde_json::json!([{"button": "Go"}]), "needs the message"),
         (serde_json::json!([{"note": "x", "group": "y"}]), "exactly one"),
@@ -558,6 +569,13 @@ fn shapes_refuse_fields_that_cannot_be_read_and_lay_groups_out_together() {
     let mut ranged = DataField::new("name", PropertyType::Text, PropertyShape::Single);
     ranged.range = Some([0.0, 1.0]);
     assert!(DataShape { fields: vec![ranged], ..DataShape::default() }.validate().is_err(), "a range on text");
+    let loose = DataField { overridable: true, ..field("a") };
+    assert!(DataShape { fields: vec![loose.clone()], ..DataShape::default() }.validate().is_err(), "overridable without a range");
+    let past = DataField { range: Some([0.0, 1.0]), ..loose };
+    let shape = DataShape { fields: vec![past], ..DataShape::default() };
+    assert!(shape.validate().is_ok(), "overridable goes with a range");
+    assert!(matches!(&shape.layout()[0], InspectorItem::Property(p) if p.overridable), "and reaches the Inspector");
+    assert_eq!(DataShape::from_text(&shape.to_text()).unwrap(), shape, "and is kept in the file");
     let mut unknown = field("a");
     unknown.code = "lists:number".to_owned();
     assert!(DataShape { fields: vec![unknown], ..DataShape::default() }.validate().is_err(), "a type code that names nothing");
@@ -586,7 +604,7 @@ lines"
 fn rewrite(path: &std::path::Path) -> Option<String> {
     let refused = || "refused\n".to_owned();
     let text = match path.extension().and_then(|e| e.to_str())? {
-        "bscene" => Scene::load(path).map(|s| format!("{}\n", serde_json::to_string_pretty(&s.to_doc()).unwrap_or_default())).unwrap_or_else(|_| refused()),
+        "bscene" => Scene::load(path).map(|s| s.to_text()).unwrap_or_else(|_| refused()),
         "blight" => crate::lighting::Lighting::load(path).map(|l| l.to_text()).unwrap_or_else(|_| refused()),
         "bpost" => crate::post::PostProcessing::load(path).map(|p| p.to_text()).unwrap_or_else(|_| refused()),
         "bbake" => crate::baked::BakedLight::load(path).map(|b| b.to_text()).unwrap_or_else(|_| refused()),
@@ -595,6 +613,7 @@ fn rewrite(path: &std::path::Path) -> Option<String> {
         "benum" => crate::enums::EnumList::load(path).map(|e| e.to_text()).unwrap_or_else(|_| refused()),
         "btext" => crate::text::TextTable::load(path).map(|t| t.to_text()).unwrap_or_else(|_| refused()),
         "btileset" => crate::tiles::TileSet::load(path).map(|t| t.to_text()).unwrap_or_else(|_| refused()),
+        "bsave" => std::fs::read_to_string(path).ok().and_then(|t| crate::save_game::SaveGame::from_text(&t).ok()).map_or_else(refused, |s| s.to_text()),
         "btimeline" => std::fs::read_to_string(path)
             .ok()
             .and_then(|t| crate::timeline::Timeline::from_json(&t).ok())
@@ -718,6 +737,39 @@ fn game_text_falls_back_to_the_default_language_then_the_key() {
     other.set("menu.quit", "pl", "Wyjdź");
     assert_eq!(texts.add(&other), vec!["menu.quit".to_owned()], "a key a table already gave is a clash");
     assert_eq!(texts.text("menu.quit", "pl"), "Quit", "and the first table's texts stay");
+}
+
+#[test]
+fn counted_game_text_takes_the_languages_form_for_the_count() {
+    use crate::text::{GameTexts, TextTable, missing};
+    let mut table = TextTable::default();
+    table.set("apples.one", "en", "{count} apple");
+    table.set("apples.other", "en", "{count} apples");
+    table.set("apples.one", "pl", "{count} jabłko");
+    table.set("apples.few", "pl", "{count} jabłka");
+    table.set("apples.many", "pl", "{count} jabłek");
+    table.set("lives", "en", "Lives: {count}");
+    let mut texts = GameTexts::new(vec!["en".to_owned(), "pl".to_owned(), "de".to_owned()], "en".to_owned());
+    texts.add(&table);
+    assert_eq!(texts.text_count("apples", "en", 1), "1 apple");
+    assert_eq!(texts.text_count("apples", "en", 3), "3 apples");
+    assert_eq!(texts.text_count("apples", "pl", 22), "22 jabłka");
+    assert_eq!(texts.text_count("apples", "pl", 25), "25 jabłek");
+    assert_eq!(texts.text_count("apples", "de", 2), "2 apples", "a language without the text takes the default's, by its own form");
+    assert_eq!(texts.text_count("lives", "pl", 3), "Lives: 3", "a text without forms serves every count");
+    assert_eq!(texts.text_count("pears", "en", 3), "pears", "a missing key shows itself");
+    let gaps = missing(&table, &["en".to_owned(), "pl".to_owned()]);
+    let gaps: Vec<(&str, &str)> = gaps.iter().map(|m| (m.language.as_str(), m.key.as_str())).collect();
+    assert_eq!(gaps, [("pl", "lives")], "forms a language does not use (few and many in English, other in Polish) are not missing in it");
+}
+
+#[test]
+fn a_language_is_named_in_itself_for_the_language_menu() {
+    use crate::text::own_name;
+    assert_eq!(own_name("PL"), Some("Polski"));
+    assert_eq!(own_name("zh-TW"), Some("繁體中文"), "Taiwan writes Traditional characters");
+    assert_eq!(own_name("de-AT"), Some("Deutsch"), "a region falls back to its language");
+    assert_eq!(own_name("tlh"), None);
 }
 
 #[test]
@@ -871,4 +923,79 @@ fn text_tables_go_to_translators_and_back_as_csv_and_tsv() {
     assert!(from_delimited("key,en\nbad key,Hi\n", ',').is_err(), "a row's key is checked");
     assert!(from_delimited("key,en\nintro,\"Hi\n", ',').is_err(), "an open quote");
     assert!(from_delimited("key,en\nintro,a,b\n", ',').is_err(), "more cells than languages");
+}
+
+#[test]
+fn a_shadow_caster_2d_s_opacity_and_a_light_2d_s_size_read_from_older_files_and_are_checked() {
+    use crate::components::{Light2d, SceneComponent, ShadowCaster2d};
+    let older: ShadowCaster2d = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(older.opacity, 1.0, "a caster from before opacity stops all light");
+    let lamp: Light2d =
+        serde_json::from_value(json!({"kind": "point", "color": [1, 1, 1], "intensity": 1, "radius": 5, "falloff": 1, "angle": 60, "softness": 0.3})).unwrap();
+    assert_eq!(lamp.size, 0.0, "a light from before size takes a tenth of its radius");
+    for bad in [-0.1, 1.5, f32::NAN] {
+        assert!(ShadowCaster2d { opacity: bad }.validate().is_err(), "opacity {bad}");
+    }
+    for bad in [-1.0, f32::INFINITY, 1e9] {
+        assert!(Light2d { size: bad, ..Light2d::default() }.validate().is_err(), "size {bad}");
+    }
+}
+
+#[test]
+fn arabic_hebrew_and_their_scripts_read_from_the_right_and_others_do_not() {
+    for code in ["ar", "he", "fa-IR", "ur", "az-Arab", "AR-eg"] {
+        assert!(crate::text::right_to_left(code), "{code}");
+    }
+    for code in ["en", "pl", "ja", "ku-Latn", "zh-Hant", "x"] {
+        assert!(!crate::text::right_to_left(code), "{code}");
+    }
+}
+
+#[test]
+fn a_plugin_component_no_type_stands_for_is_kept_as_written_through_files_and_undo() {
+    let (mut scene, [a, ..]) = tree();
+    let key = "test.keptOnly.wobble";
+    let value = json!({"amount": 2.5, "mode": "soft"});
+    scene.add_plugin_component(a, key, value.clone()).unwrap();
+    assert!(scene.add_plugin_component(a, key, json!({})).is_err(), "an object has a component once");
+    assert!(scene.add_plugin_component(a, "nodots", json!({})).is_err(), "only dotted plugin keys are kept this way");
+    assert!(scene.components(a).unwrap().iter().any(|(name, v)| *name == key && *v == value));
+    // Read back from a file without the plugin's code.
+    let doc = scene.to_doc();
+    let again = Scene::from_doc(&serde_json::from_str::<SceneDoc>(&serde_json::to_string(&doc).unwrap()).unwrap()).unwrap();
+    assert_eq!(again.component(a, key).unwrap(), value, "a scene file keeps it as written");
+    assert_eq!(again.to_doc(), doc);
+    // Changed and removed while recording, then taken back.
+    scene.record_changes();
+    scene.set_component(a, key, json!({"amount": 9})).unwrap();
+    scene.remove_component(a, key).unwrap();
+    assert!(!scene.has_component(a, key));
+    let changes = scene.take_changes().unwrap();
+    scene.undo_changes(&changes).unwrap();
+    assert_eq!(scene.component(a, key).unwrap(), value, "undo brings it back as it was");
+    assert!(matches!(scene.component(a, "test.keptOnly.other"), Err(SceneError::MissingComponent { .. })));
+}
+
+#[test]
+fn a_plugin_component_of_a_registered_type_is_stored_as_that_type() {
+    #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(default)]
+    struct Spin {
+        speed: f64,
+    }
+    let key = "test.typed.spin";
+    crate::registry::register_native(crate::registry::ComponentKind::of_value::<Spin>(key, "Spin", "Test/Spin")).unwrap();
+    assert!(
+        crate::registry::register_native(crate::registry::ComponentKind::of_value::<Spin>("spin", "Spin", "")).is_err(),
+        "a plugin's key has the plugin's id"
+    );
+    let mut scene = Scene::new();
+    let a = scene.create_object(None, "A").unwrap();
+    scene.add_component(a, key).unwrap();
+    scene.set_component(a, key, json!({"speed": 3.0})).unwrap();
+    assert_eq!(scene.get::<Spin>(a), Some(&Spin { speed: 3.0 }), "systems reach it as itself");
+    let doc = scene.to_doc();
+    let again = Scene::from_doc(&doc).unwrap();
+    assert_eq!(again.get::<Spin>(a), Some(&Spin { speed: 3.0 }));
+    assert!(scene.set_component(a, key, json!({"speed": "fast"})).is_err(), "a value of the wrong shape is refused");
 }

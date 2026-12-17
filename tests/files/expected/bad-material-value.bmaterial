@@ -1,1 +1,16 @@
-refused
+{
+  "format": "bayleaf.graph",
+  "version": 17,
+  "domain": "material",
+  "nodes": [
+    {
+      "id": 1,
+      "kind": "output",
+      "position": [
+        300.0,
+        0.0
+      ]
+    }
+  ],
+  "links": []
+}

@@ -32,23 +32,54 @@ impl GraphDoc {
     }
 }
 
-/// The catalogs of every graph domain.
+/// Each graph domain's own node kinds, before the modules add theirs.
 const CATALOGS: [&Catalog; 4] =
     [&bayleaf_render::material::CATALOG, &bayleaf_script::visual::CATALOG, &bayleaf_animation::states::CATALOG, &bayleaf_behaviour::CATALOG];
 
-/// The node kinds of `domain` (`material`, `script`, `animation` or `behaviour`).
+/// The node kinds the engine's modules add through the node framework (`docs/plugins.md`), each
+/// set with the domain it goes into. Every module's set is registered, on in the project or not
+/// and in this build or not, so graphs that use them always open; a project with the module off
+/// keeps such nodes, reported, and cannot add more ([`crate::modules::node_off_in`]).
+pub fn module_kinds() -> [(&'static Catalog, &'static bayleaf_graph::KindSet); 1] {
+    [(&bayleaf_script::visual::CATALOG, &crate::spline_nodes::SET)]
+}
+
+/// Registers [`module_kinds`] once, when the engine starts: before any command runs and before
+/// any graph is read.
+pub fn register_kinds() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for (base, set) in module_kinds() {
+            // A refused set is a mistake in the engine's own kinds, which the tests catch; the rest
+            // still register.
+            let _ = bayleaf_graph::register(base, *set);
+        }
+    });
+}
+
+/// The node kinds of `domain` (`material`, `script`, `animation` or `behaviour`): its own and
+/// those the modules registered.
 pub fn catalog_for_domain(domain: &str) -> Option<&'static Catalog> {
-    CATALOGS.into_iter().find(|c| c.domain == domain)
+    register_kinds();
+    CATALOGS.into_iter().find(|c| c.domain == domain).map(bayleaf_graph::registered)
 }
 
 /// The domain whose files have `path`'s extension.
 pub fn catalog_for_path(path: &Path) -> Option<&'static Catalog> {
     let extension = path.extension()?.to_str()?;
-    CATALOGS.into_iter().find(|c| c.extension == extension)
+    register_kinds();
+    CATALOGS.into_iter().find(|c| c.extension == extension).map(bayleaf_graph::registered)
+}
+
+/// Every graph domain's catalog, with the kinds the modules registered.
+pub fn catalogs() -> Vec<&'static Catalog> {
+    register_kinds();
+    CATALOGS.into_iter().map(bayleaf_graph::registered).collect()
 }
 
 /// What stops `graph` from compiling, or nothing.
 pub fn problems(graph: &Graph) -> Vec<Problem> {
+    register_kinds();
     let result = match graph.domain.as_str() {
         "material" => bayleaf_render::material::compile(graph).map(|_| ()),
         "script" => bayleaf_script::visual::compile(graph).map(|_| ()),
@@ -59,25 +90,61 @@ pub fn problems(graph: &Graph) -> Vec<Problem> {
     result.err().unwrap_or_default()
 }
 
+/// [`problems`], then each node whose kind belongs to a module the project turned off: the node
+/// stays as it was, but does nothing until the module is on again.
+pub fn graph_problems(session: &Session, graph: &Graph) -> Vec<Problem> {
+    let mut out = problems(graph);
+    let Some(catalog) = catalog_for_domain(&graph.domain) else { return out };
+    for node in &graph.nodes {
+        if let Some(module) = crate::modules::node_off_in(session, catalog, &node.kind) {
+            let label = catalog.get(&node.kind).map_or(node.kind.as_str(), |d| d.label);
+            out.push(Problem::on(node.id, crate::modules::off_message(label, module)));
+        }
+        // A plugin's node whose plugin does not run here: kept, reported (its compile says so too).
+        if let Some(why) = crate::plugins::nodes::node_off(session, catalog, &node.kind)
+            && !out.iter().any(|p| p.node == Some(node.id) && p.message == why)
+        {
+            out.push(Problem::on(node.id, why));
+        }
+    }
+    out
+}
+
 fn has_graph(session: &Session) -> Result<(), crate::Message> {
     if session.graph.is_some() { Ok(()) } else { Err(crate::msg!("open or create a graph first")) }
 }
 
-fn spec(id: &'static str, label: &'static str, params: &'static str, mutates: Mutates, run: crate::RunFn) -> CommandSpec {
-    let enabled: crate::EnabledFn =
-        if id.starts_with("graph.node.") || id.starts_with("graph.link.") || id.starts_with("graph.comment.") || matches!(id, "graph.save") {
-            has_graph
-        } else {
-            always
-        };
+pub(crate) fn spec(id: &'static str, label: &'static str, params: &'static str, mutates: Mutates, run: crate::RunFn) -> CommandSpec {
+    let enabled: crate::EnabledFn = if id.starts_with("graph.node.")
+        || id.starts_with("graph.nodes.")
+        || id.starts_with("graph.link.")
+        || id.starts_with("graph.comment.")
+        || matches!(id, "graph.save")
+    {
+        has_graph
+    } else {
+        always
+    };
     CommandSpec { id, label, menu: "", shortcut: "", params, prompt: Prompt::None, mutates, enabled, run }
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
-        spec("graph.catalog", "Graph Node Kinds", "{domain: \"material\" | \"script\" | \"animation\" | \"behaviour\"}", Mutates::No, graph_catalog),
+        spec(
+            "graph.catalog",
+            "Graph Node Kinds",
+            "{domain: \"material\" | \"script\" | \"animation\" | \"behaviour\"}: every node kind of the domain, the modules' and the project's plugins' registered ones too: {kind, label, category, description, inputs, outputs, settings, version, search?, module?, plugin?, off?}; each setting is {name, label, kind: its type and default ({float}, {color}, {vec3}, {text}, {name}, {choice: [...]}, \"names\", {points}), range?: [low, high], unit?, files?: the extensions of the project files it names}; module is the module that added the kind, plugin the plugin (its kind is the plugin's id, a dot and a name), off that module or plugin when it does not run in the project (its nodes are kept and reported, and not added)",
+            Mutates::No,
+            graph_catalog,
+        ),
         spec("graph.new", "New Graph", "{domain: \"material\" | \"script\" | \"animation\" | \"behaviour\"}", Mutates::No, graph_new),
-        spec("graph.open", "Open Graph", "{path} (.bmaterial, .bscript, .banim or .bbehaviour)", Mutates::No, graph_open),
+        spec(
+            "graph.open",
+            "Open Graph",
+            "{path} (.bmaterial, .bscript, .banim or .bbehaviour): returns what graph.get does, with {warnings} when values kept for inputs that no longer fit the input's type were dropped to open it (the graph is then unsaved)",
+            Mutates::No,
+            graph_open,
+        ),
         spec("graph.save", "Save Graph", "{path?} (needed for a graph that has no file yet)", Mutates::No, graph_save),
         spec(
             "graph.close",
@@ -101,10 +168,17 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             graph_list,
         ),
         spec("graph.activate", "Use Graph", "{id} or {path}: makes that open graph the one the graph.* commands work on", Mutates::No, graph_activate),
-        spec("graph.node.add", "Add Node", "{kind, position: [x, y]}", Mutates::Graph, node_add),
+        spec("graph.node.add", "Add Node", "{kind, position: [x, y], values?: {name: value}}", Mutates::Graph, node_add),
         spec("graph.node.remove", "Remove Node", "{node}", Mutates::Graph, node_remove),
         spec("graph.node.move", "Move Node", "{node, position: [x, y]}", Mutates::Graph, node_move),
         spec("graph.node.set", "Set Node Value", "{node, name, value} (null restores the default)", Mutates::Graph, node_set),
+        spec(
+            "graph.nodes.set",
+            "Set Value of Nodes",
+            "{nodes: [id], name, value}: sets the setting or input value name of every node listed to value (null restores each one's default), as graph.node.set does each, in one undo step; refused, changing none, when any node lacks it or refuses the value",
+            Mutates::Graph,
+            nodes_set,
+        ),
         spec("graph.node.copy", "Copy Nodes", "{nodes: [id]}: returns {text}, the nodes and the links between them as clipboard text", Mutates::No, node_copy),
         spec(
             "graph.node.paste",
@@ -134,7 +208,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "graph.variable.add",
             "Add Variable",
-            "{name, type: \"number\" | \"wholeNumber\" | \"vector\" | \"trueFalse\" | \"text\" | \"object\" | \"color\" | \"prefab\" | \"sound\" | \"material\" | \"data\", shape?, key?, start?}: declares a variable of a visual script, starting at start (else zero); a file type (prefab, sound, material, data) holds a path in the project of a file of that kind, or \"\" for none, which nodes read as text; shape \"list\" or \"map\" makes it a list (items in order, by index from 0) or a map (values under keys of type key, else text; not a file type) of that type, starting empty or with start ([...] or {...}); in a behaviour tree it declares a tree value, of one number, whole number, true/false, vector or object",
+            "{name, type: \"number\" | \"wholeNumber\" | \"vector\" | \"trueFalse\" | \"text\" | \"object\" | \"color\" | \"prefab\" | \"sound\" | \"material\" | \"data\" | \"component\" | a component type's valueType (\"component/Character\", from graph.types), shape?, key?, start?}: declares a variable of a visual script, starting at start (else zero; a component starts as none); a file type (prefab, sound, material, data) holds a path in the project of a file of that kind, or \"\" for none, which nodes read as text; shape \"list\" or \"map\" makes it a list (items in order, by index from 0) or a map (values under keys of type key, else text; not a file type) of that type, starting empty or with start ([...] or {...}); in a behaviour tree it declares a tree value, of one number, whole number, true/false, vector, object, text or file, or a list of them, or a map of them by text",
             Mutates::Graph,
             variable_add,
         ),
@@ -156,7 +230,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "graph.property.set",
             "Change Property",
-            "{name, rename?, type?, shape?, key?, default?, inspector?}: a new default, a new type or shape (as for variables; options that no longer fit go), a new name that its Property and Set Property nodes follow, or how the Inspector shows it ({label?, hint?, group?, range?, slider?, readOnly?, choices?, choicesFrom?, showIf?}; choicesFrom names an enum file (.benum) whose names are the choices; {} for a plain row)",
+            "{name, rename?, type?, shape?, key?, default?, inspector?}: a new default, a new type or shape (as for variables; options that no longer fit go), a new name that its Property and Set Property nodes follow, or how the Inspector shows it ({label?, hint?, group?, range?, slider?, overridable?, readOnly?, choices?, choicesFrom?, showIf?}; choicesFrom names an enum file (.benum) whose names are the choices; {} for a plain row)",
             Mutates::Graph,
             property_set,
         ),
@@ -198,6 +272,27 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Mutates::Graph,
             menu_set,
         ),
+        spec(
+            "graph.types",
+            "List Component Types",
+            "{type?}: every component type pins and values may be of (the built-in components, then the project's scripts), or only the one named: its id, code, label, bases, valueType (for variables and functions) and the nodes a component of it goes into, its bases' too ({label, kind, values, input}: graph.node.add with kind and values, then a link into input)",
+            Mutates::No,
+            types,
+        ),
+        spec(
+            "graph.functions",
+            "List Script Functions",
+            "{script?, object?}: the functions scripts let others call: the named script's (its bases' too), else those of the scripts on the object (what a behaviour tree's Run Function on it calls), else every project script's. Each {script, name, inputs, outputs, invoke, tree}: invoke when Call Function calls it through a component (graph.node.set script, then function, fills the node's inputs and outputs, which it gives back at once with Called), tree when Run Function does",
+            Mutates::No,
+            functions,
+        ),
+        spec(
+            "graph.base.set",
+            "Set Base Script",
+            "{base}: the script the visual script derives from, by name (Mover); empty for none. Its components are then of that script's type too",
+            Mutates::Graph,
+            base_set,
+        ),
     ]
 }
 
@@ -215,25 +310,55 @@ fn is_behaviour(catalog: &Catalog) -> bool {
     catalog.domain == bayleaf_behaviour::CATALOG.domain
 }
 
-/// A tree value holds one number, whole number, true/false, vector or object.
-fn check_tree_value(ty: bayleaf_graph::VariableType, shape: Option<bayleaf_graph::Shape>) -> Result<(), CommandError> {
-    if !bayleaf_behaviour::catalog::VALUE_TYPES.contains(&ty) || shape.is_some_and(|s| !s.is_single()) {
-        return Err(CommandError::Said(crate::msg!("a tree value holds one number, whole number, true/false, vector or object")));
+/// A tree value holds one number, whole number, true/false, vector, object, text or file, or a
+/// list of them, or a map of them by text.
+fn check_tree_value(
+    ty: bayleaf_graph::VariableType,
+    shape: Option<bayleaf_graph::Shape>,
+    key: Option<bayleaf_graph::VariableType>,
+) -> Result<(), CommandError> {
+    let by_other = shape == Some(bayleaf_graph::Shape::Map) && key.is_some_and(|k| k != bayleaf_graph::VariableType::Text);
+    if !bayleaf_behaviour::catalog::VALUE_TYPES.contains(&ty) || shape.is_some_and(|s| !bayleaf_behaviour::catalog::VALUE_SHAPES.contains(&s)) || by_other {
+        return Err(CommandError::Said(crate::msg!(
+            "a tree value holds one number, whole number, true/false, vector, object, text or file, or a list of them, or a map of them by text"
+        )));
     }
     Ok(())
 }
 
-/// After a tree value `name` changed type: its Tree Value and Set Value nodes take the new type.
-fn follow_tree_value(graph: &mut Graph, name: &str, ty: bayleaf_graph::VariableType) -> Result<(), CommandError> {
-    let catalog = &bayleaf_behaviour::CATALOG;
-    let named: Vec<u32> = graph
+/// The behaviour tree node kinds that name a tree value by their `name` setting.
+fn tree_value_kinds() -> Vec<&'static str> {
+    let catalog = &bayleaf_behaviour::catalog::VALUE_KINDS;
+    catalog.iter().chain(&bayleaf_behaviour::catalog::LIST_KINDS).chain(&bayleaf_behaviour::catalog::MAP_KINDS).copied().collect()
+}
+
+/// The `item` a behaviour tree node of `kind` naming a value of `ty` and `shape` keeps: a list
+/// node always works on a list, a map node on a map (and names another value only by mistake,
+/// which the tree says).
+fn tree_item(kind: &str, ty: bayleaf_graph::VariableType, shape: bayleaf_graph::Shape) -> Value {
+    let shape = if bayleaf_behaviour::catalog::LIST_KINDS.contains(&kind) {
+        bayleaf_graph::Shape::List
+    } else if bayleaf_behaviour::catalog::MAP_KINDS.contains(&kind) {
+        bayleaf_graph::Shape::Map
+    } else {
+        shape
+    };
+    bayleaf_behaviour::catalog::shaped_item_value(ty, shape)
+}
+
+/// After a tree value `name` changed type or shape: its Tree Value, Set Value and list nodes take
+/// the new type.
+fn follow_tree_value(graph: &mut Graph, name: &str, ty: bayleaf_graph::VariableType, shape: bayleaf_graph::Shape) -> Result<(), CommandError> {
+    let catalog = bayleaf_graph::registered(&bayleaf_behaviour::CATALOG);
+    let kinds = tree_value_kinds();
+    let named: Vec<(u32, String)> = graph
         .nodes
         .iter()
-        .filter(|n| bayleaf_behaviour::catalog::VALUE_KINDS.contains(&n.kind.as_str()) && n.values.get("name").and_then(Value::as_str) == Some(name))
-        .map(|n| n.id)
+        .filter(|n| kinds.contains(&n.kind.as_str()) && n.values.get("name").and_then(Value::as_str) == Some(name))
+        .map(|n| (n.id, n.kind.clone()))
         .collect();
-    for id in named {
-        graph.set_value(catalog, id, "item", bayleaf_behaviour::catalog::item_value(ty)).map_err(failed)?;
+    for (id, kind) in named {
+        graph.set_value(catalog, id, "item", tree_item(&kind, ty, shape)).map_err(failed)?;
         graph.drop_unfit_links(catalog, id);
     }
     Ok(())
@@ -267,7 +392,7 @@ fn variable_add(session: &mut Session, params: &Value) -> Result<Value, CommandE
     let p: VariableAddParams = parse(params)?;
     let (graph, catalog) = open_values(session)?;
     if is_behaviour(catalog) {
-        check_tree_value(p.ty, p.shape)?;
+        check_tree_value(p.ty, p.shape, p.key)?;
     }
     let mut trial = graph.clone();
     trial.add_variable(&p.name, p.ty, None).map_err(failed)?;
@@ -297,9 +422,9 @@ struct VariableSetParams {
 }
 
 /// The node kinds that name a declaration by their `name` setting: its Get and Set nodes (`kinds`),
-/// and the list and map nodes.
+/// and Get List and Get Map.
 fn naming_kinds(kinds: [&'static str; 2]) -> Vec<&'static str> {
-    kinds.into_iter().chain(bayleaf_script::visual::COLLECTION_KINDS).collect()
+    kinds.into_iter().chain(bayleaf_script::visual::COLLECTION_GETTERS).collect()
 }
 
 /// After a declaration `name` went from `old` to `new` type and shape: its Get and Set nodes (`kinds`)
@@ -312,7 +437,7 @@ fn follow_retype(
     new: (bayleaf_graph::VariableType, bayleaf_graph::Shape, bayleaf_graph::VariableType),
     kinds: [&'static str; 2],
 ) -> Result<(), CommandError> {
-    let catalog = &bayleaf_script::visual::CATALOG;
+    let catalog = bayleaf_script::visual::catalog();
     if old != new.0 {
         let named: Vec<u32> = graph
             .nodes
@@ -326,7 +451,26 @@ fn follow_retype(
         }
     }
     if !new.1.is_single() {
-        graph.follow_item(catalog, name, new.0, new.2, &bayleaf_script::visual::COLLECTION_KINDS).map_err(failed)?;
+        // The list and map nodes its Get List or Get Map feeds take what it now holds too, so the
+        // links between them stay; their links that no longer fit go.
+        let code = json!([new.0.code(), new.2.code()]);
+        let getters: Vec<u32> = graph
+            .nodes
+            .iter()
+            .filter(|n| bayleaf_script::visual::COLLECTION_GETTERS.contains(&n.kind.as_str()) && n.values.get("name").and_then(Value::as_str) == Some(name))
+            .map(|n| n.id)
+            .collect();
+        let fed: Vec<u32> =
+            graph.links.iter().filter(|l| getters.contains(&l.from.node) && matches!(l.to.pin.as_str(), "list" | "map")).map(|l| l.to.node).collect();
+        for id in &fed {
+            if graph.value(*id, "item") != Some(&code) {
+                graph.set_value(catalog, *id, "item", code.clone()).map_err(failed)?;
+            }
+        }
+        graph.follow_item(catalog, name, new.0, new.2, &bayleaf_script::visual::COLLECTION_GETTERS).map_err(failed)?;
+        for id in fed {
+            graph.drop_unfit_links(catalog, id);
+        }
     }
     Ok(())
 }
@@ -339,12 +483,12 @@ fn variable_set(session: &mut Session, params: &Value) -> Result<Value, CommandE
     let new = (p.ty.unwrap_or(ty), p.shape.unwrap_or(shape), p.key.unwrap_or(key));
     let mut trial = graph.clone();
     if is_behaviour(catalog) {
-        check_tree_value(new.0, Some(new.1))?;
-        if new.0 != ty {
+        check_tree_value(new.0, Some(new.1), Some(new.2))?;
+        if new.0 != ty || new.1 != shape || new.2 != key {
             trial.retype_variable(&p.name, new.0, new.1, new.2).map_err(failed)?;
-            follow_tree_value(&mut trial, &p.name, new.0)?;
+            follow_tree_value(&mut trial, &p.name, new.0, new.1)?;
         }
-        trial.set_variable(&p.name, p.rename.as_deref(), p.start, &bayleaf_behaviour::catalog::VALUE_KINDS).map_err(failed)?;
+        trial.set_variable(&p.name, p.rename.as_deref(), p.start, &tree_value_kinds()).map_err(failed)?;
         // The senses and Spawn keep what they find in values they name: those follow a rename too.
         if let Some(new) = p.rename.as_deref() {
             for node in &mut trial.nodes {
@@ -491,7 +635,7 @@ struct FunctionSetParams {
 
 fn function_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: FunctionSetParams = parse(params)?;
-    let catalog = &bayleaf_script::visual::CATALOG;
+    let catalog = bayleaf_script::visual::catalog();
     open_script(session)?.set_function(catalog, &p.name, p.rename.as_deref(), p.inputs, p.outputs, &bayleaf_script::visual::FUNCTION_KINDS).map_err(failed)?;
     Ok(json!({}))
 }
@@ -520,7 +664,7 @@ fn event_add(session: &mut Session, params: &Value) -> Result<Value, CommandErro
 
 fn event_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: EventSetParams = parse(params)?;
-    let catalog = &bayleaf_script::visual::CATALOG;
+    let catalog = bayleaf_script::visual::catalog();
     open_script(session)?.set_event(catalog, &p.name, p.rename.as_deref(), p.params, &bayleaf_script::visual::EVENT_KINDS).map_err(failed)?;
     Ok(json!({}))
 }
@@ -542,6 +686,46 @@ fn menu_set(session: &mut Session, params: &Value) -> Result<Value, CommandError
     let path = if p.path.trim().is_empty() { String::new() } else { bayleaf_script::menu_path(&p.path).map_err(CommandError::BadParams)? };
     open_script(session)?.menu = path.clone();
     Ok(json!({ "path": path }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BaseParams {
+    base: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TypesParams {
+    #[serde(default, rename = "type")]
+    ty: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FunctionsParams {
+    #[serde(default)]
+    script: Option<String>,
+    #[serde(default)]
+    object: Option<bayleaf_core::StableId>,
+}
+
+fn functions(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: FunctionsParams = parse(params)?;
+    crate::component_types::functions(session, p.script.as_deref(), p.object).map_err(CommandError::Failed)
+}
+
+fn types(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: TypesParams = parse(params)?;
+    crate::component_types::types(session, p.ty.as_deref()).map_err(CommandError::Failed)
+}
+
+fn base_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: BaseParams = parse(params)?;
+    let base = p.base.trim().to_owned();
+    bayleaf_graph::check_base(&base).map_err(CommandError::BadParams)?;
+    open_script(session)?.base = base.clone();
+    Ok(json!({ "base": base }))
 }
 
 #[derive(Deserialize)]
@@ -608,8 +792,18 @@ fn domain(params: &Value) -> Result<&'static Catalog, CommandError> {
         .ok_or_else(|| CommandError::BadParams(format!("unknown domain \"{}\"; use \"material\", \"script\", \"animation\" or \"behaviour\"", p.domain)))
 }
 
-fn graph_catalog(_: &mut Session, params: &Value) -> Result<Value, CommandError> {
-    Ok(domain(params)?.to_json())
+fn graph_catalog(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let catalog = domain(params)?;
+    let mut out = catalog.to_json();
+    // A kind of a module the project turned off says so: it is kept in graphs but not added.
+    for node in out["nodes"].as_array_mut().into_iter().flatten() {
+        let kind = node["kind"].as_str().unwrap_or_default().to_owned();
+        if let Some(module) = crate::modules::node_off_in(session, catalog, &kind) {
+            node["off"] = json!(module.id);
+        }
+    }
+    crate::plugins::nodes::describe(session, catalog, &mut out);
+    Ok(out)
 }
 
 fn graph_new(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -640,9 +834,16 @@ fn graph_open(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         return graph_get(session, &Value::Null);
     }
     let text = std::fs::read_to_string(&path).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?;
-    let graph = Graph::from_json(&text, catalog).map_err(|e| CommandError::Said(crate::msg!("{path}: {e}", path = path.display(), e = e)))?;
-    session.add_graph(GraphDoc { id: 0, graph, path: Some(path), dirty: false });
-    graph_get(session, &Value::Null)
+    let (graph, dropped) =
+        Graph::from_json_mending(&text, catalog).map_err(|e| CommandError::Said(crate::msg!("{path}: {e}", path = path.display(), e = e)))?;
+    // Values that no longer fit their input were dropped to open it: the graph differs from its file.
+    let dirty = !dropped.is_empty();
+    session.add_graph(GraphDoc { id: 0, graph, path: Some(path), dirty });
+    let mut opened = graph_get(session, &Value::Null)?;
+    if dirty {
+        opened["warnings"] = json!(dropped);
+    }
+    Ok(opened)
 }
 
 #[derive(Deserialize)]
@@ -665,6 +866,8 @@ fn graph_save(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     if let Some(doc) = session.graph.as_mut() {
         doc.path = Some(path.clone());
         doc.dirty = false;
+        let id = doc.id;
+        session.mark_saved(crate::Doc::Graph(id));
     }
     Ok(json!({ "path": path }))
 }
@@ -737,7 +940,7 @@ fn graph_get(session: &mut Session, params: &Value) -> Result<Value, CommandErro
         "path": doc.path,
         "dirty": doc.dirty,
         "graph": doc.graph,
-        "problems": problems(&doc.graph),
+        "problems": graph_problems(session, &doc.graph),
         "outputTypes": output_types(&doc.graph),
     }))
 }
@@ -774,18 +977,29 @@ struct AddParams {
     kind: String,
     #[serde(default)]
     position: [f32; 2],
+    /// Settings and input values it is made with, by name, as graph.node.set sets them.
+    #[serde(default)]
+    values: serde_json::Map<String, Value>,
 }
 
 fn node_add(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: AddParams = parse(params)?;
-    if let Some(module) = crate::modules::node_off(session, &p.kind)
-        && session.graph.as_ref().is_some_and(|g| g.graph.domain == bayleaf_script::visual::CATALOG.domain)
+    if let Some(catalog) = session.graph.as_ref().and_then(|g| catalog_for_domain(&g.graph.domain))
+        && let Some(module) = crate::modules::node_off_in(session, catalog, &p.kind)
     {
         return Err(CommandError::Failed(crate::modules::off_message(&format!("The node {}", p.kind), module)));
+    }
+    if let Some(catalog) = session.graph.as_ref().and_then(|g| catalog_for_domain(&g.graph.domain))
+        && let Some(why) = crate::plugins::nodes::node_off(session, catalog, &p.kind)
+    {
+        return Err(CommandError::Failed(why));
     }
     let (graph, catalog) = open(session)?;
     let mut trial = graph.clone();
     let id = trial.add_node(catalog, &p.kind, p.position).map_err(failed)?;
+    for (name, value) in p.values {
+        trial.set_value(catalog, id, &name, value).map_err(failed)?;
+    }
     follow_name(&mut trial, catalog, id)?;
     *graph = trial;
     Ok(json!({ "node": id }))
@@ -795,12 +1009,15 @@ fn node_add(session: &mut Session, params: &Value) -> Result<Value, CommandError
 /// it names is declared with (its Value pin follows), dropping links that no longer fit.
 fn follow_name(graph: &mut Graph, catalog: &bayleaf_graph::Catalog, id: u32) -> Result<(), CommandError> {
     if is_behaviour(catalog) {
-        let Some(node) = graph.nodes.iter().find(|n| n.id == id && bayleaf_behaviour::catalog::VALUE_KINDS.contains(&n.kind.as_str())) else {
+        let Some(node) = graph.nodes.iter().find(|n| n.id == id && tree_value_kinds().contains(&n.kind.as_str())) else {
             return Ok(());
         };
-        let Some(ty) = node.values.get("name").and_then(Value::as_str).and_then(|name| graph.variable(name)).map(|v| v.ty) else { return Ok(()) };
-        if bayleaf_behaviour::catalog::item_type(node) != ty {
-            graph.set_value(catalog, id, "item", bayleaf_behaviour::catalog::item_value(ty)).map_err(failed)?;
+        let Some((ty, shape)) = node.values.get("name").and_then(Value::as_str).and_then(|name| graph.variable(name)).map(|v| (v.ty, v.shape)) else {
+            return Ok(());
+        };
+        let item = tree_item(&node.kind, ty, shape);
+        if node.values.get("item") != Some(&item) {
+            graph.set_value(catalog, id, "item", item).map_err(failed)?;
             graph.drop_unfit_links(catalog, id);
         }
         return Ok(());
@@ -855,14 +1072,84 @@ struct SetParams {
 
 fn node_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: SetParams = parse(params)?;
+    let called = called_after(session, &p)?;
     let (graph, catalog) = open(session)?;
     let mut trial = graph.clone();
+    set_one(&mut trial, catalog, p, called)?;
+    *graph = trial;
+    Ok(json!({}))
+}
+
+/// Sets one node's value in `trial`, and what follows from it.
+fn set_one(trial: &mut Graph, catalog: &Catalog, p: SetParams, called: Option<crate::component_types::CalledFunction>) -> Result<(), CommandError> {
     trial.set_value(catalog, p.node, &p.name, p.value).map_err(failed)?;
     if p.name == "name" {
-        follow_name(&mut trial, catalog, p.node)?;
+        follow_name(trial, catalog, p.node)?;
+    }
+    // A Call Function naming another script's function takes that function's inputs and gives its
+    // outputs, with a component of that script's type.
+    if let Some(called) = called {
+        trial.set_value(catalog, p.node, "bases", json!(called.bases)).map_err(failed)?;
+        trial.set_value(catalog, p.node, "inputs", json!(called.inputs)).map_err(failed)?;
+        trial.set_value(catalog, p.node, "outputs", json!(called.outputs)).map_err(failed)?;
+        trial.drop_unfit_links(catalog, p.node);
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetManyParams {
+    nodes: Vec<u32>,
+    name: String,
+    value: Value,
+}
+
+/// Sets one value on several nodes at once (the Inspector's edit of nodes selected together).
+fn nodes_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: SetManyParams = parse(params)?;
+    if p.nodes.is_empty() {
+        return Err(CommandError::BadParams("name at least one node".to_owned()));
+    }
+    if p.nodes.len() > bayleaf_graph::MAX_NODES {
+        return Err(CommandError::BadParams(format!("a graph has at most {} nodes", bayleaf_graph::MAX_NODES)));
+    }
+    let mut asks = Vec::new();
+    for node in p.nodes.iter().copied().filter({
+        let mut seen = std::collections::HashSet::new();
+        move |n| seen.insert(*n)
+    }) {
+        let ask = SetParams { node, name: p.name.clone(), value: p.value.clone() };
+        let called = called_after(session, &ask)?;
+        asks.push((ask, called));
+    }
+    let (graph, catalog) = open(session)?;
+    let mut trial = graph.clone();
+    for (ask, called) in asks {
+        let node = ask.node;
+        set_one(&mut trial, catalog, ask, called).map_err(|e| match e {
+            CommandError::Failed(why) => CommandError::Failed(format!("node {node}: {why}")),
+            other => other,
+        })?;
     }
     *graph = trial;
     Ok(json!({}))
+}
+
+/// What a Call Function calls once `p` is set, when it names another script's function and the
+/// project can tell: that script's bases and the function's inputs and outputs.
+fn called_after(session: &Session, p: &SetParams) -> Result<Option<crate::component_types::CalledFunction>, CommandError> {
+    let Some(doc) = session.graph.as_ref() else { return Ok(None) };
+    let Some(node) = doc.graph.node(p.node).filter(|n| n.kind == "callFunction") else { return Ok(None) };
+    if !matches!(p.name.as_str(), "script" | "function") {
+        return Ok(None);
+    }
+    let text = |key: &str| if p.name == key { p.value.as_str().map(str::to_owned) } else { node.values.get(key).and_then(Value::as_str).map(str::to_owned) };
+    let (Some(script), Some(function)) = (text("script"), text("function")) else { return Ok(None) };
+    if script.trim().is_empty() || function.trim().is_empty() {
+        return Ok(None);
+    }
+    crate::component_types::called_function(session, &script, &function).map_err(CommandError::Failed)
 }
 
 #[derive(Deserialize)]

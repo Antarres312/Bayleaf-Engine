@@ -10,27 +10,42 @@
 pub mod bake;
 pub mod clusters;
 pub mod decal;
+pub mod depth_picture;
+mod draw_mode;
 mod extract;
 mod gpu;
 mod headless;
 pub mod image_stream;
+pub mod light_map;
 pub mod material;
 pub mod merge;
+pub mod mirrors;
+pub mod occlusion;
+pub mod overlay;
 pub mod particle_system;
 pub mod path;
 mod post;
+mod pyramid;
+mod reflections;
+pub use reflections::{DEFAULT_SCENE_REFLECTION_SIZE, SCENE_REFLECTION_SETTLE, SCENE_REFLECTION_SIZES};
 pub mod sky_light;
 pub mod splat;
+pub mod surface;
+pub mod text;
 mod timing;
+mod wire;
 pub use post::PostSettings;
 mod mesh;
 
 pub use bayleaf_assets as assets;
+pub use depth_picture::{DepthPicture, DepthReader, frame_key};
+pub use draw_mode::DrawMode;
 pub use extract::{
-    AssetSource, BakedLightItem, CameraView, DrawItem, Effects, EffectsAllowed, FileAssets, Frame, FrameOptions, Light2dItem, LightItem, LightKind, Look,
-    MAX_LIGHTS, MAX_LIGHTS_2D, MAX_SHADOW_EDGES_2D, NoAssets, Ray, ShadowSettings, Skin, Sky, SkyImage, SpriteOrder, Viewport, WHOLE_IMAGE, at_detail, bounds,
-    camera_object, extract, extract_with, followed_worlds, game_camera, joint_matrix, material_preview, nearest_hit, object_bounds, object_camera, pick,
-    post_settings, push_parts, scene_camera, skeleton_lines, skin_for,
+    AssetSource, BakedLightItem, CameraView, DrawItem, Effects, EffectsAllowed, FileAssets, Frame, FrameOptions, GivenMesh, Light2dItem, LightItem, LightKind,
+    Look, MAX_BAKED_AREAS, MAX_LIGHTS, MAX_LIGHTS_2D, MAX_REFLECTION_VOLUMES, MAX_SHADOW_EDGES_2D, NoAssets, Ray, ReflectionVolumeItem, ShadowSettings, Skin,
+    Sky, SkyImage, SpriteOrder, Viewport, WHOLE_IMAGE, at_detail, at_detail_fading, bounds, camera_object, detail_fade, extract, extract_with, followed_worlds,
+    game_camera, joint_matrix, material_preview, nearest_hit, object_bounds, object_camera, pick, post_settings, push_parts, scene_camera, skeleton_lines,
+    skin_for,
 };
 pub use gpu::{COLOR_FORMAT, DEFAULT_SAMPLES, RenderStats, RenderTarget, Renderer, SAMPLE_COUNTS, supported_samples, usable_samples};
 pub use headless::{HeadlessGpu, Image, native_backends};

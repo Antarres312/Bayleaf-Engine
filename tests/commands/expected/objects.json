@@ -2,7 +2,7 @@
   "results": [
     {
       "name": "Bayleaf Engine",
-      "version": "0.4.0"
+      "version": "0.6.0"
     },
     {
       "id": "<id 0>"
@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 60
+      "version": 82
     },
     {
       "ids": [
@@ -265,6 +265,11 @@
         "removable": true
       },
       {
+        "label": "Text Label",
+        "name": "textLabel",
+        "removable": true
+      },
+      {
         "label": "Camera",
         "name": "camera",
         "removable": true
@@ -312,6 +317,16 @@
       {
         "label": "Decal",
         "name": "decal",
+        "removable": true
+      },
+      {
+        "label": "Reflection Volume",
+        "name": "reflectionVolume",
+        "removable": true
+      },
+      {
+        "label": "Flat Mirror",
+        "name": "flatMirror",
         "removable": true
       },
       {
@@ -365,13 +380,43 @@
         "removable": true
       },
       {
+        "label": "Cutscene Player",
+        "name": "cutscenePlayer",
+        "removable": true
+      },
+      {
+        "label": "Frame Target",
+        "name": "frameTarget",
+        "removable": true
+      },
+      {
         "label": "Follow Joint",
         "name": "followJoint",
         "removable": true
       },
       {
+        "label": "Inverse Kinematics",
+        "name": "inverseKinematics",
+        "removable": true
+      },
+      {
+        "label": "Skeleton Bodies",
+        "name": "skeletonBodies",
+        "removable": true
+      },
+      {
+        "label": "Bone Body",
+        "name": "boneBody",
+        "removable": true
+      },
+      {
         "label": "Audio Source",
         "name": "audioSource",
+        "removable": true
+      },
+      {
+        "label": "Sound Area",
+        "name": "soundArea",
         "removable": true
       },
       {
@@ -457,6 +502,11 @@
       {
         "label": "Behaviour Tree",
         "name": "behaviourTree",
+        "removable": true
+      },
+      {
+        "label": "Saved Object",
+        "name": "savedObject",
         "removable": true
       },
       {
@@ -571,7 +621,7 @@
             "parent": null
           }
         ],
-        "version": 60
+        "version": 82
       }
     }
   ]

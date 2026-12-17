@@ -17,12 +17,13 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod clip;
+pub mod ik;
 mod motion;
 mod player;
 pub mod states;
 
-pub use clip::{ClipEvent, ClipSource, Clips, FrameClip, ModelClip, NamedClip, NamedTrack};
-pub use motion::{Motion, Number, Parameter, Rig, default_root, pin_root};
+pub use clip::{ClipEvent, ClipSource, Clips, FrameClip, ModelClip, NamedClip, NamedTrack, SharedClip, missing_joints};
+pub use motion::{Motion, Number, Parameter, Rig, default_root, pin_root, plane_weights};
 pub use player::{Layer, MAX_FADE, MAX_LAYERS, MAX_PARAMETERS, Player, Step};
 
 #[cfg(test)]

@@ -5,8 +5,13 @@
 //! scripts. Each element is a node in the accessibility tree with its role and its text, so the
 //! game's interface reads like the editor's. Outside play mode the interface shows as it is
 //! written, as a preview.
+//!
+//! On-screen controls (virtual sticks and on-screen buttons) show on touch devices, or always when
+//! they say so. A finger that starts on one holds it (and the game does not get that finger), as
+//! does the mouse; with the focus, the arrow keys lean a stick and Space or Enter holds a button.
+//! What they hold goes to the session for the Input Map's `screen:` bindings.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -32,7 +37,29 @@ pub struct GameInterfaces {
     /// The gamepad's buttons last frame and this frame (bits as `PAD_BUTTONS`).
     pad_before: u32,
     pad_now: u32,
+    /// Fingers holding an on-screen control, by the window's number for each: the control's name
+    /// and where the finger is.
+    held: HashMap<u64, (String, egui::Pos2)>,
+    /// Fingers the game has (they started on the game view, not on a control).
+    game_fingers: HashSet<u64>,
+    /// Fingers that started on a world panel where an element takes the pointer: the panel's,
+    /// not the game's.
+    pub(crate) world_fingers: HashSet<u64>,
+    /// While a world panel is drawn: the boxes of its elements that take the pointer.
+    pub(crate) taking: Option<Vec<egui::Rect>>,
+    /// The mouse stands in for a finger now (the Input Map's `touchFromMouse`).
+    mouse_finger: bool,
+    /// The on-screen controls drawn in the last frame and this one: name and box.
+    screen_rects: Vec<(String, egui::Rect)>,
+    screen_rects_next: Vec<(String, egui::Rect)>,
+    /// The on-screen controls as the player holds them this frame.
+    screen_next: BTreeMap<String, bayleaf_engine::script::ScreenControl>,
+    /// The project's fonts, registered with egui.
+    fonts: crate::game_fonts::GameFonts,
 }
+
+/// The finger number the mouse takes when it stands in for one.
+const MOUSE_FINGER: u64 = u64::MAX;
 
 /// Gamepad buttons the interface answers, as bits of `bayleaf_script::PAD_BUTTONS`.
 const PAD_SOUTH: u32 = 1 << 0;
@@ -42,6 +69,11 @@ const PAD_LEFT: u32 = 1 << 14;
 const PAD_RIGHT: u32 = 1 << 15;
 
 impl GameInterfaces {
+    /// The project's fonts as egui draws them.
+    pub(crate) fn fonts_mut(&mut self) -> &mut crate::game_fonts::GameFonts {
+        &mut self.fonts
+    }
+
     /// The gamepad this frame: the D-pad moves the focus between the interface's controls, and the
     /// bottom face button presses the one with the focus.
     pub fn set_pad(&mut self, pad: Option<&bayleaf_engine::script::Pad>) {
@@ -102,10 +134,12 @@ impl GameInterfaces {
         loaded
     }
 
-    /// Puts every image the tree shows on the GPU, once each (again when the file changes).
+    /// Puts every image the tree shows on the GPU, once each (again when the file changes). An image
+    /// with a stand-in in the language the game plays in is kept by the stand-in's path, so a
+    /// change of language shows the other picture at once.
     fn load_images(&mut self, ctx: &egui::Context, base: &Path, root: &bayleaf_interface::Element) {
         for element in root.walk().into_iter().filter(|e| !e.image.is_empty()) {
-            let path = base.join(&element.image);
+            let path = bayleaf_core::files::stand_in(&base.join(&element.image)).into_owned();
             let stamp = modified(&path);
             if self.images.get(&path).is_some_and(|(seen, _)| *seen == stamp) {
                 continue;
@@ -119,24 +153,29 @@ impl GameInterfaces {
     }
 }
 
-/// Text sizes from egui's fonts, image sizes from the pictures loaded.
+/// Text sizes from egui's fonts (the project's, see `crate::game_fonts`), image sizes from the
+/// pictures loaded.
 struct Measure<'a> {
     painter: &'a egui::Painter,
     images: &'a HashMap<PathBuf, (Option<SystemTime>, Option<egui::TextureHandle>)>,
     base: &'a Path,
+    fonts: std::cell::RefCell<&'a mut crate::game_fonts::GameFonts>,
+    /// The language the game plays in, which chooses the game's font.
+    language: &'a str,
 }
 
 impl TextMeasure for Measure<'_> {
-    fn text(&self, text: &str, font_size: f32, wrap: Option<f32>) -> [f32; 2] {
+    fn text(&self, text: &str, style: &bayleaf_interface::Style, wrap: Option<f32>) -> [f32; 2] {
         if text.is_empty() {
             return [0.0, 0.0];
         }
-        let galley = self.painter.layout(text.to_owned(), egui::FontId::proportional(font_size), egui::Color32::WHITE, wrap.unwrap_or(f32::INFINITY));
+        let family = self.fonts.borrow_mut().family(self.painter.ctx(), self.base, style, self.language);
+        let galley = self.painter.layout(text.to_owned(), egui::FontId::new(style.font_size, family), egui::Color32::WHITE, wrap.unwrap_or(f32::INFINITY));
         [galley.size().x.ceil(), galley.size().y.ceil()]
     }
 
     fn image(&self, path: &str) -> Option<[f32; 2]> {
-        let texture = self.images.get(&self.base.join(path))?.1.as_ref()?;
+        let texture = self.images.get(&*bayleaf_core::files::stand_in(&self.base.join(path)))?.1.as_ref()?;
         let size = texture.size_vec2();
         Some([size.x, size.y])
     }
@@ -147,10 +186,117 @@ fn color32(color: Color, opacity: f32) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * opacity.clamp(0.0, 1.0)).round() as u8)
 }
 
+/// Passes this frame's fingers on the game view `area` to the session, for gestures and `touch:`
+/// bindings, except those that start on an on-screen control (drawn in the last frame): those hold
+/// the control. With the Input Map's `touchFromMouse`, the left mouse button acts as a finger too.
+/// Returns whether the pointer comes from a finger now while the Input Map says touch does not
+/// stand in for the mouse (`mouseFromTouch` off): the game then sees no pointer.
+pub fn feed_touches(ui: &egui::Ui, area: egui::Rect, session: &mut Session, cache: &mut GameInterfaces) -> bool {
+    feed_touches_scaled(ui, area, 1.0, session, cache)
+}
+
+/// [`feed_touches`] for a game shown `scale` times its size (points of `area` per game point):
+/// the game hears where fingers are in its own points.
+pub fn feed_touches_scaled(ui: &egui::Ui, area: egui::Rect, scale: f32, session: &mut Session, cache: &mut GameInterfaces) -> bool {
+    use bayleaf_engine::script::touch::{Phase, TouchEvent};
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let settings = session.touch_settings();
+    let (touches, touching) = ui.input(|i| {
+        let touches: Vec<(u64, egui::TouchPhase, egui::Pos2)> = i
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::Touch { id, phase, pos, .. } => Some((id.0, *phase, *pos)),
+                _ => None,
+            })
+            .collect();
+        (touches, i.any_touches())
+    });
+    let at = |pos: egui::Pos2| [(pos.x - area.left()) / scale, (pos.y - area.top()) / scale];
+    let mut events = Vec::new();
+    for (finger, phase, pos) in &touches {
+        let finger = *finger;
+        match phase {
+            egui::TouchPhase::Start => {
+                if let Some((name, _)) = cache.screen_rects.iter().find(|(_, r)| r.contains(*pos)) {
+                    // The screen's controls are over the world's panels.
+                    cache.world_fingers.remove(&finger);
+                    cache.held.insert(finger, (name.clone(), *pos));
+                } else if cache.world_fingers.contains(&finger) {
+                    // A world panel has it (see `WorldInterfaces::prepare`).
+                } else if area.contains(*pos) {
+                    cache.game_fingers.insert(finger);
+                    events.push(TouchEvent { finger, phase: Phase::Start, position: at(*pos) });
+                }
+            }
+            egui::TouchPhase::Move => {
+                if let Some(held) = cache.held.get_mut(&finger) {
+                    held.1 = *pos;
+                } else if cache.game_fingers.contains(&finger) {
+                    events.push(TouchEvent { finger, phase: Phase::Move, position: at(*pos) });
+                }
+            }
+            egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                cache.held.remove(&finger);
+                cache.world_fingers.remove(&finger);
+                if cache.game_fingers.remove(&finger) {
+                    let phase = if *phase == egui::TouchPhase::End { Phase::End } else { Phase::Cancel };
+                    events.push(TouchEvent { finger, phase, position: at(*pos) });
+                }
+            }
+        }
+    }
+    // The mouse as a finger, while no real finger touches.
+    let (down, pointer) = ui.input(|i| (i.pointer.primary_down(), i.pointer.interact_pos()));
+    if settings.touch_from_mouse && touches.is_empty() && !touching {
+        match (down, cache.mouse_finger, pointer) {
+            (true, false, Some(pos)) if area.contains(pos) && !cache.screen_rects.iter().any(|(_, r)| r.contains(pos)) => {
+                cache.mouse_finger = true;
+                events.push(TouchEvent { finger: MOUSE_FINGER, phase: Phase::Start, position: at(pos) });
+            }
+            (true, true, Some(pos)) => events.push(TouchEvent { finger: MOUSE_FINGER, phase: Phase::Move, position: at(pos) }),
+            (false, true, _) => {
+                cache.mouse_finger = false;
+                let pos = pointer.unwrap_or(area.center());
+                events.push(TouchEvent { finger: MOUSE_FINGER, phase: Phase::End, position: at(pos) });
+            }
+            _ => {}
+        }
+    } else if cache.mouse_finger {
+        cache.mouse_finger = false;
+        events.push(TouchEvent { finger: MOUSE_FINGER, phase: Phase::Cancel, position: [0.0, 0.0] });
+    }
+    session.add_touch_events(&events, [area.width() / scale, area.height() / scale]);
+    !settings.mouse_from_touch && (touching || !touches.is_empty())
+}
+
 /// Draws every visible Interface of the scene inside `area`. With `interactive`, its controls
 /// answer the player and the session hears about it. Returns whether the pointer is over an
 /// element that takes it, so the game does not also get its clicks.
 pub fn show(ui: &mut egui::Ui, area: egui::Rect, session: &mut Session, cache: &mut GameInterfaces, interactive: bool) -> bool {
+    show_scaled(ui, area, 1.0, session, cache, interactive)
+}
+
+/// [`show`] for a game shown `scale` times its size (points of `area` per game point): the
+/// interfaces lay out as on a screen `area / scale` points large, then shrink or grow by `scale`.
+pub fn show_scaled(ui: &mut egui::Ui, area: egui::Rect, scale: f32, session: &mut Session, cache: &mut GameInterfaces, interactive: bool) -> bool {
+    let blocked = show_screen(ui, area, scale, session, cache, interactive);
+    if interactive {
+        // The on-screen controls as held this frame, and where they are for the next.
+        cache.screen_rects = std::mem::take(&mut cache.screen_rects_next);
+        session.set_screen_controls(std::mem::take(&mut cache.screen_next));
+    } else {
+        cache.held.clear();
+        cache.game_fingers.clear();
+        cache.world_fingers.clear();
+        cache.screen_rects.clear();
+        cache.screen_rects_next.clear();
+        cache.screen_next.clear();
+    }
+    blocked
+}
+
+fn show_screen(ui: &mut egui::Ui, area: egui::Rect, scale: f32, session: &mut Session, cache: &mut GameInterfaces, interactive: bool) -> bool {
     let scene = session.scene();
     let mut list: Vec<(StableId, Interface)> = scene
         .world_matrices()
@@ -159,13 +305,15 @@ pub fn show(ui: &mut egui::Ui, area: egui::Rect, session: &mut Session, cache: &
         .filter(|(_, c)| !c.layout.is_empty() && c.space != "world")
         .collect();
     list.sort_by_key(|(_, c)| c.order);
-    show_list(ui, area, session, cache, interactive, list)
+    show_list(ui, area, scale, session, cache, interactive, list)
 }
 
-/// Draws `list` (interfaces, lowest order first) inside `area`; see [`show`].
+/// Draws `list` (interfaces, lowest order first) inside `area`, `scale` times their size; see
+/// [`show_scaled`].
 pub(crate) fn show_list(
     ui: &mut egui::Ui,
     area: egui::Rect,
+    scale: f32,
     session: &mut Session,
     cache: &mut GameInterfaces,
     interactive: bool,
@@ -176,11 +324,14 @@ pub(crate) fn show_list(
     let base = session.script_dir();
     let game = session.game_state();
     let text = session.game_text();
+    cache.fonts.refresh(session);
+    let language = text.as_ref().map_or_else(|| cache.fonts.default_language(), |t| t.language());
     let mut inputs: Vec<(StableId, String, Input)> = Vec::new();
     let mut problems: Vec<String> = Vec::new();
     let painter = ui.painter_at(area);
     // The controls drawn, in order, for the D-pad to move the focus between.
     let mut controls: Vec<(egui::Id, egui::Rect)> = Vec::new();
+    let touch_device = session.touch_device();
     for (object, component) in list {
         let state = session.interface_state(object);
         if !state.and_then(|s| s.visible).unwrap_or(component.visible) {
@@ -204,6 +355,13 @@ pub(crate) fn show_list(
                 {
                     element.value = f64::from(*offset);
                 }
+                // A language menu's button names its language in the language's own font.
+                if let Some(code) = element.name.strip_prefix(bayleaf_interface::LANGUAGE_MESSAGE)
+                    && element.kind == bayleaf_interface::Kind::Button
+                    && let Some(font) = cache.fonts.own_font(code)
+                {
+                    element.style.entry("fontFamily".to_owned()).or_insert(font);
+                }
                 index += 1;
                 pending.extend(element.children.iter_mut().rev());
             }
@@ -211,19 +369,36 @@ pub(crate) fn show_list(
         let list_index: HashMap<*const bayleaf_interface::Element, usize> =
             root.walk().into_iter().enumerate().map(|(i, e)| (std::ptr::from_ref(e), i)).collect();
         cache.load_images(ui.ctx(), &base, &root);
+        let right_to_left = bayleaf_engine::scene::text::right_to_left(&language);
         let placed = {
-            let measure = Measure { painter: &painter, images: &cache.images, base: &base };
-            bayleaf_interface::layout(&root, &loaded.styles, [area.width(), area.height()], 1.0, &measure)
+            let measure =
+                Measure { painter: &painter, images: &cache.images, base: &base, fonts: std::cell::RefCell::new(&mut cache.fonts), language: &language };
+            let mut placed = bayleaf_interface::layout(&root, &loaded.styles, [area.width(), area.height()], scale, &measure);
+            // A language read from right to left reads the interface from the right too.
+            if right_to_left {
+                bayleaf_interface::mirror(&mut placed, area.width());
+            }
+            placed
         };
         for (index, item) in placed.iter().enumerate() {
+            // An on-screen control shown on touch devices, on another, neither shows nor takes the pointer.
+            if item.element.kind.is_on_screen() && item.element.shown == bayleaf_interface::Shown::Touch && !touch_device {
+                continue;
+            }
+            let takes = bayleaf_interface::blocks_pointer(item.element, &item.style);
             if let Some(p) = pointer
                 && !blocked
                 && to_screen(item.clip, area).contains(p)
-                && bayleaf_interface::blocks_pointer(item.element, &item.style)
+                && takes
             {
                 blocked = true;
             }
-            let drawing = Drawing { painter: &painter, area, object, base: &base, interactive };
+            if let Some(taking) = cache.taking.as_mut()
+                && takes
+            {
+                taking.push(to_screen(item.clip, area));
+            }
+            let drawing = Drawing { painter: &painter, area, object, base: &base, interactive, language: &language, right_to_left };
             draw(ui, &drawing, index, item, cache, &mut inputs);
             let answers = (item.element.kind.is_control() || !item.element.on_click.is_empty()) && item.element.kind != bayleaf_interface::Kind::TextField;
             if interactive && answers && item.clip.w > 0.0 && item.clip.h > 0.0 {
@@ -241,8 +416,10 @@ pub(crate) fn show_list(
                 }
                 let rect = to_screen(item.rect, area);
                 let shown = rect.height() / (rect.height() + most);
+                // On the side the reading ends on.
+                let side = if right_to_left { rect.left() + 1.0 } else { rect.right() - 5.0 };
                 let bar = egui::Rect::from_min_size(
-                    egui::pos2(rect.right() - 5.0, rect.top() + (rect.height() - rect.height() * shown) * (offset / most)),
+                    egui::pos2(side, rect.top() + (rect.height() - rect.height() * shown) * (offset / most)),
                     egui::vec2(4.0, rect.height() * shown),
                 );
                 painter.with_clip_rect(clip).rect_filled(bar, 2.0, color32(item.style.accent, item.style.opacity * 0.8));
@@ -358,11 +535,17 @@ pub(crate) fn preview(
     ui.painter().rect_stroke(area, 2.0, egui::Stroke::new(1.0, crate::theme::tokens(ui).text_muted), egui::StrokeKind::Outside);
     let root = loaded.root.clone();
     cache.load_images(ui.ctx(), base, &root);
+    let language = cache.fonts.default_language();
+    let right_to_left = bayleaf_engine::scene::text::right_to_left(&language);
     let placed = {
-        let measure = Measure { painter: &painter, images: &cache.images, base };
-        bayleaf_interface::layout(&root, &loaded.styles, [area.width(), area.height()], fit, &measure)
+        let measure = Measure { painter: &painter, images: &cache.images, base, fonts: std::cell::RefCell::new(&mut cache.fonts), language: &language };
+        let mut placed = bayleaf_interface::layout(&root, &loaded.styles, [area.width(), area.height()], fit, &measure);
+        if right_to_left {
+            bayleaf_interface::mirror(&mut placed, area.width());
+        }
+        placed
     };
-    let drawing = Drawing { painter: &painter, area, object: StableId::from_u128(0), base, interactive: false };
+    let drawing = Drawing { painter: &painter, area, object: StableId::from_u128(0), base, interactive: false, language: &language, right_to_left };
     let mut inputs = Vec::new();
     for (index, item) in placed.iter().enumerate() {
         draw(ui, &drawing, index, item, cache, &mut inputs);
@@ -383,10 +566,159 @@ struct Drawing<'a> {
     object: StableId,
     base: &'a Path,
     interactive: bool,
+    /// The language the game plays in, which chooses the game's font.
+    language: &'a str,
+    /// Whether that language reads from right to left: the layout is mirrored, text starts on the
+    /// right and bars fill from it.
+    right_to_left: bool,
 }
 
+/// An image element's picture filling `inner`: cut in nine when its style gives slices, whole
+/// otherwise; as in a mirror when `mirrored` (a pointing image, while the game plays in a language
+/// read from right to left).
+pub(crate) fn draw_image(painter: &egui::Painter, texture: &egui::TextureHandle, inner: egui::Rect, style: &bayleaf_interface::Style, mirrored: bool) {
+    let tint = color32(Color([255, 255, 255, 255]), style.opacity);
+    let size = texture.size_vec2();
+    let into = bayleaf_interface::Rect { x: inner.left(), y: inner.top(), w: inner.width(), h: inner.height() };
+    let mut parts = bayleaf_interface::nine_slices(into, [size.x, size.y], style.slices, style.slice_size);
+    if mirrored {
+        bayleaf_interface::mirror_slices(&mut parts, into);
+    }
+    for (place, shows) in parts {
+        let place = egui::Rect::from_min_size(egui::pos2(place.x, place.y), egui::vec2(place.w, place.h));
+        let uv = egui::Rect::from_min_size(egui::pos2(shows.x, shows.y), egui::vec2(shows.w, shows.h));
+        painter.image(texture.id(), place, uv, tint);
+    }
+}
+
+/// What an on-screen control holds now: from a finger on it, else the mouse held on it, else the
+/// keyboard while it has the focus (arrow keys lean a stick, Space or Enter holds a button).
+fn on_screen_state(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    element: &bayleaf_interface::Element,
+    response: Option<&egui::Response>,
+    cache: &GameInterfaces,
+) -> bayleaf_engine::script::ScreenControl {
+    let finger = cache.held.values().find(|(name, _)| !name.is_empty() && *name == element.name).map(|(_, at)| *at);
+    let mouse = response.filter(|r| r.is_pointer_button_down_on()).and_then(|_| ui.input(|i| i.pointer.interact_pos()));
+    let focused = response.is_some_and(egui::Response::has_focus);
+    if let Some(r) = response.filter(|_| focused) {
+        // The arrow keys lean the stick (or are the button's), not move the focus.
+        ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
+    }
+    let touched = finger.or(mouse);
+    match element.kind {
+        Kind::Stick => {
+            let box_ = bayleaf_interface::Rect { x: rect.left(), y: rect.top(), w: rect.width(), h: rect.height() };
+            let mut value = touched.map_or([0.0, 0.0], |p| bayleaf_interface::stick_value(box_, [p.x, p.y]));
+            if focused && touched.is_none() {
+                let held = |k: egui::Key| f32::from(u8::from(ui.input(|i| i.key_down(k))));
+                let keyed = [held(egui::Key::ArrowRight) - held(egui::Key::ArrowLeft), held(egui::Key::ArrowUp) - held(egui::Key::ArrowDown)];
+                let length = keyed[0].hypot(keyed[1]);
+                if length > 0.0 {
+                    value = [keyed[0] / length, keyed[1] / length];
+                }
+            }
+            bayleaf_engine::script::ScreenControl { value, pressed: touched.is_some() || value != [0.0, 0.0] }
+        }
+        _ => {
+            let keyed = focused && ui.input(|i| i.key_down(egui::Key::Space) || i.key_down(egui::Key::Enter));
+            bayleaf_engine::script::ScreenControl { value: [0.0, 0.0], pressed: touched.is_some() || keyed }
+        }
+    }
+}
+
+/// An on-screen control's state now, kept for the session with the box it is drawn in.
+fn keep_on_screen(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    clip: egui::Rect,
+    element: &bayleaf_interface::Element,
+    response: Option<&egui::Response>,
+    cache: &mut GameInterfaces,
+) -> bayleaf_engine::script::ScreenControl {
+    let state = on_screen_state(ui, rect, element, response, cache);
+    if !element.name.is_empty() {
+        cache.screen_next.insert(element.name.clone(), state);
+        cache.screen_rects_next.push((element.name.clone(), clip));
+    }
+    state
+}
+
+/// A stick's knob, where it leans (y up).
+fn draw_knob(painter: &egui::Painter, rect: egui::Rect, lean: [f32; 2], fill: egui::Color32, edge: egui::Color32) {
+    let reach = rect.width().min(rect.height()) / 2.0;
+    let knob = rect.center() + egui::vec2(lean[0], -lean[1]) * reach * 0.6;
+    painter.circle(knob, reach * 0.4, fill, egui::Stroke::new(2.0, edge));
+}
+
+/// A pressable box's fill: darker while held down, lighter while hovered or focused.
+fn box_fill(ui: &egui::Ui, fill: egui::Color32, pressable: Option<&egui::Response>) -> egui::Color32 {
+    let Some(r) = pressable else { return fill };
+    if r.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if r.is_pointer_button_down_on() {
+        fill.gamma_multiply(0.75)
+    } else if r.hovered() || r.has_focus() {
+        lighter(fill, 24, 0)
+    } else {
+        fill
+    }
+}
+
+/// A colour lighter by `by` in each part, and more opaque by `opaque`.
+fn lighter(color: egui::Color32, by: u8, opaque: u8) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(
+        color.r().saturating_add(by),
+        color.g().saturating_add(by),
+        color.b().saturating_add(by),
+        color.a().saturating_add(opaque),
+    )
+}
+
+/// The part `share` (0 to 1) of a bar `rect` that is filled, from its left, or from its right for
+/// a language read from right to left.
+fn filled(rect: egui::Rect, share: f32, right_to_left: bool) -> egui::Rect {
+    let width = rect.width() * share;
+    if right_to_left {
+        egui::Rect::from_min_max(egui::pos2(rect.right() - width, rect.top()), rect.max)
+    } else {
+        egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + width, rect.bottom()))
+    }
+}
+
+/// The value a slider's pointer or arrow keys give it, when it changes: along it from its start
+/// (its right for a language read from right to left).
+fn slider_value(ui: &egui::Ui, r: &egui::Response, rect: egui::Rect, element: &bayleaf_interface::Element, right_to_left: bool) -> Option<f64> {
+    let range = (element.max - element.min).max(f64::EPSILON);
+    let mut value = None;
+    if (r.dragged() || r.clicked())
+        && let Some(pointer) = r.interact_pointer_pos()
+    {
+        let from_start = if right_to_left { rect.right() - pointer.x } else { pointer.x - rect.left() };
+        let share = (from_start / rect.width().max(1.0)).clamp(0.0, 1.0);
+        value = Some(element.min + range * f64::from(share));
+    }
+    if r.has_focus() {
+        // The arrow keys move the slider, not the focus: toward its end, more.
+        ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
+        let step = range / 20.0;
+        let (more, less) = if right_to_left { (egui::Key::ArrowLeft, egui::Key::ArrowRight) } else { (egui::Key::ArrowRight, egui::Key::ArrowLeft) };
+        if ui.input(|i| i.key_pressed(more)) {
+            value = Some((element.value + step).min(element.max));
+        }
+        if ui.input(|i| i.key_pressed(less)) {
+            value = Some((element.value - step).max(element.min));
+        }
+    }
+    value.filter(|v| (v - element.value).abs() > f64::EPSILON)
+}
+
+/// Draws one element.
 fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_>, cache: &mut GameInterfaces, inputs: &mut Vec<(StableId, String, Input)>) {
-    let Drawing { painter, area, object, base, interactive } = *drawing;
+    let Drawing { painter, area, object, base, interactive, language, right_to_left } = *drawing;
     let style = &item.style;
     let element = item.element;
     let pad_press = cache.pad_pressed() & PAD_SOUTH != 0;
@@ -399,12 +731,12 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
     let painter = painter.with_clip_rect(clip);
     let fade = |c: Color| color32(c, style.opacity);
     let id = ui.scope_id().with(("game interface", object, index));
-    let label = if element.text.is_empty() { element.name.clone() } else { element.text.clone() };
+    let label = element_label(element);
     // Any element with On Click answers the pointer and the keyboard, as a button does.
     let clickable = interactive && !element.on_click.is_empty() && element.kind != Kind::TextField;
     let control = clickable || (interactive && element.kind.is_control() && element.kind != Kind::TextField);
     let response = if control {
-        let sense = if element.kind == Kind::Slider { egui::Sense::click_and_drag() } else { egui::Sense::click() };
+        let sense = if matches!(element.kind, Kind::Slider | Kind::Stick) { egui::Sense::click_and_drag() } else { egui::Sense::click() };
         Some(ui.interact(clip, id, sense))
     } else if matches!(element.kind, Kind::Text | Kind::Image | Kind::Progress) || (element.kind.is_control() && element.kind != Kind::TextField) {
         // Read by screen readers even when it does not answer the pointer.
@@ -413,18 +745,11 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
         None
     };
 
+    // An on-screen control's state, kept for the Input Map's `screen:` bindings.
+    let held = (control && element.kind.is_on_screen()).then(|| keep_on_screen(ui, rect, clip, element, response.as_ref(), cache));
     // The box: its fill, lighter while hovered and darker while held, and its border.
-    let mut fill = fade(style.background);
-    if let Some(r) = response.as_ref().filter(|_| control && (element.kind == Kind::Button || clickable)) {
-        if r.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if r.is_pointer_button_down_on() {
-            fill = fill.gamma_multiply(0.75);
-        } else if r.hovered() || r.has_focus() {
-            fill = egui::Color32::from_rgba_unmultiplied(fill.r().saturating_add(24), fill.g().saturating_add(24), fill.b().saturating_add(24), fill.a());
-        }
-    }
+    let held_fill = if held.is_some_and(|h| h.pressed) { lighter(fade(style.background), 40, 60) } else { fade(style.background) };
+    let fill = box_fill(ui, held_fill, response.as_ref().filter(|_| control && (element.kind == Kind::Button || clickable)));
     painter.rect_filled(rect, style.radius, fill);
     if style.border_width > 0.0 {
         painter.rect_stroke(rect, style.radius, egui::Stroke::new(style.border_width, fade(style.border_color)), egui::StrokeKind::Inside);
@@ -434,12 +759,12 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
         rect.min + egui::vec2(style.padding[3] + inset, style.padding[0] + inset),
         rect.max - egui::vec2(style.padding[1] + inset, style.padding[2] + inset),
     );
-    let font = egui::FontId::proportional(style.font_size);
+    let font = egui::FontId::new(style.font_size, cache.fonts.family(ui.ctx(), base, style, language));
     let text_at = |galley: &egui::Galley, within: egui::Rect, centred: bool| {
-        let x = match style.text_align {
-            TextAlign::Start => within.left(),
-            TextAlign::Center => within.center().x - galley.size().x / 2.0,
-            TextAlign::End => within.right() - galley.size().x,
+        let x = match (style.text_align, right_to_left) {
+            (TextAlign::Start, false) | (TextAlign::End, true) => within.left(),
+            (TextAlign::Center, _) => within.center().x - galley.size().x / 2.0,
+            (TextAlign::End, false) | (TextAlign::Start, true) => within.right() - galley.size().x,
         };
         let y = if centred { within.center().y - galley.size().y / 2.0 } else { within.top() };
         egui::pos2(x, y)
@@ -459,7 +784,9 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
         }
         Kind::Toggle => {
             let side = inner.height().min(style.font_size * 1.25);
-            let mark = egui::Rect::from_min_size(egui::pos2(inner.left(), inner.center().y - side / 2.0), egui::vec2(side, side));
+            // The box at the start of the line, its words after it.
+            let left = if right_to_left { inner.right() - side } else { inner.left() };
+            let mark = egui::Rect::from_min_size(egui::pos2(left, inner.center().y - side / 2.0), egui::vec2(side, side));
             let on = element.value != 0.0;
             if on {
                 painter.rect_filled(mark, 4.0, fade(style.accent));
@@ -473,7 +800,11 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
             } else {
                 painter.rect_stroke(mark, 4.0, egui::Stroke::new(2.0, fade(style.color)), egui::StrokeKind::Inside);
             }
-            let text = egui::Rect::from_min_max(egui::pos2(mark.right() + style.gap, inner.top()), inner.max);
+            let text = if right_to_left {
+                egui::Rect::from_min_max(inner.min, egui::pos2(mark.left() - style.gap, inner.bottom()))
+            } else {
+                egui::Rect::from_min_max(egui::pos2(mark.right() + style.gap, inner.top()), inner.max)
+            };
             let galley = painter.layout(element.text.clone(), font, fade(style.color), text.width().max(1.0) + 1.0);
             painter.galley(text_at(&galley, text, true), galley, fade(style.color));
             if let Some(r) = response.as_ref().filter(|_| control)
@@ -484,43 +815,23 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
         }
         Kind::Slider => {
             let share = ((element.value - element.min) / range).clamp(0.0, 1.0) as f32;
-            let fill_rect = egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + rect.width() * share, rect.bottom()));
+            let fill_rect = filled(rect, share, right_to_left);
             painter.rect_filled(fill_rect, style.radius, fade(style.accent));
-            let knob = egui::pos2(rect.left() + rect.width() * share, rect.center().y);
+            let knob = egui::pos2(if right_to_left { fill_rect.left() } else { fill_rect.right() }, rect.center().y);
             painter.circle(knob, rect.height() * 0.5, egui::Color32::WHITE, egui::Stroke::new(1.0, fade(style.accent)));
-            if let Some(r) = response.as_ref().filter(|_| control) {
-                let mut value = None;
-                if (r.dragged() || r.clicked())
-                    && let Some(pointer) = r.interact_pointer_pos()
-                {
-                    let share = ((pointer.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
-                    value = Some(element.min + range * f64::from(share));
-                }
-                if r.has_focus() {
-                    // The arrow keys move the slider, not the focus.
-                    ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
-                    let step = range / 20.0;
-                    if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
-                        value = Some((element.value + step).min(element.max));
-                    }
-                    if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
-                        value = Some((element.value - step).max(element.min));
-                    }
-                }
-                if let Some(value) = value.filter(|v| (v - element.value).abs() > f64::EPSILON) {
-                    inputs.push((object, element.name.clone(), Input::Changed(value)));
-                }
+            if let Some(r) = response.as_ref().filter(|_| control)
+                && let Some(value) = slider_value(ui, r, rect, element, right_to_left)
+            {
+                inputs.push((object, element.name.clone(), Input::Changed(value)));
             }
         }
         Kind::Progress => {
             let share = element.value.clamp(0.0, 1.0) as f32;
-            let fill_rect = egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + rect.width() * share, rect.bottom()));
-            painter.rect_filled(fill_rect, style.radius, fade(style.accent));
+            painter.rect_filled(filled(rect, share, right_to_left), style.radius, fade(style.accent));
         }
         Kind::Image => {
-            if let Some((_, Some(texture))) = cache.images.get(&base.join(&element.image)) {
-                let tint = color32(Color([255, 255, 255, 255]), style.opacity);
-                painter.image(texture.id(), inner, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
+            if let Some((_, Some(texture))) = cache.images.get(&*bayleaf_core::files::stand_in(&base.join(&element.image))) {
+                draw_image(&painter, texture, inner, style, right_to_left && style.mirror_in_rtl);
             }
         }
         Kind::TextField => {
@@ -541,6 +852,12 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
                 painter.galley(text_at(&galley, inner, true), galley, fade(style.color));
             }
         }
+        Kind::Stick => draw_knob(&painter, rect, held.map_or([0.0, 0.0], |h| h.value), fade(style.accent), fade(style.border_color)),
+        Kind::ScreenButton => {
+            let galley = painter.layout(element.text.clone(), font, fade(style.color), inner.width().max(1.0) + 1.0);
+            let at = text_at(&galley, inner, true);
+            painter.galley(at, galley, fade(style.color));
+        }
         Kind::Panel | Kind::Row | Kind::Column | Kind::List | Kind::Part => {}
     }
 
@@ -558,15 +875,47 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
     if control && response.has_focus() {
         painter.rect_stroke(rect.expand(2.0), style.radius, egui::Stroke::new(2.0, fade(style.accent)), egui::StrokeKind::Outside);
     }
-    let enabled = control;
-    response.widget_info(|| match element.kind {
-        Kind::Button => egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label),
+    response.widget_info(|| widget_info(element, &label, control, clickable, held));
+}
+
+/// What an element reads as in the accessibility tree: its text, else its name, else (an
+/// on-screen control) what it is.
+fn element_label(element: &bayleaf_interface::Element) -> String {
+    match (element.text.is_empty(), element.name.is_empty(), element.kind) {
+        (false, _, _) => element.text.clone(),
+        (true, false, _) => element.name.clone(),
+        (true, true, Kind::Stick) => crate::i18n::tl("Virtual Stick").to_owned(),
+        (true, true, Kind::ScreenButton) => crate::i18n::tl("On-Screen Button").to_owned(),
+        (true, true, _) => String::new(),
+    }
+}
+
+/// An element's role, name and state for assistive technology; `enabled` while it answers the
+/// player, `held` an on-screen control's state.
+fn widget_info(
+    element: &bayleaf_interface::Element,
+    label: &str,
+    enabled: bool,
+    clickable: bool,
+    held: Option<bayleaf_engine::script::ScreenControl>,
+) -> egui::WidgetInfo {
+    match element.kind {
+        Kind::Button => egui::WidgetInfo::labeled(egui::Role::Button, enabled, label),
         // A clickable panel, image or text reads as the button it acts as.
-        _ if clickable && !matches!(element.kind, Kind::Toggle | Kind::Slider) => egui::WidgetInfo::labeled(egui::Role::Button, true, &label),
-        Kind::Toggle => egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, element.value != 0.0, &label),
-        Kind::Slider => egui::WidgetInfo::slider(enabled, element.value, &label),
-        Kind::Progress => egui::WidgetInfo::slider(false, element.value, &label),
-        Kind::Image => egui::WidgetInfo::labeled(egui::Role::Image, true, &label),
-        _ => egui::WidgetInfo::labeled(egui::Role::Label, true, &label),
-    });
+        _ if clickable && !matches!(element.kind, Kind::Toggle | Kind::Slider) => egui::WidgetInfo::labeled(egui::Role::Button, true, label),
+        Kind::Toggle => egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, element.value != 0.0, label),
+        Kind::Slider => egui::WidgetInfo::slider(enabled, element.value, label),
+        Kind::Progress => egui::WidgetInfo::slider(false, element.value, label),
+        Kind::Image => egui::WidgetInfo::labeled(egui::Role::Image, true, label),
+        // A stick tells how far it leans each way.
+        Kind::Stick => {
+            let lean = held.map_or([0.0, 0.0], |h| h.value);
+            let mut info = egui::WidgetInfo::labeled(egui::Role::Slider, enabled, label);
+            info.current_text_value = Some(crate::i18n::tf("{x} across, {y} up", &[("x", &format!("{:.2}", lean[0])), ("y", &format!("{:.2}", lean[1]))]));
+            info
+        }
+        // An on-screen button tells whether it is held.
+        Kind::ScreenButton => egui::WidgetInfo::selected(egui::Role::Button, enabled, held.is_some_and(|h| h.pressed), label),
+        _ => egui::WidgetInfo::labeled(egui::Role::Label, true, label),
+    }
 }

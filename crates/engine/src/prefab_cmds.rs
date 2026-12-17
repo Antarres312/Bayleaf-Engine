@@ -5,6 +5,9 @@
 //! reads the file again and drops the copy's own changes. Each copy keeps its own name and
 //! transform, and the component changes made to it (its overrides) survive updates. A prefab may
 //! hold copies of other prefabs: they update from their own files, inside the copy.
+//!
+//! A variant (`prefab.variant.create`) is a prefab made from another, its base: its file names the
+//! base and keeps only its own changes (`crate::prefab_variants`), so it follows the base's.
 
 use std::path::{Path, PathBuf};
 
@@ -16,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::confine::Access;
+use crate::prefab_variants::{ObjectChanges, ValueChange, VariantChanges};
 use crate::{CommandError, CommandSpec, Mutates, Prompt, Session, always, parse};
 
 /// `format` of prefab files.
@@ -29,8 +33,16 @@ struct PrefabFile {
     format: String,
     /// The scene format version the components are written in.
     version: u32,
-    /// The prefab's root first, then its children, parents before their children.
+    /// A variant's base prefab, as links name it (scene format 69).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<String>,
+    /// The prefab's root first, then its children, parents before their children. A variant has
+    /// none of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     objects: Vec<ObjectDoc>,
+    /// What a variant changes on its base.
+    #[serde(default, skip_serializing_if = "VariantChanges::is_empty")]
+    changes: VariantChanges,
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
@@ -95,7 +107,59 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             enabled: |s| if s.prefab_edits.is_empty() { Err(crate::msg!("no prefab is open")) } else { Ok(()) },
             run: prefab_close,
         },
+        CommandSpec {
+            id: "prefab.variant.create",
+            label: "Create Variant",
+            menu: "",
+            shortcut: "",
+            params: "{base, path}: writes a new .bprefab at path made from the prefab base, keeping only its own changes (none yet but its root's name, the new file's name) and following the base's; a variant may be the base of another. Returns {path, source, base}",
+            prompt: Prompt::None,
+            mutates: Mutates::No,
+            enabled: always,
+            run: variant_create,
+        },
+        CommandSpec {
+            id: "prefab.variant.changes",
+            label: "Variant Changes",
+            menu: "",
+            shortcut: "",
+            params: "{path?}: what a variant changes on its base: the open prefab's (as edited, unsaved changes too) or the file's at path. Returns {base, bases, changes: {values, removedComponents, removedObjects, moved, added, order}}, bases being its base, that one's base and so on",
+            prompt: Prompt::None,
+            mutates: Mutates::No,
+            enabled: always,
+            run: variant_changes_cmd,
+        },
+        CommandSpec {
+            id: "prefab.variant.revert",
+            label: "Revert to Base",
+            menu: "",
+            shortcut: "",
+            params: "{id, component, field?}: in the open variant, gives object id's component (or one field of it) the base's value again; a component the base lacks goes, one it has comes back",
+            prompt: Prompt::None,
+            mutates: Mutates::Scene,
+            enabled: variant_open,
+            run: variant_revert,
+        },
+        CommandSpec {
+            id: "prefab.variant.apply",
+            label: "Apply to Base",
+            menu: "",
+            shortcut: "",
+            params: "{id, component, field?}: in the open variant, writes object id's component (or one field of it) to the base's file, so the base and its other variants get it; a component the object lacks goes from the base. Returns {base}",
+            prompt: Prompt::None,
+            mutates: Mutates::No,
+            enabled: variant_open,
+            run: variant_apply,
+        },
     ]
+}
+
+fn variant_open(session: &Session) -> Result<(), crate::Message> {
+    match session.prefab_edits.last() {
+        Some(edit) if edit.variant.is_some() => Ok(()),
+        Some(_) => Err(crate::msg!("the open prefab is not a variant")),
+        None => Err(crate::msg!("no prefab is open")),
+    }
 }
 
 /// A prefab open on its own (`prefab.open`), and the scene it stands in front of.
@@ -109,6 +173,17 @@ pub(crate) struct PrefabEdit {
     /// The height maps sculpted while it is open, as they were before (the session holds one copy
     /// of each map, which the scene underneath shares).
     pub(crate) terrain: crate::terrain_cmds::Kept,
+    /// When the prefab is a variant: its base, and what it would hold with no changes of its own.
+    variant: Option<OpenVariant>,
+    /// The scene's saved point and floor in the undo history ([`Session::swap_scene_points`]).
+    points: (Option<u64>, Option<u64>),
+}
+
+/// The base of a variant open on its own.
+struct OpenVariant {
+    base: String,
+    /// The base's objects as the variant opens with no changes of its own ([`base_view`]).
+    objects: Vec<ObjectDoc>,
 }
 
 impl PrefabEdit {
@@ -118,6 +193,11 @@ impl PrefabEdit {
     }
 
     /// The scene it stands in front of, whether that has unsaved changes, and its undo and redo steps.
+    /// The undo steps of the scene it stands in front of.
+    pub(crate) fn undo_steps(&self) -> &[crate::HistoryStep] {
+        &self.undo
+    }
+
     pub(crate) fn underneath(&mut self) -> (&mut Scene, &mut bool, &mut Vec<crate::HistoryStep>, &mut Vec<crate::HistoryStep>) {
         (&mut self.scene, &mut self.dirty, &mut self.undo, &mut self.redo)
     }
@@ -138,6 +218,14 @@ fn prefab_open(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     }
     if session.prefab_edits.len() >= MAX_NESTING {
         return Err(CommandError::Said(crate::msg!("prefabs open inside one another at most {max_nesting} deep", max_nesting = MAX_NESTING)));
+    }
+    // A variant open underneath is edited against its base as it was when it opened.
+    if let Some(edit) = session.prefab_edits.iter().find(|e| bases(session, &e.source).contains(&source)) {
+        return Err(CommandError::Said(crate::msg!(
+            "{source} is the base of {variant}, which is open: save it and go back first",
+            source = source,
+            variant = edit.source
+        )));
     }
     let objects = read_prefab(session, &source)?;
     // The objects keep their ids from the file, so saving keeps them too and what names them
@@ -162,6 +250,12 @@ fn prefab_open(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         undo: std::mem::take(&mut session.undo),
         redo: std::mem::take(&mut session.redo),
         terrain: crate::terrain_cmds::Kept::default(),
+        variant: None,
+        // The prefab starts as its file is, with no steps of its own.
+        points: {
+            let fresh = session.fresh_serial();
+            session.swap_scene_points((Some(fresh), Some(fresh)))
+        },
     };
     session.prefab_edits.push(edit);
     // Copies of other prefabs inside it come from their own files.
@@ -171,7 +265,28 @@ fn prefab_open(session: &mut Session, params: &Value) -> Result<Value, CommandEr
             problems.push(e.to_string());
         }
     }
-    Ok(json!({ "source": source, "depth": session.prefab_edits.len(), "problems": problems }))
+    if let Err(e) = read_variant_base(session) {
+        problems.push(e.to_string());
+    }
+    let mut result = json!({ "source": source, "depth": session.prefab_edits.len(), "problems": problems });
+    if let Some(variant) = session.prefab_edits.last().and_then(|e| e.variant.as_ref()) {
+        result["base"] = json!(variant.base);
+    }
+    Ok(result)
+}
+
+/// Reads the base of the prefab open on its own again, when it is a variant, for what its changes
+/// are while it is edited.
+fn read_variant_base(session: &mut Session) -> Result<(), CommandError> {
+    let Some(source) = session.prefab_edits.last().map(|e| e.source.clone()) else { return Ok(()) };
+    let variant = match file_base(session, &source) {
+        Some(base) => Some(OpenVariant { objects: base_view(session, &base)?, base }),
+        None => None,
+    };
+    if let Some(edit) = session.prefab_edits.last_mut() {
+        edit.variant = variant;
+    }
+    Ok(())
 }
 
 fn prefab_save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -181,10 +296,13 @@ fn prefab_save(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     let [root] = roots.as_slice() else {
         return Err(CommandError::Said(crate::msg!("a prefab has one root object, and this one has {roots}: put the others under one", roots = roots.len())));
     };
-    let path = write_prefab(session, &session.script_dir().join(&source), &session.scene, *root)?;
+    refuse_self_copy(session, *root, &source)?;
+    let objects = for_file(&session.scene, *root)?;
+    let path = write_objects(session, &session.script_dir().join(&source), objects, true)?;
     // Its Terrains' height maps are files of their own.
     crate::terrain_cmds::save_kept(session)?;
     session.dirty = false;
+    session.mark_saved(crate::Doc::Scene);
     Ok(json!({ "path": path }))
 }
 
@@ -209,8 +327,13 @@ fn prefab_close(session: &mut Session, params: &Value) -> Result<Value, CommandE
     session.dirty = edit.dirty;
     session.undo = edit.undo;
     session.redo = edit.redo;
+    session.swap_scene_points(edit.points);
     // The copies underneath follow the file, keeping their own changes.
-    let problems = refresh_all(session);
+    let mut problems = refresh_all(session);
+    // A variant underneath is edited against its base with the copies in it as they now are.
+    if let Err(e) = read_variant_base(session) {
+        problems.push(e.to_string());
+    }
     for problem in &problems {
         session.log(crate::Level::Error, problem.clone());
     }
@@ -228,38 +351,194 @@ pub(crate) fn link_path(session: &Session, path: &Path) -> String {
     }
 }
 
+/// The objects of prefab `source` (a path as links name it), root first; a variant's are its
+/// base's with its changes made.
 pub(crate) fn read_prefab(session: &Session, source: &str) -> Result<Vec<ObjectDoc>, CommandError> {
+    read_chain(session, source, &mut Vec::new())
+}
+
+/// [`read_prefab`], `visited` holding the variants being read around it, so a variant made from
+/// itself is refused.
+fn read_chain(session: &Session, source: &str, visited: &mut Vec<String>) -> Result<Vec<ObjectDoc>, CommandError> {
     if crate::model_objects::is_model(source) {
         return crate::model_objects::objects(session, source, &mut Vec::new());
     }
+    let (path, file) = read_file(session, source)?;
+    let Some(base) = file.base else {
+        return match file.objects.first() {
+            Some(root) if root.parent.is_none() => Ok(file.objects),
+            _ => Err(CommandError::Said(crate::msg!("{path} has no root object", path = path.display()))),
+        };
+    };
+    if visited.iter().any(|v| *v == source) || visited.len() > MAX_NESTING {
+        return Err(CommandError::Said(crate::msg!(
+            "{source} is made from itself, or variants are made one from another more than {max_nesting} deep",
+            source = source,
+            max_nesting = MAX_NESTING
+        )));
+    }
+    if crate::model_objects::is_model(&base) {
+        return Err(CommandError::Said(crate::msg!("{path} is made from the model {base}: a variant's base is a prefab", path = path.display(), base = base)));
+    }
+    visited.push(source.to_owned());
+    let objects = read_chain(session, &base, visited)?;
+    visited.pop();
+    Ok(crate::prefab_variants::resolve(&objects, &file.changes))
+}
+
+/// Prefab file `source` as written, its objects brought up to this engine's scene format.
+fn read_file(session: &Session, source: &str) -> Result<(PathBuf, PrefabFile), CommandError> {
     let path = session.allowed(&session.script_dir().join(source), Access::Read)?;
     let text =
         bayleaf_core::files::read_to_string(&path).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?;
+    let read =
+        bayleaf_scene::doc::read_text(&text).map_err(|e| CommandError::Said(crate::msg!("{path} is not a prefab: {e}", path = path.display(), e = e)))?;
+    if !read.conflicts.is_empty() {
+        let why = bayleaf_scene::merge::still_conflicted(read.conflicts.len());
+        return Err(CommandError::Said(crate::msg!("{path}: {why}", path = path.display(), why = why)));
+    }
     let file: PrefabFile =
-        serde_json::from_str(&text).map_err(|e| CommandError::Said(crate::msg!("{path} is not a prefab: {e}", path = path.display(), e = e)))?;
+        serde_json::from_value(read.value).map_err(|e| CommandError::Said(crate::msg!("{path} is not a prefab: {e}", path = path.display(), e = e)))?;
     if file.format != PREFAB_FORMAT || !(1..=bayleaf_scene::doc::VERSION).contains(&file.version) {
         return Err(CommandError::Said(crate::msg!("{path} is not a prefab this engine can read", path = path.display())));
     }
+    if file.base.is_some() && !file.objects.is_empty() || file.base.is_none() && !file.changes.is_empty() {
+        return Err(CommandError::Said(crate::msg!(
+            "{path} is not a prefab: only a variant has changes, and it has no objects of its own",
+            path = path.display()
+        )));
+    }
+    file.changes.check().map_err(|e| CommandError::Said(crate::msg!("{path} is not a prefab: {e}", path = path.display(), e = e)))?;
     let mut file = file;
     bayleaf_scene::migrate_objects(file.version, &mut file.objects);
-    match file.objects.first() {
-        Some(root) if root.parent.is_none() => Ok(file.objects),
-        _ => Err(CommandError::Said(crate::msg!("{path} has no root object", path = path.display()))),
-    }
+    bayleaf_scene::migrate_objects(file.version, &mut file.changes.added);
+    Ok((path, file))
 }
 
-fn write_prefab(session: &Session, path: &Path, scene: &Scene, id: StableId) -> Result<PathBuf, CommandError> {
-    let path = session.allowed(path, Access::Write)?;
+/// The base of prefab `source` when it is a variant whose file can be read.
+fn file_base(session: &Session, source: &str) -> Option<String> {
+    if crate::model_objects::is_model(source) {
+        return None;
+    }
+    read_file(session, source).ok()?.1.base
+}
+
+/// The bases of prefab `source`: its base, that one's base and so on (empty for a prefab that is
+/// not a variant).
+pub(crate) fn bases(session: &Session, source: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut at = source.to_owned();
+    while let Some(base) = file_base(session, &at) {
+        if found.contains(&base) || base == source || found.len() > MAX_NESTING {
+            break;
+        }
+        found.push(base.clone());
+        at = base;
+    }
+    found
+}
+
+/// What a variant of `base` opens as with no changes of its own: the base's objects, the copies
+/// inside updated from their files, the root at the origin. Objects inside copies keep the ids the
+/// base's file gives them, so changes name them by those.
+fn base_view(session: &mut Session, base: &str) -> Result<Vec<ObjectDoc>, CommandError> {
+    let raw = read_prefab(session, base)?;
+    let root = raw.first().map(|o| o.id).ok_or_else(|| CommandError::Said(crate::msg!("the prefab is empty")))?;
+    let doc = bayleaf_scene::doc::SceneDoc {
+        format: bayleaf_scene::doc::FORMAT.to_owned(),
+        version: bayleaf_scene::doc::VERSION,
+        settings: bayleaf_scene::lighting::SceneSettings::default(),
+        objects: raw.clone(),
+    };
+    let mut scene = Scene::from_doc(&doc)?;
+    at_origin(&mut scene, root)?;
+    // Updated as `prefab.open` updates them, in a scene of its own.
+    let held = std::mem::replace(&mut session.scene, scene);
+    for nested in nested_copies(&session.scene, root) {
+        // A copy whose file cannot be read keeps what the base's file holds, as when it opens.
+        let _ = refresh(session, nested, true, &mut vec![base.to_owned()]);
+    }
+    let view = std::mem::replace(&mut session.scene, held).export(&[root]);
+    let mut view = view?;
+    crate::prefab_variants::match_copies(&mut view, &raw);
+    Ok(view)
+}
+
+/// Puts `root`'s position at the origin, as a prefab opens.
+fn at_origin(scene: &mut Scene, root: StableId) -> Result<(), CommandError> {
+    if let Some(mut transform) = scene.get::<Transform>(root).cloned() {
+        transform.position = [0.0; 3];
+        scene.set(root, transform)?;
+    }
+    Ok(())
+}
+
+/// Object `id` and those below it, as a prefab file holds them: without the link to the file.
+fn for_file(scene: &Scene, id: StableId) -> Result<Vec<ObjectDoc>, CommandError> {
     let mut objects = scene.export(&[id])?;
     // The file holds the object itself, not its link to the file.
     if let Some(root) = objects.first_mut() {
         root.components.remove("prefab");
     }
-    let file = PrefabFile { format: PREFAB_FORMAT.to_owned(), version: bayleaf_scene::doc::VERSION, objects };
+    Ok(objects)
+}
+
+/// Gives `objects` (a placed copy's) the ids the prefab's objects at the same places have, when
+/// their names match, so the file keeps its ids and what names them (a variant's changes, a
+/// keyframe animation's parts) stays valid.
+fn keep_file_ids(objects: &mut [ObjectDoc], file: &[ObjectDoc]) {
+    let name = |o: &ObjectDoc| o.components.get("name").cloned();
+    let taken: std::collections::HashSet<StableId> = objects.iter().map(|o| o.id).collect();
+    let mut renamed: std::collections::HashMap<StableId, StableId> = std::collections::HashMap::new();
+    for (index, (ours, theirs)) in objects.iter().zip(file).enumerate() {
+        if (index == 0 || name(ours) == name(theirs)) && (ours.id == theirs.id || !taken.contains(&theirs.id)) {
+            renamed.insert(ours.id, theirs.id);
+        }
+    }
+    for object in objects.iter_mut() {
+        if let Some(id) = renamed.get(&object.id) {
+            object.id = *id;
+        }
+        if let Some(parent) = object.parent.as_mut()
+            && let Some(id) = renamed.get(parent)
+        {
+            *parent = *id;
+        }
+    }
+}
+
+/// Writes `objects` (root first) to the prefab file at `path`. With `keep_variant`, a variant's
+/// file stays one and keeps only what they change on its base.
+fn write_objects(session: &mut Session, path: &Path, objects: Vec<ObjectDoc>, keep_variant: bool) -> Result<PathBuf, CommandError> {
+    let path = session.allowed(path, Access::Write)?;
+    let source = link_path(session, &path);
+    let base = if keep_variant { file_base(session, &source) } else { None };
+    let file = match base {
+        Some(base) => {
+            let view = base_view(session, &base)?;
+            let mut objects = objects;
+            // Where it is placed is the copy's own, not the variant's.
+            if let Some(root) = objects.first_mut()
+                && let (Some(ours), Some(theirs)) = (root.components.get_mut("transform"), view.first().and_then(|r| r.components.get("transform")))
+            {
+                ours["position"] = theirs["position"].clone();
+            }
+            let changes = crate::prefab_variants::diff(&objects, &view);
+            PrefabFile { format: PREFAB_FORMAT.to_owned(), version: bayleaf_scene::doc::VERSION, base: Some(base), objects: Vec::new(), changes }
+        }
+        None => PrefabFile { format: PREFAB_FORMAT.to_owned(), version: bayleaf_scene::doc::VERSION, base: None, objects, changes: VariantChanges::default() },
+    };
+    write_file(&path, &file)
+}
+
+fn write_file(path: &Path, file: &PrefabFile) -> Result<PathBuf, CommandError> {
+    let path = path.to_path_buf();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| CommandError::Said(crate::msg!("cannot make {parent}: {e}", parent = parent.display(), e = e)))?;
     }
-    let text = serde_json::to_string_pretty(&file).map_err(|e| CommandError::Failed(e.to_string()))?;
+    // Written as scenes are, so two people's changes to it merge (scene format 82).
+    let value = serde_json::to_value(file).map_err(|e| CommandError::Failed(e.to_string()))?;
+    let text = bayleaf_scene::doc::file_text(&value, &[]);
     std::fs::write(&path, text).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
     Ok(path)
 }
@@ -279,7 +558,8 @@ fn prefab_create(session: &mut Session, params: &Value) -> Result<Value, Command
     let path = session.script_dir().join(&p.path);
     let source = link_path(session, &path);
     refuse_self_copy(session, p.id, &source)?;
-    let written = write_prefab(session, &path, &session.scene, p.id)?;
+    let objects = for_file(&session.scene, p.id)?;
+    let written = write_objects(session, &path, objects, false)?;
     let source = link_path(session, &written);
     session.scene.set(p.id, Prefab::new(source.clone()))?;
     Ok(json!({ "path": written, "source": source }))
@@ -332,7 +612,11 @@ fn prefab_apply(session: &mut Session, params: &Value) -> Result<Value, CommandE
     refuse_model(&source)?;
     refuse_self_copy(session, p.id, &source)?;
     let path = session.script_dir().join(&source);
-    write_prefab(session, &path, &session.scene, p.id)?;
+    let mut objects = for_file(&session.scene, p.id)?;
+    if let Ok(file) = read_prefab(session, &source) {
+        keep_file_ids(&mut objects, &file);
+    }
+    write_objects(session, &path, objects, true)?;
     // This copy now is the prefab: it has no changes of its own.
     session.scene.set(p.id, Prefab::new(source.clone()))?;
     let others: Vec<StableId> = session
@@ -405,9 +689,10 @@ fn prefab_update(session: &mut Session, params: &Value) -> Result<Value, Command
     Ok(json!({ "updated": updated, "problems": problems }))
 }
 
-/// A prefab may not hold a copy of itself.
+/// A prefab may not hold a copy of itself, nor of a variant made from it.
 fn refuse_self_copy(session: &Session, id: StableId, source: &str) -> Result<(), CommandError> {
-    if order(&session.scene, id).iter().skip(1).any(|o| session.scene.get::<Prefab>(*o).is_some_and(|l| l.source == source)) {
+    let holds_itself = |link: &Prefab| link.source == source || bases(session, &link.source).iter().any(|b| b == source);
+    if order(&session.scene, id).iter().skip(1).any(|o| session.scene.get::<Prefab>(*o).is_some_and(holds_itself)) {
         return Err(CommandError::Said(crate::msg!("{source} would hold a copy of itself", source = source)));
     }
     Ok(())
@@ -670,4 +955,189 @@ fn replace_contents(scene: &mut Scene, id: StableId, objects: &[ObjectDoc]) -> R
         .collect();
     scene.import(&children, Some(id), None)?;
     Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VariantCreateParams {
+    base: PathBuf,
+    path: PathBuf,
+}
+
+fn variant_create(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: VariantCreateParams = parse(params)?;
+    for path in [&p.base, &p.path] {
+        if path.extension().is_none_or(|e| e != PREFAB_EXTENSION) {
+            return Err(CommandError::BadParams(format!("a variant and its base are prefab files, ending in .{PREFAB_EXTENSION}")));
+        }
+    }
+    let full = session.script_dir().join(&p.path);
+    let base = link_path(session, &session.script_dir().join(&p.base));
+    if link_path(session, &full) == base {
+        return Err(CommandError::Said(crate::msg!("a prefab cannot be made from itself")));
+    }
+    let path = session.allowed(&full, Access::Write)?;
+    let objects = read_prefab(session, &base)?;
+    if path.exists() {
+        return Err(CommandError::Said(crate::msg!("{path} is already there: choose another name", path = path.display())));
+    }
+    let root = objects.first().map(|o| o.id).ok_or_else(|| CommandError::Said(crate::msg!("the prefab is empty")))?;
+    // Its root is named as its file, so its copies tell it from the base's.
+    let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let changes = VariantChanges {
+        values: vec![ValueChange { object: root, component: "name".to_owned(), value: Some(json!(name)), fields: None }],
+        ..VariantChanges::default()
+    };
+    let file = PrefabFile { format: PREFAB_FORMAT.to_owned(), version: bayleaf_scene::doc::VERSION, base: Some(base.clone()), objects: Vec::new(), changes };
+    let written = write_file(&path, &file)?;
+    Ok(json!({ "path": written, "source": link_path(session, &written), "base": base }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VariantChangesParams {
+    #[serde(default)]
+    path: Option<PathBuf>,
+}
+
+fn variant_changes_cmd(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: VariantChangesParams = parse(params)?;
+    let (source, base, changes) = match p.path {
+        Some(path) => {
+            let source = link_path(session, &session.script_dir().join(path));
+            let (path, file) = read_file(session, &source)?;
+            let base = file.base.ok_or_else(|| CommandError::Said(crate::msg!("{path} is not a variant", path = path.display())))?;
+            (source, base, file.changes)
+        }
+        None => {
+            let edit = session.prefab_edits.last().ok_or_else(|| CommandError::Said(crate::msg!("no prefab is open: name a variant's file")))?;
+            let variant = edit.variant.as_ref().ok_or_else(|| CommandError::Said(crate::msg!("the open prefab is not a variant")))?;
+            let current = open_objects(session)?;
+            (edit.source.clone(), variant.base.clone(), crate::prefab_variants::diff(&current, &variant.objects))
+        }
+    };
+    let mut chain = vec![base.clone()];
+    chain.extend(bases(session, &base));
+    Ok(json!({ "source": source, "base": base, "bases": chain, "changes": changes }))
+}
+
+/// The objects of the prefab open on its own: its root (the first object at the top) and those
+/// below it.
+fn open_objects(session: &Session) -> Result<Vec<ObjectDoc>, CommandError> {
+    let root = *session.scene.children(None).first().ok_or_else(|| CommandError::Said(crate::msg!("the prefab is empty")))?;
+    Ok(session.scene.export(&[root])?)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VariantFieldParams {
+    id: StableId,
+    component: String,
+    #[serde(default)]
+    field: Option<String>,
+}
+
+/// The open variant's base, the base's objects as it opens, and the id in them of object `id`.
+fn variant_target(session: &Session, id: StableId) -> Result<(String, Vec<ObjectDoc>, StableId), CommandError> {
+    let variant =
+        session.prefab_edits.last().and_then(|e| e.variant.as_ref()).ok_or_else(|| CommandError::Said(crate::msg!("the open prefab is not a variant")))?;
+    if !session.scene.contains(id) {
+        return Err(CommandError::Said(crate::msg!("there is no object {id}", id = id)));
+    }
+    let current = open_objects(session)?;
+    let base_id = crate::prefab_variants::base_id(&current, &variant.objects, id);
+    if !variant.objects.iter().any(|o| o.id == base_id) {
+        return Err(CommandError::Said(crate::msg!("this object is the variant's own: its base has no such object")));
+    }
+    Ok((variant.base.clone(), variant.objects.clone(), base_id))
+}
+
+fn variant_revert(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: VariantFieldParams = parse(params)?;
+    let (_, base, base_id) = variant_target(session, p.id)?;
+    let theirs = base.iter().find(|o| o.id == base_id).and_then(|o| o.components.get(&p.component)).cloned();
+    match (p.field, theirs) {
+        (Some(field), Some(Value::Object(theirs))) => {
+            let value = theirs
+                .get(&field)
+                .cloned()
+                .ok_or_else(|| CommandError::Said(crate::msg!("the base's {component} has no field {field}", component = p.component, field = field)))?;
+            let mut ours = session
+                .scene
+                .component(p.id, &p.component)
+                .map_err(|_| CommandError::Said(crate::msg!("this object has no {component}: revert the whole component", component = p.component)))?;
+            let fields = ours.as_object_mut().ok_or_else(|| CommandError::Said(crate::msg!("{component} has no fields", component = p.component)))?;
+            fields.insert(field, value);
+            session.scene.set_component(p.id, &p.component, ours)?;
+        }
+        (Some(field), _) => {
+            return Err(CommandError::Said(crate::msg!("the base has no {component} with a field {field}", component = p.component, field = field)));
+        }
+        (None, Some(value)) => {
+            if session.scene.component(p.id, &p.component).is_err() {
+                session.scene.add_component(p.id, &p.component)?;
+            }
+            session.scene.set_component(p.id, &p.component, value)?;
+        }
+        (None, None) => {
+            if session.scene.component(p.id, &p.component).is_err() {
+                return Err(CommandError::Said(crate::msg!("neither this object nor its base has {component}", component = p.component)));
+            }
+            session.scene.remove_component(p.id, &p.component)?;
+        }
+    }
+    Ok(json!({}))
+}
+
+fn variant_apply(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: VariantFieldParams = parse(params)?;
+    let (base, view, base_id) = variant_target(session, p.id)?;
+    if crate::prefab_variants::inside_copies(&view).contains(&base_id) {
+        return Err(CommandError::Said(crate::msg!("this object is inside a copy of another prefab in the base: change it in that prefab")));
+    }
+    let ours = session.scene.component(p.id, &p.component).ok();
+    // The base's own objects, with the change, written back to its file.
+    let mut objects = read_prefab(session, &base)?;
+    let target = objects.iter_mut().find(|o| o.id == base_id).ok_or_else(|| CommandError::Said(crate::msg!("the base's file has no such object")))?;
+    match (p.field, ours) {
+        (Some(field), Some(Value::Object(ours))) => {
+            let value = ours
+                .get(&field)
+                .cloned()
+                .ok_or_else(|| CommandError::Said(crate::msg!("{component} has no field {field}", component = p.component, field = field)))?;
+            match target.components.get_mut(&p.component) {
+                Some(Value::Object(theirs)) => {
+                    theirs.insert(field, value);
+                }
+                _ => return Err(CommandError::Said(crate::msg!("the base has no {component}: apply the whole component", component = p.component))),
+            }
+        }
+        (Some(field), _) => {
+            return Err(CommandError::Said(crate::msg!("this object has no {component} with a field {field}", component = p.component, field = field)));
+        }
+        (None, Some(value)) => {
+            target.components.insert(p.component.clone(), value);
+        }
+        (None, None) => {
+            if target.components.remove(&p.component).is_none() {
+                return Err(CommandError::Said(crate::msg!("neither this object nor its base has {component}", component = p.component)));
+            }
+        }
+    }
+    write_objects(session, &session.script_dir().join(&base), objects, true)?;
+    read_variant_base(session)?;
+    Ok(json!({ "base": base }))
+}
+
+/// The base of the prefab open on its own, when it is a variant.
+pub fn open_variant_base(session: &Session) -> Option<&str> {
+    session.prefab_edits.last().and_then(|e| e.variant.as_ref()).map(|v| v.base.as_str())
+}
+
+/// How object `id` of the variant open on its own differs from its base; `None` when no variant
+/// is open or the object is as the base has it.
+pub fn variant_changes(session: &Session, id: StableId) -> Option<ObjectChanges> {
+    let variant = session.prefab_edits.last()?.variant.as_ref()?;
+    let current = open_objects(session).ok()?;
+    crate::prefab_variants::object_changes(&current, &variant.objects, id)
 }

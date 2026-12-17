@@ -1,7 +1,8 @@
 // A sprite with a material graph: the graph's `surface` works out each pixel from what the sprite
 // gives it (its colour times its image as the object's colour, its place, its texture coordinates
 // across it), and the 2D path lights it as it lights other sprites: a sprite in the world takes the
-// light of the scene's 2D lights once it has a Light 2D; an overlay keeps its own colours. Emission
+// light of the scene's 2D lights once it has a Light 2D, turned toward or away from them by the
+// material's Normal (a normal map), as a sprite's own normal map turns it; an overlay keeps its own colours. Emission
 // adds light that no 2D light gives; Custom Lighting Output shows its colour as it is. The graph's
 // images are in slots 0 to 3; the sprite's own image in slot 4.
 
@@ -26,13 +27,33 @@ fn material_shade(in: VertexOut, lit: bool) -> vec4<f32> {
     let clip = globals.view_proj * vec4<f32>(in.world_pos, 1.0);
     let screen = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
     let none = vec3<f32>(0.0);
-    let s = surface(SurfaceIn(in.world_pos, normal, view, in.color * texel, vec4<f32>(0.0, 1.0, 0.0, 1.0), globals.camera_pos.w, in.across, in.across, vec4<f32>(0.0), vec4<f32>(0.0), normal, none, 1.0, none, screen));
+    let s = surface(SurfaceIn(in.world_pos, normal, view, in.color * texel, vec4<f32>(0.0, 1.0, 0.0, 1.0), globals.camera_pos.w, in.across, in.across, vec4<f32>(0.0), vec4<f32>(0.0), normal, none, 1.0, none, screen, in.local, in.object, in.rotation, in.scale));
     var color = max(s.base, vec3<f32>(0.0));
+    // The way the material turns the pixel (its Normal), with z out of the sprite's side the
+    // lights stand on: a flat one takes the light a plain sprite takes.
+    let turned = s.normal * vec3<f32>(1.0, 1.0, normal.z);
+    let facing = normalize(vec3<f32>(turned.xy, max(turned.z, 1e-3)));
+    // The editor's drawing modes (globals.view_mode.x): 1 unlit, 4 normals, 5 lighting only.
+    let mode = globals.view_mode.x;
+    if (mode > 0.5 && mode < 1.5) {
+        // Unlit: the material's colour and glow, without the 2D lights.
+        return vec4<f32>(select(color + max(s.emissive, vec3<f32>(0.0)), max(s.emissive, vec3<f32>(0.0)), CUSTOM_LIGHTING), clamp(s.alpha, 0.0, 1.0));
+    }
+    if (mode > 3.5 && mode < 4.5) {
+        return vec4<f32>(pow(facing * 0.5 + vec3<f32>(0.5), vec3<f32>(2.2)), clamp(s.alpha, 0.0, 1.0));
+    }
+    if (mode > 4.5) {
+        var light = vec3<f32>(0.7);
+        if (lit && globals.ambient2d.w > 0.5) {
+            light = light * light_2d(in.world_pos, facing);
+        }
+        return vec4<f32>(light, clamp(s.alpha, 0.0, 1.0));
+    }
     if (CUSTOM_LIGHTING) {
         color = max(s.emissive, vec3<f32>(0.0));
     } else {
         if (lit && globals.ambient2d.w > 0.5) {
-            color = color * light_2d(in.world_pos, vec3<f32>(0.0, 0.0, 1.0));
+            color = color * light_2d(in.world_pos, facing);
         }
         color = color + max(s.emissive, vec3<f32>(0.0));
     }

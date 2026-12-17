@@ -1,7 +1,8 @@
 //! The Frame Readout: a small panel over a corner of the Game view's picture with the frame rate
 //! and the frame's time over the last half second, the slowest frame beside them, and the rows
 //! chosen in its menu. The engine gathers its numbers only while it shows (`profile.readout`); the
-//! editor draws it over the picture, so it is never part of a rendered image or the game.
+//! editor draws it over the picture, so it is never part of a rendered image. The player shows it
+//! too, with every row, when started with `--frame-readout`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -16,7 +17,7 @@ const REFRESH: f64 = 0.5;
 /// The rows besides the frame rate and time, each switched on in the button's menu.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub(crate) struct Rows {
+pub struct Rows {
     pub draw_calls: bool,
     pub triangles: bool,
     pub gpu: bool,
@@ -36,9 +37,17 @@ pub(crate) struct Remembered {
 
 /// The Game view's Frame Readout: its rows, and the numbers as last refreshed.
 #[derive(Default)]
-pub(crate) struct FrameReadout {
+pub struct FrameReadout {
     pub rows: Rows,
     showing: Option<(f64, bayleaf_engine::profiler::Readout)>,
+}
+
+impl FrameReadout {
+    /// A readout showing every row, as the player's `--frame-readout` shows it.
+    pub fn every_row() -> Self {
+        let rows = Rows { draw_calls: true, triangles: true, gpu: true, scripts: true, physics: true, sound: true, memory: true };
+        FrameReadout { rows, showing: None }
+    }
 }
 
 /// The toolbar's button that shows or hides the readout, and its menu of rows.
@@ -68,10 +77,10 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor, readout: &mut Fram
     .on_hover_text(tl("Choose the Frame Readout's rows"));
 }
 
-/// Draws the readout over the top right corner of `picture` while it shows.
-pub(crate) fn paint(ui: &mut egui::Ui, editor: &Editor, readout: &mut FrameReadout, picture: egui::Rect) {
+/// Draws the readout over the top right corner of `picture` while `session`'s shows.
+pub fn paint(ui: &mut egui::Ui, session: &bayleaf_engine::Session, readout: &mut FrameReadout, picture: egui::Rect) {
     let now = ui.input(|i| i.time);
-    let Some(latest) = editor.session.profiler().readout() else {
+    let Some(latest) = session.profiler().readout() else {
         readout.showing = None;
         return;
     };

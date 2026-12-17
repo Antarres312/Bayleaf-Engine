@@ -9,6 +9,16 @@ use crate::motion::{Motion, Number, Parameter};
 
 use std::collections::BTreeMap;
 
+mod registered;
+
+pub use registered::{ConditionStep, KindCompiler, KindStep, MotionStep};
+
+/// The node kinds of animation states: [`CATALOG`] with those the engine's modules and a project's
+/// plugins registered (`bayleaf_graph::register`), as editors, commands and the compiler use them.
+pub fn catalog() -> &'static Catalog {
+    bayleaf_graph::registered(&CATALOG)
+}
+
 const fn pin(name: &'static str, label: &'static str, ty: PinType) -> PinDef {
     PinDef::new(name, label, ty)
 }
@@ -17,20 +27,29 @@ const fn number(name: &'static str, label: &'static str, value: f32) -> PinDef {
     PinDef::with(name, label, PinType::Float, PinDefault::Float(value))
 }
 
+/// Where a Mix on a Plane places its motions until moved: still in the middle, then forward, right,
+/// back and left at 1, and forward, right, back and left at 2 (by direction and speed).
+pub const PLANE_POINTS: &[[f32; 2]] = &[[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [0.0, -1.0], [-1.0, 0.0], [0.0, 2.0], [2.0, 0.0], [0.0, -2.0]];
+
+/// The motion inputs of a Mix on a Plane, in the order of its points.
+pub const PLANE_INPUTS: &[&str] = &["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"];
+
 const MOTION_OUT: &[PinDef] = &[pin("motion", "Motion", PinType::Motion)];
 const BOOL_OUT: &[PinDef] = &[pin("result", "Result", PinType::Bool)];
-const NAME: &[SettingDef] = &[SettingDef { name: "name", label: "Name", kind: SettingKind::Name("") }];
+const NAME: &[SettingDef] = &[SettingDef { name: "name", label: "Name", kind: SettingKind::Name(""), ..SettingDef::BASE }];
 
 /// The node kinds of animation states.
 pub const CATALOG: Catalog = Catalog {
     domain: "animation",
     label: "Animation States",
     extension: "banim",
+    converts: false,
     starter: &[("entry", [40.0, 40.0]), ("state", [40.0, 140.0]), ("clip", [-220.0, 140.0])],
     variant: bayleaf_graph::no_variant,
     upgrade: bayleaf_graph::no_upgrade,
     fractional: &[],
-    nodes: &[
+    added: std::borrow::Cow::Borrowed(&[]),
+    nodes: std::borrow::Cow::Borrowed(&[
         NodeDef {
             kind: "entry",
             label: "Start State",
@@ -38,8 +57,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "The state an object starts in. Without one, it starts in the first state.",
             inputs: &[],
             outputs: &[],
-            settings: &[SettingDef { name: "state", label: "State", kind: SettingKind::Name("Idle") }],
+            settings: &[SettingDef { name: "state", label: "State", kind: SettingKind::Name("Idle"), ..SettingDef::BASE }],
             unique: true,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "state",
@@ -48,8 +68,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "A state the object can be in, by its name, playing the motion linked in (at rest when none is).",
             inputs: &[pin("motion", "Motion", PinType::Motion)],
             outputs: &[],
-            settings: &[SettingDef { name: "name", label: "Name", kind: SettingKind::Name("Idle") }],
+            settings: &[SettingDef { name: "name", label: "Name", kind: SettingKind::Name("Idle"), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "transition",
@@ -59,11 +80,12 @@ pub const CATALOG: Catalog = Catalog {
             inputs: &[PinDef::with("when", "When", PinType::Bool, PinDefault::Bool(false))],
             outputs: &[],
             settings: &[
-                SettingDef { name: "from", label: "From", kind: SettingKind::Name("") },
-                SettingDef { name: "to", label: "To", kind: SettingKind::Name("") },
-                SettingDef { name: "fade", label: "Fade", kind: SettingKind::Float(0.25) },
+                SettingDef { name: "from", label: "From", kind: SettingKind::Name(""), ..SettingDef::BASE },
+                SettingDef { name: "to", label: "To", kind: SettingKind::Name(""), ..SettingDef::BASE },
+                SettingDef { name: "fade", label: "Fade", kind: SettingKind::Float(0.25), ..SettingDef::BASE },
             ],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "clip",
@@ -73,11 +95,12 @@ pub const CATALOG: Catalog = Catalog {
             inputs: &[],
             outputs: MOTION_OUT,
             settings: &[
-                SettingDef { name: "clip", label: "Clip", kind: SettingKind::Text("") },
-                SettingDef { name: "speed", label: "Speed", kind: SettingKind::Float(1.0) },
-                SettingDef { name: "play", label: "Play", kind: SettingKind::Choice(&["Loop", "Once"]) },
+                SettingDef { name: "clip", label: "Clip", kind: SettingKind::Text(""), ..SettingDef::BASE },
+                SettingDef { name: "speed", label: "Speed", kind: SettingKind::Float(1.0), ..SettingDef::BASE },
+                SettingDef { name: "play", label: "Play", kind: SettingKind::Choice(&["Loop", "Once"]), ..SettingDef::BASE },
             ],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "mix",
@@ -87,10 +110,33 @@ pub const CATALOG: Catalog = Catalog {
             inputs: &[pin("a", "A", PinType::Motion), pin("b", "B", PinType::Motion), number("by", "By", 0.0)],
             outputs: MOTION_OUT,
             settings: &[
-                SettingDef { name: "atA", label: "At A", kind: SettingKind::Float(0.0) },
-                SettingDef { name: "atB", label: "At B", kind: SettingKind::Float(1.0) },
+                SettingDef { name: "atA", label: "At A", kind: SettingKind::Float(0.0), ..SettingDef::BASE },
+                SettingDef { name: "atB", label: "At B", kind: SettingKind::Float(1.0), ..SettingDef::BASE },
             ],
             unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "mixPlane",
+            label: "Mix on a Plane",
+            category: "Motions",
+            description: "Up to eight motions, each at a point of a plane, by where (X, Y) lies among the points (walk direction and speed): all of one standing on its point, moving smoothly from one to the next between them. Each point is placed in the node's panel. They play in step.",
+            inputs: &[
+                pin("m1", "Motion 1", PinType::Motion),
+                pin("m2", "Motion 2", PinType::Motion),
+                pin("m3", "Motion 3", PinType::Motion),
+                pin("m4", "Motion 4", PinType::Motion),
+                pin("m5", "Motion 5", PinType::Motion),
+                pin("m6", "Motion 6", PinType::Motion),
+                pin("m7", "Motion 7", PinType::Motion),
+                pin("m8", "Motion 8", PinType::Motion),
+                number("x", "X", 0.0),
+                number("y", "Y", 0.0),
+            ],
+            outputs: MOTION_OUT,
+            settings: &[SettingDef { name: "points", label: "Points", kind: SettingKind::Points(PLANE_POINTS), ..SettingDef::BASE }],
+            unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "layer",
@@ -99,8 +145,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Top over Base on the joint named Joint and every joint under it (a wave on the arm while the legs walk), by Weight from 0 to 1.",
             inputs: &[pin("base", "Base", PinType::Motion), pin("top", "Top", PinType::Motion), number("weight", "Weight", 1.0)],
             outputs: MOTION_OUT,
-            settings: &[SettingDef { name: "joint", label: "Joint", kind: SettingKind::Text("") }],
+            settings: &[SettingDef { name: "joint", label: "Joint", kind: SettingKind::Text(""), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "number",
@@ -111,6 +158,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("value", "Value", PinType::Float)],
             settings: NAME,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "flag",
@@ -121,6 +169,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("value", "Value", PinType::Bool)],
             settings: NAME,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "trigger",
@@ -131,6 +180,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("value", "Value", PinType::Bool)],
             settings: NAME,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "stateTime",
@@ -141,6 +191,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("seconds", "Seconds", PinType::Float), pin("runs", "Runs", PinType::Float)],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "compare",
@@ -153,8 +204,10 @@ pub const CATALOG: Catalog = Catalog {
                 name: "test",
                 label: "Test",
                 kind: SettingKind::Choice(&["Greater", "Less", "At Least", "At Most", "Equal", "Not Equal"]),
+                ..SettingDef::BASE
             }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "and",
@@ -165,6 +218,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: BOOL_OUT,
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "or",
@@ -175,6 +229,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: BOOL_OUT,
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "not",
@@ -185,8 +240,9 @@ pub const CATALOG: Catalog = Catalog {
             outputs: BOOL_OUT,
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
-    ],
+    ]),
 };
 
 /// What kind of value a parameter holds.
@@ -343,7 +399,7 @@ struct Compiler<'a> {
     parameters: BTreeMap<String, ParameterKind>,
 }
 
-impl Compiler<'_> {
+impl<'a> Compiler<'a> {
     fn text(&self, node: u32, name: &str, default: &str) -> String {
         self.graph.value(node, name).and_then(|v| v.as_str()).unwrap_or(default).to_owned()
     }
@@ -356,12 +412,12 @@ impl Compiler<'_> {
         self.graph.value(node, name).and_then(serde_json::Value::as_bool).unwrap_or(default)
     }
 
-    fn kind(&self, node: u32) -> &str {
+    fn kind(&self, node: u32) -> &'a str {
         self.graph.node(node).map_or("", |n| n.kind.as_str())
     }
 
     fn label(&self, node: u32) -> &'static str {
-        CATALOG.get(self.kind(node)).map_or("Node", |d| d.label)
+        catalog().get(self.kind(node)).map_or("Node", |d| d.label)
     }
 
     /// The node and output linked into `node`'s input `pin`.
@@ -420,6 +476,22 @@ impl Compiler<'_> {
                 let by = self.number_into(node, "by", 0.0);
                 Motion::Mix { items: vec![(a, self.float(node, "atA", 0.0)), (b, self.float(node, "atB", 1.0))], by }
             }
+            "mixPlane" => {
+                let points = self.graph.value(node, "points").and_then(bayleaf_graph::as_points).unwrap_or_default();
+                let mut items = Vec::new();
+                for (i, input) in PLANE_INPUTS.iter().enumerate() {
+                    if self.source(node, input).is_none() {
+                        continue;
+                    }
+                    let at = points.get(i).or_else(|| PLANE_POINTS.get(i)).copied().unwrap_or([0.0, 0.0]);
+                    items.push((self.motion_into(node, input, depth), at));
+                }
+                if items.is_empty() {
+                    self.problems.push(Problem::on(node, "Mix on a Plane · link at least one motion into it"));
+                }
+                let (x, y) = (self.number_into(node, "x", 0.0), self.number_into(node, "y", 0.0));
+                Motion::Plane { items, x, y }
+            }
             "layer" => {
                 let (base, top) = (self.motion_into(node, "base", depth), self.motion_into(node, "top", depth));
                 if self.source(node, "top").is_none() {
@@ -429,10 +501,17 @@ impl Compiler<'_> {
                 let weight = self.number_into(node, "weight", 1.0);
                 Motion::Layer { base: Box::new(base), top: Box::new(top), joint, weight }
             }
-            _ => {
-                self.problems.push(Problem::on(node, format!("{} gives no motion", self.label(node))));
-                Motion::Rest
-            }
+            kind => match registered::motion(self, node, kind, depth) {
+                Some(Ok(motion)) => motion,
+                Some(Err(problem)) => {
+                    self.problems.push(problem);
+                    Motion::Rest
+                }
+                None => {
+                    self.problems.push(Problem::on(node, format!("{} gives no motion", self.label(node))));
+                    Motion::Rest
+                }
+            },
         }
     }
 
@@ -496,10 +575,17 @@ impl Compiler<'_> {
             "and" => Condition::And(Box::new(self.condition_into(node, "a", true, depth)), Box::new(self.condition_into(node, "b", true, depth))),
             "or" => Condition::Or(Box::new(self.condition_into(node, "a", false, depth)), Box::new(self.condition_into(node, "b", false, depth))),
             "not" => Condition::Not(Box::new(self.condition_into(node, "in", false, depth))),
-            _ => {
-                self.problems.push(Problem::on(node, format!("{} gives no condition", self.label(node))));
-                Condition::Value(false)
-            }
+            kind => match registered::condition(self, node, kind, depth) {
+                Some(Ok(condition)) => condition,
+                Some(Err(problem)) => {
+                    self.problems.push(problem);
+                    Condition::Value(false)
+                }
+                None => {
+                    self.problems.push(Problem::on(node, format!("{} gives no condition", self.label(node))));
+                    Condition::Value(false)
+                }
+            },
         }
     }
 }

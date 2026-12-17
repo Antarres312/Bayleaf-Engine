@@ -64,6 +64,13 @@ pub trait AssetSource {
     fn baked_light(&mut self, _path: &str) -> Option<Arc<bayleaf_scene::baked::BakedLight>> {
         None
     }
+    /// `mesh` of `object` with its place in `area`'s light map (its shape `index` there) as its
+    /// second texture coordinates (see [`crate::light_map::copy_for`]). A source with a cache
+    /// keeps what it made; this one makes it each time.
+    fn light_mapped(&mut self, mesh: &Arc<MeshData>, object: StableId, area: &Arc<bayleaf_scene::baked::BakedLight>, index: usize) -> Option<Arc<MeshData>> {
+        let shape = area.light_map.as_ref()?.objects.get(index)?;
+        crate::light_map::copy_for(mesh, object, shape).map(Arc::new)
+    }
     /// A tile set (`.btileset`) a Tile Map names.
     fn tile_set(&mut self, _path: &str) -> Option<Arc<bayleaf_scene::tiles::TileSet>> {
         None
@@ -87,6 +94,50 @@ pub trait AssetSource {
     /// placed by `world` (the object in the frame's coordinates) and seen by `camera`. Without the
     /// terrain or splines module (the engine's features of those names), nothing.
     fn module_items(&mut self, _scene: &Scene, _object: StableId, _world: Mat4, _camera: &CameraView, _items: &mut Vec<DrawItem>) {}
+    /// Meshes made for `object` from data elsewhere than its components (a plugin's, made from its
+    /// component and files), in the object's own space; drawn like a model's. None by default.
+    fn given_meshes(&mut self, _object: StableId) -> Vec<Arc<GivenMesh>> {
+        Vec::new()
+    }
+    /// The face of the font file at `path` (`.ttf`, `.otf`), with its atlas.
+    fn font(&mut self, _path: &str) -> Option<bayleaf_assets::SharedFace> {
+        None
+    }
+    /// The program's own face, for text that names no font when the game has none either.
+    fn fallback_font(&mut self) -> Option<bayleaf_assets::SharedFace> {
+        None
+    }
+    /// Page `page` of `face`'s atlas as an image. A source with a cache keeps it while the page
+    /// stays the same; this one makes it each time.
+    fn font_page(&mut self, face: &bayleaf_assets::font::FontFace, page: usize) -> Option<Arc<Image>> {
+        face.page_image(page).map(Arc::new)
+    }
+    /// The font file the game's text draws in now (Project Settings > Game Text, for the language
+    /// it plays in); `None` for the program's own.
+    fn game_font(&mut self) -> Option<String> {
+        None
+    }
+    /// What a Text Label of `object` shows now: its game text key's text in the language the game
+    /// plays in, with `{name}` filled in from the game's values. This one shows its text as
+    /// written (its key when it has no text).
+    fn label_text(&mut self, _object: StableId, label: &bayleaf_scene::components::TextLabel) -> String {
+        if label.text.is_empty() { label.key.clone() } else { label.text.clone() }
+    }
+    /// Something the frame could not draw as asked. A source that keeps warnings keeps it.
+    fn warn(&mut self, _message: String) {}
+}
+
+/// A mesh made for an object from data elsewhere ([`AssetSource::given_meshes`]): its vertices in the
+/// object's own space, and how it looks.
+#[derive(Clone, Debug)]
+pub struct GivenMesh {
+    pub mesh: Arc<MeshData>,
+    /// A material asset (`.bmaterial`, from the project folder); `color`, `metallic` and
+    /// `roughness` when `None`.
+    pub material: Option<String>,
+    pub color: Vec4,
+    pub metallic: f32,
+    pub roughness: f32,
 }
 
 /// Reads materials, images and models from files, relative to `base`, through caches that
@@ -102,7 +153,8 @@ pub struct FileAssets<'a> {
 
 impl FileAssets<'_> {
     fn load<T>(&mut self, path: &str, load: impl FnOnce(&mut Self, &std::path::Path) -> Result<T, String>) -> Option<T> {
-        let result = (self.allow)(&self.base.join(path)).and_then(|full| load(self, &full));
+        // A path an older editor wrote with doubled separators (`C:/\/Folder/…`) reads as the plain one.
+        let result = (self.allow)(&self.base.join(bayleaf_core::files::tidy_named(path))).and_then(|full| load(self, &full));
         match result {
             Ok(value) => Some(value),
             Err(error) => {
@@ -161,8 +213,26 @@ impl AssetSource for FileAssets<'_> {
     fn baked_light(&mut self, path: &str) -> Option<Arc<bayleaf_scene::baked::BakedLight>> {
         self.load(path, |s, full| s.materials.baked_light(full))
     }
+    fn light_mapped(&mut self, mesh: &Arc<MeshData>, object: StableId, area: &Arc<bayleaf_scene::baked::BakedLight>, index: usize) -> Option<Arc<MeshData>> {
+        self.materials.light_mapped(mesh, object, area, index)
+    }
     fn tile_set(&mut self, path: &str) -> Option<Arc<bayleaf_scene::tiles::TileSet>> {
         self.load(path, |s, full| s.materials.tile_set(full))
+    }
+    fn font(&mut self, path: &str) -> Option<bayleaf_assets::SharedFace> {
+        let base = self.base.clone();
+        self.load(path, |s, full| s.cache.font(full, &base))
+    }
+    fn fallback_font(&mut self) -> Option<bayleaf_assets::SharedFace> {
+        self.cache.fallback_font()
+    }
+    fn font_page(&mut self, face: &bayleaf_assets::font::FontFace, page: usize) -> Option<Arc<Image>> {
+        self.cache.font_page(face, page)
+    }
+    fn warn(&mut self, message: String) {
+        if !self.warnings.contains(&message) {
+            self.warnings.push(message);
+        }
     }
 }
 
@@ -192,6 +262,11 @@ pub const MAX_LIGHTS: usize = 8;
 pub const MAX_LIGHTS_2D: usize = 32;
 /// Most edges of Shadow Casters 2D a frame's 2D lights are stopped by: those nearest the camera.
 pub const MAX_SHADOW_EDGES_2D: usize = 128;
+/// Most Baked Light Areas a frame lights with: those nearest the camera. Where their boxes meet or
+/// overlap, their light is blended.
+pub const MAX_BAKED_AREAS: usize = 4;
+/// Most Reflection Volumes a frame reflects with: those nearest the camera.
+pub const MAX_REFLECTION_VOLUMES: usize = 8;
 
 /// The size of the picture a camera fills, in pixels; a height of 0 when only its shape is known
 /// (then a camera with pixels per unit shows its `size` as if it had none).
@@ -395,8 +470,12 @@ pub struct DrawItem {
     /// What a model's own material adds; [`Look::PLAIN`] for everything else.
     pub look: Look,
     /// From how far from the eye it starts to fade, and where it is gone (dithered away, so it
-    /// stays opaque); `None` never fades.
+    /// stays opaque); `None` never fades. A second number below 0 is a level of detail fading
+    /// in or out instead (see [`detail_fade`]).
     pub fade: Option<[f32; 2]>,
+    /// A glyph of text in the world (a Text Label's): drawn by the text path from its font's atlas
+    /// in texture slot 0; `None` for everything else.
+    pub text: Option<crate::text::TextLook>,
 }
 
 /// What a model's own material adds to an item: light given off, ambient occlusion (its image in
@@ -420,11 +499,27 @@ pub struct Look {
     /// How far the wind sways it: its points move about this share of their height above its
     /// origin, back and forth with time (none at time 0); 0 keeps it still. Not for skinned models.
     pub wind: f32,
+    /// Lit from all around by the light map of the frame's baked area of this place in
+    /// [`Frame::baked_lights`], read at its second texture coordinates (see [`crate::light_map`]).
+    pub light_map: Option<u8>,
+    /// A Flat Mirror's shape: reflects the picture of the frame's mirror of this place in
+    /// [`Frame::mirrors`] (see [`crate::mirrors`]).
+    pub mirror: Option<u8>,
 }
 
 impl Look {
     /// Nothing added: both sides show, alpha as the colour says.
-    pub const PLAIN: Look = Look { emissive: Vec3::ZERO, occlusion: 0.0, alpha: None, double_sided: true, second_uvs: 0, uv_rotation: 0.0, wind: 0.0 };
+    pub const PLAIN: Look = Look {
+        emissive: Vec3::ZERO,
+        occlusion: 0.0,
+        alpha: None,
+        double_sided: true,
+        second_uvs: 0,
+        uv_rotation: 0.0,
+        wind: 0.0,
+        light_map: None,
+        mirror: None,
+    };
 }
 
 /// Where a sprite draws among the others (see the Sprite component), and how its image is cut.
@@ -451,7 +546,8 @@ pub struct Skin {
 }
 
 /// A Tile Map's cells, each a sprite in the world showing its tile's part of the tile set's image:
-/// its visible layers first to last, tinted by the map's and the layer's colour, an animated tile
+/// its visible layers first to last (each at its own draw depth among sprites where it has one,
+/// else the map's), tinted by the map's and the layer's colour, an animated tile
 /// showing its frame at `time`. On a square grid a tile fills its cell; on the others it is as wide
 /// as the cell, as tall as the tile set's tiles are for that width, and stands on the bottom of the
 /// cell's box, rows farther up drawn first. Without a tile set that loads, each cell shows the
@@ -487,9 +583,11 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, time: f32, assets: &mut 
         skin: None,
         sprite: None,
         fade: None,
+        text: None,
     };
     for (index, layer) in map.tile_layers.iter().enumerate().filter(|(_, l)| l.visible) {
         let color = Vec4::from(map.color) * Vec4::from(layer.color);
+        let depth = layer.draw_depth(map);
         for &[x, y, painted] in &layer.cells {
             let tile = tiles.as_ref().map_or(painted as u32, |t| t.shown(painted as u32, time));
             let uv_rect = match (&tiles, &image) {
@@ -506,7 +604,7 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, time: f32, assets: &mut 
             let centre = Vec3::new(cx, cy - h * 0.5 + tall * 0.5, 0.0);
             let model = world * Mat4::from_translation(centre) * Mat4::from_scale(Vec3::new(w, tall, 1.0));
             let tile_order = [index as i32, bayleaf_scene::tile_grid::draw_rank(map.grid, x, y)];
-            let sprite = Some(SpriteOrder { layer: map.layer, order: map.order, overlay: false, tile_order, slices: None });
+            let sprite = Some(SpriteOrder { layer: depth.layer, order: depth.order, overlay: false, tile_order, slices: None });
             items.push(DrawItem { model, uv_rect, color, sprite, ..base.clone() });
         }
     }
@@ -529,6 +627,21 @@ fn shadow_edges(scene: &Scene, id: StableId, world: Mat4, edges: &mut Vec<[Vec2;
         points.reverse();
     }
     edges.extend((0..points.len()).map(|i| [points[i], points[(i + 1) % points.len()]]).filter(|[a, b]| a.distance_squared(*b) > 1e-12));
+}
+
+/// The outline of a Tile Map's solid tiles (see [`bayleaf_scene::tile_grid::solid_outline`]) on the
+/// plane, counter-clockwise round each solid part; none without its tile set.
+fn tile_shadow_edges(map: &TileMap, world: Mat4, assets: &mut dyn AssetSource, edges: &mut Vec<[Vec2; 2]>) {
+    let Some(set) = (!map.tile_set.is_empty()).then(|| assets.tile_set(&map.tile_set)).flatten() else { return };
+    let mirrored = world.x_axis.truncate().truncate().perp_dot(world.y_axis.truncate().truncate()) < 0.0;
+    let at = |[x, y]: [f64; 2]| world.transform_point3(Vec3::new(x as f32, y as f32, 0.0)).truncate();
+    for [a, b] in bayleaf_scene::tile_grid::solid_outline(map, &set) {
+        // A mirrored map turns its outline the other way round.
+        let (a, b) = if mirrored { (at(b), at(a)) } else { (at(a), at(b)) };
+        if a.distance_squared(b) > 1e-12 {
+            edges.push([a, b]);
+        }
+    }
 }
 
 /// A sprite's material, and its images by slot: with a material, the material's images in slots
@@ -641,6 +754,8 @@ pub struct Light2dItem {
     pub cos_inner: f32,
     /// Whether the frame's 2D shadow edges stop its light.
     pub shadows: bayleaf_scene::components::Shadows2d,
+    /// How wide the light itself is, for soft shadows; 0 for a tenth of its radius.
+    pub size: f32,
 }
 
 /// A sky: colours straight up, at the horizon and below it, in linear RGB.
@@ -672,6 +787,95 @@ pub struct BakedLightItem {
     pub baked: Arc<bayleaf_scene::baked::BakedLight>,
 }
 
+/// A Reflection Volume: where its box is, where it draws the scene around it from, and how.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReflectionVolumeItem {
+    /// The object the volume is on; its own shapes are left out of its pictures.
+    pub object: StableId,
+    /// From the frame's space to the box, 0 to 1 along each side.
+    pub to_box: Mat4,
+    /// Where the scene is drawn from (the box's centre), in the frame's space.
+    pub capture: Vec3,
+    /// The box's sides' lengths in the world, along its own axes.
+    pub extent: Vec3,
+    /// How far inside its sides, in world units, its reflection fades out.
+    pub blend_distance: f32,
+    pub intensity: f32,
+    /// Pixels along each side of its six pictures.
+    pub resolution: u32,
+    /// Drawn again every frame; else only when [`Self::version`] changes.
+    pub every_frame: bool,
+    /// Changes whenever the pictures must be drawn again: the volume moved or changed, the scene
+    /// was edited or opened, or `render.reflections.capture` asked.
+    pub version: u64,
+}
+
+impl ReflectionVolumeItem {
+    /// How much room its box takes, for putting the smaller of overlapping volumes in front.
+    pub fn room(&self) -> f32 {
+        self.extent.x * self.extent.y * self.extent.z
+    }
+
+    /// How far `eye` (in the frame's space) is from its box: 0 inside it.
+    fn away(&self, eye: Vec3) -> f32 {
+        let to_frame = self.to_box.inverse();
+        let inside = self.to_box.transform_point3(eye).clamp(Vec3::ZERO, Vec3::ONE);
+        let distance = to_frame.transform_point3(inside).distance(eye);
+        if distance.is_finite() { distance } else { f32::MAX }
+    }
+}
+
+/// The Reflection Volume on `id`, placed by `world` (in the world) and `frame_world` (in the
+/// frame's space).
+fn reflection_volume_of(scene: &Scene, id: StableId, world: DMat4, frame_world: Mat4) -> Option<ReflectionVolumeItem> {
+    use std::hash::{Hash, Hasher};
+    let volume = scene.get::<bayleaf_scene::components::ReflectionVolume>(id)?;
+    let to_frame = crate::bake::box_to(frame_world, volume.size);
+    if to_frame.determinant().abs() <= f32::EPSILON {
+        return None;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for v in world.to_cols_array() {
+        v.to_bits().hash(&mut hasher);
+    }
+    for v in volume.size.iter().chain([&volume.blend_distance, &volume.intensity]) {
+        v.to_bits().hash(&mut hasher);
+    }
+    (volume.resolution, volume.update == bayleaf_scene::components::ReflectionUpdate::EveryFrame).hash(&mut hasher);
+    scene.reflection_captures(id).hash(&mut hasher);
+    Some(ReflectionVolumeItem {
+        object: id,
+        to_box: to_frame.inverse(),
+        capture: to_frame.transform_point3(Vec3::splat(0.5)),
+        extent: Vec3::new(to_frame.x_axis.truncate().length(), to_frame.y_axis.truncate().length(), to_frame.z_axis.truncate().length()),
+        blend_distance: volume.blend_distance,
+        intensity: volume.intensity,
+        resolution: volume
+            .resolution
+            .clamp(*bayleaf_scene::components::REFLECTION_RESOLUTIONS.start(), *bayleaf_scene::components::REFLECTION_RESOLUTIONS.end()),
+        every_frame: volume.update == bayleaf_scene::components::ReflectionUpdate::EveryFrame,
+        version: hasher.finish(),
+    })
+}
+
+/// The [`MAX_REFLECTION_VOLUMES`] of `volumes` nearest `eye` (the camera inside counts as
+/// nearest), smallest first: where they overlap, the smaller is in front.
+pub(crate) fn nearest_reflections(mut volumes: Vec<ReflectionVolumeItem>, eye: Vec3) -> Vec<ReflectionVolumeItem> {
+    volumes.sort_by(|a, b| a.away(eye).total_cmp(&b.away(eye)));
+    volumes.truncate(MAX_REFLECTION_VOLUMES);
+    volumes.sort_by(|a, b| a.room().total_cmp(&b.room()));
+    volumes
+}
+
+/// Which drawing of `scene` Scene Reflections should show: changes when the scene is edited or
+/// opened, or every Reflection Volume is asked to draw again.
+fn scene_version(scene: &Scene) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    scene.reflection_captures(crate::reflections::SCENE_ID).hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Ambient light and background for a scene without an environment.
 const DEFAULT_AMBIENT: Vec3 = Vec3::new(0.22, 0.24, 0.28);
 const DEFAULT_CLEAR: Vec4 = Vec4::new(0.035, 0.04, 0.05, 1.0);
@@ -695,6 +899,8 @@ pub struct Frame {
     /// each going counter-clockwise round its shape (from, to): those nearest the camera, at most
     /// [`MAX_SHADOW_EDGES_2D`], and none when no 2D light casts shadows.
     pub shadow_edges2d: Vec<[Vec2; 2]>,
+    /// How much light each of `shadow_edges2d` stops, 0 to 1: its caster's opacity.
+    pub shadow_opacity2d: Vec<f32>,
     /// Light from above (the sky) that every shape gets.
     pub ambient: Vec3,
     /// Light from below (the ground).
@@ -705,13 +911,38 @@ pub struct Frame {
     /// An image of the surroundings that lights and is reflected, and is the sky when one is drawn.
     pub sky_image: Option<SkyImage>,
     /// Light baked ahead from all around, which lights what is inside its box in place of the
-    /// sky's even light.
-    pub baked_light: Option<BakedLightItem>,
+    /// sky's even light: the areas nearest the camera first (the camera inside counts as
+    /// nearest), up to [`MAX_BAKED_AREAS`].
+    pub baked_lights: Vec<BakedLightItem>,
+    /// Reflection Volumes: the nearest the camera, up to [`MAX_REFLECTION_VOLUMES`], smallest
+    /// first. Shiny surfaces inside their boxes reflect the scene they drew around them.
+    pub reflection_volumes: Vec<ReflectionVolumeItem>,
+    /// Scene Reflections (Project Settings > Graphics, on unless turned off): shiny surfaces no
+    /// Reflection Volume covers reflect one picture of the whole scene, drawn around a point among
+    /// its shapes (see [`crate::reflections::ScenePlace`]); off, they reflect the sky.
+    pub scene_reflections: bool,
+    /// Pixels along each side of Scene Reflections' six pictures, one of
+    /// [`crate::SCENE_REFLECTION_SIZES`]: larger is sharper in a mirror and takes more memory and
+    /// time each time they are drawn.
+    pub scene_reflection_size: u32,
+    /// Changes whenever that picture must be drawn again: the scene was edited or opened, or
+    /// `render.reflections.capture` asked.
+    pub scene_version: u64,
+    /// Flat Mirrors the camera sees, nearest it first, up to [`crate::mirrors::MAX_FLAT_MIRRORS`]:
+    /// each draws the scene again, mirrored, for its shapes to reflect.
+    pub mirrors: Vec<crate::mirrors::FlatMirrorItem>,
+    /// Only what lies on the front side of this plane is drawn (xyz its normal, w so that a point
+    /// `p` on it has `normal · p + w = 0`, in the frame's space): a mirror's picture, cut off at
+    /// the mirror. It is the camera's near plane, which must lie in front of the eye.
+    pub clip_plane: Option<Vec4>,
     /// Particle systems the GPU moves and draws (see [`crate::particle_system`]).
     pub particle_systems: Vec<crate::particle_system::ParticleSystem>,
     /// Objects whose shapes never move, with their places in the world: the renderer draws them
     /// merged (see [`crate::merge`]).
     pub still: std::collections::HashMap<StableId, DMat4>,
+    /// Leaves out the shapes hidden behind others (see [`crate::occlusion`]): Hide Covered Shapes in
+    /// Project Settings > Graphics, on unless turned off.
+    pub hide_covered: bool,
     /// Draws the sky (or the clear colour) behind the shapes; off, the background stays transparent
     /// (material previews over a panel) while the sky still lights and is reflected.
     pub background: bool,
@@ -727,6 +958,20 @@ pub struct Frame {
     pub highlighted: Vec<StableId>,
     /// Seconds, for animated materials.
     pub time: f32,
+    /// How the shapes are drawn (lit, unlit, as lines…); set with [`Frame::draw_as`].
+    pub mode: crate::DrawMode,
+}
+
+impl Frame {
+    /// Draws the frame in `mode`; a mode that shows plain values (all but the lit ones) leaves
+    /// out post-processing.
+    pub fn draw_as(&mut self, mode: crate::DrawMode) {
+        self.mode = mode;
+        if !mode.shows_effects() {
+            self.post = crate::PostSettings::default();
+            self.mirrors.clear();
+        }
+    }
 }
 
 /// Options for [`extract`].
@@ -766,11 +1011,20 @@ pub struct EffectsAllowed {
     pub depth_fog: bool,
     pub occlusion: bool,
     pub antialiasing: bool,
+    pub reflections: bool,
 }
 
 impl EffectsAllowed {
-    pub const ALL: EffectsAllowed =
-        EffectsAllowed { tone_mapping: true, bloom: true, color: true, vignette: true, depth_fog: true, occlusion: true, antialiasing: true };
+    pub const ALL: EffectsAllowed = EffectsAllowed {
+        tone_mapping: true,
+        bloom: true,
+        color: true,
+        vignette: true,
+        depth_fog: true,
+        occlusion: true,
+        antialiasing: true,
+        reflections: true,
+    };
 }
 
 /// Where the vertices of object `id`'s `model` go: as `assets` says the object is posed, else as
@@ -920,6 +1174,11 @@ pub fn post_settings(post: &bayleaf_scene::post::PostProcessing, allowed: &Effec
         s.occlusion = post.occlusion.strength;
         s.occlusion_radius = post.occlusion.radius;
     }
+    if post.reflections.enabled && allowed.reflections {
+        s.reflections = post.reflections.intensity;
+        s.reflection_distance = post.reflections.max_distance;
+        s.reflection_steps = post.reflections.steps;
+    }
     s.antialiasing = if allowed.antialiasing { post.antialiasing } else { bayleaf_scene::post::Antialiasing::Off };
     s
 }
@@ -957,6 +1216,31 @@ fn frame_post(scene: &Scene, options: &FrameOptions, assets: &mut dyn AssetSourc
         if let Some(over) = settings_of(&path, assets) {
             post = post.blend(&over, weight);
         }
+    }
+    with_keys(post, scene.post_keys(), &options.effects.allowed)
+}
+
+/// `post` with what a cutscene's post-processing tracks set over it, as far as `allowed` lets.
+fn with_keys(mut post: crate::PostSettings, keys: bayleaf_scene::post::PostKeys, allowed: &EffectsAllowed) -> crate::PostSettings {
+    if let Some(exposure) = keys.exposure.filter(|_| allowed.tone_mapping) {
+        post.exposure = exposure;
+    }
+    if let Some(bloom) = keys.bloom.filter(|_| allowed.bloom) {
+        if post.bloom <= 0.0 {
+            // Bloom that was off glows from the asset's usual threshold.
+            post.bloom_threshold = bayleaf_scene::post::Bloom::default().threshold;
+        }
+        post.bloom = bloom;
+    }
+    if allowed.color {
+        post.contrast = keys.contrast.unwrap_or(post.contrast);
+        post.saturation = keys.saturation.unwrap_or(post.saturation);
+    }
+    if let Some(vignette) = keys.vignette.filter(|_| allowed.vignette) {
+        if post.vignette <= 0.0 {
+            post.vignette_smoothness = bayleaf_scene::post::Vignette::default().smoothness;
+        }
+        post.vignette = vignette;
     }
     post
 }
@@ -1023,6 +1307,51 @@ impl Default for ShadowSettings {
 /// Light used when the scene has none, so a new scene is not black.
 const FALLBACK_LIGHT: LightItem = LightItem::directional(Vec3::new(-0.4, -1.0, -0.6), Vec3::new(2.8, 2.8, 2.8), false);
 
+/// Items of still objects that a light map of `areas` holds draw with it: their mesh copied with
+/// their places in the map as its second texture coordinates, and the area's place in their look.
+/// A mesh that changed since the bake (its vertices are not as many) keeps the light of the points.
+fn light_mapped(items: &mut [DrawItem], still: &std::collections::HashMap<StableId, DMat4>, areas: &[BakedLightItem], assets: &mut dyn AssetSource) {
+    let mut by_object: std::collections::HashMap<StableId, (u8, usize, &Arc<bayleaf_scene::baked::BakedLight>)> = std::collections::HashMap::new();
+    for (layer, area) in areas.iter().enumerate() {
+        let Some(map) = &area.baked.light_map else { continue };
+        for (index, shape) in map.objects.iter().enumerate() {
+            by_object.entry(shape.object).or_insert((layer as u8, index, &area.baked));
+        }
+    }
+    if by_object.is_empty() {
+        return;
+    }
+    for item in items.iter_mut() {
+        if !still.contains_key(&item.object) || !crate::light_map::mappable(item) {
+            continue;
+        }
+        let Some(&(layer, index, area)) = by_object.get(&item.object) else { continue };
+        let mesh = crate::light_map::mesh_of(item);
+        let fits = area.light_map.as_ref().and_then(|m| m.objects.get(index)).is_some_and(|shape| shape.vertices as usize == mesh.positions.len());
+        if !fits {
+            continue;
+        }
+        if let Some(copy) = assets.light_mapped(&mesh, item.object, area, index) {
+            item.mesh = Some(copy);
+            item.look.light_map = Some(layer);
+        }
+    }
+}
+
+/// The [`MAX_BAKED_AREAS`] of `areas` nearest `eye` (in the frame's space), nearest first: by how
+/// far the eye is from each box, 0 inside it.
+pub(crate) fn nearest_baked(mut areas: Vec<BakedLightItem>, eye: Vec3) -> Vec<BakedLightItem> {
+    let away = |area: &BakedLightItem| {
+        let to_frame = area.to_box.inverse();
+        let inside = area.to_box.transform_point3(eye).clamp(Vec3::ZERO, Vec3::ONE);
+        let distance = to_frame.transform_point3(inside).distance(eye);
+        if distance.is_finite() { distance } else { f32::MAX }
+    };
+    areas.sort_by(|a, b| away(a).total_cmp(&away(b)));
+    areas.truncate(MAX_BAKED_AREAS);
+    areas
+}
+
 /// The light baked for the Baked Light Area on `id`, placed by `world`, when it has a file that reads.
 fn baked_light_of(scene: &Scene, id: StableId, world: Mat4, assets: &mut dyn AssetSource) -> Option<BakedLightItem> {
     let area = scene.get::<BakedLightArea>(id).filter(|a| !a.baked.is_empty())?;
@@ -1034,8 +1363,14 @@ fn baked_light_of(scene: &Scene, id: StableId, world: Mat4, assets: &mut dyn Ass
 /// `model`, or the simpler level of it (see [`bayleaf_assets::detail`]) its share of the screen's
 /// height calls for, placed by `world` (relative to `camera`).
 pub fn at_detail(model: Arc<MeshData>, world: Mat4, camera: &CameraView) -> Arc<MeshData> {
+    at_detail_fading(model, world, camera).0
+}
+
+/// Like [`at_detail`], with the fuller level it is switching from while that fades out (see
+/// [`bayleaf_assets::detail::fading`]) and how far the switch has come.
+pub fn at_detail_fading(model: Arc<MeshData>, world: Mat4, camera: &CameraView) -> (Arc<MeshData>, Option<(Arc<MeshData>, f32)>) {
     if model.levels.is_empty() {
-        return model;
+        return (model, None);
     }
     let (lo, hi) = (Vec3::from(model.min), Vec3::from(model.max));
     let scale = world.x_axis.truncate().length().max(world.y_axis.truncate().length()).max(world.z_axis.truncate().length());
@@ -1044,10 +1379,42 @@ pub fn at_detail(model: Arc<MeshData>, world: Mat4, camera: &CameraView) -> Arc<
     // Through a lens it shrinks with distance; seen straight on (orthographic) it does not.
     let size =
         if camera.proj.w_axis.w == 0.0 { radius * focal / world.transform_point3((lo + hi) * 0.5).distance(camera.position).max(1e-4) } else { radius * focal };
-    match bayleaf_assets::detail::level_for(size, model.detail_size, model.levels.len() + 1) {
-        0 => model,
-        level => model.levels[level - 1].clone(),
+    let count = model.levels.len() + 1;
+    let level = bayleaf_assets::detail::level_for(size, model.detail_size, count);
+    let at = |level: usize| if level == 0 { Arc::clone(&model) } else { Arc::clone(&model.levels[level - 1]) };
+    let leaving = bayleaf_assets::detail::fading(size, model.detail_size, count).map(|done| (at(level - 1), done));
+    (at(level), leaving)
+}
+
+/// An item's [`DrawItem::fade`] while its level of detail fades in, `done` of the way, as the
+/// fuller level it replaces fades out: each keeps the pixels the other leaves out.
+pub fn detail_fade(done: f32, coming: bool) -> [f32; 2] {
+    [done, if coming { -2.0 } else { -1.0 }]
+}
+
+/// A level of detail to draw (no model for a basic shape), with its [`DrawItem::fade`].
+type DetailLevel = (Option<Arc<MeshData>>, Option<[f32; 2]>);
+
+/// The levels of detail of `model` to draw, placed by `world`, each with its [`DrawItem::fade`]:
+/// the one `camera` sees it at, and just past a switch the fuller one fading out.
+fn detail_levels(model: Option<Arc<MeshData>>, world: Mat4, camera: &CameraView) -> Vec<DetailLevel> {
+    let Some(model) = model else { return vec![(None, None)] };
+    match at_detail_fading(model, world, camera) {
+        (model, None) => vec![(Some(model), None)],
+        (model, Some((fuller, done))) => vec![(Some(model), Some(detail_fade(done, true))), (Some(fuller), Some(detail_fade(done, false)))],
     }
+}
+
+/// Smooth or flat as `mesh` asks: `model`, or the shape standing in for it, with its normals made
+/// again; as made, `model` itself.
+fn shaded_as(mesh: &Mesh, model: Option<Arc<MeshData>>, assets: &mut dyn AssetSource) -> Option<Arc<MeshData>> {
+    let normals = match mesh.shading {
+        Shading::AsMade => return model,
+        Shading::Smooth => Normals::Smooth,
+        Shading::Flat => Normals::Flat,
+    };
+    let made = model.unwrap_or_else(|| crate::mesh::shape_mesh(mesh.stand_in()));
+    Some(assets.shaded(&made, normals))
 }
 
 /// Collects the draw items and lights of `scene` as seen by `camera`, without the files it names.
@@ -1090,25 +1457,31 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     let mut items = Vec::new();
     let mut lights = Vec::new();
     let (mut ambient2d, mut lights2d): (Option<Vec3>, Vec<Light2dItem>) = (None, Vec::new());
-    let mut edges2d: Vec<[Vec2; 2]> = Vec::new();
+    // Shadow casters' edges, each with how much light it stops.
+    let mut edges2d: Vec<([Vec2; 2], f32)> = Vec::new();
     // The scene's lighting asset (or what the game made of it while it plays), else (in scenes not
     // yet moved to one) its first Environment.
     let lighting = assets.lighting_now().or_else(|| Some(scene.settings().lighting.as_str()).filter(|p| !p.is_empty()).and_then(|path| assets.lighting(path)));
     let mut environment: Option<Environment> = lighting.as_ref().map(|l| l.environment());
     let mut has_sun = false;
-    let mut baked_light = None;
+    let mut baked_lights = Vec::new();
+    let mut reflection_volumes = Vec::new();
     // Decals are laid once every shape is known, by where the shapes are in the world.
     let mut decals = Vec::new();
     let mut mesh_worlds = std::collections::HashMap::new();
     let mut still = std::collections::HashMap::new();
-    for (id, scene_world) in followed_worlds(scene, options.time, assets) {
+    // What a cutscene turned off is not drawn.
+    for (id, scene_world) in followed_worlds(scene, options.time, assets).into_iter().filter(|(id, _)| scene.is_shown(*id)) {
         let world = camera.relative(scene_world);
         if let Some(decal) = scene.get::<Decal>(id) {
             decals.push(crate::decal::Placed { id, world: scene_world, decal });
         }
-        // The first Baked Light Area with its light baked lights what is inside it.
-        if baked_light.is_none() {
-            baked_light = baked_light_of(scene, id, world, assets);
+        // Baked Light Areas with their light baked light what is inside them.
+        if let Some(baked) = baked_light_of(scene, id, world, assets) {
+            baked_lights.push(baked);
+        }
+        if let Some(volume) = reflection_volume_of(scene, id, scene_world, world) {
+            reflection_volumes.push(volume);
         }
         if environment.is_none() {
             environment = scene.get::<Environment>(id).cloned();
@@ -1121,40 +1494,37 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
             if merges(mesh, model.as_ref()) {
                 still.insert(id, scene_world);
             }
-            // Far away, a simpler level of the model.
-            let model = model.map(|model| at_detail(model, world, &camera));
-            // Smooth or flat: the model, or the shape standing in for it, with its normals made again.
-            let model = match mesh.shading {
-                Shading::AsMade => model,
-                Shading::Smooth | Shading::Flat => {
-                    let normals = if mesh.shading == Shading::Smooth { Normals::Smooth } else { Normals::Flat };
-                    let made = model.unwrap_or_else(|| crate::mesh::shape_mesh(mesh.stand_in()));
-                    Some(assets.shaded(&made, normals))
-                }
-            };
-            let model = model.map(|model| with_morphs(scene, id, mesh, model, options.time, assets));
-            let skin = model.as_ref().and_then(|model| skin_of(scene, id, model, options.time, assets));
-            let item = DrawItem {
-                object: id,
-                shape: mesh.stand_in(),
-                model: world,
-                color: Vec4::from(mesh.color),
-                metallic: mesh.metallic,
-                roughness: mesh.roughness,
-                unlit: false,
-                textures: material.as_ref().map(|m| m.textures.iter().map(|path| assets.image(path)).collect()).unwrap_or_default(),
-                material,
-                mesh: model.clone(),
-                part: None,
-                additive: false,
-                look: Look::PLAIN,
-                uv_rect: WHOLE_IMAGE,
-                skin,
-                sprite: None,
-                fade: None,
-            };
-            push_parts(&mut items, item, model.as_ref());
+            // Far away, a simpler level of the model; just past a switch, the fuller one too, the
+            // two dithered so each shows where the other does not.
+            let textures: Vec<_> = material.as_ref().map(|m| m.textures.iter().map(|path| assets.image(path)).collect()).unwrap_or_default();
+            for (model, fade) in detail_levels(model, world, &camera) {
+                let model = shaded_as(mesh, model, assets);
+                let model = model.map(|model| with_morphs(scene, id, mesh, model, options.time, assets));
+                let skin = model.as_ref().and_then(|model| skin_of(scene, id, model, options.time, assets));
+                let item = DrawItem {
+                    object: id,
+                    shape: mesh.stand_in(),
+                    model: world,
+                    color: Vec4::from(mesh.color),
+                    metallic: mesh.metallic,
+                    roughness: mesh.roughness,
+                    unlit: false,
+                    textures: textures.clone(),
+                    material: material.clone(),
+                    mesh: model.clone(),
+                    part: None,
+                    additive: false,
+                    look: Look::PLAIN,
+                    uv_rect: WHOLE_IMAGE,
+                    skin,
+                    sprite: None,
+                    fade,
+                    text: None,
+                };
+                push_parts(&mut items, item, model.as_ref());
+            }
         }
+        given_items(id, world, assets, &mut items);
         if let Some(sprite) = scene.get::<Sprite>(id) {
             let model = world * Mat4::from_scale(Vec3::new(sprite.size[0], sprite.size[1], 1.0));
             // A Sprite Animation shows a frame of its sheet in place of the sprite's image.
@@ -1205,8 +1575,10 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                     slices: sprite.slices.cut().then_some(sprite.slices),
                 }),
                 fade: None,
+                text: None,
             });
         }
+        crate::text::label_items(scene, id, world, &camera, assets, &mut items);
         if let Some(map) = scene.get::<TileMap>(id) {
             tile_items(id, map, world, options.time, assets, &mut items);
         }
@@ -1259,11 +1631,18 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                     cos_outer,
                     cos_inner,
                     shadows: light.shadows,
+                    // As wide in the world as the object's scale makes it.
+                    size: light.size * world.transform_vector3(Vec3::X).truncate().length(),
                 });
             }
         }
-        if scene.get::<ShadowCaster2d>(id).is_some() {
-            shadow_edges(scene, id, world, &mut edges2d);
+        if let Some(caster) = scene.get::<ShadowCaster2d>(id) {
+            let mut edges = Vec::new();
+            match scene.get::<TileMap>(id) {
+                Some(map) => tile_shadow_edges(map, world, assets, &mut edges),
+                None => shadow_edges(scene, id, world, &mut edges),
+            }
+            edges2d.extend(edges.into_iter().map(|edge| (edge, caster.opacity)));
         }
         if let Some(light) = scene.get::<SpotLight>(id) {
             let radiance = Vec3::from(light.color) * light.intensity;
@@ -1295,8 +1674,11 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     }
     let eye = camera.position.truncate();
     let middle = |e: &[Vec2; 2]| ((e[0] + e[1]) * 0.5 - eye).length_squared();
-    edges2d.sort_by(|a, b| middle(a).total_cmp(&middle(b)));
+    // A caster that stops no light casts nothing.
+    edges2d.retain(|(_, opacity)| *opacity > 0.0);
+    edges2d.sort_by(|a, b| middle(&a.0).total_cmp(&middle(&b.0)));
     edges2d.truncate(MAX_SHADOW_EDGES_2D);
+    let (edges2d, opacity2d) = edges2d.into_iter().unzip();
     // A scene without lights gets a soft default light, so a new scene is not black.
     if lights.is_empty() {
         lights.push(FALLBACK_LIGHT);
@@ -1311,6 +1693,9 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         Some(SkyImage { image, turn: l.sky_turn.to_radians(), strength: l.sky_strength, ambient: l.ambient })
     });
     let post = frame_post(scene, &options, assets, camera.origin + camera.position.as_dvec3());
+    let baked_lights = nearest_baked(baked_lights, camera.position);
+    light_mapped(&mut items, &still, &baked_lights, assets);
+    let mirrors = crate::mirrors::of_scene(scene, &mut items, &camera);
     // Half of what lies fogDistance away is hidden: 1 - exp(-density * distance) = 0.5.
     let fog = match environment {
         Some(env) if env.fog_distance > 0.0 => (Vec3::from(env.horizon_color), std::f32::consts::LN_2 / env.fog_distance),
@@ -1323,14 +1708,22 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         ambient2d,
         lights2d,
         shadow_edges2d: edges2d,
+        shadow_opacity2d: opacity2d,
         ambient,
         ambient_ground,
         clear_color,
         sky,
         sky_image,
-        baked_light,
+        baked_lights,
+        reflection_volumes: nearest_reflections(reflection_volumes, camera.position),
+        scene_reflections: true,
+        scene_reflection_size: crate::DEFAULT_SCENE_REFLECTION_SIZE,
+        scene_version: scene_version(scene),
+        mirrors,
+        clip_plane: None,
         particle_systems: Vec::new(),
         still,
+        hide_covered: true,
         background: true,
         fog,
         show_grid: options.show_grid,
@@ -1339,6 +1732,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         selected: options.selected,
         highlighted: Vec::new(),
         time: options.time,
+        mode: crate::DrawMode::Lit,
     }
 }
 
@@ -1361,6 +1755,8 @@ fn apply_model_material(item: &mut DrawItem, own: &bayleaf_assets::ModelMaterial
         second_uvs,
         uv_rotation: own.uv_transform.map_or(0.0, |t| t.rotation),
         wind: 0.0,
+        light_map: None,
+        mirror: None,
     };
 }
 
@@ -1396,6 +1792,7 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         skin: None,
         sprite: None,
         fade: None,
+        text: None,
     };
     Frame {
         camera: CameraView::look_at(Vec3::new(0.0, 0.3, 1.9), Vec3::ZERO, 36.0, aspect),
@@ -1404,14 +1801,22 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         ambient2d: None,
         lights2d: Vec::new(),
         shadow_edges2d: Vec::new(),
+        shadow_opacity2d: Vec::new(),
         ambient,
         ambient_ground,
         clear_color,
         sky,
         sky_image: None,
-        baked_light: None,
+        baked_lights: Vec::new(),
+        reflection_volumes: Vec::new(),
+        scene_reflections: false,
+        scene_reflection_size: crate::DEFAULT_SCENE_REFLECTION_SIZE,
+        scene_version: 0,
+        mirrors: Vec::new(),
+        clip_plane: None,
         particle_systems: Vec::new(),
         still: std::collections::HashMap::new(),
+        hide_covered: true,
         background: false,
         fog: (Vec3::ZERO, 0.0),
         show_grid: false,
@@ -1421,17 +1826,48 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         selected: None,
         highlighted: Vec::new(),
         time,
+        mode: crate::DrawMode::Lit,
     }
 }
 
-/// The first camera object in hierarchy order, if the scene has one: the one the game shows.
+/// The camera object the game shows: the one a cutscene cut to ([`Scene::live_camera`]), else the
+/// first camera object in hierarchy order, if the scene has one.
 pub fn camera_object(scene: &Scene) -> Option<StableId> {
+    if let Some(live) = scene.live_camera().filter(|live| scene.get::<Camera>(live.camera).is_some()) {
+        return Some(live.camera);
+    }
     scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.get::<Camera>(*id).is_some())
 }
 
-/// The view of the first camera object in hierarchy order, if the scene has one.
+/// The view the game shows: a cutscene's camera (part of the way from the camera before while a
+/// blend runs), else the first camera object's in hierarchy order, if the scene has one.
 pub fn scene_camera(scene: &Scene, viewport: Viewport) -> Option<CameraView> {
+    if let Some(view) = scene.live_camera().and_then(|live| live_view(scene, live, viewport)) {
+        return Some(view);
+    }
     scene.world_matrices().into_iter().find_map(|(id, world)| scene.get::<Camera>(id).map(|camera| CameraView::from_camera(world, camera, viewport)))
+}
+
+/// The view of a cutscene's camera: during a blend, its place, turn and lens part of the way from
+/// the camera before.
+fn live_view(scene: &Scene, live: bayleaf_scene::LiveCamera, viewport: Viewport) -> Option<CameraView> {
+    let to = (scene.world_matrix(live.camera)?, scene.get::<Camera>(live.camera)?);
+    let from = live.from.filter(|_| live.blend < 1.0).and_then(|from| Some((scene.world_matrix(from)?, scene.get::<Camera>(from)?)));
+    let Some((from_world, from_camera)) = from else { return Some(CameraView::from_camera(to.0, to.1, viewport)) };
+    let amount = f64::from(live.blend.clamp(0.0, 1.0));
+    let (scale_a, turn_a, at_a) = from_world.to_scale_rotation_translation();
+    let (scale_b, turn_b, at_b) = to.0.to_scale_rotation_translation();
+    let world =
+        bayleaf_core::math::DMat4::from_scale_rotation_translation(scale_a.lerp(scale_b, amount), turn_a.slerp(turn_b, amount), at_a.lerp(at_b, amount));
+    let mix = |a: f32, b: f32| a + (b - a) * amount as f32;
+    let camera = Camera {
+        fov: mix(from_camera.fov, to.1.fov),
+        size: mix(from_camera.size, to.1.size),
+        near: mix(from_camera.near, to.1.near),
+        far: mix(from_camera.far, to.1.far),
+        ..to.1.clone()
+    };
+    Some(CameraView::from_camera(world, &camera, viewport))
 }
 
 /// What the game shows: the first camera's view, or for a scene without a camera a view of
@@ -1493,6 +1929,35 @@ fn unit_box_corners() -> impl Iterator<Item = Vec3> {
     (0..8).map(|i| Vec3::new(if i & 1 == 0 { -0.5 } else { 0.5 }, if i & 2 == 0 { -0.5 } else { 0.5 }, if i & 4 == 0 { -0.5 } else { 0.5 }))
 }
 
+/// The items of the meshes made for `object` elsewhere ([`AssetSource::given_meshes`]), placed by
+/// `world`: drawn as models are.
+fn given_items(object: StableId, world: Mat4, assets: &mut dyn AssetSource, items: &mut Vec<DrawItem>) {
+    for given in assets.given_meshes(object) {
+        let material = given.material.as_deref().and_then(|path| assets.material(path));
+        let textures: Vec<_> = material.as_ref().map(|m| m.textures.iter().map(|path| assets.image(path)).collect()).unwrap_or_default();
+        items.push(DrawItem {
+            object,
+            shape: Shape::Cube,
+            model: world,
+            color: given.color,
+            metallic: given.metallic,
+            roughness: given.roughness,
+            unlit: false,
+            textures,
+            material,
+            mesh: Some(Arc::clone(&given.mesh)),
+            part: None,
+            additive: false,
+            look: Look::PLAIN,
+            uv_rect: WHOLE_IMAGE,
+            skin: None,
+            sprite: None,
+            fade: None,
+            text: None,
+        });
+    }
+}
+
 /// The nearest drawn object under a point in normalized device coordinates.
 pub fn pick(frame: &Frame, ndc: Vec2) -> Option<StableId> {
     nearest_hit(&frame.items, frame.camera.ray(ndc)).map(|(id, _)| id)
@@ -1538,7 +2003,7 @@ fn hit_sphere(ray: Ray, radius: f32) -> Option<f32> {
     [(-b - sq) / a, (-b + sq) / a].into_iter().find(|t| *t >= 0.0)
 }
 
-fn hit_box(ray: Ray, half: Vec3) -> Option<f32> {
+pub(crate) fn hit_box(ray: Ray, half: Vec3) -> Option<f32> {
     let mut t_min = 0.0_f32;
     let mut t_max = f32::INFINITY;
     for axis in 0..3 {

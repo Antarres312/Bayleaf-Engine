@@ -40,6 +40,10 @@ fn motion(m: &Motion) -> String {
             let parts: Vec<String> = items.iter().map(|(m, at)| format!("{} at {}", motion(m), num(*at))).collect();
             format!("( mix by {} {} )", number(by), parts.join(" "))
         }
+        Motion::Plane { items, x, y } => {
+            let parts: Vec<String> = items.iter().map(|(m, at)| format!("{} at ({}, {})", motion(m), num(at[0]), num(at[1]))).collect();
+            format!("( plane by {} and {} {} )", number(x), number(y), parts.join(" "))
+        }
         Motion::Layer { base, top, joint, weight } => {
             format!("( layer joint {joint:?} weight {} base {} top {} )", number(weight), motion(base), motion(top))
         }
@@ -164,7 +168,7 @@ fn machine_summary(machine: Machine, skeleton: &Skeleton, clips: &Clips) -> Stri
 fn rewrite(path: &Path, skeleton: &Skeleton, clips: &Clips) -> (String, String) {
     let refused = ("refused\n".to_owned(), "refused\n".to_owned());
     let Ok(text) = std::fs::read_to_string(path) else { return refused };
-    let Ok(graph) = Graph::from_json(&text, &CATALOG) else { return refused };
+    let Ok(graph) = Graph::from_json(&text, crate::states::catalog()) else { return refused };
     let summary = match compile(&graph) {
         Ok(machine) => machine_summary(machine, skeleton, clips),
         Err(problems) => {

@@ -1,0 +1,11 @@
+[package]
+name = "example-spinner"
+description = "An example Bayleaf plugin: a Spin component, a system that turns objects by it, and commands."
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+bayleaf-plugin-api = { path = "../../crates/plugin-api" }
+serde = { version = "1", features = ["derive"] }

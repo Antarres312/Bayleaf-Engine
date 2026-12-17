@@ -1,0 +1,972 @@
+{
+  "results": [
+    {
+      "name": "g",
+      "path": "$out/g",
+      "scene": "$out/g/scenes/main.bscene"
+    },
+    {
+      "actions": [
+        {
+          "action": "Player/MoveForward",
+          "bindings": [
+            {
+              "binding": "key:W",
+              "name": "W"
+            },
+            {
+              "binding": "key:ArrowUp",
+              "name": "Up Arrow"
+            },
+            {
+              "binding": "axis:LeftY+",
+              "name": "Left Stick Up"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:W",
+            "key:ArrowUp",
+            "axis:LeftY+"
+          ],
+          "kind": "value",
+          "sharedWith": []
+        },
+        {
+          "action": "Player/MoveBack",
+          "bindings": [
+            {
+              "binding": "key:S",
+              "name": "S"
+            },
+            {
+              "binding": "key:ArrowDown",
+              "name": "Down Arrow"
+            },
+            {
+              "binding": "axis:LeftY-",
+              "name": "Left Stick Down"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:S",
+            "key:ArrowDown",
+            "axis:LeftY-"
+          ],
+          "kind": "value",
+          "sharedWith": []
+        },
+        {
+          "action": "Player/MoveLeft",
+          "bindings": [
+            {
+              "binding": "key:A",
+              "name": "A"
+            },
+            {
+              "binding": "key:ArrowLeft",
+              "name": "Left Arrow"
+            },
+            {
+              "binding": "axis:LeftX-",
+              "name": "Left Stick Left"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:A",
+            "key:ArrowLeft",
+            "axis:LeftX-"
+          ],
+          "kind": "value",
+          "sharedWith": []
+        },
+        {
+          "action": "Player/MoveRight",
+          "bindings": [
+            {
+              "binding": "key:D",
+              "name": "D"
+            },
+            {
+              "binding": "key:ArrowRight",
+              "name": "Right Arrow"
+            },
+            {
+              "binding": "axis:LeftX+",
+              "name": "Left Stick Right"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:D",
+            "key:ArrowRight",
+            "axis:LeftX+"
+          ],
+          "kind": "value",
+          "sharedWith": []
+        },
+        {
+          "action": "Player/Jump",
+          "bindings": [
+            {
+              "binding": "key:Space",
+              "name": "Space"
+            },
+            {
+              "binding": "pad:South",
+              "name": "Gamepad South"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:Space",
+            "pad:South"
+          ],
+          "kind": "trigger",
+          "sharedWith": []
+        },
+        {
+          "action": "Player/Fire",
+          "bindings": [
+            {
+              "binding": "mouse:Left",
+              "name": "Left Mouse Button"
+            },
+            {
+              "binding": "axis:RightTrigger+",
+              "name": "Right Trigger"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "mouse:Left",
+            "axis:RightTrigger+"
+          ],
+          "kind": "held",
+          "sharedWith": []
+        },
+        {
+          "action": "Player/LookLeft",
+          "bindings": [
+            {
+              "binding": "mouse:MoveX-",
+              "name": "Mouse Left"
+            },
+            {
+              "binding": "axis:RightX-",
+              "name": "Right Stick Left"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "mouse:MoveX-",
+            "axis:RightX-"
+          ],
+          "kind": "value",
+          "sharedWith": []
+        },
+        {
+          "action": "Player/LookRight",
+          "bindings": [
+            {
+              "binding": "mouse:MoveX+",
+              "name": "Mouse Right"
+            },
+            {
+              "binding": "axis:RightX+",
+              "name": "Right Stick Right"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "mouse:MoveX+",
+            "axis:RightX+"
+          ],
+          "kind": "value",
+          "sharedWith": []
+        },
+        {
+          "action": "Menu/Up",
+          "bindings": [
+            {
+              "binding": "key:ArrowUp",
+              "name": "Up Arrow"
+            },
+            {
+              "binding": "key:W",
+              "name": "W"
+            },
+            {
+              "binding": "pad:Up",
+              "name": "D-Pad Up"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:ArrowUp",
+            "key:W",
+            "pad:Up"
+          ],
+          "kind": "trigger",
+          "sharedWith": []
+        },
+        {
+          "action": "Menu/Down",
+          "bindings": [
+            {
+              "binding": "key:ArrowDown",
+              "name": "Down Arrow"
+            },
+            {
+              "binding": "key:S",
+              "name": "S"
+            },
+            {
+              "binding": "pad:Down",
+              "name": "D-Pad Down"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:ArrowDown",
+            "key:S",
+            "pad:Down"
+          ],
+          "kind": "trigger",
+          "sharedWith": []
+        },
+        {
+          "action": "Menu/Confirm",
+          "bindings": [
+            {
+              "binding": "key:Enter",
+              "name": "Enter"
+            },
+            {
+              "binding": "key:Space",
+              "name": "Space"
+            },
+            {
+              "binding": "pad:South",
+              "name": "Gamepad South"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:Enter",
+            "key:Space",
+            "pad:South"
+          ],
+          "kind": "trigger",
+          "sharedWith": []
+        },
+        {
+          "action": "Menu/Back",
+          "bindings": [
+            {
+              "binding": "key:Escape",
+              "name": "Escape"
+            },
+            {
+              "binding": "pad:East",
+              "name": "Gamepad East"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:Escape",
+            "pad:East"
+          ],
+          "kind": "trigger",
+          "sharedWith": []
+        }
+      ],
+      "file": "saves/input.json",
+      "listening": null,
+      "playing": false,
+      "rebound": null
+    },
+    {
+      "action": "Player/Jump",
+      "bindings": [
+        "key:F",
+        "mouse:Left"
+      ],
+      "sharedWith": [
+        {
+          "action": "Player/Fire",
+          "binding": "Left Mouse Button"
+        }
+      ]
+    },
+    {
+      "running": 0,
+      "runtime": "interpreted",
+      "scripts": 0
+    },
+    {
+      "listening": "Player/Jump"
+    },
+    {
+      "time": 0.01666666753590107
+    },
+    {},
+    {
+      "time": 0.03333333507180214
+    },
+    {
+      "actions": [
+        {
+          "action": "Player/MoveForward",
+          "bindings": [
+            {
+              "binding": "key:W",
+              "name": "W"
+            },
+            {
+              "binding": "key:ArrowUp",
+              "name": "Up Arrow"
+            },
+            {
+              "binding": "axis:LeftY+",
+              "name": "Left Stick Up"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:W",
+            "key:ArrowUp",
+            "axis:LeftY+"
+          ],
+          "kind": "value",
+          "sharedWith": []
+        },
+        {
+          "action": "Player/MoveBack",
+          "bindings": [
+            {
+              "binding": "key:S",
+              "name": "S"
+            },
+            {
+              "binding": "key:ArrowDown",
+              "name": "Down Arrow"
+            },
+            {
+              "binding": "axis:LeftY-",
+              "name": "Left Stick Down"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:S",
+            "key:ArrowDown",
+            "axis:LeftY-"
+          ],
+          "kind": "value",
+          "sharedWith": []
+        },
+        {
+          "action": "Player/MoveLeft",
+          "bindings": [
+            {
+              "binding": "key:A",
+              "name": "A"
+            },
+            {
+              "binding": "key:ArrowLeft",
+              "name": "Left Arrow"
+            },
+            {
+              "binding": "axis:LeftX-",
+              "name": "Left Stick Left"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:A",
+            "key:ArrowLeft",
+            "axis:LeftX-"
+          ],
+          "kind": "value",
+          "sharedWith": []
+        },
+        {
+          "action": "Player/MoveRight",
+          "bindings": [
+            {
+              "binding": "key:D",
+              "name": "D"
+            },
+            {
+              "binding": "key:ArrowRight",
+              "name": "Right Arrow"
+            },
+            {
+              "binding": "axis:LeftX+",
+              "name": "Left Stick Right"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:D",
+            "key:ArrowRight",
+            "axis:LeftX+"
+          ],
+          "kind": "value",
+          "sharedWith": []
+        },
+        {
+          "action": "Player/Jump",
+          "bindings": [
+            {
+              "binding": "key:F",
+              "name": "F"
+            },
+            {
+              "binding": "mouse:Left",
+              "name": "Left Mouse Button"
+            },
+            {
+              "binding": "pad:North",
+              "name": "Gamepad North"
+            }
+          ],
+          "changed": true,
+          "defaults": [
+            "key:Space",
+            "pad:South"
+          ],
+          "kind": "trigger",
+          "sharedWith": [
+            {
+              "action": "Player/Fire",
+              "binding": "Left Mouse Button"
+            }
+          ]
+        },
+        {
+          "action": "Player/Fire",
+          "bindings": [
+            {
+              "binding": "mouse:Left",
+              "name": "Left Mouse Button"
+            },
+            {
+              "binding": "axis:RightTrigger+",
+              "name": "Right Trigger"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "mouse:Left",
+            "axis:RightTrigger+"
+          ],
+          "kind": "held",
+          "sharedWith": [
+            {
+              "action": "Player/Jump",
+              "binding": "Left Mouse Button"
+            }
+          ]
+        },
+        {
+          "action": "Player/LookLeft",
+          "bindings": [
+            {
+              "binding": "mouse:MoveX-",
+              "name": "Mouse Left"
+            },
+            {
+              "binding": "axis:RightX-",
+              "name": "Right Stick Left"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "mouse:MoveX-",
+            "axis:RightX-"
+          ],
+          "kind": "value",
+          "sharedWith": []
+        },
+        {
+          "action": "Player/LookRight",
+          "bindings": [
+            {
+              "binding": "mouse:MoveX+",
+              "name": "Mouse Right"
+            },
+            {
+              "binding": "axis:RightX+",
+              "name": "Right Stick Right"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "mouse:MoveX+",
+            "axis:RightX+"
+          ],
+          "kind": "value",
+          "sharedWith": []
+        },
+        {
+          "action": "Menu/Up",
+          "bindings": [
+            {
+              "binding": "key:ArrowUp",
+              "name": "Up Arrow"
+            },
+            {
+              "binding": "key:W",
+              "name": "W"
+            },
+            {
+              "binding": "pad:Up",
+              "name": "D-Pad Up"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:ArrowUp",
+            "key:W",
+            "pad:Up"
+          ],
+          "kind": "trigger",
+          "sharedWith": []
+        },
+        {
+          "action": "Menu/Down",
+          "bindings": [
+            {
+              "binding": "key:ArrowDown",
+              "name": "Down Arrow"
+            },
+            {
+              "binding": "key:S",
+              "name": "S"
+            },
+            {
+              "binding": "pad:Down",
+              "name": "D-Pad Down"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:ArrowDown",
+            "key:S",
+            "pad:Down"
+          ],
+          "kind": "trigger",
+          "sharedWith": []
+        },
+        {
+          "action": "Menu/Confirm",
+          "bindings": [
+            {
+              "binding": "key:Enter",
+              "name": "Enter"
+            },
+            {
+              "binding": "key:Space",
+              "name": "Space"
+            },
+            {
+              "binding": "pad:South",
+              "name": "Gamepad South"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:Enter",
+            "key:Space",
+            "pad:South"
+          ],
+          "kind": "trigger",
+          "sharedWith": []
+        },
+        {
+          "action": "Menu/Back",
+          "bindings": [
+            {
+              "binding": "key:Escape",
+              "name": "Escape"
+            },
+            {
+              "binding": "pad:East",
+              "name": "Gamepad East"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:Escape",
+            "pad:East"
+          ],
+          "kind": "trigger",
+          "sharedWith": []
+        }
+      ],
+      "file": "saves/input.json",
+      "listening": null,
+      "playing": true,
+      "rebound": {
+        "action": "Player/Jump",
+        "binding": "pad:North",
+        "sharedWith": [
+          {
+            "action": "Player/Fire",
+            "binding": "Left Mouse Button"
+          }
+        ]
+      }
+    },
+    {},
+    {
+      "time": 0.05000000260770321
+    },
+    {},
+    {
+      "time": 0.06666667014360428
+    },
+    {
+      "objects": [],
+      "playing": true,
+      "project": {
+        "active": "Player",
+        "maps": [
+          "Player",
+          "Menu"
+        ]
+      },
+      "touch": {
+        "gestures": {
+          "at": [
+            0.0,
+            0.0
+          ],
+          "doubleTap": false,
+          "drag": [
+            0.0,
+            0.0
+          ],
+          "dragging": false,
+          "longPress": false,
+          "pinch": 1.0,
+          "rotate": 0.0,
+          "swipe": null,
+          "tap": true
+        },
+        "settings": {
+          "mouseFromTouch": true,
+          "touchFromMouse": false
+        },
+        "touches": []
+      },
+      "vibration": {
+        "canVibrate": false,
+        "last": null
+      }
+    },
+    {
+      "time": 0.06666667014360428
+    },
+    {
+      "actions": [
+        {
+          "action": "Player/MoveForward",
+          "bindings": [
+            {
+              "binding": "key:W",
+              "name": "W"
+            },
+            {
+              "binding": "key:ArrowUp",
+              "name": "Up Arrow"
+            },
+            {
+              "binding": "axis:LeftY+",
+              "name": "Left Stick Up"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:W",
+            "key:ArrowUp",
+            "axis:LeftY+"
+          ],
+          "kind": "value",
+          "sharedWith": []
+        },
+        {
+          "action": "Player/MoveBack",
+          "bindings": [
+            {
+              "binding": "key:S",
+              "name": "S"
+            },
+            {
+              "binding": "key:ArrowDown",
+              "name": "Down Arrow"
+            },
+            {
+              "binding": "axis:LeftY-",
+              "name": "Left Stick Down"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:S",
+            "key:ArrowDown",
+            "axis:LeftY-"
+          ],
+          "kind": "value",
+          "sharedWith": []
+        },
+        {
+          "action": "Player/MoveLeft",
+          "bindings": [
+            {
+              "binding": "key:A",
+              "name": "A"
+            },
+            {
+              "binding": "key:ArrowLeft",
+              "name": "Left Arrow"
+            },
+            {
+              "binding": "axis:LeftX-",
+              "name": "Left Stick Left"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:A",
+            "key:ArrowLeft",
+            "axis:LeftX-"
+          ],
+          "kind": "value",
+          "sharedWith": []
+        },
+        {
+          "action": "Player/MoveRight",
+          "bindings": [
+            {
+              "binding": "key:D",
+              "name": "D"
+            },
+            {
+              "binding": "key:ArrowRight",
+              "name": "Right Arrow"
+            },
+            {
+              "binding": "axis:LeftX+",
+              "name": "Left Stick Right"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:D",
+            "key:ArrowRight",
+            "axis:LeftX+"
+          ],
+          "kind": "value",
+          "sharedWith": []
+        },
+        {
+          "action": "Player/Jump",
+          "bindings": [
+            {
+              "binding": "key:Space",
+              "name": "Space"
+            },
+            {
+              "binding": "pad:South",
+              "name": "Gamepad South"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:Space",
+            "pad:South"
+          ],
+          "kind": "trigger",
+          "sharedWith": []
+        },
+        {
+          "action": "Player/Fire",
+          "bindings": [
+            {
+              "binding": "mouse:Left",
+              "name": "Left Mouse Button"
+            },
+            {
+              "binding": "axis:RightTrigger+",
+              "name": "Right Trigger"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "mouse:Left",
+            "axis:RightTrigger+"
+          ],
+          "kind": "held",
+          "sharedWith": []
+        },
+        {
+          "action": "Player/LookLeft",
+          "bindings": [
+            {
+              "binding": "mouse:MoveX-",
+              "name": "Mouse Left"
+            },
+            {
+              "binding": "axis:RightX-",
+              "name": "Right Stick Left"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "mouse:MoveX-",
+            "axis:RightX-"
+          ],
+          "kind": "value",
+          "sharedWith": []
+        },
+        {
+          "action": "Player/LookRight",
+          "bindings": [
+            {
+              "binding": "mouse:MoveX+",
+              "name": "Mouse Right"
+            },
+            {
+              "binding": "axis:RightX+",
+              "name": "Right Stick Right"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "mouse:MoveX+",
+            "axis:RightX+"
+          ],
+          "kind": "value",
+          "sharedWith": []
+        },
+        {
+          "action": "Menu/Up",
+          "bindings": [
+            {
+              "binding": "key:ArrowUp",
+              "name": "Up Arrow"
+            },
+            {
+              "binding": "key:W",
+              "name": "W"
+            },
+            {
+              "binding": "pad:Up",
+              "name": "D-Pad Up"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:ArrowUp",
+            "key:W",
+            "pad:Up"
+          ],
+          "kind": "trigger",
+          "sharedWith": []
+        },
+        {
+          "action": "Menu/Down",
+          "bindings": [
+            {
+              "binding": "key:ArrowDown",
+              "name": "Down Arrow"
+            },
+            {
+              "binding": "key:S",
+              "name": "S"
+            },
+            {
+              "binding": "pad:Down",
+              "name": "D-Pad Down"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:ArrowDown",
+            "key:S",
+            "pad:Down"
+          ],
+          "kind": "trigger",
+          "sharedWith": []
+        },
+        {
+          "action": "Menu/Confirm",
+          "bindings": [
+            {
+              "binding": "key:Enter",
+              "name": "Enter"
+            },
+            {
+              "binding": "key:Space",
+              "name": "Space"
+            },
+            {
+              "binding": "pad:South",
+              "name": "Gamepad South"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:Enter",
+            "key:Space",
+            "pad:South"
+          ],
+          "kind": "trigger",
+          "sharedWith": []
+        },
+        {
+          "action": "Menu/Back",
+          "bindings": [
+            {
+              "binding": "key:Escape",
+              "name": "Escape"
+            },
+            {
+              "binding": "pad:East",
+              "name": "Gamepad East"
+            }
+          ],
+          "changed": false,
+          "defaults": [
+            "key:Escape",
+            "pad:East"
+          ],
+          "kind": "trigger",
+          "sharedWith": []
+        }
+      ],
+      "file": "saves/input.json",
+      "listening": null,
+      "playing": false,
+      "rebound": null
+    },
+    {
+      "lines": [
+        {
+          "level": "info",
+          "text": "Play mode started: 0 of 0 scripts running."
+        },
+        {
+          "level": "info",
+          "text": "Play mode stopped after 0.07 s; the scene is back as it was."
+        }
+      ],
+      "total": 2
+    }
+  ]
+}

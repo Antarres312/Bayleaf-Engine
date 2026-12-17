@@ -64,10 +64,15 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Render Image…",
             menu: "",
             shortcut: "",
-            params: "{path?, width?, height?, camera?, grid?, time?}; writes a PNG, or without a path returns it as {png: base64} \
+            params: "{path?, width?, height?, camera?, view?, mode?, grid?, time?, overlays?}; writes a PNG, or without a path returns it as {png: base64} \
                      (at most 2048 on a side), with the scene's particles and interfaces. camera: an object with a camera \
-                     component; default: the first camera in the scene, else a view framing every object. time: the \
-                     moment drawn, in seconds (0 to 600); default: the game's while it plays, else 0",
+                     component; view: the name of a Scene view camera the scene keeps (scene.view.list); default: the \
+                     first camera in the scene, else a view framing every object. mode: how the shapes are drawn, as the \
+                     Scene view's palette offers: lit (default), unlit, wireframe, litWireframe, normals or lighting (all \
+                     but the lit ones without post-processing). time: the moment drawn, in seconds (0 to 600); default: \
+                     the game's while it plays, else 0. overlays: true draws every physics shape's lines and every point and spot \
+                     light's reach over the picture, as the Scene view draws them, the parts behind a surface fainter and \
+                     dashed, and returns how many parts showed in each look as {overlays: {seen, hidden}}",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -398,6 +403,7 @@ fn scene_save(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     session.scene.save(&path)?;
     crate::terrain_cmds::save_all(session)?;
     session.dirty = false;
+    session.mark_saved(crate::Doc::Scene);
     Ok(json!({ "path": path }))
 }
 
@@ -409,6 +415,7 @@ fn scene_save_as(session: &mut Session, params: &Value) -> Result<Value, Command
     crate::terrain_cmds::save_all(session)?;
     session.set_scene_path(Some(path.clone()));
     session.dirty = false;
+    session.mark_saved(crate::Doc::Scene);
     Ok(json!({ "path": path }))
 }
 
@@ -424,9 +431,15 @@ struct RenderParams {
     #[serde(default)]
     camera: Option<StableId>,
     #[serde(default)]
+    view: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
     grid: bool,
     #[serde(default)]
     time: Option<f64>,
+    #[serde(default)]
+    overlays: bool,
 }
 
 /// Latest moment `scene.render` draws, in seconds: the particles are run up to it.
@@ -445,7 +458,7 @@ fn default_height() -> u32 {
 /// Largest image side `scene.render` accepts.
 const MAX_RENDER_SIDE: u32 = 8192;
 
-fn scene_render(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+pub(crate) fn scene_render(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: RenderParams = parse(params)?;
     // Checked before any rendering work.
     let path = p.path.as_ref().map(|path| session.allowed(path, crate::confine::Access::Write)).transpose()?;
@@ -456,6 +469,17 @@ fn scene_render(session: &mut Session, params: &Value) -> Result<Value, CommandE
     if p.time.is_some_and(|t| !(0.0..=MAX_RENDER_TIME).contains(&t)) {
         return Err(CommandError::BadParams(format!("time must be between 0 and {MAX_RENDER_TIME} seconds")));
     }
+    let mode = match p.mode.as_deref() {
+        None => bayleaf_render::DrawMode::Lit,
+        Some(key) => bayleaf_render::DrawMode::from_key(key).ok_or_else(|| {
+            let keys: Vec<&str> = bayleaf_render::DrawMode::ALL.iter().map(|m| m.key()).collect();
+            CommandError::BadParams(format!("mode must be one of {}", keys.join(", ")))
+        })?,
+    };
+    if p.camera.is_some() && p.view.is_some() {
+        return Err(CommandError::BadParams("give a camera or a view, not both".to_owned()));
+    }
+    let view = p.view.as_deref().map(|name| crate::placing::saved_view(session, name)).transpose()?;
     // While the game plays, its moment and its particles; otherwise the particles as they would be
     // that long after the start.
     let time = p.time.unwrap_or_else(|| session.play_time());
@@ -470,13 +494,14 @@ fn scene_render(session: &mut Session, params: &Value) -> Result<Value, CommandE
     let scene = &session.scene;
     let aspect = p.width as f32 / p.height as f32;
     let viewport = bayleaf_render::Viewport::new(p.width as f32, p.height as f32);
-    let (camera, source) = match p.camera {
-        Some(id) => (
+    let (camera, source) = match (p.camera, &view) {
+        (_, Some(view)) => (crate::placing::view_camera(view, aspect), "view"),
+        (Some(id), None) => (
             bayleaf_render::object_camera(scene, id, viewport)
                 .ok_or_else(|| CommandError::Said(crate::msg!("object {id} has no camera component", id = id)))?,
             "object",
         ),
-        None => match bayleaf_render::scene_camera(scene, viewport) {
+        (None, None) => match bayleaf_render::scene_camera(scene, viewport) {
             Some(view) => (view, "scene"),
             None => {
                 let (center, radius) = bayleaf_render::bounds(scene).unwrap_or((bayleaf_core::math::DVec3::ZERO, 2.0));
@@ -486,6 +511,10 @@ fn scene_render(session: &mut Session, params: &Value) -> Result<Value, CommandE
     };
     let mut materials = session.material_library();
     let mut cache = bayleaf_render::assets::AssetCache::new();
+    // Text Labels that name no font draw in the program's built-in face, where it has one.
+    if let Some(face) = crate::font_cmds::builtin_face() {
+        cache.set_fallback_face(face);
+    }
     let allow = |path: &std::path::Path| session.allowed(path, crate::confine::Access::Read).map_err(|e| e.to_string());
     let mut assets =
         bayleaf_render::FileAssets { base: session.script_dir(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
@@ -493,6 +522,8 @@ fn scene_render(session: &mut Session, params: &Value) -> Result<Value, CommandE
     // Through a camera object, its own post-processing first; the scene's otherwise.
     let camera_object = match p.camera {
         Some(id) => Some(id),
+        // A saved view is the editor's own camera: the scene's post-processing.
+        None if view.is_some() => None,
         None => bayleaf_render::camera_object(scene),
     };
     let effects = bayleaf_render::Effects { show: true, allowed: graphics.effects.render(), camera: camera_object };
@@ -501,8 +532,15 @@ fn scene_render(session: &mut Session, params: &Value) -> Result<Value, CommandE
         let mut posed = crate::animation::Posed::new(&mut assets, session);
         bayleaf_render::extract_with(scene, camera, options, &mut posed)
     };
+    frame.hide_covered = graphics.hide_covered;
+    graphics.reflect_scene(&mut frame);
     particles.add_to(&mut frame, scene, &mut assets, crate::draw_paths(session).particles_as_sprites());
+    frame.draw_as(mode);
     let mut warnings = assets.warnings;
+    if !graphics.scene_reflections && mode.shows_effects() && frame.items.iter().any(|item| item.sprite.is_none() && item.text.is_none()) {
+        warnings
+            .push("Scene Reflections are off (settings.graphics.sceneReflections): shiny surfaces outside Reflection Volumes reflect only the sky".to_owned());
+    }
     // The interfaces, by the painter the program installed: those in the world into the frame,
     // the screen's over the picture.
     let mut painter = session.interface_painter.take();
@@ -524,20 +562,66 @@ fn scene_render(session: &mut Session, params: &Value) -> Result<Value, CommandE
     if samples != graphics.samples() {
         warnings.push(format!("this GPU cannot draw {} samples a pixel, so the picture has {samples}", graphics.samples()));
     }
-    let mut image = gpu.render_with_samples(&frame, p.width, p.height, samples).map_err(|e| CommandError::Failed(e.to_string()))?;
+    let (mut image, drawn) = if p.overlays {
+        let (mut image, depth) = gpu.render_with_depth(&frame, p.width, p.height, samples).map_err(|e| CommandError::Failed(e.to_string()))?;
+        let lines = overlay_lines(session, &mut cache, frame.camera.origin);
+        let drawn = bayleaf_render::overlay::draw_lines(&mut image, &frame.camera, Some(&depth), &lines);
+        (image, Some(json!({ "seen": drawn.seen, "hidden": drawn.hidden })))
+    } else {
+        (gpu.render_with_samples(&frame, p.width, p.height, samples).map_err(|e| CommandError::Failed(e.to_string()))?, None)
+    };
     if let Some(layer) = screen {
         over(&mut image.pixels, &layer);
     }
     match path {
         Some(path) => {
             image.write_png(&path).map_err(|e| CommandError::Failed(e.to_string()))?;
-            Ok(json!({ "path": path, "width": p.width, "height": p.height, "time": time, "camera": source, "warnings": warnings }))
+            let mut result =
+                json!({ "path": path, "width": p.width, "height": p.height, "time": time, "camera": source, "mode": mode.key(), "warnings": warnings });
+            if let Some(drawn) = drawn {
+                result["overlays"] = drawn;
+            }
+            Ok(result)
         }
         None => {
             let png = image.png_bytes().map_err(|e| CommandError::Failed(e.to_string()))?;
-            Ok(json!({ "png": base64(&png), "width": p.width, "height": p.height, "time": time, "camera": source, "warnings": warnings }))
+            let mut result =
+                json!({ "png": base64(&png), "width": p.width, "height": p.height, "time": time, "camera": source, "mode": mode.key(), "warnings": warnings });
+            if let Some(drawn) = drawn {
+                result["overlays"] = drawn;
+            }
+            Ok(result)
         }
     }
+}
+
+/// Every physics shape's lines and every point and spot light's reach, measured from `origin`, in
+/// the colours a picture without the editor draws them in. A Mesh or Convex collider's model is
+/// read only where the session may read.
+fn overlay_lines(
+    session: &Session,
+    cache: &mut bayleaf_render::assets::AssetCache,
+    origin: bayleaf_core::math::DVec3,
+) -> Vec<bayleaf_render::overlay::OverlayLine> {
+    use bayleaf_render::overlay::{COLLIDER_COLOR, REACH_COLOR, TRIGGER_COLOR, collider_wire, light_reach};
+    let scene = &session.scene;
+    let base = session.script_dir();
+    let mut model_box = |c: &bayleaf_scene::components::Collider, mesh: Option<&bayleaf_scene::components::Mesh>| {
+        let path = session.allowed(&base.join(c.model_path(mesh)?), crate::confine::Access::Read).ok()?;
+        let model = cache.model_node(&path, c.model_node(mesh)).ok()?;
+        let (lo, hi) = (bayleaf_core::math::Vec3::from(model.min), bayleaf_core::math::Vec3::from(model.max));
+        Some((hi - lo, (lo + hi) * 0.5))
+    };
+    let mut lines = Vec::new();
+    for (id, world) in scene.world_matrices() {
+        if let Some(wire) = collider_wire(scene, id, world, &mut model_box) {
+            lines.extend(wire.overlay_lines(origin, if wire.trigger { TRIGGER_COLOR } else { COLLIDER_COLOR }, 2.0));
+        }
+        if let Some(wire) = light_reach(scene, id, world) {
+            lines.extend(wire.overlay_lines(origin, REACH_COLOR, 2.0));
+        }
+    }
+    lines
 }
 
 /// The scene's particles `time` seconds after the start, run in small steps from it.
@@ -603,7 +687,15 @@ fn scene_objects(session: &mut Session, _: &Value) -> Result<Value, CommandError
 }
 
 fn scene_components(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
-    let kinds: Vec<Value> = session.scene.registry().kinds().iter().map(|k| json!({ "name": k.name, "label": k.label, "removable": k.removable })).collect();
+    let mut kinds: Vec<Value> =
+        session.scene.registry().kinds().iter().map(|k| json!({ "name": k.name, "label": k.label, "removable": k.removable })).collect();
+    // The components of the project's plugins that are on and not built into this program.
+    for plugin in session.plugins.list().iter().filter(|p| p.entry.on) {
+        for key in plugin.keys().into_iter().filter(|k| session.scene.registry().find(k).is_none()) {
+            let label = plugin.component(&key).map(|c| c.label.clone());
+            kinds.push(json!({ "name": key, "label": label, "removable": true, "plugin": plugin.entry.id }));
+        }
+    }
     Ok(Value::Array(kinds))
 }
 
@@ -614,6 +706,11 @@ fn object_create(session: &mut Session, params: &Value) -> Result<Value, Command
         session.scene.reparent(id, p.parent, p.index)?;
     }
     for (component, value) in p.components {
+        // A plugin's component is checked against its description and filled in.
+        if bayleaf_scene::registry::is_plugin_key(&component) {
+            crate::plugins::add_component(session, id, &component, &value)?;
+            continue;
+        }
         if session.scene.component(id, &component).is_err() {
             session.scene.add_component(id, &component)?;
         }
@@ -861,7 +958,8 @@ fn object_reparent(session: &mut Session, params: &Value) -> Result<Value, Comma
 
 fn component_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: SetParams = parse(params)?;
-    session.scene.set_component(p.id, &p.component, p.value)?;
+    let value = crate::plugins::checked(session, &p.component, &p.value)?.unwrap_or(p.value);
+    session.scene.set_component(p.id, &p.component, value)?;
     crate::prefab_cmds::note_override(&mut session.scene, p.id, &p.component);
     Ok(json!({}))
 }
@@ -871,7 +969,11 @@ fn component_add(session: &mut Session, params: &Value) -> Result<Value, Command
     if let Some(module) = crate::modules::component_off(session, &p.component) {
         return Err(CommandError::Failed(crate::modules::off_message(&format!("The component {}", p.component), module)));
     }
-    session.scene.add_component(p.id, &p.component)?;
+    if bayleaf_scene::registry::is_plugin_key(&p.component) {
+        crate::plugins::add_component(session, p.id, &p.component, &Value::Null)?;
+    } else {
+        session.scene.add_component(p.id, &p.component)?;
+    }
     crate::prefab_cmds::note_override(&mut session.scene, p.id, &p.component);
     Ok(json!({}))
 }
@@ -906,6 +1008,7 @@ fn component_reset(session: &mut Session, params: &Value) -> Result<Value, Comma
     let value = match p.script {
         None => match &from_prefab {
             Some((_, theirs)) => theirs.clone(),
+            None if bayleaf_scene::registry::is_plugin_key(&p.component) => crate::plugins::describing(session, &p.component)?.default_value(),
             None => session.scene.registry().find(&p.component).map(|kind| kind.default_value()).unwrap_or_default(),
         },
         Some(index) => {

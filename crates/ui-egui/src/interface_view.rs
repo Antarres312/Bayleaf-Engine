@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use bayleaf_interface::{Element, Kind, Layout};
+use bayleaf_interface::{Element, Kind, Layout, Shown};
 use serde_json::{Value, json};
 
 use crate::Editor;
@@ -57,6 +57,16 @@ fn kind_label(kind: Kind) -> &'static str {
         Kind::List => "List",
         Kind::Progress => "Progress Bar",
         Kind::Part => "Part",
+        Kind::Stick => "Virtual Stick",
+        Kind::ScreenButton => "On-Screen Button",
+    }
+}
+
+/// When an on-screen control shows, as the panel says it.
+fn shown_label(shown: Shown) -> &'static str {
+    match shown {
+        Shown::Touch => "On Touch Devices",
+        Shown::Always => "Always",
     }
 }
 
@@ -91,6 +101,7 @@ fn fields(element: &Element) -> serde_json::Map<String, Value> {
         ("bind", json!("")),
         ("style", json!({})),
         ("texts", json!({})),
+        ("shown", json!("touch")),
     ] {
         map.entry(key).or_insert(empty);
     }
@@ -103,6 +114,8 @@ fn fields(element: &Element) -> serde_json::Map<String, Value> {
 /// What the panel asks for after drawing.
 enum Change {
     Add(Kind),
+    /// A column bound to the game's language menu.
+    AddLanguageMenu,
     Remove,
     /// Up (-1) or down (+1) among its siblings.
     Shift(isize),
@@ -329,6 +342,14 @@ fn add_menu(ui: &mut egui::Ui, change: &mut Option<Change>) {
                 ui.close();
             }
         }
+        ui.separator();
+        let menu = ui
+            .button(tl("Language Menu"))
+            .on_hover_text(tl("A column that holds a button for each of the game's languages while it plays; pressing one plays in it"));
+        if menu.clicked() {
+            *change = Some(Change::AddLanguageMenu);
+            ui.close();
+        }
     })
     .response
     .on_hover_text(tl("Add an element into the picked one, or after it"));
@@ -459,12 +480,36 @@ fn element_fields(
                 .labelled_by(label);
             if kind != draft.kind {
                 draft.kind = kind;
+                // Only on-screen controls say when they show.
+                if !kind.is_on_screen() {
+                    draft.shown = Shown::Touch;
+                }
                 done = true;
             }
         });
-        done |= text_row(ui, t, "Name", &mut draft.name, "How scripts find it");
-        if matches!(draft.kind, Kind::Text | Kind::Button | Kind::Toggle | Kind::TextField) {
+        let name_hint = if draft.kind.is_on_screen() { "How scripts and screen: bindings find it" } else { "How scripts find it" };
+        done |= text_row(ui, t, "Name", &mut draft.name, name_hint);
+        if matches!(draft.kind, Kind::Text | Kind::Button | Kind::Toggle | Kind::TextField | Kind::ScreenButton) {
             done |= text_row(ui, t, "Text", &mut draft.text, "What it shows");
+        }
+        if draft.kind.is_on_screen() {
+            crate::value_editor::row(ui, t, "Shown", |ui, label, width| {
+                let mut shown = draft.shown;
+                craft_ui::ComboBox::from_id_salt("interface element shown")
+                    .width(width)
+                    .selected_text(tl(shown_label(shown)))
+                    .show_ui(ui, |ui| {
+                        for s in [Shown::Touch, Shown::Always] {
+                            ui.selectable_value(&mut shown, s, tl(shown_label(s)));
+                        }
+                    })
+                    .response
+                    .labelled_by(label);
+                if shown != draft.shown {
+                    draft.shown = shown;
+                    done = true;
+                }
+            });
         }
         if draft.kind == Kind::Image {
             done |= file_row(ui, t, "Image", &mut draft.image, files.images, Some("None"), "No images in the project.");
@@ -504,7 +549,7 @@ fn element_fields(
             }
         }
         if !draft.kind.holds_children() {
-            done |= text_row(ui, t, "Bind", &mut draft.bind, "game:score, player:health or text:menu.start");
+            done |= text_row(ui, t, "Bind", &mut draft.bind, "game:score, player:health, text:menu.start or text:coins#coins");
         }
         if draft.kind != Kind::TextField {
             // Typed, or one of the events the project's scripts declare.
@@ -611,12 +656,16 @@ fn apply(editor: &mut Editor, view: &mut InterfaceView, layout: &Layout, path: &
             view.draft = None;
             return;
         }
-        Change::Add(kind) => {
+        Change::Add(_) | Change::AddLanguageMenu => {
+            let (kind, bind) = match change {
+                Change::Add(kind) => (kind, ""),
+                _ => (Kind::Column, bayleaf_interface::LANGUAGE_MENU),
+            };
             // Into the picked element when it holds others, else after it.
             let holds = layout.element_at(&at).is_some_and(|e| e.kind.holds_children());
             let params = match at.split_last() {
-                Some((index, parent)) if !holds => json!({ "path": path, "into": parent, "kind": kind, "index": index + 1 }),
-                _ => json!({ "path": path, "into": at, "kind": kind }),
+                Some((index, parent)) if !holds => json!({ "path": path, "into": parent, "kind": kind, "index": index + 1, "bind": bind }),
+                _ => json!({ "path": path, "into": at, "kind": kind, "bind": bind }),
             };
             editor.dispatch("ui.element.add", &params, None)
         }

@@ -1,0 +1,11 @@
+{
+  "format": "bayleaf.import",
+  "version": 5,
+  "font": {
+    "ranges": [
+      "latin"
+    ],
+    "atlasSize": 1024,
+    "atlas": "distance"
+  }
+}

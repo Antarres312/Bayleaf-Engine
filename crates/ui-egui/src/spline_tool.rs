@@ -299,24 +299,27 @@ pub(crate) fn keys(view: &mut SceneView, editor: &mut Editor, ui: &egui::Ui) {
 }
 
 /// Draws the selected spline: its line and points, and with Edit Spline in use the chosen
-/// point's handles; the grip under the pointer or held is drawn larger.
+/// point's handles; the grip under the pointer or held is drawn larger. The line shows in the
+/// covered look where a surface covers it; the points and handles are the tool's controls and
+/// show whole.
 pub(crate) fn paint(ui: &egui::Ui, view: &SceneView, editor: &Editor, projector: &Projector, clip: Rect) {
     let Some((id, spline, world)) = selected(editor) else { return };
     let t = theme::tokens(ui);
     let painter = ui.painter().with_clip_rect(clip);
-    let points: Vec<Pos2> = line(&spline, world).into_iter().filter_map(|p| on_screen(projector, p)).collect();
+    let points: Vec<Vec3> = line(&spline, world).into_iter().map(|p| (p - projector.origin).as_vec3()).collect();
     // A dark edge under the line keeps it seen on light ground as on dark.
-    painter.add(egui::Shape::line(points.clone(), Stroke::new(4.0, t.backdrop)));
-    painter.add(egui::Shape::line(points, Stroke::new(2.0, t.accent)));
+    crate::overlay::path(&painter, projector, &points, Stroke::new(4.0, t.backdrop));
+    crate::overlay::path(&painter, projector, &points, Stroke::new(2.0, t.accent));
     let editing = crate::scene_tools::current(view, editor) == crate::scene_tools::Tool::Spline;
     let chosen = editor.spline.chosen(id, spline.points.len()).filter(|_| editing);
     let lit = view.spline_lit.filter(|_| editing);
     if let Some(index) = chosen
-        && let Some(at) = place(&spline, world, index, Part::Point).and_then(|p| on_screen(projector, p))
+        && let Some(at) = place(&spline, world, index, Part::Point)
     {
+        let relative = |p: DVec3| (p - projector.origin).as_vec3();
         for part in [Part::In, Part::Out] {
-            if let Some(end) = place(&spline, world, index, part).and_then(|p| on_screen(projector, p)) {
-                painter.line_segment([at, end], Stroke::new(1.0, t.text_muted));
+            if let Some(end) = place(&spline, world, index, part) {
+                crate::overlay::whole_path(&painter, projector, &[relative(at), relative(end)], Stroke::new(1.0, t.text_muted));
             }
         }
     }

@@ -22,7 +22,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "data.shape.get",
             "Read Data Shape",
-            "{path}: a data shape (.bshape, relative to the project folder or absolute); returns {shape: {fields: [{name, type, default, label?, hint?, range?, slider?, group?}]}}. type is as scripts declare property types: number, whole, bool, vector, color, text, object, prefab, sound, material, data, or list:<type>, map:<type> (text keys), map:<key type>:<type>",
+            "{path}: a data shape (.bshape, relative to the project folder or absolute); returns {shape: {fields: [{name, type, default, label?, hint?, range?, slider?, overridable?, group?}]}}. type is as scripts declare property types: number, whole, bool, vector, color, text, object, prefab, sound, material, data, or list:<type>, map:<type> (text keys), map:<key type>:<type>",
             shape_get,
         ),
         spec(
@@ -197,7 +197,7 @@ pub(crate) fn load_all(session: &Session) -> (HashMap<String, bayleaf_script::Da
 /// The project's files with `extension`, each with its path relative to the project folder (with
 /// `/`), at most `limit` of them; and whether that is all of them. Hidden and build folders, and
 /// folders the session may not read, are skipped.
-fn project_files(session: &Session, extension: &str, limit: usize) -> (Vec<(PathBuf, String)>, bool) {
+pub(crate) fn project_files(session: &Session, extension: &str, limit: usize) -> (Vec<(PathBuf, String)>, bool) {
     let base = session.script_dir();
     let suffix = format!(".{extension}");
     let mut out = Vec::new();

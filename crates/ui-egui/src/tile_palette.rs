@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use bayleaf_core::math::{DMat4, Vec3};
 use bayleaf_engine::scene::components::TileMap;
-use bayleaf_engine::scene::tiles::{JoinKind, TileFrame, TileSet};
+use bayleaf_engine::scene::tiles::{JoinKind, MAX_WEIGHT, TileFrame, TileGroup, TileSet, TileVariant};
 use serde_json::{Value, json};
 
 use crate::gizmo::Projector;
@@ -102,6 +102,12 @@ impl Tiles {
         }
         let loaded = &self.sets[&file];
         loaded.set.clone().map(|set| Shown { set, texture: loaded.texture.clone() })
+    }
+
+    /// Reads every tile set again when next shown. The editor's own changes can land within the
+    /// same tick of the file clock as the read before them, so the file's time alone can miss them.
+    pub(crate) fn forget(&mut self) {
+        self.sets.clear();
     }
 }
 
@@ -289,8 +295,13 @@ pub(crate) fn map_card(ui: &mut egui::Ui, card: &mut MapCard) -> Option<CardAsk>
             });
             response.response.labelled_by(label.id).on_hover_text(tl("A joined group picks each cell's tile by which of its neighbours are of the group"));
         });
-        if brush.group.is_some() && !bayleaf_engine::scene::tile_grid::joins_on(card.map.grid) {
-            let note = tl("Joined groups paint on square and isometric grids, not hexagonal ones.");
+        let chosen = brush.group.as_deref().and_then(|name| shown.set.group(name));
+        if let Some(group) = chosen.filter(|g| !g.kind.fits(card.map.grid)) {
+            let note = if group.kind == JoinKind::Hex {
+                tl("Hexagon groups paint on hexagonal grids only.")
+            } else {
+                tl("This group paints on square and isometric grids, not hexagonal ones: make a Hexagon group for those.")
+            };
             ui.add(egui::Label::new(egui::RichText::new(note).small().color(t.warning)).wrap());
         }
     }
@@ -408,6 +419,31 @@ fn layer_rows(ui: &mut egui::Ui, card: &mut MapCard) -> Option<CardAsk> {
             card.ended = true;
         }
     });
+    // The chosen layer's own draw depth among sprites, apart from the map's.
+    ui.horizontal_wrapped(|ui| {
+        let mut own = layer.depth.is_some();
+        let toggle = ui.checkbox(&mut own, tl("Own Draw Depth")).on_hover_text(tl(
+            "Draw this layer's tiles at a layer and order among sprites of its own, such as treetops over the characters, instead of the map's",
+        ));
+        if toggle.changed() {
+            let depth = own.then(|| layer.draw_depth(&card.map));
+            ask = Some(("tilemap.layer.set", json!({ "id": id, "tileLayer": chosen, "depth": depth }), false));
+        }
+        if let Some(depth) = layer.depth {
+            let limit = bayleaf_engine::scene::components::MAX_SPRITE_ORDER;
+            let (mut layer_value, mut order) = (depth.layer, depth.order);
+            let label = ui.label(tl("Draw Layer"));
+            let first = ui.add(crate::number::whole(&mut layer_value, |d| d.range(-limit..=limit))).labelled_by(label.id);
+            let label = ui.label(tl("Draw Order"));
+            let second = ui.add(crate::number::whole(&mut order, |d| d.range(-limit..=limit))).labelled_by(label.id);
+            if first.changed() || second.changed() {
+                let depth = json!({ "layer": layer_value, "order": order });
+                ask = Some(("tilemap.layer.set", json!({ "id": id, "tileLayer": chosen, "depth": depth }), true));
+            } else if first.drag_stopped() || second.drag_stopped() || first.lost_focus() || second.lost_focus() {
+                card.ended = true;
+            }
+        }
+    });
     ui.horizontal_wrapped(|ui| {
         if ui.button(tl("Add Layer")).on_hover_text(tl("A new empty layer over the others")).clicked() {
             ask = Some(("tilemap.layer.add", json!({ "id": id }), false));
@@ -440,11 +476,14 @@ pub(crate) struct RulesForm {
     /// The tile a frame Add Frame adds shows, and for how long.
     pub frame_tile: u32,
     pub frame_seconds: f32,
+    /// The tile the chosen tile becomes a variant of, and how often it shows against it.
+    pub variant_of: u32,
+    pub variant_weight: f32,
 }
 
 impl Default for RulesForm {
     fn default() -> Self {
-        Self { group_name: String::new(), kind: JoinKind::Sides, frame_tile: 0, frame_seconds: 0.25 }
+        Self { group_name: String::new(), kind: JoinKind::Sides, frame_tile: 0, frame_seconds: 0.25, variant_of: 0, variant_weight: 1.0 }
     }
 }
 
@@ -453,7 +492,13 @@ fn kind_label(kind: JoinKind) -> &'static str {
     match kind {
         JoinKind::Sides => tl("Sides (16 tiles)"),
         JoinKind::SidesAndCorners => tl("Sides and Corners (47 tiles)"),
+        JoinKind::Hex => tl("Hexagon (64 tiles)"),
     }
+}
+
+/// `group` as `tileset.group.set` takes it, with its variants and joins as given.
+fn group_params(group: &TileGroup, variants: &[TileVariant], joins: &[String]) -> Value {
+    json!({ "name": group.name, "kind": group.kind, "tiles": group.tiles, "variants": variants, "joins": joins })
 }
 
 /// A tile set's joined groups, with a group made from the chosen tile on, and the chosen tile's
@@ -478,6 +523,62 @@ pub(crate) fn rules_rows(ui: &mut egui::Ui, set: &TileSet, tile: u32, form: &mut
                 ask = Some(("tileset.group.remove", json!({ "name": group.name })));
             }
         });
+        // The other groups it runs on into without an edge.
+        let others: Vec<&TileGroup> = set.groups.iter().filter(|g| g.name != group.name && g.kind == group.kind).collect();
+        if !others.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(tl("Joins")).small().color(t.text_muted));
+                for other in others {
+                    let mut joined = group.joins.contains(&other.name);
+                    let hint = tf("{group} runs on into {other} without an edge", &[("group", &group.name), ("other", &other.name)]);
+                    let name = tf("{other}, joined by {group}", &[("other", &other.name), ("group", &group.name)]);
+                    let check = ui.checkbox(&mut joined, &other.name).on_hover_text(hint);
+                    check.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, joined, &name));
+                    if check.changed() {
+                        let mut joins: Vec<String> = group.joins.iter().filter(|n| **n != other.name).cloned().collect();
+                        if joined {
+                            joins.push(other.name.clone());
+                        }
+                        ask = Some(("tileset.group.set", group_params(group, &group.variants, &joins)));
+                    }
+                }
+            });
+        }
+    }
+    // The chosen tile as a variant: shown now and then in place of a group's tile.
+    if let Some(group) = set.groups.iter().find(|g| g.variants.iter().any(|v| v.tile == tile)) {
+        ui.horizontal_wrapped(|ui| {
+            let of: Vec<String> = group.variants.iter().filter(|v| v.tile == tile).map(|v| v.pattern.to_string()).collect();
+            ui.label(tf(
+                "Tile {tile} is a variant in {group} (pattern {patterns})",
+                &[("tile", &tile.to_string()), ("group", &group.name), ("patterns", &of.join(", "))],
+            ));
+            let remove = ui.button(tl("Remove Variant")).on_hover_text(tl("The group stops showing this tile in place of its own"));
+            if remove.clicked() {
+                let left: Vec<TileVariant> = group.variants.iter().filter(|v| v.tile != tile).copied().collect();
+                ask = Some(("tileset.group.set", group_params(group, &left, &group.joins)));
+            }
+        });
+    } else if !set.groups.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            let of = ui.label(tl("Variant of tile"));
+            ui.add(crate::number::whole(&mut form.variant_of, |d| d.range(0..=set.count().saturating_sub(1)))).labelled_by(of.id);
+            let weight = ui.label(tl("Weight"));
+            ui.add(egui::DragValue::new(&mut form.variant_weight).range(0.01..=MAX_WEIGHT).speed(0.05).max_decimals(2))
+                .labelled_by(weight.id)
+                .on_hover_text(tl("How often it shows against that tile, which weighs 1"));
+            let target = set.groups.iter().find_map(|g| g.tiles.iter().find(|[_, own]| *own == form.variant_of).map(|[pattern, _]| (g, *pattern)));
+            let text = tf("Add Tile {tile} as Variant", &[("tile", &tile.to_string())]);
+            let add = ui
+                .add_enabled(target.is_some() && form.variant_of != tile, egui::Button::new(text))
+                .on_hover_text(tl("Cells that would show that tile sometimes show this one, by weight, the same each time"))
+                .on_disabled_hover_text(tl("Name a tile that is a joined group's own"));
+            if let (true, Some((group, pattern))) = (add.clicked(), target) {
+                let mut variants = group.variants.clone();
+                variants.push(TileVariant { pattern, tile, weight: form.variant_weight });
+                ask = Some(("tileset.group.set", group_params(group, &variants, &group.joins)));
+            }
+        });
     }
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(tl("Group name"));
@@ -486,7 +587,7 @@ pub(crate) fn rules_rows(ui: &mut egui::Ui, set: &TileSet, tile: u32, form: &mut
         craft_ui::ComboBox::from_id_salt("joined group kind")
             .selected_text(kind_label(form.kind))
             .show_ui(ui, |ui| {
-                for choice in [JoinKind::Sides, JoinKind::SidesAndCorners] {
+                for choice in [JoinKind::Sides, JoinKind::SidesAndCorners, JoinKind::Hex] {
                     ui.selectable_value(&mut form.kind, choice, kind_label(choice));
                 }
             })
@@ -574,13 +675,14 @@ pub(crate) fn line(a: [i32; 2], b: [i32; 2]) -> Vec<[i32; 2]> {
 }
 
 /// Outlines the cell `cell` of `map` at `world`: a rectangle, diamond or hexagon as its grid has.
+/// It is the painting tool's cursor, so it shows whole whatever covers it.
 pub(crate) fn paint_cell(painter: &egui::Painter, projector: &Projector, world: DMat4, map: &TileMap, cell: [i32; 2], stroke: egui::Stroke) {
     let relative = projector.relative(world);
-    let corners: Option<Vec<egui::Pos2>> =
-        map.cell_outline(cell[0], cell[1]).iter().map(|[cx, cy]| projector.project(relative.transform_point3(Vec3::new(*cx, *cy, 0.0)))).collect();
-    if let Some(corners) = corners {
-        painter.add(egui::Shape::closed_line(corners, stroke));
+    let mut corners: Vec<Vec3> = map.cell_outline(cell[0], cell[1]).iter().map(|[cx, cy]| relative.transform_point3(Vec3::new(*cx, *cy, 0.0))).collect();
+    if let Some(&first) = corners.first() {
+        corners.push(first);
     }
+    crate::overlay::whole_path(painter, projector, &corners, stroke);
 }
 
 #[cfg(test)]

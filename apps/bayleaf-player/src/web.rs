@@ -9,7 +9,6 @@ use bayleaf_engine::pack::{PACK_FILE, mount};
 use bayleaf_engine::{CommandRegistry, Session};
 use eframe::egui;
 use wasm_bindgen::JsCast;
-use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen_futures::JsFuture;
 
 /// Where the pack's files are in the game's file store.
@@ -23,8 +22,9 @@ const KEEP_EVERY: f64 = 2.0;
 /// The start of the browser storage keys of this game's files: `bayleaf/<game>/`.
 static STORAGE_PREFIX: OnceLock<String> = OnceLock::new();
 
-/// Runs when the page has loaded the module.
-#[wasm_bindgen(start)]
+/// Runs when the page has loaded the module. In a game's web player with its plugins built in (the
+/// `wrapped` feature), that player's own start registers them and then calls this.
+#[cfg_attr(not(feature = "wrapped"), wasm_bindgen::prelude::wasm_bindgen(start))]
 pub fn start() {
     // What eframe and the player say goes to the browser's console.
     let _ = eframe::WebLogger::init(log::LevelFilter::Info);
@@ -92,6 +92,9 @@ async fn begin() -> Result<(), String> {
     let mut session = Session::default();
     // Sound starts quiet: the browser lets it play after the first click or key (`wake_sound`).
     session.set_sound(true);
+    // What scripts draw is for the editor's views; a game keeps none.
+    session.set_script_drawings(false);
+    session.set_script_tracing(false);
     let game = PathBuf::from(GAME_ROOT);
     let name = bayleaf_engine::project_cmds::project_file_in(&game)
         .and_then(|f| bayleaf_core::files::read_to_string(f).ok())
@@ -112,7 +115,13 @@ async fn begin() -> Result<(), String> {
 
     log::info!("game opened; starting the renderer");
     let options = eframe::WebOptions { wgpu_options: bayleaf_ui_egui::wgpu_configuration(), ..Default::default() };
-    let player = super::Player::new(session, failure, false, None);
+    // A phone or tablet shows the game's on-screen controls from the start, before a finger touches.
+    if web_sys::window().is_some_and(|w| w.navigator().max_touch_points() > 0) {
+        session.set_touch_device(true);
+    }
+    // The page's address asks for the Frame Readout with `?frame-readout`, as the program's launch option.
+    let readout = window.location().search().is_ok_and(|query| query.trim_start_matches('?').split('&').any(|part| part == "frame-readout"));
+    let player = super::Player::new(session, failure, false, None, readout);
     let element: web_sys::Element = canvas.clone().into();
     eframe::WebRunner::new()
         .start(
@@ -150,8 +159,13 @@ pub(crate) fn keep_saved(session: &mut Session, ctx: &egui::Context) {
     let (Some(prefix), Some(storage)) = (STORAGE_PREFIX.get(), storage()) else { return };
     for path in bayleaf_core::files::take_written() {
         let Ok(relative) = path.strip_prefix(GAME_ROOT) else { continue };
-        let Ok(text) = bayleaf_core::files::read_to_string(&path) else { continue };
         let key = format!("{prefix}{}", relative.to_string_lossy());
+        // A file removed since (a deleted save slot) is forgotten.
+        if !bayleaf_core::files::is_file(&path) {
+            let _ = storage.remove_item(&key);
+            continue;
+        }
+        let Ok(text) = bayleaf_core::files::read_to_string(&path) else { continue };
         if storage.set_item(&key, &text).is_err() {
             web_sys::console::warn_1(&format!("{key} could not be kept: the browser's storage for this site is full or turned off").into());
         }

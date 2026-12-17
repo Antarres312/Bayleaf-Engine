@@ -63,6 +63,15 @@ pub(crate) const SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "Project panel",
+        &[
+            "Click: select · Ctrl+click: add or take out · Shift+click: select a range · Drag on empty space: select an area · Ctrl+A: select all · Escape: select none",
+            "Keys: the arrows move between files, Shift and an arrow selects as it goes, Space adds or takes out the file with the keyboard.",
+            "Drag one of the selected files onto a folder to move them all there; the badge by the pointer says how many. A field that names one file takes one at a time.",
+            "Delete, Duplicate (Ctrl+D) and Copy Relative Path act on every file selected; what works on one file only is off until one is selected.",
+        ],
+    ),
+    (
         "Importing files",
         &[
             "Each image, model and sound brought into the project starts with the import defaults in Project Settings > Import. To give a file brought in earlier the current defaults, choose Apply Import Defaults on it in the Project panel.",

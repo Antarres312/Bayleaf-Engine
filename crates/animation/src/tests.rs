@@ -182,7 +182,12 @@ mod states {
         let wave_state = b.node("state", json!({"name": "Wave"}));
         let (base, wave) = (b.node("clip", json!({"clip": "Stretch"})), b.node("clip", json!({"clip": "Wave"})));
         let layer = b.node("layer", json!({"joint": "Hand"}));
-        b.link(base, "motion", layer, "base");
+        // The base on a plane of one motion: all of it, wherever (X, Y) is.
+        let plane = b.node("mixPlane", json!({"points": [[0.5, 0.5]], "y": 2.0}));
+        let aim_x = b.node("number", json!({"name": "aim"}));
+        b.link(base, "motion", plane, "m1");
+        b.link(aim_x, "value", plane, "x");
+        b.link(plane, "motion", layer, "base");
         b.link(wave, "motion", layer, "top");
         b.link(layer, "motion", wave_state, "motion");
         let go = b.node("transition", json!({"from": "Idle", "to": "Wave", "fade": 0.0}));
@@ -208,7 +213,7 @@ mod states {
     #[test]
     fn animation_states_with_every_node_kind_compile_and_run() {
         let graph = every_node();
-        for def in CATALOG.nodes {
+        for def in CATALOG.nodes.iter() {
             assert!(graph.nodes.iter().any(|n| n.kind == def.kind), "the test graph lacks {}", def.kind);
         }
         let machine = std::sync::Arc::new(compile(&graph).unwrap());
@@ -290,4 +295,128 @@ fn frame_clips_play_by_name_showing_a_mixs_heaviest_part_and_marking_their_event
     player.set_parameter("speed", Parameter::Number(0.8)).unwrap();
     assert_eq!(shown(&player).map(|s| s.0), Some("Run".to_owned()));
     assert!(Motion::clip("Jump").problems(&skeleton, &clips).iter().any(|p| p.contains("Jump")), "a clip it lacks is named");
+}
+
+/// The generated figure (`bayleaf_assets::fixtures::skinned_figure`) with legs of `leg` and its one
+/// clip named `clip`.
+fn figure(leg: f32, clip: &str) -> Arc<Skeleton> {
+    let dir = std::env::temp_dir().join(format!("bayleaf-animation-figure-{}-{}", std::process::id(), rand_suffix()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let model = bayleaf_assets::load_model(&bayleaf_assets::fixtures::skinned_figure(&dir, "figure", leg, clip).unwrap()).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    model.skeleton.unwrap()
+}
+
+#[test]
+fn plane_weights_give_a_point_all_its_weight_and_move_smoothly_between_points() {
+    let points = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
+    let on = crate::plane_weights(&points, [1.0, 0.0]);
+    assert!((on[1] - 1.0).abs() < 1e-5 && on.iter().sum::<f32>() > 0.999, "standing on a point: {on:?}");
+    let between = crate::plane_weights(&points, [0.5, 0.0]);
+    assert!(between[0] > 0.2 && between[1] > 0.2 && between[2] < between[1], "half way to the right: {between:?}");
+    let further = crate::plane_weights(&points, [0.8, 0.0]);
+    assert!(further[1] > between[1], "more of the right nearer it: {further:?}");
+    let past = crate::plane_weights(&points, [5.0, 0.0]);
+    assert!((past[1] - 1.0).abs() < 1e-5, "beyond the last point, that one alone: {past:?}");
+    let corner = crate::plane_weights(&points, [0.5, 0.5]);
+    assert!((corner[1] - corner[2]).abs() < 1e-4 && corner[1] > corner[3], "between right and forward, both alike: {corner:?}");
+    for at in [[0.3, -0.7], [-2.0, 3.0], [0.01, 0.02]] {
+        let w = crate::plane_weights(&points, at);
+        assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-4 && w.iter().all(|w| *w >= 0.0), "{at:?}: {w:?}");
+    }
+    let twins = crate::plane_weights(&[[1.0, 1.0], [1.0, 1.0]], [3.0, 3.0]);
+    assert!((twins[0] - 0.5).abs() < 1e-5 && (twins[1] - 0.5).abs() < 1e-5, "points on one another share: {twins:?}");
+}
+
+#[test]
+fn a_plane_mixes_its_motions_by_where_two_parameters_put_the_point() {
+    let (skeleton, clips) = arm(&[]);
+    let mut player = Player::new();
+    let plane = Motion::Plane {
+        items: vec![(Motion::Rest, [0.0, 0.0]), (once("Stretch"), [1.0, 0.0]), (once("Raise"), [0.0, 1.0])],
+        x: Number::Parameter("side".to_owned()),
+        y: Number::Parameter("ahead".to_owned()),
+    };
+    assert!(plane.problems(&skeleton, &clips).is_empty());
+    player.play("", plane, 0.0).unwrap();
+    player.advance(&skeleton, &clips, 1.0);
+    let mut at = |side: f32, ahead: f32| {
+        player.set_parameter("side", Parameter::Number(side)).unwrap();
+        player.set_parameter("ahead", Parameter::Number(ahead)).unwrap();
+        arm_at(&player, &skeleton, &clips)
+    };
+    let (still, right, up, both) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0), at(0.5, 0.5));
+    assert!(still.length() < 1e-4, "at rest in the middle: {still}");
+    assert!(right.x > 1.4 && right.y.abs() < 1e-4, "Stretch alone on its point: {right}");
+    assert!(up.y > 0.99 && up.x.abs() < 1e-4, "Raise alone on its point: {up}");
+    assert!(both.x > 0.1 && both.y > 0.05, "both between them: {both}");
+}
+
+#[test]
+fn a_clip_of_another_model_with_the_same_joints_plays_by_their_names() {
+    let short = figure(0.4, "Idle");
+    let tall = figure(0.5, "Walk");
+    let mut clips = Clips::of_model(&short, &[]);
+    let added = clips.share(&short, &tall, &[("Walk".to_owned(), ClipEvent { time: 0.5, name: "step".to_owned() })]);
+    assert_eq!(added, ["Walk"]);
+    assert!(clips.share(&short, &figure(0.5, "Idle"), &[]).is_empty(), "a clip of a name it has keeps its own");
+    let walk = clips.get("Walk").unwrap();
+    assert_eq!(walk.events().len(), 1);
+    let mut pose = short.rest_pose();
+    walk.sample(&short, 1.0, &mut pose);
+    let leg = short.node_named("UpperLeg.L").unwrap();
+    let turned = pose.locals[leg].rotation.angle_between(bayleaf_core::math::Quat::IDENTITY).to_degrees();
+    assert!((turned - 30.0).abs() < 0.5, "the leg turns as the tall one's does: {turned}");
+    let hips = short.node_named("Hips").unwrap();
+    let lift = pose.locals[hips].translation.y - short.nodes[hips].translation.y;
+    assert!(lift > 0.05 && lift < 0.1, "the hips lift less on shorter legs: {lift}");
+    assert!((pose.locals[short.node_named("LowerLeg.L").unwrap()].translation.y + 0.4).abs() < 1e-5, "its own bones keep their length");
+    assert!(crate::missing_joints(&short, &tall).is_empty());
+    let (arm_skeleton, _) = arm(&[]);
+    let missing = crate::missing_joints(&short, &arm_skeleton);
+    assert_eq!(missing, ["Arm", "Hand"], "the arm's moved joints the figure lacks");
+}
+
+#[test]
+fn a_limb_of_two_joints_reaches_its_place_bending_toward_the_pole() {
+    use bayleaf_core::math::Vec3;
+    let skeleton = figure(0.5, "Walk");
+    let foot = skeleton.node_named("Foot.L").unwrap();
+    let knee = skeleton.node_named("LowerLeg.L").unwrap();
+    let place = |pose: &bayleaf_assets::skeleton::Pose, n: usize| skeleton.world(pose)[n].w_axis.truncate();
+    let rest = skeleton.rest_pose();
+    let target = place(&rest, foot) + Vec3::new(0.0, 0.3, 0.1);
+    let mut pose = rest.clone();
+    assert!(crate::ik::reach(&skeleton, &mut pose, foot, target, Vec3::Z, 1.0));
+    assert!((place(&pose, foot) - target).length() < 1e-3, "the foot is there: {} for {target}", place(&pose, foot));
+    assert!(place(&pose, knee).z > place(&rest, knee).z + 0.05, "the knee bends forward, toward the pole");
+    let mut back = rest.clone();
+    crate::ik::reach(&skeleton, &mut back, foot, target, -Vec3::Z, 1.0);
+    assert!(place(&back, knee).z < place(&rest, knee).z, "and backward toward a pole behind");
+    let mut half = rest.clone();
+    crate::ik::reach(&skeleton, &mut half, foot, target, Vec3::Z, 0.5);
+    let (from, to, now) = (place(&rest, foot), target, place(&half, foot));
+    assert!((now - from).length() > 0.05 && (now - to).length() > 0.05, "half the weight, part way: {now}");
+    let far = place(&rest, foot) - Vec3::new(0.0, 5.0, 0.0);
+    let mut stretched = rest.clone();
+    crate::ik::reach(&skeleton, &mut stretched, foot, far, Vec3::Z, 1.0);
+    let hip = place(&rest, skeleton.node_named("UpperLeg.L").unwrap());
+    assert!(((place(&stretched, foot) - hip).length() - 1.0).abs() < 1e-3, "out of reach, as far as the bones go");
+    let root = skeleton.node_named("Hips").unwrap();
+    assert!(!crate::ik::reach(&skeleton, &mut stretched, root, far, Vec3::Z, 1.0), "the hips have no two joints above them");
+}
+
+#[test]
+fn joints_placed_in_the_model_pose_the_skeleton_and_the_others_follow() {
+    use bayleaf_core::math::{Mat4, Quat, Vec3};
+    let skeleton = figure(0.5, "Walk");
+    let hips = skeleton.node_named("Hips").unwrap();
+    let foot = skeleton.node_named("Foot.L").unwrap();
+    let mut pose = skeleton.rest_pose();
+    let lying = Mat4::from_rotation_translation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2), Vec3::new(2.0, 0.2, 0.0));
+    crate::ik::pose_by_places(&skeleton, &mut pose, &[(hips, lying)]);
+    let world = skeleton.world(&pose);
+    assert!((world[hips].w_axis.truncate() - Vec3::new(2.0, 0.2, 0.0)).length() < 1e-4, "the hips where they were put");
+    let to_foot = world[foot].w_axis.truncate() - world[hips].w_axis.truncate();
+    assert!(to_foot.x > 0.9 && to_foot.y.abs() < 0.3, "the legs lie along X with them: {to_foot}");
 }

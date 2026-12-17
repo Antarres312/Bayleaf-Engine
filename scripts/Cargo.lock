@@ -3,8 +3,22 @@
 version = 4
 
 [[package]]
+name = "attacker"
+version = "0.1.0"
+dependencies = [
+ "bayleaf-script-sdk",
+]
+
+[[package]]
 name = "bayleaf-script-sdk"
-version = "0.4.0"
+version = "0.6.0"
+
+[[package]]
+name = "health"
+version = "0.1.0"
+dependencies = [
+ "bayleaf-script-sdk",
+]
 
 [[package]]
 name = "mover"

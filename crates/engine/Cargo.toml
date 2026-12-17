@@ -59,6 +59,10 @@ bayleaf-physics = { workspace = true, optional = true }
 bayleaf-navigation = { workspace = true, optional = true }
 bayleaf-audio = { workspace = true, optional = true }
 bayleaf-gameplay = { workspace = true, optional = true }
+# Third-party plugins: the API they are written against, and the sandbox isolated ones run in.
+bayleaf-plugin-api = { workspace = true }
+bayleaf-ecs = { workspace = true }
+wasmi = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -74,7 +78,15 @@ trash = { workspace = true }
 [lints]
 workspace = true
 
+[build-dependencies]
+# Embeds the built-in face for Text Labels in headless pictures when CRAFT_FONTS_DIR names a
+# craft-fonts checkout.
+craft-fonts-build = { workspace = true }
+
 [dev-dependencies]
 wat = { workspace = true }
+# The example plugins, built in, for the tests that run them both ways (tests/it).
+example-spinner = { path = "../../plugins/spinner" }
+example-ground = { path = "../../plugins/ground" }
 # Pictures for importing terrain heights.
 png = { workspace = true }

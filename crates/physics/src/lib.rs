@@ -479,6 +479,9 @@ pub struct Upright {
 /// Uprights by the object whose Scatter placed them.
 pub type Uprights = HashMap<StableId, std::sync::Arc<Vec<Upright>>>;
 
+/// Most upright colliders of scattered things a world takes, all objects together.
+pub const MAX_UPRIGHTS: usize = 50_000;
+
 /// Surfaces of triangles by the object they are made for (see [`Extras::surfaces`]).
 pub type Surfaces = HashMap<StableId, std::sync::Arc<bayleaf_assets::collision::ColliderMesh>>;
 
@@ -546,6 +549,23 @@ impl Physics {
         self.three.iter_mut().chain(self.two.iter_mut())
     }
 
+    /// Adds the height fields of Terrains, and the upright colliders of scattered things, of
+    /// objects that joined the scene after the world was built (a streamed area's), as
+    /// [`Extras::heightfields`] and [`Extras::uprights`] give them at the start: each becomes
+    /// fixed at the next step. An object the world has them for keeps its own.
+    pub fn add_grounds(&mut self, heightfields: HeightFields, uprights: Uprights) {
+        if let Some(backend) = self.three.as_mut() {
+            on!(backend, w => w.add_grounds(heightfields, uprights));
+        }
+    }
+
+    /// How many more upright colliders of scattered things the world takes: the limit for a
+    /// scene, [`MAX_UPRIGHTS`], less those it was given.
+    pub fn uprights_left(&self) -> usize {
+        let given = self.three.as_ref().map_or(0, |backend| on!(backend, w => w.uprights_given()));
+        MAX_UPRIGHTS.saturating_sub(given)
+    }
+
     /// Steps this world on its own pool of `threads` workers (1 to [`THREADS_LIMIT`]) instead of
     /// the shared one, and returns how many it now has. The results stay the same; only the time
     /// changes. On the web there is one thread and this does nothing.
@@ -604,6 +624,12 @@ impl Physics {
     /// Makes a character on the ground jump with an upward speed. False when it is not a character or is in the air.
     pub fn jump(&mut self, id: StableId, speed: f32) -> bool {
         self.backends_mut().any(|b| on!(b, w => w.jump(id, speed)))
+    }
+
+    /// Lets a 2D character drop through the one-way colliders under it, for `seconds` (at most 5).
+    /// False when the object is not a 2D character.
+    pub fn drop_through(&mut self, id: StableId, seconds: f32) -> bool {
+        self.backends_mut().any(|b| on!(b, w => w.drop_through(id, seconds)))
     }
 
     /// Moves a body to a world place at once and stops it. False when the object has no body.

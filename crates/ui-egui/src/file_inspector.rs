@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use bayleaf_engine::asset_info::{self, Info};
-use bayleaf_render::assets::import::{ColorSpace, Compression, ImageImport, ImportSettings, ModelImport, SoundImport, UpAxis};
+use bayleaf_render::assets::import::{AtlasKind, ColorSpace, Compression, FontImport, ImageImport, ImportSettings, ModelImport, SoundImport, UpAxis};
 
 use crate::Editor;
 use crate::drag_wrap::WrapDrag;
@@ -152,9 +152,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut changed_enum = None;
     let mut make_tiles = None;
     let mut solid_tile = None;
+    let mut one_way_tile = None;
     let mut tile_normal = None;
     let mut tile_rules = None;
     let mut make_sheet = None;
+    let mut bake_font = false;
     let mut pack_changes = Vec::new();
     let images = if file.info.kind == "Tile Set" || file.lighting.is_some() || file.post.is_some() { editor.project.image_files() } else { Vec::new() };
     let tile_set = (file.info.kind == "Tile Set").then(|| editor.tiles.get(ui.ctx(), &editor.session.script_dir(), &file.path.to_string_lossy()));
@@ -208,6 +210,26 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     if ui.checkbox(&mut solid, tl("Solid")).on_hover_text(tl("2D Physics gives this tile a collider wherever it is painted")).changed() {
                         toggle = Some(file.tile);
                     }
+                    // A solid tile may be solid from one side only, turned by its angle.
+                    let one_way = shown.set.one_way(file.tile).copied();
+                    if shown.set.is_solid(file.tile) {
+                        let mut is_one_way = one_way.is_some();
+                        let hint = tl("Solid from one side only: bodies land on it and pass through it from the others");
+                        if ui.checkbox(&mut is_one_way, tl("One Way")).on_hover_text(hint).changed() {
+                            one_way_tile = Some((file.tile, is_one_way, one_way.map_or(0.0, |o| o.angle)));
+                        }
+                    }
+                    if let Some(o) = one_way {
+                        let mut angle = o.angle;
+                        let label = ui.label(tl("Angle"));
+                        let field = ui
+                            .add(egui::DragValue::new(&mut angle).range(-360.0..=360.0).suffix("°"))
+                            .labelled_by(label.id)
+                            .on_hover_text(tl("Degrees counter-clockwise the solid side is turned from the tile's top"));
+                        if field.changed() {
+                            one_way_tile = Some((file.tile, true, angle));
+                        }
+                    }
                 });
                 solid_tile = toggle.map(|tile| (tile, !shown.set.is_solid(tile)));
                 // Joined groups, and the chosen tile's animation.
@@ -248,6 +270,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         }
         if file.info.kind == "Interface" {
             interface_preview(ui, editor, &file.path);
+        }
+        if file.info.kind == "Font" {
+            bake_font = font_preview(ui, editor, &file.path, &name);
         }
         // The open scene's own settings, under its file.
         if editor.session.scene_path() == Some(file.path.as_path()) {
@@ -406,6 +431,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             ui.add_space(theme::SECTION_GAP);
             pack_changes = crate::packs_view::file_section(editor, ui, t, &relative.to_string_lossy().replace('\\', "/"));
         }
+        // The project's files that name it (or, for a folder, a file in it).
+        if editor.session.project_dir().is_some_and(|project| file.path.starts_with(project) && file.path != project) {
+            ui.add_space(theme::SECTION_GAP);
+            crate::usages_view::file_section(editor, ui, t, &file.path);
+        }
     });
     crate::packs_view::apply(editor, pack_changes);
 
@@ -488,13 +518,23 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         if let Some(sound) = &settings.sound {
             given.insert("sound".to_owned(), serde_json::json!(sound));
         }
+        if let Some(font) = &settings.font {
+            given.insert("font".to_owned(), serde_json::json!(font));
+        }
         if editor.dispatch("asset.importSettings.set", &serde_json::json!({ "path": file.path, "settings": given }), None).is_none() {
             // Refused (the status line says why): show what is saved again.
             file.import = ImportSettings::defaults_for(&file.path).map(|defaults| ImportSettings::read_for(&file.path).map(|s| s.unwrap_or(defaults)));
         }
     }
+    if bake_font {
+        editor.dispatch("asset.font.rebuild", &serde_json::json!({ "path": file.path }), None);
+        file.info = asset_info::describe(&editor.session, &file.path);
+    }
     if let Some((tile, solid)) = solid_tile {
         editor.dispatch("tileset.solid.set", &serde_json::json!({ "path": file.path, "tiles": [tile], "solid": solid }), None);
+    }
+    if let Some((tile, one_way, angle)) = one_way_tile {
+        editor.dispatch("tileset.oneWay.set", &serde_json::json!({ "path": file.path, "tiles": [tile], "oneWay": one_way, "angle": angle }), None);
     }
     if let Some(normal) = tile_normal {
         editor.dispatch("tileset.normal.set", &serde_json::json!({ "path": file.path, "normal": normal }), None);
@@ -625,8 +665,97 @@ fn import_settings(ui: &mut egui::Ui, settings: &mut ImportSettings) -> bool {
         if let Some(sound) = settings.sound.as_mut() {
             done |= sound_import(ui, sound);
         }
+        if let Some(font) = settings.font.as_mut() {
+            done |= font_import(ui, font);
+        }
     });
     done
+}
+
+/// The characters a font's atlas bakes ahead, its size and what it holds; true when a change is
+/// finished. Characters outside them are added as text needs them.
+pub(crate) fn font_import(ui: &mut egui::Ui, font: &mut FontImport) -> bool {
+    use bayleaf_render::assets::font::{ATLAS_SIZES, CharRange};
+    let t = theme::tokens(ui);
+    let mut done = false;
+    crate::value_editor::row(ui, t, "Characters", |ui, _, _| {
+        ui.vertical(|ui| {
+            for (range, label, hint) in [
+                (CharRange::Digits, "Digits and Punctuation", "0 to 9, the space and the marks between words"),
+                (CharRange::Latin, "Latin", "English and the languages of western Europe"),
+                (CharRange::LatinExtended, "Latin Extended", "Polish, Czech, Turkish and the other languages written in Latin letters"),
+                (CharRange::Greek, "Greek", "The Greek alphabet"),
+                (CharRange::Cyrillic, "Cyrillic", "Russian, Ukrainian, Bulgarian, Serbian and others"),
+            ] {
+                let mut on = font.ranges.contains(&range);
+                // The last one left stays, unless more characters are written below.
+                let last = on && font.ranges.len() == 1 && font.text.is_empty();
+                let response = ui.add_enabled(!last, egui::Checkbox::new(&mut on, tl(label))).on_hover_text(tl(hint));
+                if response.changed() {
+                    if on {
+                        font.ranges.push(range);
+                    } else {
+                        font.ranges.retain(|r| *r != range);
+                    }
+                    done = true;
+                }
+            }
+        });
+    });
+    crate::value_editor::row(ui, t, "More Characters", |ui, label, width| {
+        let response = ui
+            .add(egui::TextEdit::singleline(&mut font.text).desired_width(width).char_limit(bayleaf_render::assets::import::MAX_FONT_TEXT))
+            .labelled_by(label)
+            .on_hover_text(tl("Other letters to bake ahead, written out: a title's, or a language's own"));
+        done |= response.lost_focus() && !(font.text.is_empty() && font.ranges.is_empty());
+    });
+    crate::value_editor::row(ui, t, "Atlas Size", |ui, label, width| {
+        craft_ui::ComboBox::from_id_salt("font atlas size")
+            .selected_text(format!("{0} × {0}", font.atlas_size))
+            .width(width)
+            .show_ui(ui, |ui| {
+                for size in ATLAS_SIZES {
+                    done |= ui.selectable_value(&mut font.atlas_size, size, format!("{size} × {size}")).changed();
+                }
+            })
+            .response
+            .labelled_by(label)
+            .on_hover_text(tl("The baked picture's side in pixels; a bigger one holds more letters, each drawn larger"));
+    });
+    crate::value_editor::row(ui, t, "Atlas Holds", |ui, _, _| {
+        ui.vertical(|ui| {
+            for (kind, label, hint) in [
+                (AtlasKind::Distance, "Distance Field", "How far each pixel is from the letters' edge: sharp at any size, with outlines"),
+                (AtlasKind::Coverage, "Coverage", "How much of each pixel the letters cover: exact at the size baked, for pixel fonts"),
+            ] {
+                done |= ui.radio_value(&mut font.atlas, kind, tl(label)).on_hover_text(tl(hint)).changed();
+            }
+        });
+    });
+    done
+}
+
+/// A line of text in the font, drawn as game interfaces draw it, and a button that bakes its atlas
+/// now. True when the button is pressed.
+fn font_preview(ui: &mut egui::Ui, editor: &mut Editor, path: &Path, name: &str) -> bool {
+    let base = editor.session.script_dir();
+    let relative = path.strip_prefix(&base).unwrap_or(path).to_string_lossy().replace('\\', "/");
+    let mut style = bayleaf_interface::Style::defaults(bayleaf_interface::Kind::Text);
+    style.font_family = relative;
+    style.font_size = 22.0;
+    let family = editor.game_interfaces.fonts_mut().family(ui.ctx(), &base, &style, "en");
+    let t = theme::tokens(ui);
+    let sample = tl("The quick brown fox jumps over the lazy dog. 0123456789");
+    let response = ui.add(egui::Label::new(egui::RichText::new(sample).font(egui::FontId::new(22.0, family)).color(t.text)).wrap());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Label, true, crate::i18n::tf("Preview of {name}: {sample}", &[("name", name), ("sample", sample)]))
+    });
+    let pressed = ui
+        .button(tl("Bake Atlas Now"))
+        .on_hover_text(tl("Bakes the letters its import settings choose into the atlas now, instead of when text first draws in it"))
+        .clicked();
+    ui.add_space(theme::SECTION_GAP);
+    pressed
 }
 
 /// A model's scale, up axis and whether it is placed as objects; true when a change is finished.

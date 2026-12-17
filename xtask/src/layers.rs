@@ -13,6 +13,9 @@ pub const LAYERS: &[(&str, u8)] = &[
     // Curves of points with handles; the engine's splines feature and scripts sample them.
     ("bayleaf-spline", 2),
     ("bayleaf-render", 3),
+    // The API plugins are written against (docs/plugins.md): the ECS and the scene's types, built
+    // into a program or into a plugin's WebAssembly.
+    ("bayleaf-plugin-api", 3),
     ("bayleaf-animation", 3),
     // The renderer's drawing paths, on the base in bayleaf-render.
     ("bayleaf-render3d", 4),

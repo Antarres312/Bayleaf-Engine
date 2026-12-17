@@ -35,6 +35,10 @@ enum Pending {
     OpenPrefab(String),
     /// A script's button: send this object the message while the game plays.
     Message(String),
+    /// A plugin card's button: run the plugin's command with these params.
+    PluginCommand(String, Value),
+    /// A plugin card's list names an object: select it.
+    Select(bayleaf_core::StableId),
     /// Open a script to change it: a visual script in its graph tab, a Rust script's source in the
     /// code editor.
     EditScript(std::path::PathBuf),
@@ -61,10 +65,18 @@ struct ScriptCard {
 }
 
 pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
+    // Nodes selected in the Graph panel since an object or a file was.
+    if crate::node_inspector::show(editor, ui) {
+        return;
+    }
     if editor.selected.is_some() {
         editor.inspected_file = None;
     } else if editor.inspected_file.is_some() {
         crate::file_inspector::show(editor, ui);
+        return;
+    } else if !editor.scene_selected && editor.project.selection_count() > 1 {
+        // Several files selected in the Project panel: how many, not one file's card.
+        crate::project::selection_summary(editor, ui);
         return;
     }
     let t = theme::tokens(ui);
@@ -117,6 +129,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         editor.project.script_files().into_iter().map(|module| (module.clone(), editor.script_info.menu(&script_dir.join(&module)))).collect();
     let file_fields = file_fields(editor, id, &script_dir);
     let player_problems = player_problems(ui, editor, id);
+    // The project's sound groups, which Audio Sources and Sound Areas pick from.
+    let sound_groups = crate::project_settings::current(editor).sound.names();
     // A Bend Along Spline cut short at its vertex limit says so on its card.
     let bend_note = bayleaf_engine::spline_cmds::bend_note(&editor.session, id);
     // A mesh drawing a model by its own material may turn that material into a graph to edit.
@@ -142,6 +156,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut link_scale = editor.personalization.link_scale;
     let preview = preview_of(editor, id, &script_dir);
     let tree_values = tree_values(editor, id);
+    let bone_limits = bone_limits(editor, id);
     // A Sprite Animation's clips, and its sheet's tiles.
     let sprite_animation = editor.session.scene().get::<bayleaf_engine::scene::components::SpriteAnimation>(id).cloned().map(|animation| {
         let sheet = (!animation.sheet.is_empty()).then(|| editor.tiles.get(ui.ctx(), &script_dir, &animation.sheet));
@@ -190,9 +205,20 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut open_material: Option<std::path::PathBuf> = None;
     let mut pending = None;
     let mut gesture_ended = false;
+    // The project's plugins' components: on this object, and those Add Component offers; and what
+    // the cards their plugins describe show (`crate::plugin_parts`).
+    let described = crate::plugin_parts::cards_shown(editor, id, &components, ui.input(|i| i.time));
+    let (part_objects, part_files) =
+        if described.is_empty() { Default::default() } else { (crate::plugin_parts::scene_objects(editor), editor.project.all_files()) };
+    let part_choices = crate::plugin_parts::Choices { objects: &part_objects, files: &part_files, selected: Some(id) };
+    let plugin_cards = plugin_cards(&editor.session, &components);
+    let plugin_menu = plugin_menu(&editor.session, &components, &kinds);
     // Where a card's Reset takes its values from, read only while its menu is open.
     let session = &editor.session;
     let reset_source = |component: &'static str, script: Option<usize>| move || bayleaf_engine::prefab_cmds::reset_source(session, id, component, script);
+    // In a variant open on its own: how this object differs from the variant's base.
+    let variant_base = bayleaf_engine::prefab_cmds::open_variant_base(session).map(str::to_owned);
+    let variant = variant_base.as_ref().and_then(|_| bayleaf_engine::prefab_cmds::variant_changes(session, id)).unwrap_or_default();
 
     let panel = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(4.0);
@@ -216,7 +242,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 ui.horizontal(|ui| {
                     let count = crate::i18n::tf("{selected_count} objects selected, this one shown", &[("selected_count", &selected_count.to_string())]);
                     ui.label(egui::RichText::new(count).small().color(t.text));
-                    crate::hint::info(ui, tl("several objects"), tl("Delete, Duplicate, Copy and the handles in the scene view act on all of them; the fields below change only this one."));
+                    crate::hint::info(
+                        ui,
+                        tl("several objects"),
+                        tl("Delete, Duplicate, Copy and the handles in the scene view act on all of them; the fields below change only this one."),
+                    );
                 });
             }
             ui.add_space(4.0);
@@ -265,7 +295,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                         if ui.button(tl("Open")).on_hover_text(tl("Edit the prefab on its own; every copy follows when you go back")).clicked() {
                             pending = Some(Pending::OpenPrefab(source.clone()));
                         }
-                        if ui.button(tl("Apply")).on_hover_text(tl("Write this object and its children to the prefab file, and update its other copies in the scene")).clicked() {
+                        if ui
+                            .button(tl("Apply"))
+                            .on_hover_text(tl("Write this object and its children to the prefab file, and update its other copies in the scene"))
+                            .clicked()
+                        {
                             pending = Some(Pending::Prefab("scene.prefab.apply"));
                         }
                     }
@@ -279,56 +313,71 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             });
         }
 
+        if let Some(base) = &variant_base {
+            let label_of = |name: &str| kinds.iter().find(|k| k.name == name).map_or_else(|| name.to_owned(), |k| tl(k.label).to_owned());
+            if let Some(asked) = variant_section(ui, t, id, base, &variant, &label_of) {
+                pending = Some(asked);
+            }
+        }
+
+        let saved_choices = saved_choices(&components, &kinds, &cards);
         for (name, value) in components.iter().filter(|(n, _)| !matches!(*n, "name" | "layer" | "prefab") && *n != Scripts::NAME) {
             let Some(kind) = kinds.iter().find(|k| k.name == *name) else { continue };
             let source = reset_source(kind.name, None);
             let menu = CardMenu { removable: kind.removable, script: None, reset: Some(&source) };
             let off = bayleaf_engine::modules::component_off(&editor.session, kind.name);
+            let plugin = plugin_cards.iter().find(|p| p.key == kind.name);
+            let variant_change = variant.components.get(*name);
             let chosen = card(ui, t, ("component card", *name), kind.label, None, menu, |ui| {
-                if let Some(module) = off {
-                    let text = crate::i18n::tf(
-                        "Needs the {module} module, which this project has turned off: kept as it is, it does nothing until the module is on again (Window > Modules).",
-                        &[("module", crate::i18n::tl(module.name))],
-                    );
-                    ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.warning)).wrap());
+                if let Some(asked) = variant_change.and_then(|change| variant_rows(ui, t, id, (kind.name, tl(kind.label)), change)) {
+                    pending = Some(asked);
                 }
-                if *name == "playerControl" {
-                    for problem in &player_problems {
-                        ui.add(egui::Label::new(egui::RichText::new(problem).small().color(t.warning)).wrap());
-                    }
-                }
-                if *name == "bendAlongSpline"
-                    && let Some(note) = &bend_note
-                {
-                    let text = crate::i18n::tf("Warning: {message}", &[("message", note)]);
-                    ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.warning)).wrap());
+                card_warnings(ui, t, name, off, &player_problems, bend_note.as_deref());
+                plugin_warning(ui, t, plugin);
+                // A plugin that describes its card shows that in place of the field list.
+                if described_card(ui, described.get(name), &part_choices, (kind.name, value), (&mut pending, &mut gesture_ended)) {
+                    return;
                 }
                 let mut edited = value.clone();
                 // File fields are picked from the project's files below, not typed.
                 let fields: Vec<&FileField> = file_fields.iter().filter(|f| f.component == *name).collect();
-                let current: Vec<String> = fields
-                    .iter()
-                    .map(|f| edited.as_object_mut().and_then(|o| o.remove(f.field)).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default())
-                    .collect();
+                // Each file field's value as stored, put back as it was when another field changes.
+                let taken: Vec<Option<Value>> = fields.iter().map(|f| edited.as_object_mut().and_then(|o| o.remove(f.field))).collect();
+                let current: Vec<String> = taken.iter().map(|v| v.as_ref().and_then(Value::as_str).map(str::to_owned).unwrap_or_default()).collect();
                 // A mesh's morph weights have rows of their own, one for each of its model's morphs.
                 let morphs = if *name == "mesh" { edited.as_object_mut().and_then(|o| o.remove("morphs")) } else { None };
                 let kept = kept_from_editing(name, &mut edited);
                 // A Sprite Animation's clips, and the one it plays, have rows of their own below.
-                let clips = if *name == "spriteAnimation" {
-                    edited.as_object_mut().map(|o| (o.remove("clips"), o.remove("clip")))
-                } else {
-                    None
-                };
+                let clips = if *name == "spriteAnimation" { edited.as_object_mut().map(|o| (o.remove("clips"), o.remove("clip"))) } else { None };
                 let mut keyed = None;
                 let link = (kind.name == "transform").then_some(&mut link_scale);
-                let outcome = value_editor::edit_fields(ui, &mut edited, kind.name, &|field| kind.options(field), recorded_part.map(|_| &mut keyed), link);
+                let groups: &[String] = &sound_groups;
+                let kind_name = kind.name;
+                let plugin_choices: &[(String, Vec<String>)] = plugin.map_or(&[], |p| p.choices.as_slice());
+                let named = move |field: &str| {
+                    (field == "group" && matches!(kind_name, "audioSource" | "soundArea"))
+                        .then_some(groups)
+                        .or_else(|| plugin_choices.iter().find(|(f, _)| f == field).map(|(_, c)| c.as_slice()))
+                };
+                let changed_fields = changed_fields(variant_change);
+                let title = tl(kind.label);
+                let mut marks = value_editor::FieldMarks::new(changed_fields, title);
+                let extras = value_editor::RowExtras {
+                    keyed: recorded_part.map(|_| &mut keyed),
+                    link_scale: link,
+                    marks: (!changed_fields.is_empty()).then_some(&mut marks),
+                };
+                let outcome = value_editor::edit_fields(ui, &mut edited, kind.name, &|field| kind.options(field), &named, extras);
+                if let Some(asked) = field_asks(ui, marks, (id, kind.name)) {
+                    pending = Some(asked);
+                }
                 if let (Some(part), Some(field)) = (recorded_part, keyed) {
                     pending = Some(Pending::Command("timeline.key.set", json!({ "part": part, "track": { "component": kind.name, "field": field } })));
                 }
                 gesture_ended |= outcome.ended;
                 if outcome.changed {
                     if let Some(object) = edited.as_object_mut() {
-                        if let Some((key, kept)) = &kept {
+                        for (key, kept) in &kept {
                             object.insert((*key).to_owned(), kept.clone());
                         }
                         if let Some(morphs) = &morphs {
@@ -341,9 +390,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                                 }
                             }
                         }
-                        for (field, path) in fields.iter().zip(&current).filter(|(_, p)| !p.is_empty()) {
-                            object.insert(field.field.to_owned(), Value::String(path.clone()));
-                        }
+                        object.extend(fields.iter().zip(&taken).filter_map(|(field, value)| Some((field.field.to_owned(), value.clone()?))));
                     }
                     pending = Some(Pending::Set { component: kind.name, value: edited.clone() });
                 }
@@ -365,6 +412,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                         pending = Some(Pending::Command("scene.mesh.materialGraph", json!({ "id": id })));
                     }
                 }
+                reflection_note(ui, t, name, value);
                 if let Some(bake) = bake_button(ui, name, json!({ "id": id })) {
                     pending = Some(bake);
                 }
@@ -401,10 +449,15 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 {
                     pending = Some(command);
                 }
-                if *name == "behaviourTree"
-                    && let Some(values) = &tree_values
-                {
-                    tree_value_rows(ui, t, values);
+                if let Some(asked) = rows_below(ui, t, (name, value), tree_values.as_deref(), &saved_choices) {
+                    pending = Some(asked);
+                }
+                if *name == "skeletonBodies" {
+                    let (asked, ended) = bone_limit_rows(ui, t, id, &bone_limits);
+                    gesture_ended |= ended;
+                    if let Some(asked) = asked {
+                        pending = Some(asked);
+                    }
                 }
             });
             if chosen.removed {
@@ -415,6 +468,31 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             }
         }
 
+        // Components of plugins this program does not have built in: edited by their descriptions.
+        for plugin in plugin_cards.iter().filter(|p| !kinds.iter().any(|k| k.name == p.key)) {
+            let source = reset_source(plugin.key, None);
+            let menu = CardMenu { removable: true, script: None, reset: Some(&source) };
+            let chosen = card(ui, t, ("plugin card", plugin.key), &plugin.label, Some(plugin.key), menu, |ui| {
+                plugin_warning(ui, t, Some(plugin));
+                if described_card(ui, described.get(plugin.key), &part_choices, (plugin.key, &plugin.value), (&mut pending, &mut gesture_ended)) {
+                    return;
+                }
+                let mut edited = plugin.value.clone();
+                let named = |field: &str| plugin.choices.iter().find(|(f, _)| f == field).map(|(_, c)| c.as_slice());
+                let outcome = value_editor::edit_fields(ui, &mut edited, plugin.key, &|_| &[], &named, value_editor::RowExtras::default());
+                gesture_ended |= outcome.ended;
+                if outcome.changed {
+                    pending = Some(Pending::Set { component: plugin.key, value: edited });
+                }
+            });
+            if chosen.removed {
+                pending = Some(Pending::Remove(plugin.key));
+            }
+            if chosen.reset {
+                pending = Some(Pending::Reset { component: plugin.key, script: None });
+            }
+        }
+
         for (index, card_data) in cards.iter().enumerate() {
             let title = card_data.script.display_name();
             let path = script_dir.join(&card_data.script.module);
@@ -422,7 +500,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             let menu = CardMenu { removable: true, script: Some(editable_script(&path)), reset: Some(&source) };
             let chosen = card(ui, t, ("script card", index), &title, Some(&card_data.script.module), menu, |ui| match &card_data.declared {
                 Err(message) => {
-                    ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tf("Warning: {message}", &[("message", &message.to_string())])).color(t.warning)).wrap());
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(crate::i18n::tf("Warning: {message}", &[("message", &message.to_string())])).color(t.warning))
+                            .wrap(),
+                    );
                 }
                 Ok(declared) => {
                     let card = Card { index, script: &card_data.script, declared, layout: &card_data.layout, objects: &objects, files: &files, playing };
@@ -458,6 +539,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 add: Pending::Add(kind.name),
             })
             .collect();
+        for (key, menu) in &plugin_menu {
+            entries.push(MenuEntry { path: menu.clone(), hint: Some((*key).to_owned()), add: Pending::Add(key) });
+        }
         for (module, menu) in &script_menus {
             let name = ScriptRef { module: module.clone(), properties: Default::default() }.display_name();
             let path = match menu {
@@ -498,8 +582,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     if let Some(asset) = egui::DragAndDrop::payload::<project::DraggedAsset>(ui.ctx())
         && asset.is_script()
         && ui.ctx().pointer_interact_pos().is_some_and(|p| area.contains(p))
+        && !project::refuse_many(ui.ctx(), &asset)
     {
         ui.painter().rect_stroke(area, theme::RADIUS, egui::Stroke::new(2.0, t.focus), egui::StrokeKind::Inside);
+        // The object is given the script: a link to the file, not a copy.
+        project::drop_feedback(ui.ctx(), egui::CursorIcon::Alias, None);
         if ui.input(|i| i.pointer.any_released()) {
             egui::DragAndDrop::clear_payload(ui.ctx());
             pending = Some(Pending::AddScript(asset.relative.clone()));
@@ -539,16 +626,38 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     }
 }
 
-/// The field of component `name` its card shows instead of the rows that edit values, taken out
-/// of `edited`: a tile map's layers of cells (painted, not typed: the card lists them) and a
-/// Scatter's painted ones (placed by its brush). A Terrain's height map is a file field.
-fn kept_from_editing(name: &str, edited: &mut Value) -> Option<(&'static str, Value)> {
-    let field = match name {
-        "tileMap" => "tileLayers",
-        "scatter" => "painted",
-        _ => return None,
+/// The fields of component `name` its card shows instead of the rows that edit values, taken out
+/// of `edited`: a tile map's layers of cells (painted, not typed: the card lists them), a
+/// Scatter's painted ones (placed by its brush) and a Saved Object's lists (check boxes, shown
+/// when it keeps only some). A Terrain's height map is a file field.
+fn kept_from_editing(name: &str, edited: &mut Value) -> Vec<(&'static str, Value)> {
+    let fields: &[&'static str] = match name {
+        "tileMap" => &["tileLayers"],
+        "scatter" => &["painted"],
+        "savedObject" => &["components", "properties"],
+        _ => &[],
     };
-    edited.as_object_mut()?.remove(field).map(|value| (field, value))
+    let Some(object) = edited.as_object_mut() else { return Vec::new() };
+    fields.iter().filter_map(|field| object.remove(*field).map(|value| (*field, value))).collect()
+}
+
+/// The rows a card shows below its values: a Behaviour Tree's values now, a Saved Object's
+/// lists; returns a change to make.
+fn rows_below(
+    ui: &mut egui::Ui,
+    t: &theme::Tokens,
+    (name, value): (&str, &Value),
+    tree_values: Option<&[(String, String)]>,
+    saved_choices: &SavedChoices,
+) -> Option<Pending> {
+    match name {
+        "behaviourTree" => {
+            tree_value_rows(ui, t, tree_values?);
+            None
+        }
+        "savedObject" => saved_object_rows(ui, t, value, saved_choices).map(|value| Pending::Set { component: "savedObject", value }),
+        _ => None,
+    }
 }
 
 /// The brush rows of a Tile Map's, a Terrain's or a Scatter's card (`name`); returns a command
@@ -788,6 +897,245 @@ struct CardChoice {
 }
 
 /// The card's menu: Edit Script on a script's card, Reset (to Prefab on a prefab copy), and Remove.
+/// At the top of a component card: why it does nothing as it is (its module is off, the player's
+/// setup lacks something, a bend has a problem).
+/// A plugin's component on the object (`bayleaf_engine::plugins`): its label, why it does not run
+/// if it does not, its value and its fields' choices.
+struct PluginCard {
+    key: &'static str,
+    label: String,
+    off: Option<String>,
+    value: Value,
+    choices: Vec<(String, Vec<String>)>,
+}
+
+fn plugin_cards(session: &bayleaf_engine::Session, components: &[(&'static str, Value)]) -> Vec<PluginCard> {
+    use bayleaf_engine::scene::registry::is_plugin_key;
+    components
+        .iter()
+        .filter(|(key, _)| is_plugin_key(key))
+        .map(|(key, value)| {
+            let desc = session.plugins().of_component(key).and_then(|p| p.component(key));
+            PluginCard {
+                key,
+                label: desc.map_or_else(|| (*key).to_owned(), |d| d.label.clone()),
+                off: bayleaf_engine::plugins::component_off(session, key),
+                value: value.clone(),
+                choices: desc
+                    .map(|d| d.fields.iter().filter(|f| !f.choices.is_empty()).map(|f| (f.name.clone(), f.choices.clone())).collect())
+                    .unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+/// The plugins' components Add Component offers: those of the plugins that are on, not on the
+/// object yet, by their menu paths.
+fn plugin_menu(
+    session: &bayleaf_engine::Session,
+    components: &[(&'static str, Value)],
+    kinds: &[bayleaf_engine::scene::registry::ComponentKind],
+) -> Vec<(&'static str, Vec<String>)> {
+    let mut out = Vec::new();
+    for plugin in session.plugins().list().iter().filter(|p| p.entry.on) {
+        let Ok(manifest) = &plugin.manifest else { continue };
+        for desc in &manifest.components {
+            let key = manifest.key(&desc.name);
+            if components.iter().any(|(k, _)| *k == key) || kinds.iter().any(|k| k.name == key) {
+                continue;
+            }
+            let path = if desc.menu.is_empty() { vec![desc.label.clone()] } else { desc.menu.split('/').map(str::to_owned).collect() };
+            out.push((bayleaf_engine::scene::registry::intern(&key), path));
+        }
+    }
+    out
+}
+
+/// A plugin component's card as its plugin describes it (`shown`, from `plugin.card.show`), for the
+/// component `key` holding `value`, when the plugin describes one: what the person asked goes to
+/// `pending`, and whether an edit ended with it to `ended`. Gives whether it was drawn.
+fn described_card(
+    ui: &mut egui::Ui,
+    shown: Option<&Value>,
+    choices: &crate::plugin_parts::Choices,
+    (key, value): (&'static str, &Value),
+    (pending, ended): (&mut Option<Pending>, &mut bool),
+) -> bool {
+    let Some(shown) = shown else { return false };
+    let asked = match crate::plugin_parts::card(ui, shown, choices) {
+        Some(crate::plugin_parts::Ask::Field { field, value: new, ended: done }) => {
+            let mut value = value.clone();
+            *ended |= done;
+            value.as_object_mut().map(|object| object.insert(field, new)).and(Some(Pending::Set { component: key, value }))
+        }
+        Some(crate::plugin_parts::Ask::Run { command, params }) => Some(Pending::PluginCommand(command, params)),
+        Some(crate::plugin_parts::Ask::Select(object)) => Some(Pending::Select(object)),
+        None => None,
+    };
+    if asked.is_some() {
+        *pending = asked;
+    }
+    true
+}
+
+/// Why a plugin's component does nothing now, on its card.
+fn plugin_warning(ui: &mut egui::Ui, t: &theme::Tokens, plugin: Option<&PluginCard>) {
+    if let Some(why) = plugin.and_then(|p| p.off.as_deref()) {
+        ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tf("Warning: {message}", &[("message", why)])).small().color(t.warning)).wrap());
+    }
+}
+
+fn card_warnings(
+    ui: &mut egui::Ui,
+    t: &theme::Tokens,
+    name: &str,
+    off: Option<&bayleaf_engine::modules::Module>,
+    player_problems: &[String],
+    bend_note: Option<&str>,
+) {
+    let warn = |ui: &mut egui::Ui, text: &str| {
+        ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.warning)).wrap());
+    };
+    if let Some(module) = off {
+        let text = crate::i18n::tf(
+            "Needs the {module} module, which this project has turned off: kept as it is, it does nothing until the module is on again (Window > Modules).",
+            &[("module", crate::i18n::tl(module.name))],
+        );
+        warn(ui, &text);
+    }
+    if name == "playerControl" {
+        for problem in player_problems {
+            warn(ui, problem);
+        }
+    }
+    if name == "bendAlongSpline"
+        && let Some(note) = bend_note
+    {
+        warn(ui, &crate::i18n::tf("Warning: {message}", &[("message", note)]));
+    }
+}
+
+/// In a variant open on its own: what the object is made from, whether it is the variant's own,
+/// and the base's components it does not have, each with a way to put it back.
+fn variant_section(
+    ui: &mut egui::Ui,
+    t: &theme::Tokens,
+    id: bayleaf_core::StableId,
+    base: &str,
+    changes: &bayleaf_engine::prefab_variants::ObjectChanges,
+    label_of: &dyn Fn(&str) -> String,
+) -> Option<Pending> {
+    use bayleaf_engine::prefab_variants::ComponentChange;
+    let mut asked = None;
+    let removed: Vec<&String> = changes.components.iter().filter(|(_, c)| **c == ComponentChange::Removed).map(|(n, _)| n).collect();
+    card(ui, t, "variant card", "Variant", Some(base), CardMenu { removable: false, script: None, reset: None }, |ui| {
+        let made_from = crate::i18n::tf("Made from {base}", &[("base", base)]);
+        ui.add(egui::Label::new(egui::RichText::new(made_from).color(t.text_muted)).truncate());
+        let state = if changes.added {
+            tl("This object is the variant's own: its base has no such object.").to_owned()
+        } else if changes.components.is_empty() && !changes.moved && !changes.reordered {
+            tl("Same as the base").to_owned()
+        } else if changes.moved {
+            tl("Moved under another parent than in the base").to_owned()
+        } else if changes.reordered && changes.components.is_empty() {
+            tl("In another place among its siblings than in the base").to_owned()
+        } else {
+            tl("Changed from the base: see the marked cards below").to_owned()
+        };
+        ui.add(egui::Label::new(egui::RichText::new(state).small().color(t.text)).wrap());
+        for name in removed {
+            let label = label_of(name);
+            ui.add(
+                egui::Label::new(egui::RichText::new(crate::i18n::tf("Removed in this variant: {component}", &[("component", &label)])).small().color(t.text))
+                    .wrap(),
+            );
+            ui.horizontal_wrapped(|ui| {
+                let back = crate::i18n::tf("Put Back {component}", &[("component", &label)]);
+                if ui.button(back).on_hover_text(tl("Give this object the base's component again")).clicked() {
+                    asked = Some(Pending::Command("prefab.variant.revert", json!({ "id": id, "component": name })));
+                }
+                let remove = crate::i18n::tf("Remove {component} from Base", &[("component", &label)]);
+                if ui.button(remove).on_hover_text(tl("Remove it from the base's file too, so its other variants and copies lose it")).clicked() {
+                    asked = Some(Pending::Command("prefab.variant.apply", json!({ "id": id, "component": name })));
+                }
+            });
+        }
+    });
+    asked
+}
+
+/// The fields of a component that a variant changes.
+fn changed_fields(change: Option<&bayleaf_engine::prefab_variants::ComponentChange>) -> &[String] {
+    match change {
+        Some(bayleaf_engine::prefab_variants::ComponentChange::Changed(fields)) => fields.as_slice(),
+        _ => &[],
+    }
+}
+
+/// After a variant's component card's rows: Revert and Apply to Base for its changed fields without
+/// a row of their own (a file's, a mesh's morphs), and the command a field's button asks for.
+fn field_asks(ui: &mut egui::Ui, mut marks: value_editor::FieldMarks<'_>, (id, component): (bayleaf_core::StableId, &str)) -> Option<Pending> {
+    for field in marks.fields.iter().filter(|f| !marks.shown.contains(f)) {
+        if let Some(apply) = value_editor::variant_field_buttons(ui, field, marks.component) {
+            marks.asked = Some((field.clone(), apply));
+        }
+    }
+    let (field, apply) = marks.asked?;
+    let command = if apply { "prefab.variant.apply" } else { "prefab.variant.revert" };
+    Some(Pending::Command(command, json!({ "id": id, "component": component, "field": field })))
+}
+
+/// At the top of a component card in a variant: that it differs from the base and which fields do,
+/// with Revert (to the base's value) and Apply to Base for the whole component. Each changed
+/// field's row is marked, with its own (`value_editor::FieldMarks`).
+fn variant_rows(
+    ui: &mut egui::Ui,
+    t: &theme::Tokens,
+    id: bayleaf_core::StableId,
+    (component, title): (&'static str, &str),
+    change: &bayleaf_engine::prefab_variants::ComponentChange,
+) -> Option<Pending> {
+    use bayleaf_engine::prefab_variants::ComponentChange;
+    let mut asked = None;
+    let command = |command: &'static str| Pending::Command(command, json!({ "id": id, "component": component }));
+    let marker = |ui: &mut egui::Ui, text: String| {
+        ui.add(egui::Label::new(egui::RichText::new(text).small().strong().color(t.text)).wrap());
+    };
+    match change {
+        ComponentChange::Removed => return None,
+        ComponentChange::Added => marker(ui, tl("Added in this variant: its base has none").to_owned()),
+        ComponentChange::Changed(fields) => {
+            let names: Vec<String> = fields.iter().map(|f| tl(&crate::value_editor::title_case(f)).to_owned()).collect();
+            let text = if names.is_empty() {
+                tl("Changed from the base").to_owned()
+            } else {
+                crate::i18n::tf("Changed from the base: {fields}", &[("fields", &names.join(", "))])
+            };
+            marker(ui, text);
+        }
+    }
+    ui.horizontal_wrapped(|ui| {
+        let response = ui.button(tl("Revert to Base")).on_hover_text(tl("Make the whole component as the base has it"));
+        named(&response, crate::i18n::tf("{action} of {component}", &[("action", tl("Revert to Base")), ("component", title)]));
+        if response.clicked() {
+            asked = Some(command("prefab.variant.revert"));
+        }
+        let response =
+            ui.button(tl("Apply to Base")).on_hover_text(tl("Write the whole component to the base's file, so its other variants and copies get it"));
+        named(&response, crate::i18n::tf("{action} of {component}", &[("action", tl("Apply to Base")), ("component", title)]));
+        if response.clicked() {
+            asked = Some(command("prefab.variant.apply"));
+        }
+    });
+    ui.separator();
+    asked
+}
+
+/// Gives a control the name a screen reader reads.
+fn named(response: &egui::Response, name: String) {
+    response.ctx.accesskit_node_builder(response.id, |node| node.set_label(name));
+}
+
 fn card_menu(ui: &mut egui::Ui, menu: CardMenu<'_>, chosen: &mut CardChoice) {
     if let Some(editable) = menu.script {
         let edit = ui.add_enabled(editable, egui::Button::new(tl("Edit Script")));
@@ -1097,6 +1445,8 @@ fn apply(editor: &mut Editor, id: bayleaf_core::StableId, pending: Option<Pendin
         Some(Pending::Command(command, params)) => {
             editor.dispatch(command, &params, None);
         }
+        Some(Pending::PluginCommand(command, params)) => crate::plugin_parts::run(editor, &command, &params),
+        Some(Pending::Select(object)) => editor.select_only(Some(object)),
         Some(Pending::Drag(command, params)) => {
             let key = format!("drag:{id}:{command}:{}", editor.gesture);
             editor.dispatch(command, &params, Some(&key));
@@ -1243,7 +1593,21 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
     let streamed = scene.get::<StreamedArea>(id).cloned();
     let effects_area = scene.get::<bayleaf_engine::scene::components::EffectsArea>(id).cloned();
     let keyframes = scene.get::<bayleaf_engine::scene::components::KeyframeAnimation>(id).cloned();
+    let label = scene.get::<bayleaf_engine::scene::components::TextLabel>(id).cloned();
     let mut fields = Vec::new();
+    if let Some(label) = label {
+        let missing = !label.font.is_empty() && !base.join(&label.font).is_file();
+        fields.push(FileField {
+            component: "textLabel",
+            field: "font",
+            label: "Font",
+            none: "The game's font",
+            no_files: "No font files (TTF, OTF) in the project folder; the game's font is used",
+            files: editor.project.font_files(),
+            problem: missing.then(|| crate::i18n::tf("{file} is not there", &[("file", &label.font.to_string())])),
+            editable: false,
+        });
+    }
     if let Some(keyframes) = keyframes {
         let missing = !keyframes.animation.is_empty() && !base.join(&keyframes.animation).is_file();
         fields.push(FileField {
@@ -1673,7 +2037,83 @@ fn tree_values(editor: &Editor, id: bayleaf_core::StableId) -> Option<Vec<(Strin
     editor.session.scene().get::<bayleaf_engine::scene::components::BehaviourTree>(id).filter(|t| !t.tree.is_empty())?;
     let report = editor.session.behaviour_report(id);
     let values = report.as_ref().and_then(|r| r["values"].as_object());
-    Some(values.into_iter().flatten().map(|(name, value)| (name.clone(), crate::behaviour_panel::shown(editor, value))).collect())
+    let type_of = |name: &str| report.as_ref().and_then(|r| r["types"][name].as_str());
+    Some(values.into_iter().flatten().map(|(name, value)| (name.clone(), crate::behaviour_panel::shown(editor, value, type_of(name)))).collect())
+}
+
+/// The joint of one of an object's skeleton bodies and how far it turns.
+struct BoneLimit {
+    joint: String,
+    limited: bool,
+    lower: f32,
+    upper: f32,
+}
+
+/// The joints of object `id`'s skeleton bodies (its children with a Bone Body and a Joint), by
+/// joint name.
+fn bone_limits(editor: &Editor, id: bayleaf_core::StableId) -> Vec<BoneLimit> {
+    use bayleaf_engine::scene::components::{BoneBody, Joint, SkeletonBodies};
+    let scene = editor.session.scene();
+    if scene.get::<SkeletonBodies>(id).is_none() {
+        return Vec::new();
+    }
+    let mut limits: Vec<BoneLimit> = scene
+        .children(Some(id))
+        .iter()
+        .filter_map(|c| {
+            let joint = scene.get::<Joint>(*c)?;
+            Some(BoneLimit { joint: scene.get::<BoneBody>(*c)?.joint.clone(), limited: joint.limited, lower: joint.lower, upper: joint.upper })
+        })
+        .collect();
+    limits.sort_by(|a, b| a.joint.cmp(&b.joint));
+    limits
+}
+
+/// The Skeleton Bodies card's rows: how far each body's joint turns, each way, in degrees, changed
+/// through Set Skeleton Body Limits. Returns the change to make, and whether a drag ended.
+fn bone_limit_rows(ui: &mut egui::Ui, t: &theme::Tokens, id: bayleaf_core::StableId, limits: &[BoneLimit]) -> (Option<Pending>, bool) {
+    use crate::drag_wrap::WrapDrag as _;
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(tl("Joint Limits")).strong());
+    if limits.is_empty() {
+        let text = tl("No bodies are joined yet: Make Bodies makes them, each joint turning as far as its kind of bone does.");
+        ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.text_muted)).wrap());
+        return (None, false);
+    }
+    let (mut asked, mut ended) = (None, false);
+    egui::Grid::new("skeleton body limits").num_columns(3).striped(true).show(ui, |ui| {
+        ui.label(egui::RichText::new(tl("Joint")).color(t.text_muted));
+        let lower_head = ui.label(egui::RichText::new(tl("Lower")).color(t.text_muted)).id;
+        let upper_head = ui.label(egui::RichText::new(tl("Upper")).color(t.text_muted)).id;
+        ui.end_row();
+        for limit in limits {
+            let colour = if limit.limited { t.text } else { t.text_muted };
+            let label = ui.label(egui::RichText::new(&limit.joint).color(colour)).id;
+            let hint = if limit.limited {
+                crate::i18n::tf("How far the joint of {joint} turns each way, in degrees", &[("joint", &limit.joint)])
+            } else {
+                crate::i18n::tf("The joint of {joint} turns freely: its Joint is not limited", &[("joint", &limit.joint)])
+            };
+            let (mut lower, mut upper) = (limit.lower, limit.upper);
+            let mut field = |ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, head: egui::Id| {
+                let response = ui
+                    .add(egui::DragValue::new(value).range(range).speed(0.5).max_decimals(1).suffix("°"))
+                    .wrap_drag()
+                    .labelled_by(label)
+                    .labelled_by(head)
+                    .on_hover_text(&hint);
+                ended |= response.drag_stopped() || response.lost_focus();
+                response.changed()
+            };
+            let lower_changed = field(ui, &mut lower, -180.0..=limit.upper, lower_head);
+            let upper_changed = field(ui, &mut upper, limit.lower..=180.0, upper_head);
+            if (lower_changed || upper_changed) && lower.is_finite() && upper.is_finite() {
+                asked = Some(Pending::Drag("skeleton.bodies.limit.set", json!({ "id": id, "joint": limit.joint, "lower": lower, "upper": upper })));
+            }
+            ui.end_row();
+        }
+    });
+    (asked, ended)
 }
 
 /// The Behaviour Tree card's rows at play: the tree's values now, read only.
@@ -1688,10 +2128,101 @@ fn tree_value_rows(ui: &mut egui::Ui, t: &theme::Tokens, values: &[(String, Stri
     egui::Grid::new("tree values in the inspector").num_columns(2).striped(true).show(ui, |ui| {
         for (name, value) in values {
             ui.label(egui::RichText::new(name).color(t.text_muted));
-            ui.label(egui::RichText::new(value).color(t.text));
+            ui.add(egui::Label::new(egui::RichText::new(value).color(t.text)).wrap());
             ui.end_row();
         }
     });
+}
+
+/// What a Saved Object's card offers to keep when it keeps only some: the object's other
+/// components (name and label) and the single-value properties its scripts have.
+#[derive(Default)]
+struct SavedChoices {
+    components: Vec<(String, String)>,
+    properties: Vec<String>,
+}
+
+fn saved_choices(components: &[(&'static str, Value)], kinds: &[bayleaf_engine::scene::registry::ComponentKind], cards: &[ScriptCard]) -> SavedChoices {
+    if !components.iter().any(|(name, _)| *name == "savedObject") {
+        return SavedChoices::default();
+    }
+    let kept = bayleaf_engine::scene::components::SavedObject::default();
+    let components = components
+        .iter()
+        .filter(|(name, _)| !matches!(*name, "name" | "layer" | "prefab") && kept.keeps_component(name))
+        .map(|(name, _)| ((*name).to_owned(), kinds.iter().find(|k| k.name == *name).map_or(*name, |k| k.label).to_owned()))
+        .collect();
+    let mut properties: Vec<String> = Vec::new();
+    for card in cards {
+        let declared = card.declared.as_deref().unwrap_or_default();
+        let single = declared.iter().filter(|p| p.shape == bayleaf_engine::scene::components::PropertyShape::Single).map(|p| p.name.clone());
+        for name in single.chain(card.script.properties.keys().cloned()) {
+            if !properties.contains(&name) {
+                properties.push(name);
+            }
+        }
+    }
+    SavedChoices { components, properties }
+}
+
+/// The lists of a Saved Object's card that keeps only some components or script properties: a
+/// check box for each the object has, and for each the list names that it no longer has. Returns
+/// the new value when one changed.
+fn saved_object_rows(ui: &mut egui::Ui, t: &theme::Tokens, value: &Value, choices: &SavedChoices) -> Option<Value> {
+    let mut changed = None;
+    let properties: Vec<(String, String)> = choices.properties.iter().map(|p| (p.clone(), p.clone())).collect();
+    let lists = [
+        ("allComponents", "components", "Components to Keep", "This object has no other components.", &choices.components),
+        ("allProperties", "properties", "Properties to Keep", "This object's scripts have no properties a save keeps.", &properties),
+    ];
+    for (all, list, heading, none, offered) in lists {
+        if value[all].as_bool().unwrap_or(true) {
+            continue;
+        }
+        let listed: Vec<String> = value[list].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+        let mut options = offered.clone();
+        for name in listed.iter().filter(|name| !offered.iter().any(|(n, _)| n == *name)) {
+            options.push((name.clone(), name.clone()));
+        }
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(tl(heading)).strong());
+        if options.is_empty() {
+            ui.add(egui::Label::new(egui::RichText::new(tl(none)).small().color(t.text_muted)).wrap());
+        }
+        for (name, label) in &options {
+            let mut on = listed.contains(name);
+            if ui.checkbox(&mut on, tl(label)).changed() {
+                let mut names = listed.clone();
+                if on {
+                    names.push(name.clone());
+                } else {
+                    names.retain(|n| n != name);
+                }
+                let mut next = value.clone();
+                next[list] = json!(names);
+                changed = Some(next);
+            }
+        }
+    }
+    changed
+}
+
+/// The note under a reflection component's fields on what it costs and where it works.
+fn reflection_note(ui: &mut egui::Ui, t: &crate::theme::Tokens, component: &str, value: &Value) {
+    let (text, color) = match component {
+        "reflectionVolume" if value["update"] == "everyFrame" => (
+            tl("Every Frame draws the scene six times more each frame for this volume: keep it for volumes where things move, and their resolution low."),
+            t.warning,
+        ),
+        "flatMirror" => (
+            tl(
+                "For flat shapes only: draws the scene again each frame, mirrored in the shape's flat side that faces the camera. Up to 2 mirrors draw a frame, and mirrors do not show other mirrors.",
+            ),
+            t.text_muted,
+        ),
+        _ => return,
+    };
+    ui.add(egui::Label::new(egui::RichText::new(text).small().color(color)).wrap());
 }
 
 /// The button on a card whose component bakes something from the scene (light, walkable ground)
@@ -1700,6 +2231,9 @@ fn bake_button(ui: &mut egui::Ui, component: &str, params: Value) -> Option<Pend
     let (label, hover, command) = match component {
         "bakedLightArea" => {
             (tl("Bake Light"), tl("Works out the light inside the box from the scene as it stands and writes it to the baked file"), "light.bake")
+        }
+        "reflectionVolume" => {
+            (tl("Capture Now"), tl("Draws the scene around the volume again now, for the shiny surfaces inside it to reflect"), "render.reflections.capture")
         }
         "navigationArea" => (
             tl("Bake Navigation"),
@@ -1712,6 +2246,11 @@ fn bake_button(ui: &mut egui::Ui, component: &str, params: Value) -> Option<Pend
                 "Makes each copy a child object, with a Mesh and a Collider or as a copy of the prefab, so it collides and can run scripts; the Spread Along Spline goes. One undo step",
             ),
             "spline.spread.makeObjects",
+        ),
+        "skeletonBodies" => (
+            tl("Make Bodies"),
+            tl("Makes a body for each bone of the model, joined to the one above it, in place of the bodies it had. One undo step"),
+            "skeleton.bodies.make",
         ),
         _ => return None,
     };

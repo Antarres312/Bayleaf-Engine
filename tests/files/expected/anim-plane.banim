@@ -1,0 +1,140 @@
+{
+  "format": "bayleaf.graph",
+  "version": 17,
+  "domain": "animation",
+  "nodes": [
+    {
+      "id": 1,
+      "kind": "state",
+      "position": [
+        40.0,
+        40.0
+      ],
+      "values": {
+        "name": "Move"
+      }
+    },
+    {
+      "id": 2,
+      "kind": "clip",
+      "position": [
+        -440.0,
+        0.0
+      ],
+      "values": {
+        "clip": "Stretch"
+      }
+    },
+    {
+      "id": 3,
+      "kind": "clip",
+      "position": [
+        -440.0,
+        100.0
+      ],
+      "values": {
+        "clip": "Raise"
+      }
+    },
+    {
+      "id": 4,
+      "kind": "clip",
+      "position": [
+        -440.0,
+        200.0
+      ],
+      "values": {
+        "clip": "Wave",
+        "play": "Once"
+      }
+    },
+    {
+      "id": 5,
+      "kind": "mixPlane",
+      "position": [
+        -220.0,
+        40.0
+      ],
+      "values": {
+        "points": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0
+          ]
+        ],
+        "y": 0.5
+      }
+    },
+    {
+      "id": 6,
+      "kind": "number",
+      "position": [
+        -440.0,
+        300.0
+      ],
+      "values": {
+        "name": "turn"
+      }
+    }
+  ],
+  "links": [
+    {
+      "from": {
+        "node": 2,
+        "pin": "motion"
+      },
+      "to": {
+        "node": 5,
+        "pin": "m1"
+      }
+    },
+    {
+      "from": {
+        "node": 3,
+        "pin": "motion"
+      },
+      "to": {
+        "node": 5,
+        "pin": "m2"
+      }
+    },
+    {
+      "from": {
+        "node": 4,
+        "pin": "motion"
+      },
+      "to": {
+        "node": 5,
+        "pin": "m3"
+      }
+    },
+    {
+      "from": {
+        "node": 6,
+        "pin": "value"
+      },
+      "to": {
+        "node": 5,
+        "pin": "x"
+      }
+    },
+    {
+      "from": {
+        "node": 5,
+        "pin": "motion"
+      },
+      "to": {
+        "node": 1,
+        "pin": "motion"
+      }
+    }
+  ]
+}

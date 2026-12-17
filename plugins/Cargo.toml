@@ -1,0 +1,13 @@
+# Example plugins (docs/plugins.md), built for WebAssembly by `cargo xtask plugins`. A workspace of
+# their own, as the example scripts are, so the engine's workspace compiles them only where its
+# tests build one in.
+[workspace]
+resolver = "3"
+members = ["ground", "spinner"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

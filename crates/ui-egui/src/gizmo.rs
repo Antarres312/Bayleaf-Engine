@@ -1,7 +1,8 @@
 //! Handles drawn over the scene view for moving, turning and resizing the selected object.
 //!
-//! Move arrows follow the world axes, with a square between each two that moves in their plane;
-//! turn rings circle the world axes, and resize handles follow
+//! Move arrows follow the world axes, with a square between each two that moves in their plane and
+//! a dot in the middle that moves across the view (or, with surface snapping, over the surfaces
+//! under the pointer); turn rings circle the world axes, and resize handles follow
 //! the object's own axes. Dragging a handle changes the object's transform through
 //! `scene.component.set`, as one undo step per drag; with Ctrl held it goes in steps (whole units,
 //! 15 degrees, tenths of a size). The same values can be typed in the
@@ -42,17 +43,26 @@ pub(crate) struct Handle {
     pub axis: usize,
     /// A square that moves in the plane across `axis` (the YZ plane for X), with the Move tool.
     pub plane: bool,
+    /// The dot in the middle, with the Move tool: it moves across the view, wherever the pointer goes.
+    pub free: bool,
 }
 
 impl Handle {
     pub fn new(tool: Tool, axis: usize) -> Self {
-        Self { tool, axis, plane: false }
+        Self { tool, axis, plane: false, free: false }
     }
 
     pub fn plane(axis: usize) -> Self {
-        Self { tool: Tool::Move, axis, plane: true }
+        Self { tool: Tool::Move, axis, plane: true, free: false }
+    }
+
+    pub fn free() -> Self {
+        Self { tool: Tool::Move, axis: 0, plane: false, free: true }
     }
 }
+
+/// Points from the middle dot the pointer reaches it within.
+pub(crate) const FREE_REACH: f32 = 6.0;
 
 /// Planes seen closer to edge-on than this (the cosine between the plane's normal and the view)
 /// hide their square: moving in them would jump with the smallest move of the pointer.
@@ -63,15 +73,23 @@ const PLANE_TO: f32 = 0.45;
 
 /// World to screen for one frame of the scene view.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Projector {
+pub(crate) struct Projector<'a> {
     /// Points are measured from `origin` (the frame's), as the renderer measures them.
     pub view_proj: Mat4,
     pub rect: Rect,
     pub eye: Vec3,
     pub origin: DVec3,
+    /// What covers the view, a frame or so late: the parts of overlays behind a surface are drawn
+    /// fainter ([`crate::overlay`]). `None` draws everything as seen.
+    pub depth: Option<&'a bayleaf_render::DepthPicture>,
 }
 
-impl Projector {
+impl Projector<'_> {
+    /// Whether a surface covers `point` (measured from the origin), as far as the view knows.
+    pub fn covered(&self, point: Vec3) -> bool {
+        self.depth.is_some_and(|depth| depth.covers(point, self.origin))
+    }
+
     /// A world matrix measured from the projector's origin.
     pub fn relative(&self, world: DMat4) -> Mat4 {
         let mut m = world;
@@ -144,18 +162,23 @@ pub(crate) fn axis_dir(handle: Handle, world: Mat4) -> Vec3 {
 
 /// The screen polyline of a handle: a line for move and resize, a ring for turn.
 pub(crate) fn handle_points(projector: &Projector, world: Mat4, handle: Handle) -> Vec<Pos2> {
+    handle_world_points(projector, world, handle).into_iter().filter_map(|p| projector.project(p)).collect()
+}
+
+/// The points of a handle's line in the world (measured from the projector's origin).
+pub(crate) fn handle_world_points(projector: &Projector, world: Mat4, handle: Handle) -> Vec<Vec3> {
     let origin = world.w_axis.truncate();
     let len = handle_length(projector, origin);
     let dir = axis_dir(handle, world);
     match handle.tool {
-        Tool::Move | Tool::Scale => [origin + dir * len * 0.18, origin + dir * len].iter().filter_map(|p| projector.project(*p)).collect(),
+        Tool::Move | Tool::Scale => vec![origin + dir * len * 0.18, origin + dir * len],
         Tool::Rotate => {
             let u = dir.any_orthonormal_vector();
             let v = dir.cross(u);
             (0..=64)
-                .filter_map(|i| {
+                .map(|i| {
                     let a = i as f32 / 64.0 * std::f32::consts::TAU;
-                    projector.project(origin + (u * a.cos() + v * a.sin()) * len * 0.85)
+                    origin + (u * a.cos() + v * a.sin()) * len * 0.85
                 })
                 .collect()
         }
@@ -190,7 +213,11 @@ fn inside(corners: &[Pos2], p: Pos2) -> bool {
 
 /// The handle of `tool` nearest to `pointer`, if one is within `reach` points.
 pub(crate) fn hit(projector: &Projector, world: Mat4, tool: Tool, pointer: Pos2, reach: f32) -> Option<Handle> {
-    // A plane square under the pointer comes first: it lies between the arrows, never on one.
+    // The middle dot first, then a plane square under the pointer: it lies between the arrows,
+    // never on one.
+    if tool == Tool::Move && projector.project(world.w_axis.truncate()).is_some_and(|c| c.distance(pointer) <= FREE_REACH) {
+        return Some(Handle::free());
+    }
     if tool == Tool::Move
         && let Some(axis) = (0..3).find(|axis| plane_points(projector, world, *axis).is_some_and(|q| inside(&q, pointer)))
     {
@@ -267,9 +294,10 @@ fn change(projector: &Projector, handle: Handle, primary: &Start, from: Pos2, po
         }
         (pointer - from).dot(axis) / axis.length_sq()
     };
-    if handle.plane {
-        // Where the pointer's ray meets the plane through the object, then and now.
-        let normal = Vec3::AXES[handle.axis % 3];
+    if handle.plane || handle.free {
+        // Where the pointer's ray meets the plane through the object, then and now: an axis's,
+        // or for the middle dot the one facing the view.
+        let normal = if handle.free { (projector.eye - origin).normalize_or(Vec3::Z) } else { Vec3::AXES[handle.axis % 3] };
         let meet = |p: Pos2| projector.on_plane(p, origin, normal);
         return Change::Move(meet(from).zip(meet(pointer)).map_or(DVec3::ZERO, |(a, b)| ((b - a) - normal * (b - a).dot(normal)).as_dvec3()));
     }
@@ -286,6 +314,22 @@ fn change(projector: &Projector, handle: Handle, primary: &Start, from: Pos2, po
             Change::Turn(dir, -facing * screen)
         }
     }
+}
+
+/// The new local transform of every dragged object moved by `offset` in the world and, with `turn`,
+/// turned about its own origin by an angle (radians) about an axis: what snapping to a surface or a
+/// corner gives in place of the pointer's own move.
+pub(crate) fn placed(drag: &Drag, offset: DVec3, turn: Option<(Vec3, f32)>) -> Vec<(bayleaf_core::StableId, Transform)> {
+    drag.objects
+        .iter()
+        .map(|start| {
+            let mut moved = apply(Change::Move(offset), start);
+            if let Some((axis, angle)) = turn {
+                moved.rotation = apply(Change::Turn(axis, angle), start).rotation;
+            }
+            (start.object, moved)
+        })
+        .collect()
 }
 
 /// `change` in `steps`, measured on the first dragged object.
@@ -340,11 +384,17 @@ mod tests {
     use egui::{Rect, pos2, vec2};
 
     /// Looking down −Z from +Z at the origin, so +X is right and +Y is up on screen.
-    fn front_view() -> Projector {
+    fn front_view() -> Projector<'static> {
         let eye = Vec3::new(0.0, 0.0, 10.0);
         let view = Mat4::look_at_rh(eye, Vec3::ZERO, Vec3::Y);
         let proj = Mat4::perspective_rh(50f32.to_radians(), 1.0, 0.1, 100.0);
-        Projector { view_proj: proj * view, rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0)), eye, origin: bayleaf_core::math::DVec3::ZERO }
+        Projector {
+            view_proj: proj * view,
+            rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0)),
+            eye,
+            origin: bayleaf_core::math::DVec3::ZERO,
+            depth: None,
+        }
     }
 
     fn start(n: u128, local: Transform, parent: Mat4) -> Start {
@@ -383,6 +433,7 @@ mod tests {
             rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0)),
             eye: camera.position,
             origin: camera.origin,
+            depth: None,
         };
         let world = p.relative(bayleaf_core::math::DMat4::IDENTITY);
         let end = handle_points(&p, world, Handle::new(Tool::Move, 0)).last().copied().expect("the X arrow shows");
@@ -430,8 +481,13 @@ mod tests {
         let eye = Vec3::new(6.0, 8.0, 6.0);
         let view = Mat4::look_at_rh(eye, Vec3::ZERO, Vec3::Y);
         let proj = Mat4::perspective_rh(50f32.to_radians(), 1.0, 0.1, 100.0);
-        let p =
-            Projector { view_proj: proj * view, rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0)), eye, origin: bayleaf_core::math::DVec3::ZERO };
+        let p = Projector {
+            view_proj: proj * view,
+            rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0)),
+            eye,
+            origin: bayleaf_core::math::DVec3::ZERO,
+            depth: None,
+        };
         let corners = plane_points(&p, Mat4::IDENTITY, 1).expect("the XZ square shows from above");
         let center = (corners.iter().fold(egui::Vec2::ZERO, |s, c| s + c.to_vec2()) / 4.0).to_pos2();
         assert_eq!(hit(&p, Mat4::IDENTITY, Tool::Move, center, 6.0), Some(Handle::plane(1)));

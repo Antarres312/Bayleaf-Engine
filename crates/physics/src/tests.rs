@@ -754,6 +754,89 @@ fn a_character_2d_jumps_up_through_a_one_way_ledge_and_stands_on_it() {
 }
 
 #[test]
+fn a_character_2d_drops_down_through_a_one_way_ledge_when_asked_and_not_through_a_plain_one() {
+    for precision in [Precision::Single, Precision::Double] {
+        for one_way in [true, false] {
+            let mut scene = Scene::new();
+            floor_2d(&mut scene, 0.0);
+            ledge_2d(&mut scene, one_way, 0.0);
+            let body = json!({"characterBody2d": {"height": 1.0, "radius": 0.25, "maxSlope": 45, "stepHeight": 0.2}});
+            let walker = object(&mut scene, "Walker 2D", body, [0.0, 2.6, 0.0], [1.0; 3]);
+            let mut physics = Physics::build(&scene, GRAVITY, precision);
+            for _ in 0..60 {
+                physics.step(&mut scene, STEP);
+            }
+            assert!((y(&scene, walker) - 2.5).abs() < 0.1, "it stands on the ledge first: y = {}", y(&scene, walker));
+            assert!(physics.drop_through(walker, 0.25));
+            for _ in 0..120 {
+                physics.step(&mut scene, STEP);
+            }
+            if one_way {
+                assert!((y(&scene, walker) - 0.5).abs() < 0.1, "it dropped through onto the floor: y = {}", y(&scene, walker));
+            } else {
+                assert!((y(&scene, walker) - 2.5).abs() < 0.1, "a plain ledge holds it: y = {}", y(&scene, walker));
+            }
+        }
+        // Without asking, it stays on the one-way ledge.
+        let mut scene = Scene::new();
+        floor_2d(&mut scene, 0.0);
+        let ledge = ledge_2d(&mut scene, true, 0.0);
+        let walker = object(
+            &mut scene,
+            "Walker 2D",
+            json!({"characterBody2d": {"height": 1.0, "radius": 0.25, "maxSlope": 45, "stepHeight": 0.2}}),
+            [0.0, 2.6, 0.0],
+            [1.0; 3],
+        );
+        let mut physics = Physics::build(&scene, GRAVITY, precision);
+        for _ in 0..180 {
+            physics.step(&mut scene, STEP);
+        }
+        assert!((y(&scene, walker) - 2.5).abs() < 0.1, "y = {}", y(&scene, walker));
+        assert!(!physics.drop_through(ledge, 0.25), "only a character drops through");
+    }
+}
+
+#[test]
+fn a_tile_maps_one_way_tiles_let_bodies_up_through_hold_them_on_top_and_let_a_character_drop_through() {
+    use bayleaf_scene::tiles::{OneWayTile, TileSet};
+    let tiles = TileSet { solid: vec![0, 1], one_way: vec![OneWayTile { tile: 1, angle: 0.0 }], ..TileSet::cut("tiles.png", 32, 16, [16, 16]).unwrap() };
+    let mut scene = Scene::new();
+    // A solid floor row at y = -1 to 0, and a one-way row at y = 2 to 3, both from x = -4 to 4.
+    let cells: Vec<[i32; 3]> = [(-1, 0), (2, 1)].into_iter().flat_map(|(y, tile)| (-4..4).map(move |x| [x, y, tile])).collect();
+    object(
+        &mut scene,
+        "Ground",
+        json!({"tileMap": {"tileSet": "tiles/ground.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1], "cells": cells}}),
+        [0.0; 3],
+        [1.0; 3],
+    );
+    let ball = body_2d(&mut scene, "Ball", json!({"shape": "circle", "size": [0.5, 0.5]}), 0.25, 0.0);
+    let walker = object(
+        &mut scene,
+        "Walker 2D",
+        json!({"characterBody2d": {"height": 1.0, "radius": 0.25, "maxSlope": 45, "stepHeight": 0.2}}),
+        [2.0, 3.6, 0.0],
+        [1.0; 3],
+    );
+    let only_2d = super::Worlds { three: false, two: true };
+    let sets: super::TileSets = [("tiles/ground.btileset".to_owned(), std::sync::Arc::new(tiles))].into();
+    let mut physics = Physics::build_with(&scene, GRAVITY, Precision::Single, only_2d, super::Extras { tile_sets: sets, ..Default::default() });
+    physics.step(&mut scene, STEP);
+    assert!(physics.set_velocity(ball, [0.0, 12.0, 0.0]));
+    for _ in 0..180 {
+        physics.step(&mut scene, STEP);
+    }
+    assert!((y(&scene, ball) - 3.25).abs() < 0.05, "it went up through the one-way tiles and rests on them: y = {}", y(&scene, ball));
+    assert!((y(&scene, walker) - 3.5).abs() < 0.1, "the character stands on them: y = {}", y(&scene, walker));
+    assert!(physics.drop_through(walker, 0.25));
+    for _ in 0..120 {
+        physics.step(&mut scene, STEP);
+    }
+    assert!((y(&scene, walker) - 0.5).abs() < 0.1, "and drops through them onto the solid row: y = {}", y(&scene, walker));
+}
+
+#[test]
 fn polygons_and_offset_shapes_rest_where_their_outlines_touch_the_floor() {
     let mut scene = Scene::new();
     floor_2d(&mut scene, 0.0);
@@ -1158,5 +1241,85 @@ fn a_bridge_of_hinged_planks_hangs_still() {
         }
         assert!(high - low < 0.15, "the middle stays nearly still, not bouncing from {low:.2} to {high:.2}");
         assert!(steepest < 25.0, "no plank flips or kicks: one turned {steepest:.0} degrees");
+    }
+}
+
+#[test]
+fn a_body_whose_kind_changes_in_play_follows_its_transform_then_falls_then_follows_again() {
+    let mut scene = Scene::new();
+    let held = object(
+        &mut scene,
+        "Held",
+        json!({"rigidBody": {"kind": "kinematic", "mass": 1, "gravityScale": 1, "lockRotation": false}, "collider": {"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false}}),
+        [0.0, 5.0, 0.0],
+        [1.0; 3],
+    );
+    let mut physics = Physics::build(&scene, GRAVITY, Precision::Single);
+    for _ in 0..30 {
+        physics.step(&mut scene, STEP);
+    }
+    assert!((y(&scene, held) - 5.0).abs() < 1e-6, "kinematic: it stays where its transform is");
+    scene.set_component(held, "rigidBody", json!({"kind": "dynamic", "mass": 1, "gravityScale": 1, "lockRotation": false})).unwrap();
+    for _ in 0..30 {
+        physics.step(&mut scene, STEP);
+    }
+    let fallen = y(&scene, held);
+    assert!(fallen < 4.0, "made dynamic, it falls: y = {fallen}");
+    scene.set_component(held, "rigidBody", json!({"kind": "kinematic", "mass": 1, "gravityScale": 1, "lockRotation": false})).unwrap();
+    scene.set(held, Transform { position: [3.0, 6.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+    for _ in 0..30 {
+        physics.step(&mut scene, STEP);
+    }
+    assert!((y(&scene, held) - 6.0).abs() < 1e-6, "kinematic again, it stays where it is put");
+    let ray = physics.raycast([3.0, 10.0, 0.0].into(), [0.0, -1.0, 0.0].into(), 20.0, super::Filter::ALL).expect("its body is there");
+    assert!((ray.point.y - 6.5).abs() < 0.05, "and its body with it: {}", ray.point.y);
+}
+
+#[test]
+fn a_limited_ball_joint_holds_its_turn_and_a_joint_takes_the_one_of_its_name_beside_it_first() {
+    let mut scene = Scene::new();
+    // Two hanging boxes on balls to the world, one let swing up to 10 degrees, one free.
+    let hang = |scene: &mut Scene, name: &str, x: f32, limited: bool| {
+        let mut ball = joint("ball", "", [0.0, 1.0, 0.0], [0.0, 1.0, 0.0]);
+        ball["limited"] = json!(limited);
+        ball["lower"] = json!(-10);
+        ball["upper"] = json!(10);
+        let id = jointed(scene, name, ball, [x, 3.0, 0.0]);
+        scene.set(id, Transform { position: [f64::from(x), 3.0, 0.0], rotation: [0.0, 0.0, 60.0], scale: [1.0; 3] }).unwrap();
+        id
+    };
+    let (stiff, loose) = (hang(&mut scene, "Stiff", 0.0, true), hang(&mut scene, "Loose", 5.0, false));
+    let mut physics = Physics::build(&scene, GRAVITY, Precision::Single);
+    for _ in 0..90 {
+        physics.step(&mut scene, STEP);
+    }
+    let turn = |id: StableId| scene.get::<Transform>(id).unwrap().rotation[2].abs();
+    assert!(turn(stiff) > 40.0, "the limit holds the stiff box near the turn it was joined in: {}", turn(stiff));
+    assert!(turn(loose) < turn(stiff) - 10.0, "the free one swings down further: {}", turn(loose));
+
+    // Two pairs named alike: each follower holds on to the leader under its own parent.
+    let mut scene = Scene::new();
+    let mut followers = Vec::new();
+    for (i, x) in [0.0f32, 10.0].into_iter().enumerate() {
+        let group = scene.create_object(None, &format!("Group {i}")).unwrap();
+        let leader = object(
+            &mut scene,
+            "Leader",
+            json!({"rigidBody": {"kind": "static", "mass": 1, "gravityScale": 1, "lockRotation": false}, "collider": {"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false}}),
+            [x, 5.0, 0.0],
+            [1.0; 3],
+        );
+        scene.reparent(leader, Some(group), None).unwrap();
+        let follower = jointed(&mut scene, "Follower", joint("ball", "Leader", [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]), [x + 1.0, 5.0, 0.0]);
+        scene.reparent(follower, Some(group), None).unwrap();
+        followers.push((follower, x));
+    }
+    let mut physics = Physics::build(&scene, GRAVITY, Precision::Single);
+    for _ in 0..60 {
+        physics.step(&mut scene, STEP);
+    }
+    for (follower, x) in followers {
+        let anchor = world_point(&scene, follower, [-1.0, 0.0, 0.0]);
+        assert!((anchor.x - f64::from(x)).abs() < 0.1 && (anchor.y - 5.0).abs() < 0.1, "held by its own leader at x = {x}: {anchor}");
     }
 }

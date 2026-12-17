@@ -1,17 +1,18 @@
+@group(2) @binding(6) var<uniform> material_values: array<vec4<f32>, 64>;
 fn surface(s: SurfaceIn) -> Surface {
     let n9_color = s.color.rgb;
     let n3_normal = s.normal;
     let n2_direction = s.light_dir;
     let n4_result = dot(n3_normal, n2_direction);
-    let n5_result = (0.0f + (n4_result - (-1.0f)) / select(1.0f - (-1.0f), 1e-6, abs(1.0f - (-1.0f)) < 1e-6) * (1.0f - 0.0f));
-    let n7_result = clamp(floor(n5_result * max(floor(3.0f), 2.0)) / (max(floor(3.0f), 2.0) - 1.0), 0.0, 1.0);
-    let n8_result = (0.35f + (n7_result - 0.0f) / select(1.0f - 0.0f, 1e-6, abs(1.0f - 0.0f) < 1e-6) * (1.0f - 0.35f));
+    let n5_result = (material_values[2].x + (n4_result - material_values[0].x) / select(material_values[1].x - material_values[0].x, 1e-6, abs(material_values[1].x - material_values[0].x) < 1e-6) * (material_values[3].x - material_values[2].x));
+    let n7_result = clamp(floor(n5_result * max(floor(material_values[4].x), 2.0)) / (max(floor(material_values[4].x), 2.0) - 1.0), 0.0, 1.0);
+    let n8_result = (material_values[7].x + (n7_result - material_values[5].x) / select(material_values[6].x - material_values[5].x, 1e-6, abs(material_values[6].x - material_values[5].x) < 1e-6) * (material_values[8].x - material_values[7].x));
     let n2_shadow = s.light_shadow;
-    let n15_result = (0.6f + (n2_shadow - 0.0f) / select(1.0f - 0.0f, 1e-6, abs(1.0f - 0.0f) < 1e-6) * (1.0f - 0.6f));
+    let n15_result = (material_values[11].x + (n2_shadow - material_values[9].x) / select(material_values[10].x - material_values[9].x, 1e-6, abs(material_values[10].x - material_values[9].x) < 1e-6) * (material_values[12].x - material_values[11].x));
     let n6_result = (n8_result * n15_result);
     let n10_result = (n9_color * vec3<f32>(n6_result));
     let n11_color = s.other_light;
-    let n12_result = (n11_color * vec3<f32>(0.5f));
+    let n12_result = (n11_color * vec3<f32>(material_values[13].x));
     let n13_result = (n12_result * n9_color);
     let n14_result = (n10_result + n13_result);
     return Surface(vec3<f32>(0.0), 0.0, 1.0, n14_result, 1.0f, s.normal, 1.0);

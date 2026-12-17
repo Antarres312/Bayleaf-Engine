@@ -1,12 +1,13 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask", "bench", "bench/physics"]
-# Example game scripts build for WebAssembly in their own workspace (`cargo xtask scripts`), as do
+# Example game scripts and plugins build for WebAssembly in their own workspaces (`cargo xtask
+# scripts`, `cargo xtask plugins`), as do
 # the benchmark's scripts and its small runtimes (bench/README.md).
-exclude = ["scripts", "bench/scripts", "bench/runtime/rust", "bench/runtime/wasm-host"]
+exclude = ["scripts", "plugins", "bench/scripts", "bench/runtime/rust", "bench/runtime/wasm-host"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
@@ -34,6 +35,7 @@ bayleaf-particles = { path = "crates/particles" }
 bayleaf-streaming = { path = "crates/streaming" }
 bayleaf-navigation = { path = "crates/navigation" }
 bayleaf-terrain = { path = "crates/terrain" }
+bayleaf-plugin-api = { path = "crates/plugin-api" }
 bayleaf-engine = { path = "crates/engine" }
 bayleaf-ui-egui = { path = "crates/ui-egui" }
 bayleaf-automation = { path = "crates/automation" }
@@ -76,6 +78,8 @@ sys-locale = "0.3"
 getrandom = "0.3"
 # Instant and SystemTime that work in a browser too (std's panic there); std's own elsewhere.
 web-time = "1"
+# Calendar dates and times (a save game's time), without the system clock or time zones.
+chrono = { version = "0.4", default-features = false, features = ["alloc"] }
 # Pure-Rust WebAssembly interpreter: runs inside the web build too, with fuel metering.
 wasmi = "2"
 # Compiles scripts to machine code for exported desktop games (the `compiled` feature of bayleaf-script).
@@ -114,6 +118,15 @@ zune-core = "0.5"
 # glTF 2.0 models (MIT OR Apache-2.0). Only the reader: images and text-embedded buffers are not used.
 gltf = { version = "1.4", default-features = false, features = ["utils", "names", "KHR_materials_emissive_strength", "KHR_materials_unlit", "KHR_texture_transform", "KHR_lights_punctual", "extras"] }
 rfd = "0.17"
+# Reads font files (outlines, character maps, names and tables) for game fonts; both already in the
+# tree through egui's text (MIT OR Apache-2.0).
+skrifa = "0.44"
+read-fonts = "0.41"
+# Shaping (joined letters' forms, marks, the scripts of India) and the bidirectional order of
+# right-to-left text in Text Labels; both already in the tree through egui's text, at the versions
+# and features it uses (harfrust MIT, unicode-bidi MIT OR Apache-2.0).
+harfrust = "0.12"
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data", "std"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

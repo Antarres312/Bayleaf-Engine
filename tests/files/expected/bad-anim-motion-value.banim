@@ -1,1 +1,19 @@
-refused
+{
+  "format": "bayleaf.graph",
+  "version": 17,
+  "domain": "animation",
+  "nodes": [
+    {
+      "id": 1,
+      "kind": "state",
+      "position": [
+        0.0,
+        0.0
+      ],
+      "values": {
+        "name": "Idle"
+      }
+    }
+  ],
+  "links": []
+}

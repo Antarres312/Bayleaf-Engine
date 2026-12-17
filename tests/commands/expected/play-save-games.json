@@ -1,0 +1,27 @@
+{
+  "results": [
+    {
+      "name": "g",
+      "path": "$out/g",
+      "scene": "$out/g/scenes/main.bscene"
+    },
+    {
+      "slots": []
+    },
+    {
+      "removed": false
+    },
+    {
+      "running": 0,
+      "runtime": "interpreted",
+      "scripts": 0
+    },
+    {
+      "time": 0.0
+    },
+    {
+      "lines": [],
+      "total": 0
+    }
+  ]
+}

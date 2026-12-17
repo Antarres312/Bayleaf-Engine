@@ -13,10 +13,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use bayleaf_behaviour::{Action, Answer, Face, Find, HearingSpec, Runner, SightSpec, Steer, Tree, Val, World, turn_between};
+use bayleaf_behaviour::{Action, Answer, Face, Find, HearingSpec, Held, ListChange, MapChange, Runner, SightSpec, Steer, Tree, Val, World, turn_between};
 use bayleaf_core::StableId;
 use bayleaf_core::math::{DVec3, Vec3};
 use bayleaf_scene::components::{BehaviourTree, CharacterBody, CharacterBody2d, Tags, Transform};
+use bayleaf_script::{BehaviourRequest, EventArg, TreeListChange, TreeMapChange, TreeValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -68,7 +69,13 @@ struct Agent {
     /// The first sound or event (by [`Noise::seq`]) new to it at its next tick; `None` before its
     /// first tick, which hears those of the last second.
     heard_from: Option<u64>,
+    /// Its list values as scripts read them, by name, with the revision they were read at: a list
+    /// is copied for scripts once per change, not every step.
+    lists: Lists,
 }
+
+/// List and map tree values as scripts read them: by name, the revision and the value.
+type Lists = HashMap<String, (u64, TreeValue)>;
 
 /// The objects running behaviour trees in this play.
 #[derive(Default)]
@@ -209,7 +216,7 @@ fn matches(session: &Session, id: StableId, find: &Find) -> bool {
 fn load(session: &Session, path: &str) -> Result<Arc<Tree>, String> {
     let full = session.allowed(&session.script_dir().join(path), Access::Read).map_err(|e| e.to_string())?;
     let text = std::fs::read_to_string(&full).map_err(|e| format!("cannot be read: {e}"))?;
-    let graph = bayleaf_graph::Graph::from_json(&text, &bayleaf_behaviour::CATALOG).map_err(|e| e.to_string())?;
+    let graph = bayleaf_graph::Graph::from_json(&text, bayleaf_graph::registered(&bayleaf_behaviour::CATALOG)).map_err(|e| e.to_string())?;
     bayleaf_behaviour::compile(&graph).map(Arc::new).map_err(|problems| bayleaf_graph::summary(&problems))
 }
 
@@ -248,7 +255,7 @@ fn sync(session: &mut Session, b: &mut Behaviours) {
         let tree = b.trees.entry(component.tree.clone()).or_insert_with(|| load(session, &component.tree)).clone();
         match tree {
             Ok(tree) => {
-                b.agents.insert(id, Agent { path: component.tree, runner: Runner::new(tree, seed(id)), wait: 0.0, heard_from: None });
+                b.agents.insert(id, Agent { path: component.tree, runner: Runner::new(tree, seed(id)), wait: 0.0, heard_from: None, lists: Lists::new() });
             }
             Err(error) => {
                 if b.told.insert(component.tree.clone()) {
@@ -291,7 +298,8 @@ pub(crate) fn step(session: &mut Session, dt: f32) {
         let Behaviours { agents, noises, next_noise, steer, routes, face, view, listening, .. } = &mut b;
         let Some(agent) = agents.get_mut(&id) else { continue };
         let heard_from = agent.heard_from.replace(*next_noise);
-        let mut world = PlayWorld { session, noises, next_noise, steer, routes, face, view, now, heard_from, listening: *listening };
+        let lists = &mut agent.lists;
+        let mut world = PlayWorld { session, noises, next_noise, steer, routes, face, view, lists, now, heard_from, listening: *listening };
         agent.runner.tick(id, &mut world, now);
         messages.extend(agent.runner.take_messages().into_iter().map(|m| (id, m)));
         if !settle(session, &mut b) {
@@ -303,9 +311,7 @@ pub(crate) fn step(session: &mut Session, dt: f32) {
     settle(session, &mut b);
     if let Some(play) = session.play.as_mut() {
         play.behaviours = b;
-    }
-    let view = script_view(session);
-    if let Some(play) = session.play.as_mut() {
+        let view = script_view(&mut play.behaviours);
         play.behaviours.view = view.clone();
         play.host.set_behaviour(view);
     }
@@ -469,6 +475,8 @@ struct PlayWorld<'a> {
     routes: &'a mut HashMap<StableId, Route>,
     face: &'a mut HashMap<StableId, Face>,
     view: &'a mut bayleaf_script::BehaviourView,
+    /// The ticking object's [`Agent::lists`].
+    lists: &'a mut Lists,
     now: f64,
     /// See [`Agent::heard_from`].
     heard_from: Option<u64>,
@@ -631,12 +639,13 @@ impl World for PlayWorld<'_> {
         Ok(None)
     }
 
-    fn call(&mut self, me: StableId, function: &str, values: &[(String, Val)]) -> Result<Vec<Answer>, String> {
+    fn call(&mut self, me: StableId, function: &str, values: &[Held<'_>]) -> Result<Vec<Answer>, String> {
         if self.stopped() {
             return Ok(Vec::new());
         }
         // The scripts read this tree's values as they are now: a function's inputs.
-        self.view.objects.insert(me, values.iter().map(|(name, value)| (name.clone(), tree_value(*value))).collect());
+        let read = values.iter().map(|held| (held.name.to_owned(), tree_value(self.lists, held.name, held.value, held.revision))).collect();
+        self.view.objects.insert(me, read);
         if let Some(play) = self.session.play.as_mut() {
             play.host.set_behaviour(self.view.clone());
         }
@@ -649,32 +658,105 @@ impl World for PlayWorld<'_> {
         let Some(play) = self.session.play.as_mut() else { return Ok(Vec::new()) };
         let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut play.behaviours.requests).into_iter().partition(|(_, object, _)| *object == me);
         play.behaviours.requests = rest;
-        Ok(mine
-            .into_iter()
-            .map(|(_, _, request)| match request {
-                bayleaf_script::BehaviourRequest::Set { name, value } => Answer::Set(name, tree_val(value)),
-                bayleaf_script::BehaviourRequest::Finish { succeeded } => Answer::Finish(succeeded),
-            })
-            .collect())
+        let mut answers = Vec::new();
+        for (by, _, request) in mine {
+            let answer = match request {
+                BehaviourRequest::Set { name, value } => tree_val(value).map(|value| Answer::Set(name, value)),
+                BehaviourRequest::List { name, change } => list_change(change).map(|change| Answer::List(name, change)),
+                BehaviourRequest::Map { name, change } => map_change(change).map(|change| Answer::Map(name, change)),
+                BehaviourRequest::Finish { succeeded } => Ok(Answer::Finish(succeeded)),
+            };
+            match answer {
+                Ok(answer) => answers.push(answer),
+                Err(error) => refused(self.session, by, me, &error),
+            }
+        }
+        Ok(answers)
     }
 }
 
-/// A tree value as scripts read it.
-fn tree_value(value: Val) -> bayleaf_script::TreeValue {
+/// A tree value as scripts read it. Text is shared; a list's items or a map's entries are copied
+/// once per change (by its `revision`) and kept in `lists`.
+fn tree_value(lists: &mut Lists, name: &str, value: &Val, revision: u64) -> TreeValue {
     match value {
-        Val::Vector(v) => bayleaf_script::TreeValue::Vector(v),
-        Val::Object(o) => bayleaf_script::TreeValue::Object(o),
-        other => bayleaf_script::TreeValue::Number(other.number()),
+        Val::Vector(v) => TreeValue::Vector(*v),
+        Val::Object(o) => TreeValue::Object(*o),
+        Val::Text(text) => TreeValue::Text(Arc::clone(text)),
+        Val::List(_) | Val::Map(_) => {
+            if let Some((kept, read)) = lists.get(name)
+                && *kept == revision
+            {
+                return read.clone();
+            }
+            let read = match value {
+                Val::Map(entries) => TreeValue::Map(entries.iter().map(|(k, v)| (k.clone(), event_arg(v))).collect()),
+                Val::List(items) => TreeValue::List(items.iter().map(event_arg).collect()),
+                _ => TreeValue::List(Arc::from([])),
+            };
+            lists.insert(name.to_owned(), (revision, read.clone()));
+            read
+        }
+        other => TreeValue::Number(other.number()),
     }
+}
+
+/// An item of a list tree value as scripts read it.
+fn event_arg(value: &Val) -> EventArg {
+    match value {
+        Val::Number(n) => EventArg::Number(*n as f32),
+        Val::Whole(n) => EventArg::Whole(*n),
+        Val::Bool(b) => EventArg::Flag(*b),
+        Val::Vector(v) => EventArg::Vector(*v),
+        Val::Object(o) => EventArg::Object(*o),
+        Val::Text(text) => EventArg::Text(text.to_string()),
+        // A list's items and a map's values are never lists or maps.
+        Val::List(_) | Val::Map(_) => EventArg::List(Vec::new()),
+    }
+}
+
+/// A list item a script gave, as the tree holds it.
+fn item_val(value: EventArg) -> Result<Val, String> {
+    Ok(match value {
+        EventArg::Number(n) => Val::Number(f64::from(n)),
+        EventArg::Whole(n) => Val::Whole(n),
+        EventArg::Flag(b) => Val::Bool(b),
+        EventArg::Vector(v) => Val::Vector(v),
+        EventArg::Object(o) => Val::Object(o),
+        EventArg::Text(text) => Val::Text(text.into()),
+        EventArg::List(_) | EventArg::Map(_) => return Err("a list's item or a map's value is one value, not a list or map".to_owned()),
+    })
 }
 
 /// A value a script set, as the tree holds it.
-fn tree_val(value: bayleaf_script::TreeValue) -> Val {
-    match value {
-        bayleaf_script::TreeValue::Number(n) => Val::Number(n),
-        bayleaf_script::TreeValue::Vector(v) => Val::Vector(v),
-        bayleaf_script::TreeValue::Object(o) => Val::Object(o),
-    }
+fn tree_val(value: TreeValue) -> Result<Val, String> {
+    Ok(match value {
+        TreeValue::Number(n) => Val::Number(n),
+        TreeValue::Vector(v) => Val::Vector(v),
+        TreeValue::Object(o) => Val::Object(o),
+        TreeValue::Text(text) => Val::Text(text),
+        TreeValue::List(items) => Val::List(Arc::new(items.iter().cloned().map(item_val).collect::<Result<_, _>>()?)),
+        TreeValue::Map(entries) => Val::Map(Arc::new(entries.iter().map(|(k, v)| Ok((k.clone(), item_val(v.clone())?))).collect::<Result<_, String>>()?)),
+    })
+}
+
+/// A change a script asked of a map tree value, as the tree does it.
+fn map_change(change: TreeMapChange) -> Result<MapChange, String> {
+    Ok(match change {
+        TreeMapChange::Set(key, value) => MapChange::Set(key, item_val(value)?),
+        TreeMapChange::Remove(key) => MapChange::Remove(key),
+        TreeMapChange::Clear => MapChange::Clear,
+    })
+}
+
+/// A change a script asked of a list tree value, as the tree does it.
+fn list_change(change: TreeListChange) -> Result<ListChange, String> {
+    Ok(match change {
+        TreeListChange::Add(item) => ListChange::Add(item_val(item)?),
+        TreeListChange::Insert(index, item) => ListChange::Insert(index, item_val(item)?),
+        TreeListChange::Replace(index, item) => ListChange::Replace(index, item_val(item)?),
+        TreeListChange::Remove(index) => ListChange::Remove(index),
+        TreeListChange::Clear => ListChange::Clear,
+    })
 }
 
 /// Delivers a message to the scripts of `to` now, and does what they asked.
@@ -693,14 +775,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "behaviour.get",
             "Read Behaviour Tree",
-            "{id?}: in play mode, what the object's behaviour tree does now: {id, name, tree, nodes: [{node, result: \"running\" | \"succeeded\" | \"failed\", running}], values: {name: value}} (an object value is its id, or null), each node by its id in the tree's graph with what it gave the last time it ran; without id, every object running a tree: {trees: [...]}",
+            "{id?}: in play mode, what the object's behaviour tree does now: {id, name, tree, nodes: [{node, result: \"running\" | \"succeeded\" | \"failed\", running}], values: {name: value}, types: {name: type}} (an object value is its id, or null; a text or file value is text, a file by its path, empty for none; a list is an array of its items; a map is an object of its values by key; a type is as graph variables name theirs, a list's \"list:<type>\", a map's \"map:text:<type>\"), each node by its id in the tree's graph with what it gave the last time it ran; without id, every object running a tree: {trees: [...]}",
             Mutates::No,
             get,
         ),
         spec(
             "behaviour.value.set",
             "Set Tree Value",
-            "{id, name, value}: in play mode, sets a value of the object's behaviour tree (a number, true/false, three numbers, or an object's id or null), as its type holds it",
+            "{id, name, value}: in play mode, sets a value of the object's behaviour tree (a number, true/false, three numbers, text, a file's path (empty or null for none), or an object's id or null; for a list, an array of its items; for a map, an object of its values by key), as its type holds it",
             Mutates::No,
             value_set,
         ),
@@ -788,26 +870,50 @@ fn agent_mut(session: &mut Session, id: StableId) -> Result<&mut Agent, CommandE
 
 fn value_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: ValueParams = parse(params)?;
-    let value = match &p.value {
+    let declared = agent_mut(session, p.id)?.runner.tree().value(&p.name).map(|d| (d.ty.stored(), d.shape));
+    let value = match declared {
+        Some((ty, bayleaf_graph::Shape::List)) => {
+            let Value::Array(items) = &p.value else {
+                return Err(CommandError::BadParams(format!("{} is a list: give its items as an array", p.name)));
+            };
+            Val::List(Arc::new(items.iter().map(|item| agent_value(session, Some(ty), item)).collect::<Result<_, _>>()?))
+        }
+        Some((ty, bayleaf_graph::Shape::Map)) => {
+            let Value::Object(entries) = &p.value else {
+                return Err(CommandError::BadParams(format!("{} is a map: give its values by key as an object", p.name)));
+            };
+            Val::Map(Arc::new(entries.iter().map(|(k, v)| Ok((k.clone(), agent_value(session, Some(ty), v)?))).collect::<Result<_, CommandError>>()?))
+        }
+        other => agent_value(session, other.map(|(ty, _)| ty), &p.value)?,
+    };
+    let agent = agent_mut(session, p.id)?;
+    agent.runner.set_value(&p.name, value).map_err(CommandError::Failed)?;
+    Ok(json!({}))
+}
+
+/// A value an agent gave for a tree value that holds `ty` (as stored): text for a text or file
+/// value, an object's id for an object value.
+fn agent_value(session: &Session, ty: Option<bayleaf_graph::VariableType>, value: &Value) -> Result<Val, CommandError> {
+    let text = ty == Some(bayleaf_graph::VariableType::Text);
+    Ok(match value {
+        Value::Null if text => Val::Text(Arc::from("")),
         Value::Null => Val::Object(None),
         Value::Bool(b) => Val::Bool(*b),
         Value::Number(n) => Val::Number(n.as_f64().filter(|f| f.is_finite()).ok_or_else(|| CommandError::BadParams("the value must be finite".to_owned()))?),
-        Value::String(text) => {
-            let id = StableId::parse_hex(text).map_err(|e| CommandError::BadParams(e.to_string()))?;
+        Value::String(t) if text => Val::Text(Arc::from(t.as_str())),
+        Value::String(t) => {
+            let id = StableId::parse_hex(t).map_err(|e| CommandError::BadParams(e.to_string()))?;
             if !session.scene.contains(id) {
                 return Err(CommandError::Said(crate::msg!("there is no object {id}", id = id)));
             }
             Val::Object(Some(id))
         }
-        other => Val::Vector(
-            bayleaf_graph::as_triple(other)
-                .filter(|v| v.iter().all(|c| c.is_finite()))
-                .ok_or_else(|| CommandError::BadParams("the value must be a number, true or false, three numbers, or an object's id or null".to_owned()))?,
-        ),
-    };
-    let agent = agent_mut(session, p.id)?;
-    agent.runner.set_value(&p.name, value).map_err(CommandError::Failed)?;
-    Ok(json!({}))
+        other => {
+            Val::Vector(bayleaf_graph::as_triple(other).filter(|v| v.iter().all(|c| c.is_finite())).ok_or_else(|| {
+                CommandError::BadParams("the value must be a number, true or false, three numbers, text, or an object's id or null".to_owned())
+            })?)
+        }
+    })
 }
 
 #[derive(Deserialize)]
@@ -839,11 +945,13 @@ pub(crate) fn apply_script(session: &mut Session, by: StableId, object: StableId
 }
 
 /// Does what a script asked of object `object`'s tree.
-fn change(b: &mut Behaviours, object: StableId, request: bayleaf_script::BehaviourRequest) -> Result<(), String> {
+fn change(b: &mut Behaviours, object: StableId, request: BehaviourRequest) -> Result<(), String> {
     let agent = b.agents.get_mut(&object).ok_or_else(|| format!("object {object} runs no behaviour tree"))?;
     match request {
-        bayleaf_script::BehaviourRequest::Set { name, value } => agent.runner.set_value(&name, tree_val(value)),
-        bayleaf_script::BehaviourRequest::Finish { succeeded } => {
+        BehaviourRequest::Set { name, value } => agent.runner.set_value(&name, tree_val(value)?),
+        BehaviourRequest::List { name, change } => agent.runner.change_list(&name, list_change(change)?),
+        BehaviourRequest::Map { name, change } => agent.runner.change_map(&name, map_change(change)?),
+        BehaviourRequest::Finish { succeeded } => {
             agent.runner.finish_task(succeeded);
             Ok(())
         }
@@ -864,11 +972,20 @@ pub(crate) fn noises_kept(session: &Session) -> usize {
 }
 
 /// What scripts read of the trees in the next calls: each object's tree values.
-pub(crate) fn script_view(session: &Session) -> bayleaf_script::BehaviourView {
+fn script_view(b: &mut Behaviours) -> bayleaf_script::BehaviourView {
     let mut view = bayleaf_script::BehaviourView::default();
-    let Some(play) = session.play.as_ref() else { return view };
-    for (id, agent) in &play.behaviours.agents {
-        let values = agent.runner.tree().values.iter().filter_map(|decl| Some((decl.name.clone(), tree_value(agent.runner.value(&decl.name)?)))).collect();
+    for (id, agent) in &mut b.agents {
+        let Agent { runner, lists, .. } = agent;
+        let values = runner
+            .tree()
+            .values
+            .iter()
+            .filter_map(|decl| {
+                let value = runner.value_ref(&decl.name)?;
+                let revision = runner.revision(&decl.name)?;
+                Some((decl.name.clone(), tree_value(lists, &decl.name, value, revision)))
+            })
+            .collect();
         view.objects.insert(*id, values);
     }
     view

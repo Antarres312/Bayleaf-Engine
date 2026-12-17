@@ -1,0 +1,9 @@
+{
+  "error": "invalid params: a tile layer's depth needs a layer and order between -32767 and 32767",
+  "failedStep": 1,
+  "results": [
+    {
+      "id": "<id 0>"
+    }
+  ]
+}

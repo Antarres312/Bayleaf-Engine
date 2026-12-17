@@ -59,7 +59,7 @@ pub const NAMED_EXTENSIONS: &[&str] = &[
 ];
 
 /// The project's own files written as JSON, which name other files anywhere in them.
-const JSON_EXTENSIONS: &[&str] = &[
+pub(crate) const JSON_EXTENSIONS: &[&str] = &[
     "bproject",
     "bscene",
     "bui",
@@ -136,7 +136,11 @@ pub fn inside(project: &Path, relative: &str) -> PathBuf {
 /// A named path made plain: `\` as `/`, `.` and `..` worked out, relative to the project; `None`
 /// for one outside it (absolute, or above it).
 pub fn plain(named: &str) -> Option<String> {
-    let named = named.replace('\\', "/");
+    // A drive path (`C:/…`) is outside on every system, and doubled separators read as one.
+    if bayleaf_core::files::names_absolute(named) {
+        return None;
+    }
+    let named = bayleaf_core::files::tidy_named(named);
     let path = Path::new(&named);
     let mut parts: Vec<String> = Vec::new();
     for component in path.components() {
@@ -161,46 +165,105 @@ fn names_a_file(text: &str) -> bool {
     !text.is_empty() && text.len() <= 1024 && NAMED_EXTENSIONS.iter().any(|e| lower.ends_with(&format!(".{e}")))
 }
 
-/// Every text in a JSON file that names a project file by its extension. An object's or element's
-/// `name` is a name, not a file.
-fn json_names(value: &Value, out: &mut Vec<String>) {
+/// One step into a JSON value: an object's key or a list's place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    Key(String),
+    Index(usize),
+}
+
+/// A text in a JSON value that names a file, and the way to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// The steps from the top of the file to the value (to the object holding it, for a key).
+    pub steps: Vec<Step>,
+    pub text: String,
+    /// It is an object's key, not a value.
+    pub key: bool,
+}
+
+/// Every text in a JSON value that `names` says names a file, with the way to it, in order; with
+/// `keys`, objects' keys too (a table by file). An object's or element's `name` is a name, not a
+/// file.
+pub fn json_names_at(value: &Value, steps: &mut Vec<Step>, keys: bool, names: &dyn Fn(&str) -> bool, out: &mut Vec<Found>) {
     match value {
-        Value::String(text) if names_a_file(text) => out.push(text.clone()),
-        Value::Array(items) => items.iter().for_each(|v| json_names(v, out)),
-        Value::Object(map) => map.iter().filter(|(key, _)| key.as_str() != "name").for_each(|(_, v)| json_names(v, out)),
+        Value::String(text) if names(text) => out.push(Found { steps: steps.clone(), text: text.clone(), key: false }),
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                steps.push(Step::Index(index));
+                json_names_at(item, steps, keys, names, out);
+                steps.pop();
+            }
+        }
+        Value::Object(map) => {
+            for (key, item) in map {
+                if keys && names(key) {
+                    out.push(Found { steps: steps.clone(), text: key.clone(), key: true });
+                }
+                if key.as_str() == "name" {
+                    continue;
+                }
+                steps.push(Step::Key(key.clone()));
+                json_names_at(item, steps, keys, names, out);
+                steps.pop();
+            }
+        }
         _ => {}
     }
 }
 
-/// The files a glTF model's buffers and images name, beside it (not those built into it).
-fn gltf_names(value: &Value, out: &mut Vec<String>) {
+/// Every text in a JSON file that names a project file by its extension.
+fn json_names(value: &Value, out: &mut Vec<String>) {
+    let mut found = Vec::new();
+    json_names_at(value, &mut Vec::new(), false, &names_a_file, &mut found);
+    out.extend(found.into_iter().map(|f| f.text));
+}
+
+/// The files a glTF model's buffers and images name, beside it (not those built into it), each
+/// with where it is named (`buffers[0].uri`) and the text as written.
+pub fn gltf_names_at(value: &Value) -> Vec<(String, String)> {
+    let mut out = Vec::new();
     for list in ["buffers", "images"] {
-        for item in value[list].as_array().into_iter().flatten() {
+        for (index, item) in value[list].as_array().into_iter().flatten().enumerate() {
             if let Some(uri) = item["uri"].as_str().filter(|u| !u.is_empty() && !u.starts_with("data:")) {
-                out.push(uri.replace("%20", " "));
+                out.push((format!("{list}[{index}].uri"), uri.to_owned()));
             }
         }
     }
+    out
+}
+
+/// The files a glTF model's buffers and images name, beside it (not those built into it).
+fn gltf_names(value: &Value, out: &mut Vec<String>) {
+    out.extend(gltf_names_at(value).into_iter().map(|(_, uri)| uri.replace("%20", " ")));
 }
 
 /// The files an OBJ model (`mtllib`) or its materials file (`map_…`, `bump`, `disp`, `norm`) names,
-/// beside it. A map's options come before its file, so the file is the line's last word.
-fn obj_names(text: &str, out: &mut Vec<String>) {
-    for line in text.lines() {
+/// beside it, each with its line (counted from 1) and the text as written. A map's options come
+/// before its file, so the file is the line's last word.
+pub fn obj_names_at(text: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for (number, line) in text.lines().enumerate() {
         let mut words = line.split_whitespace();
         let Some(key) = words.next() else { continue };
         let key = key.to_ascii_lowercase();
         if key == "mtllib" {
             let rest: Vec<&str> = words.collect();
             if !rest.is_empty() {
-                out.push(rest.join(" "));
+                out.push((number + 1, rest.join(" ")));
             }
         } else if (key.starts_with("map_") || matches!(key.as_str(), "bump" | "disp" | "norm" | "refl"))
             && let Some(last) = words.next_back()
         {
-            out.push(last.to_owned());
+            out.push((number + 1, last.to_owned()));
         }
     }
+    out
+}
+
+/// The files an OBJ model or its materials file names, beside it.
+fn obj_names(text: &str, out: &mut Vec<String>) {
+    out.extend(obj_names_at(text).into_iter().map(|(_, name)| name));
 }
 
 /// The project files `file` (relative to `project`) names directly, relative to the project and
@@ -243,6 +306,80 @@ pub fn named_by(project: &Path, file: &str) -> Vec<String> {
     }
     let mut seen = BTreeSet::new();
     named.into_iter().filter_map(|n| plain(&n)).filter(|n| n != file && seen.insert(n.clone())).collect()
+}
+
+/// A file a project file names outside the project. The game takes only the project's files, so
+/// it would not have it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Outside {
+    /// The file named: a full path, with `/`.
+    pub path: String,
+    /// The name as the file writes it.
+    pub written: String,
+    /// When the full path leads back into the project, the file there, relative to the project
+    /// folder: the game still lacks it, as it finds files only by their place in the project.
+    pub inside: Option<String>,
+}
+
+/// The full path of a name not made from the project folder: an absolute one, or one that climbs
+/// above the project folder (`joined`: as written, or for a model's name, joined to the model's
+/// folder); `None` for a name inside the project. A name written with doubled separators
+/// (`C:/\/Folder/…`) reads as the plain one.
+pub fn outside_path(project: &Path, joined: &str) -> Option<PathBuf> {
+    if plain(joined).is_some() {
+        return None;
+    }
+    let tidy = bayleaf_core::files::tidy_named(joined);
+    let full = if bayleaf_core::files::names_absolute(&tidy) { PathBuf::from(&tidy) } else { project.join(&tidy) };
+    Some(bayleaf_core::files::plain(&full))
+}
+
+/// What a name [`outside_path`] gives a full path for stands for (`written`: the name as written).
+pub fn outside(project: &Path, written: String, joined: &str) -> Option<Outside> {
+    let full = outside_path(project, joined)?;
+    let inside = relative_to(&bayleaf_core::files::plain(project), &full);
+    Some(Outside { path: full.to_string_lossy().replace('\\', "/"), written, inside })
+}
+
+/// The files `file` (relative to `project`) names outside the project, each once, in the order
+/// found: absolute names and names that climb above the project folder. The same readers as
+/// [`named_by`]; a JSON file's names of fonts and game text count too.
+pub fn outside_named_by(project: &Path, file: &str) -> Vec<Outside> {
+    let full = inside(project, file);
+    if bayleaf_core::files::len(&full).is_ok_and(|len| len > MAX_READ_BYTES) {
+        return Vec::new();
+    }
+    let extension = Path::new(file).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let folder = file.rsplit_once('/').map_or("", |(folder, _)| folder);
+    // A model names its files beside it; an absolute name stands as it is.
+    let beside = |name: &str| {
+        if folder.is_empty() || bayleaf_core::files::names_absolute(name) { name.to_owned() } else { format!("{folder}/{name}") }
+    };
+    let read_json = || bayleaf_core::files::read(&full).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    // Each name as written, and as a path from the project folder.
+    let mut names: Vec<(String, String)> = Vec::new();
+    match extension.as_str() {
+        "gltf" => {
+            if let Some(value) = read_json() {
+                names.extend(gltf_names_at(&value).into_iter().map(|(_, uri)| (uri.clone(), beside(&uri.replace("%20", " ")))));
+            }
+        }
+        "obj" | "mtl" => {
+            if let Ok(bytes) = bayleaf_core::files::read(&full) {
+                names.extend(obj_names_at(&String::from_utf8_lossy(&bytes)).into_iter().map(|(_, name)| (name.clone(), beside(&name))));
+            }
+        }
+        e if JSON_EXTENSIONS.contains(&e) => {
+            if let Some(value) = read_json() {
+                let mut found = Vec::new();
+                json_names_at(&value, &mut Vec::new(), true, &crate::usages::can_be_named, &mut found);
+                names.extend(found.into_iter().map(|f| (f.text.clone(), f.text)));
+            }
+        }
+        _ => {}
+    }
+    let mut seen = BTreeSet::new();
+    names.into_iter().filter_map(|(written, joined)| outside(project, written, &joined)).filter(|o| seen.insert(o.written.clone())).collect()
 }
 
 /// A named file that is not there.

@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use serde_json::{Value, json};
 
 use crate::{CommandError, CommandRegistry, Session};
@@ -27,6 +29,8 @@ fn hostile_params_are_refused_for_every_command() {
     // A spline, so the spline commands reach their checks of points, handles and numbers.
     let curve = json!({"points": [{"position": [0, 0, 0], "in": [0, 0, 0], "out": [1, 0, 0]}, {"position": [5, 0, 0], "in": [-1, 0, 0], "out": [0, 0, 0]}]});
     let road = create(&registry, &mut session, json!({"name": "Road", "components": {"spline": curve}}));
+    // A cutscene open, so the cutscene edits reach their checks.
+    registry.execute(&mut session, "timeline.new", &json!({"cutscene": true})).unwrap();
     let ids: Vec<_> = registry.list(&session).into_iter().map(|c| c.id).collect();
     for id in &ids {
         for bad in [json!(1), json!("x"), json!([1, 2]), json!(true)] {
@@ -43,6 +47,7 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"id": real, "index": -1}),
         json!({"id": real, "component": "transform", "script": 0}),
         json!({"unexpected": true}),
+        json!({"wait": "yes", "safe": 7, "program": "C:/Windows/notepad.exe"}),
         json!({"id": real, "from": [i32::MIN, i32::MIN], "to": [i32::MAX, i32::MAX], "tile": 0}),
         json!({"id": real, "cells": [[i32::MAX, 0]], "tile": 4_000_000_000_u32}),
         json!({"id": real, "from": [1e300, -1e300, 0], "to": [0, 0], "point": "here"}),
@@ -53,8 +58,11 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"path": "../../outside.btileset", "normal": "../../etc/passwd.png"}),
         json!({"path": "../../outside.btileset", "name": "G", "kind": "sidesAndCorners", "first": u32::MAX, "tiles": [[255, u32::MAX]]}),
         json!({"path": "../../outside.btileset", "tile": u32::MAX, "frames": [{"tile": 0, "seconds": f64::NAN}, {"tile": 1, "seconds": -1}]}),
+        json!({"path": "../../outside.btileset", "tiles": [u32::MAX], "oneWay": "yes", "angle": f64::MAX}),
         json!({"id": real, "group": "../../etc", "cells": [[i32::MIN, i32::MAX]], "tileLayer": usize::MAX}),
         json!({"id": real, "tileLayer": 4_000_000_000_u32, "to": -1, "name": "\u{0}", "visible": "yes", "color": [2, 2, 2, 2], "collides": 1}),
+        json!({"id": real, "tileLayer": 0, "depth": {"layer": i64::MAX, "order": "deep"}}),
+        json!({"id": real, "tileLayer": 0, "depth": {"layer": 40_000, "order": 0, "z": 1}}),
         json!({"id": real, "name": "x".repeat(10_000), "index": usize::MAX}),
         json!({"id": real, "at": [f64::MAX, f64::NAN, 0], "cell": [i32::MAX, i32::MIN]}),
         json!({"from": "../../etc", "rate": -1, "pivot": [1e30, 0], "pixelsPerUnit": 0, "viewWidth": f64::NAN}),
@@ -62,7 +70,13 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"name": "../../etc", "to": "", "files": ["../../outside.png"], "pack": 7, "packs": [1], "tagged": "no"}),
         json!({"path": "../../outside", "color": "chartreuse", "badge": 7}),
         json!({"path": "C:/Windows", "color": "red", "badge": "star"}),
+        json!({"base": "a<b:c", "type": "../../etc", "node": u32::MAX, "object": u64::MAX, "function": "\u{0}"}),
+        json!({"script": "../../etc", "object": "0".repeat(32)}),
+        json!({"script": "x".repeat(10_000), "object": "not-hex"}),
         json!({"path": "../../outside.btext", "key": "{bad key}", "language": "english", "text": 5, "to": "../../outside.csv", "from": "../../etc/passwd.tsv"}),
+        json!({"file": "../../outside.png", "language": "../pl", "standIn": "C:/Windows/win.ini"}),
+        json!({"file": format!("{}.png", "x".repeat(10_000)), "language": "pl", "standIn": "\u{0}.wav"}),
+        json!({"file": "art/sign.png", "language": "pl", "standIn": 7}),
         json!({"id": real, "tool": "raise", "points": [[f64::MAX, 0], [1, 2, 3, 4]], "radius": f64::NAN, "strength": 1e30}),
         json!({"id": real, "tool": "flatten", "points": [[0, 0]], "radius": 1e9, "strength": -1, "falloff": 2, "height": "high"}),
         json!({"id": real, "layer": -1, "points": [], "radius": 0, "count": 1_000_000_000_u64, "erase": "yes"}),
@@ -70,6 +84,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"resolution": u32::MAX, "size": [-1, 0], "height": f64::NAN, "path": "../../outside.bterrain"}),
         json!({"id": real, "path": "../../outside.png"}),
         json!({"id": real, "path": "C:/Windows/heights.png"}),
+        json!({"id": real, "tiles": u32::MAX}),
+        json!({"id": real, "tiles": 0, "folder": "../../outside"}),
         json!({"id": real, "tool": "cutHole", "points": [[f64::MAX, f64::MIN]], "radius": -1, "strength": 2}),
         json!({"id": real, "layer": 0, "points": [[0, 0, 0]], "radius": 1e9, "count": 1000, "onto": "everything"}),
         json!({"id": real, "layer": 0, "points": [[f64::MAX, 0, f64::MIN]], "radius": 1, "onto": "surfaces"}),
@@ -88,6 +104,87 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"id": road, "indices": [usize::MAX, 0], "offset": f64::MAX, "distance": -1}),
         json!({"id": road, "indices": "all", "offset": 1e300}),
         json!({"id": road, "collider": "sideways"}),
+        json!({"name": "Master", "rename": "\u{0}", "parent": "Master", "volume": f64::NAN, "muted": "yes", "duck": {"group": "x".repeat(10_000)}}),
+        json!({"name": "Music", "lowPass": {"on": true, "cutoff": 1e30}, "echo": {"on": true, "delay": -1, "feedback": 2, "mix": f64::NAN}}),
+        json!({"name": "x".repeat(10_000), "parent": "../../etc"}),
+        json!({"group": "Music", "volume": f64::INFINITY}),
+        json!({"group": "\u{0}".repeat(1000), "volume": 0.5}),
+        json!({"name": "../../etc/passwd", "label": 5, "keepScene": "yes", "picture": 1}),
+        json!({"name": "CON", "label": "x".repeat(10_000), "keepScene": true}),
+        json!({"track": {"kind": "cuts"}, "time": f64::MAX, "camera": "0".repeat(32), "blend": 1e30}),
+        json!({"track": {"kind": "cuts"}, "time": 0, "camera": real, "blend": -1}),
+        json!({"track": {"kind": "sound", "index": usize::MAX}, "sound": "../../etc/passwd.wav", "volume": -1}),
+        json!({"kind": "sound", "name": "\u{0}".repeat(100)}),
+        json!({"kind": "clips", "part": real, "name": "x"}),
+        json!({"kind": "teleport"}),
+        json!({"track": {"kind": "event", "index": 0}, "time": 1e30, "to": f64::MIN}),
+        json!({"track": {"kind": "active", "part": "0".repeat(32)}, "time": 0, "on": "yes"}),
+        json!({"track": {"kind": "sound", "index": 0}, "at": "0".repeat(32), "range": f64::MAX, "name": "\u{0}"}),
+        json!({"track": {"kind": "sound", "index": usize::MAX}, "at": real, "range": -1}),
+        json!({"track": {"kind": "cuts"}, "name": "x".repeat(10_000), "at": null}),
+        json!({"kind": "light", "part": real, "value": "warmth"}),
+        json!({"kind": "post", "value": "../../etc", "part": real}),
+        json!({"track": {"kind": "light", "part": real, "value": "color"}, "time": 0, "value": [2, -1, f64::MAX], "ease": "bounce"}),
+        json!({"track": {"kind": "post", "value": "exposure"}, "time": f64::NAN, "value": 1e30}),
+        json!({"track": {"kind": "post", "value": "bloom"}, "time": 0, "value": "bright"}),
+        json!({"id": real, "time": f64::MAX, "paused": "yes"}),
+        json!({"id": real, "model": "../../outside.glb"}),
+        json!({"id": real, "model": "C:/Windows/model.glb"}),
+        json!({"id": real, "mass": f64::NAN, "thickness": 1e30}),
+        json!({"id": real, "mass": -1, "thickness": 0}),
+        json!({"id": real, "joint": "x".repeat(10_000), "weight": f64::INFINITY, "target": 5}),
+        json!({"id": real, "joint": "Hand.L", "weight": 2, "target": "x".repeat(10_000)}),
+        json!({"id": real, "limp": "yes"}),
+        json!({"id": real, "joint": "x".repeat(10_000), "lower": f64::NAN, "upper": 1e30, "limited": "yes"}),
+        json!({"id": real, "joint": "Spine", "lower": 90, "upper": -90}),
+        json!({"base": "../../outside.bprefab", "path": "../../outside.bprefab"}),
+        json!({"base": "no-such-base.bprefab", "path": "../../etc/passwd.bprefab"}),
+        json!({"path": "../../outside.ttf", "text": 5}),
+        json!({"language": "zz", "font": "../../outside.ttf"}),
+        json!({"font": "C:/Windows/Fonts/arial.ttf"}),
+        json!({"path": "C:/Windows/Fonts/arial.ttf", "text": "\u{0}".repeat(200_000)}),
+        json!({"path": "fonts/title.ttf", "settings": {"font": {"atlasSize": u32::MAX, "ranges": ["klingon"], "atlas": "sdf"}}}),
+        json!({"base": "C:/Windows/base.bprefab", "path": "variant.txt"}),
+        json!({"id": real, "component": "../../etc", "field": "x".repeat(10_000)}),
+        json!({"id": real, "component": "pointLight", "field": 5}),
+        json!({"action": "x".repeat(10_000), "bindings": ["key:".repeat(1000), "screen:", "touch:Nothing"]}),
+        json!({"action": "Player/Jump", "slot": usize::MAX, "cancel": "yes"}),
+        json!({"keys": [], "touches": [{"id": 1, "x": f64::MAX, "y": 0}, {"id": 1, "x": 0, "y": 0}], "screen": {"": {"x": 1e30}}, "padVibrates": 5}),
+        json!({"paths": ["../../bayleaf-no-such-file", "C:/Windows/bayleaf-no-such-file"], "folder": "../../bayleaf-no-such-folder"}),
+        json!({"paths": [], "folder": "C:/Windows/bayleaf-no-such-folder"}),
+        json!({"paths": ["x".repeat(10_000)], "permanent": true}),
+        json!({"paths": ["bayleaf-no-such-file"]}),
+        json!({"path": "bayleaf-no-such-file", "paths": ["bayleaf-no-such-file"], "permanent": "yes"}),
+        json!({"ids": [real, real], "axis": "x", "to": "min"}),
+        json!({"ids": [real, "0".repeat(32)], "axis": "w", "to": "middle"}),
+        json!({"ids": [real], "axis": "y"}),
+        json!({"name": "x".repeat(10_000), "target": [f64::MAX, f64::NAN, 0], "yaw": f64::INFINITY, "distance": -1}),
+        json!({"name": "\u{0}", "target": [0, 0, 0], "pitch": 1e30, "distance": 1e30, "flat": "yes"}),
+        json!({"view": "../../etc", "mode": "xray", "camera": real}),
+        json!({"path": "../../outside.png", "folder": "../../outside"}),
+        json!({"folder": "bayleaf-no-such-folder"}),
+        json!({"folder": 5}),
+        json!({"id": real, "selected": ["not-hex", 5]}),
+        json!({"selected": ["0".repeat(32)]}),
+        json!({"nodes": [u32::MAX, 0, u32::MAX], "name": "\u{0}", "value": {"deep": [1e308]}}),
+        json!({"nodes": [], "name": "x".repeat(10_000), "value": null}),
+        json!({"ours": "bayleaf-no-such-file.bscene", "theirs": "../../outside.bscene", "base": "C:/Windows/bayleaf-no-such.bscene", "output": "../../bayleaf-out.bscene"}),
+        json!({"ours": 5, "theirs": [], "base": {}}),
+        json!({"path": "bayleaf-no-such-file.bscene", "pick": "theirs", "conflicts": [usize::MAX]}),
+        json!({"path": "../../outside.bscene", "pick": "both"}),
+        json!({"cli": "../../etc", "attributes": 1}),
+        json!({"undo": -1, "redo": "all", "steps": u64::MAX}),
+        json!({"id": "../../etc", "path": "../../outside", "on": "yes", "mode": "root", "grant": {"components": ["../../etc"], "network": true}, "trust": 5}),
+        json!({"id": "example.spinner", "path": "C:/Windows", "on": true, "mode": "builtin", "trust": true, "build": true, "folder": "C:/Windows"}),
+        json!({"plugin": "../../etc", "panel": 5, "tool": "", "phase": "explode", "ray": {"origin": [f64::MAX, 0, 0], "direction": [0, 0, 0]}}),
+        json!({"plugin": "example.spinner", "tool": "give", "phase": "press", "ray": {"origin": "here", "direction": [1, 2]}, "hit": {"point": [f64::NAN, 0, 0], "object": "not-hex"}, "options": [], "selected": [5]}),
+        json!({"plugin": "example.spinner", "panel": "spinners", "fields": {"speed": "fast", "../../etc": 1}, "id": real, "component": "example.spinner.spin"}),
+        json!({"plugin": "example.ground", "tool": "raise", "phase": "press", "ray": {"origin": [0, 10, 0], "direction": [0, -1, 0]}, "surface": {"point": [f64::MAX, f64::NAN, 0], "normal": [0, 0, 0], "object": "0".repeat(32)}}),
+        json!({"plugin": "example.ground", "tool": "raise", "ray": {"origin": [0, 10, 0], "direction": [0, -1, 0]}, "surface": {"point": [0, 0], "normal": "up"}}),
+        json!({"id": "0".repeat(32), "plugin": 5}),
+        // project.files.bringIn: a path of the wrong type, and a folder for one.
+        json!({"path": ["C:/\\/bayleaf-no-such-folder/x.png"]}),
+        json!({"path": {"folder": "assets/imported"}}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {
@@ -515,6 +612,11 @@ fn hostile_graph_params_change_nothing() {
         json!({"from": {"node": start, "pin": "nope"}, "to": {"node": 7, "pin": "run"}}),
         json!({"domain": "unknown"}),
         json!({"path": "../../escape.bscript"}),
+        json!({"path": "C:/Windows/win.ini", "position": [0, 0]}),
+        json!({"path": "x".repeat(10_000), "position": [f64::MAX, f64::NAN], "choice": usize::MAX}),
+        json!({"path": "", "object": "0".repeat(32)}),
+        json!({"object": "0".repeat(32), "position": [0, 0], "choice": 0}),
+        json!({"object": "not-hex"}),
     ];
     let ids: Vec<_> = registry
         .list(&session)
@@ -1000,7 +1102,8 @@ fn prefab_copies_keep_their_own_changes_nest_and_update_when_the_scene_opens() {
     // The lamp file changes outside this scene; opening the scene brings it in, overrides kept.
     run(&mut session, "scene.save", json!({}));
     let file = dir.join("lamp.bprefab");
-    let mut prefab: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    // Read as the engine reads it: objects parents first (the file lists them by id).
+    let mut prefab = bayleaf_scene::doc::read_text(&std::fs::read_to_string(&file).unwrap()).unwrap().value;
     prefab["objects"][1]["components"]["mesh"]["color"][0] = json!(0.5);
     std::fs::write(&file, prefab.to_string()).unwrap();
     run(&mut session, "scene.open", json!({"path": dir.join("room.bscene")}));
@@ -2178,6 +2281,107 @@ fn asset_rename_keeps_extensions_moves_script_crates_and_follows_open_files() {
 }
 
 #[test]
+fn asset_move_takes_many_in_one_call_with_what_follows_them_or_none_at_all() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-asset-move-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    registry.execute(&mut session, "asset.create", &json!({"kind": "folder", "folder": "", "name": "art"})).unwrap();
+    registry.execute(&mut session, "script.new", &json!({"folder": "scripts", "name": "Mover"})).unwrap();
+    std::fs::write(dir.join("scripts/mover.wasm"), b"\0asm").unwrap();
+    std::fs::write(dir.join("logo.png"), b"").unwrap();
+    std::fs::write(bayleaf_render::assets::import::settings_path(&dir.join("logo.png")), "{}").unwrap();
+    registry.execute(&mut session, "graph.open", &json!({"path": dir.join("materials/ground.bmaterial")})).unwrap();
+    let move_ = |session: &mut Session, paths: Value, folder: &str| registry.execute(session, "asset.move", &json!({"paths": paths, "folder": folder}));
+    let files = |dir: &Path| -> Vec<bool> {
+        ["materials/ground.bmaterial", "logo.png", "scripts/mover", "art/ground.bmaterial", "art/logo.png", "art/mover"]
+            .iter()
+            .map(|f| dir.join(f).exists())
+            .collect()
+    };
+
+    // One already there refuses them all, before any moves.
+    std::fs::write(dir.join("art/logo.png"), b"other").unwrap();
+    assert!(move_(&mut session, json!(["materials/ground.bmaterial", "logo.png"]), "art").is_err());
+    assert!(dir.join("materials/ground.bmaterial").is_file(), "nothing moved when one could not");
+    std::fs::remove_file(dir.join("art/logo.png")).unwrap();
+    assert!(move_(&mut session, json!(["art"]), "art").is_err(), "a folder does not go into itself");
+    assert!(move_(&mut session, json!(["materials/ground.bmaterial"]), "materials").is_err(), "nor where it already is");
+    assert!(move_(&mut session, json!(["."]), "art").is_err(), "never the project folder");
+    assert!(move_(&mut session, json!([]), "art").is_err());
+
+    let moved = move_(&mut session, json!(["materials/ground.bmaterial", "logo.png", "scripts/mover"]), "art").unwrap();
+    assert_eq!(moved["paths"].as_array().map(Vec::len), Some(3), "where each went: {moved}");
+    assert_eq!(files(&dir), [false, false, false, true, true, true], "all three moved in one call");
+    assert!(dir.join("art/mover.wasm").is_file(), "a Rust script's module goes along");
+    assert!(bayleaf_render::assets::import::settings_path(&dir.join("art/logo.png")).is_file(), "and an image's import settings");
+    let workspace: toml_edit::DocumentMut = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap().parse().unwrap();
+    assert_eq!(workspace["workspace"]["members"].as_array().unwrap().iter().filter_map(|m| m.as_str()).collect::<Vec<_>>(), ["art/mover"]);
+    let open = registry.execute(&mut session, "graph.get", &Value::Null).unwrap();
+    assert!(open["path"].as_str().unwrap().replace('\\', "/").ends_with("art/ground.bmaterial"), "the open graph follows its file");
+
+    // A folder holding a script moves its workspace entry too.
+    registry.execute(&mut session, "asset.create", &json!({"kind": "folder", "folder": "", "name": "old"})).unwrap();
+    move_(&mut session, json!(["art"]), "old").unwrap();
+    let workspace: toml_edit::DocumentMut = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap().parse().unwrap();
+    assert_eq!(workspace["workspace"]["members"].as_array().unwrap().iter().filter_map(|m| m.as_str()).collect::<Vec<_>>(), ["old/art/mover"]);
+
+    // Agents move only inside their write folders, from and to.
+    let scenes = dir.join("scenes");
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&scenes)).unwrap()));
+    assert!(move_(&mut session, json!(["scripts/spin.bscript"]), "scenes").is_err(), "from outside the write roots");
+    assert!(move_(&mut session, json!([scenes.join("main.bscene")]), "old").is_err(), "to outside the write roots");
+    assert!(dir.join("scripts/spin.bscript").is_file() && scenes.join("main.bscene").is_file());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn asset_delete_and_duplicate_take_many_paths_and_check_them_all_first() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-asset-many-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    registry.execute(&mut session, "asset.create", &json!({"kind": "folder", "folder": "", "name": "art"})).unwrap();
+    for name in ["a.png", "b.png", "Crate 2.png"] {
+        std::fs::write(dir.join("art").join(name), name).unwrap();
+    }
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);
+
+    let copies = run(&mut session, "asset.duplicate", json!({"paths": ["art/a.png", "art/Crate 2.png", "art"]})).unwrap();
+    let names: Vec<String> =
+        copies["paths"].as_array().unwrap().iter().map(|p| Path::new(p.as_str().unwrap()).file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, ["art 2"], "files inside a folder copied too go with its copy: {copies}");
+    assert!(dir.join("art 2/a.png").is_file() && dir.join("art 2/Crate 2.png").is_file(), "the folder is copied with what it holds");
+    let copies = run(&mut session, "asset.duplicate", json!({"paths": ["art/a.png", "art/Crate 2.png"]})).unwrap();
+    assert_eq!(copies["paths"].as_array().map(Vec::len), Some(2));
+    assert_eq!(std::fs::read(dir.join("art/a 2.png")).unwrap(), b"a.png", "a copy beside it, the extension kept");
+    assert!(dir.join("art/Crate 3.png").is_file(), "a name ending in a number counts on");
+    assert!(run(&mut session, "asset.duplicate", json!({"paths": ["art/a.png", "missing.png"]})).is_err());
+    assert!(!dir.join("art/a 3.png").exists(), "nothing is copied when one cannot be");
+    registry.execute(&mut session, "script.new", &json!({"folder": "scripts", "name": "Mover"})).unwrap();
+    assert!(run(&mut session, "asset.duplicate", json!({"paths": ["scripts/mover"]})).is_err(), "a Rust script's crate is not copied");
+
+    let delete = |session: &mut Session, paths: Value| registry.execute(session, "asset.delete", &json!({"paths": paths, "permanent": true}));
+    assert!(delete(&mut session, json!(["art/a.png", "missing.png"])).is_err());
+    assert!(dir.join("art/a.png").is_file(), "nothing is deleted when one cannot be");
+    assert!(delete(&mut session, json!(["art/a.png", "."])).is_err(), "never the project folder");
+    assert!(registry.execute(&mut session, "asset.delete", &json!({"path": "art/a.png", "paths": ["art/b.png"]})).is_err(), "path or paths, not both");
+    let deleted = delete(&mut session, json!(["art/a.png", "art/b.png", "art 2", "art 2/a.png"])).unwrap();
+    assert_eq!(deleted["paths"].as_array().map(Vec::len), Some(3), "a path inside another listed goes with it: {deleted}");
+    assert!(!dir.join("art/a.png").exists() && !dir.join("art/b.png").exists() && !dir.join("art 2").exists());
+
+    // Agents copy and delete only inside their write folders.
+    let scenes = dir.join("scenes");
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&scenes)).unwrap()));
+    assert!(delete(&mut session, json!([scenes.join("main.bscene"), "art/a 2.png"])).is_err());
+    assert!(run(&mut session, "asset.duplicate", json!({"paths": ["art/a 2.png"]})).is_err());
+    assert!(scenes.join("main.bscene").is_file() && dir.join("art/a 2.png").is_file() && !dir.join("art/a 3.png").exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn visual_script_variables_are_declared_renamed_with_their_nodes_undone_and_saved() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
@@ -2249,7 +2453,7 @@ fn set_component_changes_a_field_in_play_and_stop_restores_it() {
 }
 
 /// A visual script with an On Start chain of `actions`, each `(kind, settings)`, saved as `file`.
-fn script_file(file: &std::path::Path, actions: &[(&str, Value)]) {
+pub(crate) fn script_file(file: &std::path::Path, actions: &[(&str, Value)]) {
     use bayleaf_graph::{Graph, Link, PinRef};
     let catalog = &bayleaf_script::visual::CATALOG;
     let mut graph = Graph::empty(catalog);
@@ -2361,7 +2565,7 @@ fn agents_list_a_projects_files_as_the_project_panel_does_inside_their_folders()
 
 /// A mono 16-bit WAV file of `seconds` at 8 kHz.
 #[cfg(feature = "audio")]
-fn beep(seconds: f64) -> Vec<u8> {
+pub(crate) fn beep(seconds: f64) -> Vec<u8> {
     let frames = (8_000.0 * seconds) as u32;
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"RIFF");
@@ -2907,6 +3111,41 @@ fn a_visual_script_property_takes_inspector_options_the_host_accepts() {
 }
 
 #[test]
+fn overridable_is_set_and_read_back_by_command_for_script_properties_and_data_fields() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);
+    run(&mut session, "graph.new", json!({"domain": "script"})).unwrap();
+    run(&mut session, "graph.property.add", json!({"name": "health", "type": "number"})).unwrap();
+    let refused = run(&mut session, "graph.property.set", json!({"name": "health", "inspector": {"overridable": true}}));
+    assert!(matches!(refused, Err(CommandError::BadParams(m)) if m.contains("range")), "overridable needs a range");
+    run(&mut session, "graph.property.set", json!({"name": "health", "inspector": {"range": [0, 100], "overridable": true}})).unwrap();
+    let graph = run(&mut session, "graph.get", Value::Null).unwrap();
+    let health = graph["graph"]["properties"].as_array().unwrap().iter().find(|p| p["name"] == "health").unwrap().clone();
+    assert_eq!(health["inspector"]["overridable"], json!(true), "graph.get gives it back: {health}");
+
+    // A data shape's field takes it too, and a data file keeps a value past the range as set.
+    let dir = std::env::temp_dir().join(format!("bayleaf-overridable-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let (shape_path, data_path) = (dir.join("Enemy.bshape"), dir.join("Goblin.bdata"));
+    let field = |extra: Value| {
+        let mut field = json!({"name": "hp", "type": "number", "default": 10.0});
+        field.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        json!({"path": shape_path, "shape": {"fields": [field]}})
+    };
+    assert!(run(&mut session, "data.shape.set", field(json!({"overridable": true}))).is_err(), "overridable needs a range");
+    run(&mut session, "data.shape.set", field(json!({"range": [0, 20], "overridable": true}))).unwrap();
+    let shape = run(&mut session, "data.shape.get", json!({"path": shape_path})).unwrap();
+    assert_eq!(shape["shape"]["fields"][0]["overridable"], json!(true), "data.shape.get gives it back: {shape}");
+    run(&mut session, "data.set", json!({"path": data_path, "data": {"shape": shape_path}})).unwrap();
+    run(&mut session, "data.field.set", json!({"path": data_path, "name": "hp", "value": 50.0})).unwrap();
+    let read = run(&mut session, "data.get", json!({"path": data_path})).unwrap();
+    assert_eq!(read["fields"][0]["value"], json!(50.0), "a value past the range is kept, not clamped: {read}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_prefab_opens_on_its_own_and_its_copies_follow_when_it_is_saved() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
@@ -2999,6 +3238,55 @@ impl crate::InterfacePainter for Banner {
     fn world(&mut self, _: &mut Session, _: &bayleaf_render::CameraView) -> Vec<bayleaf_render::DrawItem> {
         Vec::new()
     }
+}
+
+#[test]
+fn scene_reflections_are_a_project_setting_and_a_picture_says_when_they_are_off() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-scene-reflections-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    let read = registry.execute(&mut session, "project.settings", &Value::Null).unwrap();
+    assert!(crate::project_cmds::settings_of(&session).graphics.scene_reflections, "on in a new project");
+    // Their pictures' size: one of the sizes on offer, kept in the file.
+    assert!(read["settings"]["graphics"].get("sceneReflectionSize").is_none(), "the size it starts with is not written: {read}");
+    for size in [0, 300, 2048] {
+        let mut settings = read["settings"].clone();
+        settings["graphics"]["sceneReflectionSize"] = json!(size);
+        assert!(registry.execute(&mut session, "project.settings.set", &json!({"settings": settings})).is_err(), "{size} is refused");
+    }
+    let mut sharper = read["settings"].clone();
+    sharper["graphics"]["sceneReflectionSize"] = json!(1024);
+    registry.execute(&mut session, "project.settings.set", &json!({"settings": sharper})).unwrap();
+    let mut reopened = Session::default();
+    registry.execute(&mut reopened, "project.open", &json!({"path": dir})).unwrap();
+    assert_eq!(crate::project_cmds::settings_of(&reopened).graphics.scene_reflection_size, 1024, "kept in the project file");
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Mirror", "components": {"mesh": {"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0}}}),
+    );
+    let off = |warnings: &Value| warnings.as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("Scene Reflections are off"));
+    let picture = dir.join("picture.png");
+    let Ok(on) = registry.execute(&mut session, "scene.render", &json!({"path": picture, "width": 32, "height": 32})) else {
+        std::fs::remove_dir_all(&dir).ok();
+        return; // no GPU here
+    };
+    assert!(!off(&on["warnings"]), "{on}");
+    let mut settings = read["settings"].clone();
+    settings["graphics"]["sceneReflections"] = json!(false);
+    registry.execute(&mut session, "project.settings.set", &json!({"settings": settings})).unwrap();
+    assert!(!crate::project_cmds::settings_of(&session).graphics.scene_reflections);
+    let written = registry.execute(&mut session, "project.settings", &Value::Null).unwrap();
+    assert_eq!(written["settings"]["graphics"]["sceneReflections"], false, "{written}");
+    let turned_off = registry.execute(&mut session, "scene.render", &json!({"path": picture, "width": 32, "height": 32})).unwrap();
+    assert!(off(&turned_off["warnings"]), "{turned_off}");
+    // A fresh session that opens the project reads it back from the file.
+    let mut other = Session::default();
+    registry.execute(&mut other, "project.open", &json!({"path": dir})).unwrap();
+    assert!(!crate::project_cmds::settings_of(&other).graphics.scene_reflections, "kept in the project file");
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -4012,8 +4300,9 @@ fn a_variables_nodes_follow_a_new_type_and_shape_and_lose_links_that_no_longer_f
     run(&mut session, "graph.variable.add", json!({"name": "count", "type": "number", "start": 3.0})).unwrap();
     let get = run(&mut session, "graph.node.add", json!({"kind": "variable", "position": [0, 0]})).unwrap()["node"].clone();
     run(&mut session, "graph.node.set", json!({"node": get, "name": "name", "value": "count"})).unwrap();
-    let log = run(&mut session, "graph.node.add", json!({"kind": "log", "position": [200, 0]})).unwrap()["node"].clone();
-    run(&mut session, "graph.link.add", json!({"from": {"node": get, "pin": "value"}, "to": {"node": log, "pin": "value"}})).unwrap();
+    // Greater Than's A takes a number only (Log would take any value).
+    let log = run(&mut session, "graph.node.add", json!({"kind": "greater", "position": [200, 0]})).unwrap()["node"].clone();
+    run(&mut session, "graph.link.add", json!({"from": {"node": get, "pin": "value"}, "to": {"node": log, "pin": "a"}})).unwrap();
 
     // A number becomes text: its Get node stays a Variable and now holds text, and the number link goes.
     run(&mut session, "graph.variable.set", json!({"name": "count", "type": "text"})).unwrap();
@@ -4035,16 +4324,21 @@ fn a_variables_nodes_follow_a_new_type_and_shape_and_lose_links_that_no_longer_f
     // One value becomes a list, which starts with items and gets list nodes.
     run(&mut session, "graph.variable.set", json!({"name": "count", "shape": "list", "start": ["a", "b"]})).unwrap();
     assert!(run(&mut session, "graph.variable.set", json!({"name": "count", "start": [1, 2]})).is_err(), "a list of text holds text");
-    let add = run(&mut session, "graph.node.add", json!({"kind": "listAdd", "position": [0, 200]})).unwrap()["node"].clone();
-    run(&mut session, "graph.node.set", json!({"node": add, "name": "item", "value": ["text"]})).unwrap();
-    run(&mut session, "graph.node.set", json!({"node": add, "name": "name", "value": "count"})).unwrap();
+    // Add to List, with a Get List of `count` linked in (choice 0 is Get List alone).
+    let add = run(&mut session, "graph.node.fromFile", json!({"variable": "count", "position": [0, 200], "choice": 1})).unwrap()["node"].clone();
+    assert!(
+        run(&mut session, "graph.node.set", json!({"node": add, "name": "name", "value": "count"})).is_err(),
+        "it names no list: it works on the one linked in"
+    );
     let name = run(&mut session, "graph.node.add", json!({"kind": "nameOf", "position": [0, 400]})).unwrap()["node"].clone();
     run(&mut session, "graph.link.add", json!({"from": {"node": name, "pin": "result"}, "to": {"node": add, "pin": "value"}})).unwrap();
     run(&mut session, "graph.variable.set", json!({"name": "count", "type": "number", "rename": "scores"})).unwrap();
     let graph = &session.graph().unwrap().graph;
     let id = u32::try_from(add.as_u64().unwrap()).unwrap();
-    assert_eq!(graph.value(id, "name"), Some(&json!("scores")), "list nodes follow the new name");
-    assert_eq!(graph.value(id, "item"), Some(&json!(["number", "text"])), "and what the list now holds");
+    let get = graph.link_into(id, "list").map(|l| l.from.node).expect("the Get List stays linked in");
+    assert_eq!(graph.value(get, "name"), Some(&json!("scores")), "its Get List follows the new name");
+    assert_eq!(graph.value(get, "item"), Some(&json!(["number", "text"])), "and what the list now holds");
+    assert_eq!(graph.value(id, "item"), Some(&json!(["number", "text"])), "and so does the node it feeds");
     assert!(graph.links.iter().all(|l| l.to.node != id || l.to.pin != "value"), "text no longer goes into a list of numbers");
     assert_eq!(graph.variable("scores").unwrap().start, json!([]), "text items do not fit numbers");
 
@@ -4087,9 +4381,8 @@ fn a_maps_key_type_changes_and_its_nodes_and_start_follow() {
         run(&mut session, "graph.variable.add", json!({"name": "bad", "type": "text", "shape": "map", "key": "wholeNumber", "start": {"easy": "?"}})).is_err(),
         "easy is no whole number"
     );
-    let set = run(&mut session, "graph.node.add", json!({"kind": "mapSet", "position": [0, 0]})).unwrap()["node"].clone();
-    run(&mut session, "graph.node.set", json!({"node": set, "name": "item", "value": ["text", "text"]})).unwrap();
-    run(&mut session, "graph.node.set", json!({"node": set, "name": "name", "value": "waves"})).unwrap();
+    // Set Map Value, with a Get Map of `waves` linked in.
+    let set = run(&mut session, "graph.node.fromFile", json!({"variable": "waves", "position": [0, 0], "choice": 1})).unwrap()["node"].clone();
     run(&mut session, "graph.variable.set", json!({"name": "waves", "key": "wholeNumber"})).unwrap();
     let graph = &session.graph().unwrap().graph;
     let id = u32::try_from(set.as_u64().unwrap()).unwrap();
@@ -4097,6 +4390,7 @@ fn a_maps_key_type_changes_and_its_nodes_and_start_follow() {
     assert_eq!(graph.variable("waves").unwrap().start, json!({}), "easy is no whole number, so the map starts empty");
     let (_, def) = graph.node_def(&bayleaf_script::visual::CATALOG, id).unwrap();
     assert_eq!(def.input("key").map(|p| p.ty), Some(bayleaf_graph::PinType::Int), "and its Key pin takes one");
+    assert!(graph.link_into(id, "map").is_some(), "the Get Map stays linked in");
 }
 
 /// Moves its object to x = the `hp` field of `Goblin.bdata`, each step.
@@ -4593,6 +4887,81 @@ fn a_tile_set_s_joined_groups_and_animated_tiles_are_set_by_command_and_painting
         assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), text, "{command} left it as it was");
     }
     std::fs::remove_file(&elsewhere).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn one_way_tiles_are_set_by_command_are_solid_and_stop_being_one_way_when_no_longer_solid() {
+    let registry = CommandRegistry::with_builtins();
+    let dir = std::env::temp_dir().join(format!("bayleaf-one-way-tiles-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut session = Session::default();
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
+    let image = bayleaf_render::Image { width: 16, height: 16, pixels: vec![200; 16 * 16 * 4] };
+    image.write_png(&dir.join("assets").join("ledges.png")).unwrap();
+    registry.execute(&mut session, "tileset.create", &json!({"image": "assets/ledges.png", "tileSize": [8, 8]})).unwrap();
+    let path = "assets/ledges.btileset";
+    let set = registry.execute(&mut session, "tileset.oneWay.set", &json!({"path": path, "tiles": [2, 1], "oneWay": true, "angle": 90})).unwrap();
+    assert_eq!(set["oneWay"], json!([{"tile": 1, "angle": 90.0}, {"tile": 2, "angle": 90.0}]));
+    assert_eq!(set["solid"], json!([1, 2]), "one-way tiles are solid");
+    assert!(registry.execute(&mut session, "tileset.oneWay.set", &json!({"path": path, "tiles": [4], "oneWay": true})).is_err(), "no fifth tile");
+    let fewer = registry.execute(&mut session, "tileset.oneWay.set", &json!({"path": path, "tiles": [2], "oneWay": false})).unwrap();
+    assert_eq!((fewer["oneWay"].as_array().map(Vec::len), &fewer["solid"]), (Some(1), &json!([1, 2])), "still solid, from every side");
+    registry.execute(&mut session, "tileset.solid.set", &json!({"path": path, "tiles": [1], "solid": false})).unwrap();
+    let read = registry.execute(&mut session, "tileset.get", &json!({"path": path})).unwrap()["tileSet"].clone();
+    assert!(read.get("oneWay").is_none(), "a tile no longer solid is no longer one-way: {read}");
+
+    let elsewhere = std::env::temp_dir().join(format!("bayleaf-elsewhere-one-way-{}.btileset", std::process::id()));
+    bayleaf_scene::tiles::TileSet::cut("assets/ledges.png", 16, 16, [8, 8]).unwrap().save(&elsewhere).unwrap();
+    let text = std::fs::read_to_string(&elsewhere).unwrap();
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&dir)).unwrap()));
+    assert!(registry.execute(&mut session, "tileset.oneWay.set", &json!({"path": elsewhere, "tiles": [0], "oneWay": true})).is_err(), "outside the folders");
+    assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), text);
+    std::fs::remove_file(&elsewhere).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn hexagon_groups_paint_on_hexagonal_maps_and_a_group_s_variants_and_joins_are_kept_until_given_or_their_group_goes() {
+    let registry = CommandRegistry::with_builtins();
+    let dir = std::env::temp_dir().join(format!("bayleaf-hex-groups-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut session = Session::default();
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
+    // 128 tiles of 2 by 2 pixels.
+    let image = bayleaf_render::Image { width: 32, height: 16, pixels: vec![200; 32 * 16 * 4] };
+    image.write_png(&dir.join("assets").join("hills.png")).unwrap();
+    registry.execute(&mut session, "tileset.create", &json!({"image": "assets/hills.png", "tileSize": [2, 2]})).unwrap();
+    let path = "assets/hills.btileset";
+    let variants = json!([{"pattern": 0, "tile": 100, "weight": 1.5}]);
+    let hills =
+        registry.execute(&mut session, "tileset.group.set", &json!({"path": path, "name": "Hills", "kind": "hex", "first": 0, "variants": variants})).unwrap();
+    assert_eq!(hills["group"]["tiles"].as_array().map(Vec::len), Some(64), "the 64 patterns from tile 0");
+    registry.execute(&mut session, "tileset.group.set", &json!({"path": path, "name": "Sea", "kind": "hex", "first": 64})).unwrap();
+    registry.execute(&mut session, "tileset.group.set", &json!({"path": path, "name": "Hills", "kind": "hex", "first": 0, "joins": ["Sea"]})).unwrap();
+    let again = registry.execute(&mut session, "tileset.group.set", &json!({"path": path, "name": "Hills", "kind": "hex", "first": 0})).unwrap();
+    assert_eq!((&again["group"]["variants"], &again["group"]["joins"]), (&variants, &json!(["Sea"])), "kept when not given");
+    assert!(
+        registry.execute(&mut session, "tileset.group.set", &json!({"path": path, "name": "Hills", "kind": "hex", "joins": ["Hills"]})).is_err(),
+        "a group does not join itself"
+    );
+
+    let map = json!({"tileSet": path, "cellSize": [1, 1], "color": [1, 1, 1, 1], "grid": "hexPointyTop"});
+    let ground = create(&registry, &mut session, json!({"name": "Ground", "components": {"tileMap": map}}));
+    registry.execute(&mut session, "tilemap.joined.paint", &json!({"id": ground, "group": "Sea", "cells": [[1, 0]]})).unwrap();
+    registry.execute(&mut session, "tilemap.joined.paint", &json!({"id": ground, "group": "Hills", "cells": [[0, 0]]})).unwrap();
+    let cells = registry.execute(&mut session, "tilemap.cells", &json!({"id": ground})).unwrap()["cells"].clone();
+    assert_eq!(cells, json!([[0, 0, 1], [1, 0, 64]]), "the hill joins the sea east of it (pattern 1), the sea keeps its own edge");
+    let square =
+        create(&registry, &mut session, json!({"name": "Square", "components": {"tileMap": {"tileSet": path, "cellSize": [1, 1], "color": [1, 1, 1, 1]}}}));
+    assert!(
+        registry.execute(&mut session, "tilemap.joined.paint", &json!({"id": square, "group": "Hills", "cells": [[0, 0]]})).is_err(),
+        "not on a square grid"
+    );
+
+    registry.execute(&mut session, "tileset.group.remove", &json!({"path": path, "name": "Sea"})).unwrap();
+    let set = registry.execute(&mut session, "tileset.get", &json!({"path": path})).unwrap()["tileSet"].clone();
+    assert!(set["groups"][0].get("joins").is_none(), "a group removed is no longer joined: {set}");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -5098,6 +5467,51 @@ fn light_bake_writes_each_area_s_light_beside_the_scene_names_it_and_stays_insid
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[test]
+fn a_bake_with_a_light_map_lays_out_the_still_floor_counts_its_texels_and_the_views_draw_the_floor_with_it() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-light-map-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let floor = json!({"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "still": true});
+    let floor = create(&registry, &mut session, json!({"name": "Floor", "components": {"mesh": floor}}));
+    let floor = bayleaf_core::StableId::parse_hex(&floor).unwrap();
+    let area = json!({"size": [2, 1, 2], "spacing": 1, "bounces": 1, "rays": 16, "baked": "", "lightMapDetail": 8});
+    create(&registry, &mut session, json!({"name": "Area", "components": {"bakedLightArea": area}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("yard.bscene")})).unwrap();
+
+    let job = crate::bake_cmds::prepare(&session, &json!({})).unwrap();
+    let progress = bayleaf_render::bake::BakeProgress::default();
+    let baked = crate::bake_cmds::run(&job, &progress).unwrap();
+    assert_eq!(progress.done(), job.steps(), "the light map's texels are counted among the steps, to the last");
+    let path = baked.result()["baked"][0]["path"].as_str().unwrap().to_owned();
+    let file = bayleaf_scene::baked::BakedLight::load(&dir.join(&path)).unwrap();
+    let map = file.light_map.as_ref().expect("an area with light map detail bakes a light map");
+    assert!(map.objects.iter().any(|o| o.object == floor), "the still floor is in it");
+    assert!(job.steps() > file.points(), "more steps than the grid's points");
+    for (id, value) in baked.names() {
+        registry.execute(&mut session, "scene.component.set", &json!({"id": id, "component": "bakedLightArea", "value": value})).unwrap();
+    }
+
+    // The views' frames (through the session's posed assets) find the baked file and draw the
+    // floor with its light map.
+    let mut materials = session.material_library();
+    let mut cache = bayleaf_render::assets::AssetCache::new();
+    let allow = |path: &std::path::Path| Ok(path.to_path_buf());
+    let mut files =
+        bayleaf_render::FileAssets { base: session.script_dir(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+    let graphics = crate::project_cmds::settings_of(&session).graphics;
+    let effects = bayleaf_render::Effects { show: false, allowed: graphics.effects.render(), camera: None };
+    let options = bayleaf_render::FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: graphics.shadows(), effects };
+    let camera = bayleaf_render::CameraView::framing(bayleaf_core::math::DVec3::ZERO, 2.0, 1.0);
+    let frame = bayleaf_render::extract_with(session.scene(), camera, options, &mut crate::animation::Posed::new(&mut files, &session));
+    assert_eq!(frame.baked_lights.len(), 1, "the area's baked light reaches the frame");
+    let item = frame.items.iter().find(|i| i.object == floor).expect("the floor is drawn");
+    assert_eq!(item.look.light_map, Some(0), "the floor draws with the area's light map");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A behaviour tree: while it sees the object named Player, it keeps it in `target` and walks to
 /// it; else it waits.
 fn chaser_tree() -> String {
@@ -5372,6 +5786,146 @@ fn a_script_finishes_the_run_function_that_called_it_from_inside_the_call() {
     assert!(refused.is_empty(), "{refused:?}");
     registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Text, file, list and map tree values: scripts read them and change them through the tree calls,
+/// agents set them through `behaviour.value.set`, each only with what fits, and `behaviour.get`
+/// gives them with their types.
+#[test]
+fn text_file_list_and_map_tree_values_are_read_and_set_by_scripts_and_agents() {
+    use bayleaf_graph::{Shape, VariableType};
+    let mut b = TreeBuild::new();
+    b.graph.add_variable("label", VariableType::Text, Some(json!("guard"))).unwrap();
+    b.value("crumb", VariableType::Prefab);
+    b.value("stops", VariableType::Text);
+    b.graph.retype_variable("stops", VariableType::Text, Shape::List, VariableType::Text).unwrap();
+    b.graph.set_variable("stops", None, Some(json!(["a"])), &[]).unwrap();
+    b.value("grades", VariableType::WholeNumber);
+    b.graph.retype_variable("grades", VariableType::WholeNumber, Shape::Map, VariableType::Text).unwrap();
+    b.graph.set_variable("grades", None, Some(json!({"ann": 1})), &[]).unwrap();
+    let root = b.node("root", json!({}));
+    let wait = b.node("wait", json!({"seconds": 100.0}));
+    b.under(root, "child", &[wait]);
+    let dir = behaviour_dir("lists", &b);
+    // Each step it keeps how many items `stops` has, how long `label` is and how many keys
+    // `grades` has; with one item it adds "x", and with two it sets `label` to "x"; with one key
+    // it keeps 7 under "x".
+    let lister = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "self_handle" (func $me (result i32)))
+            (import "bayleaf" "tree_text" (func $text (param i32 i32 i32 i32 i32) (result i32)))
+            (import "bayleaf" "tree_set_text" (func $set_text (param i32 i32 i32 i32 i32) (result i32)))
+            (import "bayleaf" "tree_list_len" (func $len (param i32 i32 i32) (result i32)))
+            (import "bayleaf" "tree_list_put" (func $put (param i32 i32 i32 i32 i32 i32) (result i32)))
+            (import "bayleaf" "state_set" (func $keep (param i32 i32 i32 i32 f64) (result i32)))
+            (import "bayleaf" "tree_map_count" (func $keys (param i32 i32 i32) (result i32)))
+            (import "bayleaf" "tree_map_put" (func $map_put (param i32 i32 i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "stops") (data (i32.const 110) "label") (data (i32.const 120) "x")
+            (data (i32.const 130) "stopCount") (data (i32.const 150) "labelLength")
+            (data (i32.const 170) "grades") (data (i32.const 180) "gradeCount")
+            ;; The slot of "x": kind 4 (text), where it is, its length.
+            (data (i32.const 200) "\04\00\00\00\78\00\00\00\01\00\00\00\00\00\00\00")
+            ;; The slot of 7: kind 1 (whole number).
+            (data (i32.const 220) "\01\00\00\00\07\00\00\00\00\00\00\00\00\00\00\00")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param f32) (local $n i32) (local $k i32)
+              (local.set $k (call $keys (call $me) (i32.const 170) (i32.const 6)))
+              (drop (call $keep (i32.const 0) (i32.const 0) (i32.const 180) (i32.const 10) (f64.convert_i32_s (local.get $k))))
+              (if (i32.eq (local.get $k) (i32.const 1))
+                (then (drop (call $map_put (call $me) (i32.const 170) (i32.const 6) (i32.const 120) (i32.const 1) (i32.const 220)))))
+              (local.set $n (call $len (call $me) (i32.const 100) (i32.const 5)))
+              (drop (call $keep (i32.const 0) (i32.const 0) (i32.const 130) (i32.const 9) (f64.convert_i32_s (local.get $n))))
+              (drop (call $keep (i32.const 0) (i32.const 0) (i32.const 150) (i32.const 11)
+                (f64.convert_i32_s (call $text (call $me) (i32.const 110) (i32.const 5) (i32.const 0) (i32.const 0)))))
+              (if (i32.eq (local.get $n) (i32.const 1))
+                (then (drop (call $put (call $me) (i32.const 100) (i32.const 5) (i32.const 0) (i32.const 0) (i32.const 200)))))
+              (if (i32.eq (local.get $n) (i32.const 2))
+                (then (drop (call $set_text (call $me) (i32.const 110) (i32.const 5) (i32.const 120) (i32.const 1)))))))"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("lister.wasm"), lister).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let tree = json!({"tree": "tree.bbehaviour", "rate": 10});
+    let guard = create(&registry, &mut session, json!({"name": "Guard", "components": {"behaviourTree": tree, "scripts": [{"module": "lister.wasm"}]}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("guard.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 6})).unwrap();
+    let report = |session: &mut Session| registry.execute(session, "behaviour.get", &json!({"id": guard})).unwrap();
+    let got = report(&mut session);
+    assert_eq!(got["values"]["stops"], json!(["a", "x"]), "the script added once, then read the list it changed: {got}");
+    assert_eq!(got["values"]["label"], json!("x"), "{got}");
+    assert_eq!(got["types"]["stops"], json!("list:text"), "{got}");
+    assert_eq!(got["types"]["crumb"], json!("prefab"), "{got}");
+    assert_eq!(got["values"]["grades"], json!({"ann": 1, "x": 7}), "the script kept a value under a new key: {got}");
+    assert_eq!(got["types"]["grades"], json!("map:text:whole"), "{got}");
+    let game = registry.execute(&mut session, "game.state", &Value::Null).unwrap();
+    assert_eq!(game["game"]["stopCount"], json!(2.0), "{game}");
+    assert_eq!(game["game"]["gradeCount"], json!(2.0), "the script read the map it changed: {game}");
+    assert_eq!(game["game"]["labelLength"], json!(1.0), "the script read the text it set: {game}");
+    let refused: Vec<&str> = session.console().iter().map(|l| l.text.as_str()).filter(|t| t.contains("cannot change the behaviour tree")).collect();
+    assert!(refused.is_empty(), "{refused:?}");
+
+    let set =
+        |session: &mut Session, name: &str, value: Value| registry.execute(session, "behaviour.value.set", &json!({"id": guard, "name": name, "value": value}));
+    set(&mut session, "label", json!("hello")).unwrap();
+    set(&mut session, "crumb", json!("props/crate.bprefab")).unwrap();
+    set(&mut session, "stops", json!(["p", "q"])).unwrap();
+    let got = report(&mut session);
+    assert_eq!(
+        (&got["values"]["label"], &got["values"]["crumb"], &got["values"]["stops"]),
+        (&json!("hello"), &json!("props/crate.bprefab"), &json!(["p", "q"]))
+    );
+    assert!(set(&mut session, "label", json!(5)).is_err(), "a text value holds text");
+    assert!(set(&mut session, "crumb", json!("props/crate.png")).is_err(), "a prefab value holds a prefab file");
+    assert!(set(&mut session, "stops", json!("p")).is_err(), "a list takes an array");
+    assert!(set(&mut session, "stops", json!([1])).is_err(), "a list of text holds text");
+    set(&mut session, "grades", json!({"bo": 3.4})).unwrap();
+    assert_eq!(report(&mut session)["values"]["grades"], json!({"bo": 3}), "a map is set whole, each value as its type holds it");
+    assert!(set(&mut session, "grades", json!([3])).is_err(), "a map takes an object");
+    assert!(set(&mut session, "grades", json!({"bo": "high"})).is_err(), "a map of whole numbers holds numbers");
+    set(&mut session, "crumb", Value::Null).unwrap();
+    assert_eq!(report(&mut session)["values"]["crumb"], json!(""), "null is no file");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A behaviour tree's values may be text, files, lists and maps by text, not maps by other keys; a
+/// list or map node named a value keeps the value's item type as the value changes type.
+#[test]
+fn tree_value_commands_take_text_files_lists_and_maps_and_their_nodes_follow() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);
+    run(&mut session, "graph.new", json!({"domain": "behaviour"})).unwrap();
+    run(&mut session, "graph.variable.add", json!({"name": "stops", "type": "text", "shape": "list", "start": ["a"]})).unwrap();
+    run(&mut session, "graph.variable.add", json!({"name": "crumb", "type": "prefab"})).unwrap();
+    run(&mut session, "graph.variable.add", json!({"name": "ammo", "type": "wholeNumber", "shape": "map", "start": {"pistol": 6}})).unwrap();
+    let by_number = json!({"name": "byNumber", "type": "text", "shape": "map", "key": "wholeNumber"});
+    assert!(run(&mut session, "graph.variable.add", by_number).is_err(), "a tree's maps have text keys");
+    let map_node = run(&mut session, "graph.node.add", json!({"kind": "mapSet"})).unwrap()["node"].as_u64().unwrap();
+    run(&mut session, "graph.node.set", json!({"node": map_node, "name": "name", "value": "ammo"})).unwrap();
+    let node = run(&mut session, "graph.node.add", json!({"kind": "listAdd"})).unwrap()["node"].as_u64().unwrap();
+    run(&mut session, "graph.node.set", json!({"node": node, "name": "name", "value": "stops"})).unwrap();
+    let item = |session: &mut Session| {
+        let graph = run(session, "graph.get", Value::Null).unwrap();
+        graph["graph"]["nodes"].as_array().unwrap().iter().find(|n| n["id"] == json!(node)).unwrap()["values"]["item"].clone()
+    };
+    assert_eq!(item(&mut session), json!(["list:text"]), "the node names a list of text");
+    run(&mut session, "graph.variable.set", json!({"name": "stops", "type": "vector"})).unwrap();
+    assert_eq!(item(&mut session), json!(["list:vector"]), "it follows the list's new item type");
+    run(&mut session, "graph.variable.set", json!({"name": "stops", "rename": "spots"})).unwrap();
+    let graph = run(&mut session, "graph.get", Value::Null).unwrap();
+    let named = graph["graph"]["nodes"].as_array().unwrap().iter().find(|n| n["id"] == json!(node)).unwrap()["values"]["name"].clone();
+    assert_eq!(named, json!("spots"), "and a rename");
+    assert!(run(&mut session, "graph.variable.set", json!({"name": "ammo", "key": "wholeNumber"})).is_err(), "a tree's maps have text keys");
+    run(&mut session, "graph.variable.set", json!({"name": "ammo", "type": "vector"})).unwrap();
+    let graph = run(&mut session, "graph.get", Value::Null).unwrap();
+    let held = graph["graph"]["nodes"].as_array().unwrap().iter().find(|n| n["id"] == json!(map_node)).unwrap()["values"]["item"].clone();
+    assert_eq!(held, json!(["map:text:vector"]), "a map node follows its map's new type");
+    run(&mut session, "graph.variable.set", json!({"name": "spots", "shape": "map"})).unwrap();
+    assert_eq!(item(&mut session), json!(["list:vector"]), "a list node names a list still, which the tree then says it is not");
 }
 
 #[test]
@@ -5760,6 +6314,43 @@ fn move_to_walks_round_a_wall_on_baked_ground_and_finds_a_new_way_when_the_targe
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Seen from the side, an agent on a Character 2D jumps up onto a block by physics (it leaves the
+/// ground going up), instead of being carried across.
+#[cfg(all(feature = "navigation", feature = "physics2d"))]
+#[test]
+fn an_agent_on_a_character_2d_jumps_by_physics() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let placed = |p: [f64; 3]| json!({"position": p, "rotation": [0, 0, 0], "scale": [1, 1, 1]});
+    let solid = |size: [f64; 2]| json!({"shape": "box", "size": size, "offset": [0, 0], "points": [], "friction": 0.5, "restitution": 0, "trigger": false});
+    create(&registry, &mut session, json!({"name": "Ground", "components": {"collider2d": solid([20.0, 1.0]), "transform": placed([0.0, -0.5, 0.0])}}));
+    create(&registry, &mut session, json!({"name": "Block", "components": {"collider2d": solid([4.0, 1.5]), "transform": placed([4.0, 0.75, 0.0])}}));
+    let area = json!({"flat": true, "sideView": true, "size": [20, 8, 2], "agentRadius": 0.3, "agentHeight": 1, "stepHeight": 0.2, "cellSize": 0.2, "jumpHeight": 2, "jumpDistance": 3});
+    create(&registry, &mut session, json!({"name": "Level", "components": {"navigationArea": area, "transform": placed([0.0, 3.0, 0.0])}}));
+    let body = json!({"height": 1, "radius": 0.25, "maxSlope": 45, "stepHeight": 0.2});
+    let walker = create(
+        &registry,
+        &mut session,
+        json!({"name": "Walker", "components": {"navigationAgent": {"speed": 4}, "characterBody2d": body, "transform": placed([-4.0, 0.5, 0.0])}}),
+    );
+    let id = bayleaf_core::StableId::parse_hex(&walker).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.02, "steps": 10})).unwrap();
+    let sent = registry.execute(&mut session, "navigation.agent.moveTo", &json!({"id": walker, "to": [4, 1.5, 0]})).unwrap();
+    assert_eq!(sent["status"], "moving", "{sent}");
+    let mut rose = 0.0f32;
+    for _ in 0..300 {
+        registry.execute(&mut session, "play.step", &json!({"seconds": 0.02})).unwrap();
+        let carried = session.play.as_ref().and_then(|p| p.physics.as_ref()).and_then(|p| p.character_velocity(id)).unwrap_or([0.0; 3]);
+        rose = rose.max(carried[1]);
+    }
+    assert!(rose > 2.0, "physics made the jump: the character carried a speed up of {rose}");
+    let at = session.scene().get::<bayleaf_scene::components::Transform>(id).unwrap().position;
+    assert!(at[1] > 1.5 && (at[0] - 4.0).abs() < 0.5, "on top of the block: {at:?}");
+    assert_eq!(crate::navigation::status(&session, id), Some("arrived"));
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+}
+
 #[cfg(not(feature = "navigation"))]
 #[test]
 fn without_navigation_its_commands_say_this_build_has_none() {
@@ -5767,6 +6358,61 @@ fn without_navigation_its_commands_say_this_build_has_none() {
     let mut session = Session::default();
     let refused = registry.execute(&mut session, "navigation.path", &json!({"from": [0, 0, 0], "to": [1, 0, 0]}));
     assert!(matches!(&refused, Err(CommandError::Failed(m)) if m.contains("no Navigation")), "{refused:?}");
+}
+
+/// Baking leaves a Navigation Obstacle out, so the baked ground runs under it; the Scene view's
+/// overlay shows the cells it cuts out of paths where it is now, follows it when it moves, and
+/// shows none once it no longer cuts paths.
+#[cfg(feature = "navigation")]
+#[test]
+fn navigation_overlay_shows_what_an_obstacle_cuts_where_it_is() {
+    use bayleaf_core::math::DVec3;
+
+    let dir = std::env::temp_dir().join(format!("bayleaf-navigation-cut-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    let placed = |p: [f64; 3], s: [f64; 3]| json!({"position": p, "rotation": [0, 0, 0], "scale": s});
+    create(&registry, &mut session, json!({"name": "Floor", "components": {"collider": collider, "transform": placed([0.0, -0.5, 0.0], [20.0, 1.0, 20.0])}}));
+    let area =
+        create(&registry, &mut session, json!({"name": "Ground", "components": {"navigationArea": {}, "transform": placed([0.0, 1.0, 0.0], [1.0, 1.0, 1.0])}}));
+    let block = create(
+        &registry,
+        &mut session,
+        json!({"name": "Block", "components": {"collider": collider, "navigationObstacle": {}, "transform": placed([3.0, 0.5, 0.0], [2.0, 1.0, 2.0])}}),
+    );
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("cut.bscene")})).unwrap();
+    registry.execute(&mut session, "navigation.bake", &json!({"id": area})).unwrap();
+
+    // What the Scene view draws, read as agents read it: navigation.overlay.
+    let read = |session: &mut Session| registry.execute(session, "navigation.overlay", &json!({"limit": 4096})).unwrap();
+    let middle = |overlay: &serde_json::Value| -> Option<DVec3> {
+        let points = overlay["cut"].get(0)?["points"].as_array()?;
+        let sum: DVec3 = points.iter().map(|p| DVec3::new(p[0].as_f64().unwrap(), p[1].as_f64().unwrap(), p[2].as_f64().unwrap())).sum();
+        (!points.is_empty()).then(|| sum / points.len() as f64)
+    };
+    let overlay = crate::navigation::overlay(&session);
+    let near = |p: DVec3, x: f64| (p.x - x).abs() < 0.5 && p.z.abs() < 0.5;
+    let under = overlay.areas.iter().any(|a| a.cells.iter().any(|c| near(a.origin + DVec3::from(c[0] + c[2]) * 0.5, 3.0)));
+    assert!(under, "baking leaves the obstacle out, so the ground runs under it");
+    let listed = read(&mut session);
+    let walkable: u64 = listed["areas"].as_array().unwrap().iter().map(|a| a["cells"].as_u64().unwrap()).sum();
+    let cut: u64 = listed["cut"].as_array().unwrap().iter().map(|a| a["cells"].as_u64().unwrap()).sum();
+    assert!(cut > 0 && cut < walkable, "it cuts some of the ground, not all: {cut} of {walkable}");
+    assert!(middle(&listed).is_some_and(|p| near(p, 3.0)), "round where it stands: {listed}");
+    let few = registry.execute(&mut session, "navigation.overlay", &json!({"limit": 1})).unwrap();
+    assert!(few["truncated"] == true || cut == 1, "a smaller limit says what it left out: {few}");
+
+    let params = json!({"id": block, "component": "transform", "value": placed([-4.0, 0.5, 0.0], [2.0, 1.0, 2.0])});
+    registry.execute(&mut session, "scene.component.set", &params).unwrap();
+    let moved = read(&mut session);
+    assert!(middle(&moved).is_some_and(|p| near(p, -4.0)), "the cut follows it without baking again: {moved}");
+
+    let params = json!({"id": block, "component": "navigationObstacle", "value": {"shape": "box", "size": [1, 1, 1], "cutPaths": false}});
+    registry.execute(&mut session, "scene.component.set", &params).unwrap();
+    assert_eq!(read(&mut session)["cut"], json!([]), "one that only makes agents step aside cuts nothing");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A copy of a baked Navigation Area names the same baked file; baking gives the copy a file of its
@@ -6018,4 +6664,927 @@ fn a_native_export_stops_its_build_when_asked() {
     assert!(steps.contains(&Step::Building), "it got to the build: {steps:?}");
     assert!(!job.folder().exists(), "the game's folder is written only once the player is built");
     std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn players_rebind_actions_which_is_kept_between_plays_and_conflicts_are_told() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-rebinding-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    std::fs::write(dir.join("walker.wasm"), action_reader(&[("Jump", "jump"), ("Fire", "fire")])).unwrap();
+    create(&registry, &mut session, json!({"name": "Walker", "components": {"scripts": [{"module": "walker.wasm"}]}}));
+    let bindings = |registry: &CommandRegistry, session: &mut Session, action: &str| -> Vec<String> {
+        let all = registry.execute(session, "input.bindings", &Value::Null).unwrap();
+        let found = all["actions"].as_array().unwrap().iter().find(|a| a["action"] == action).unwrap().clone();
+        found["bindings"].as_array().unwrap().iter().map(|b| b["binding"].as_str().unwrap().to_owned()).collect()
+    };
+    let game = |session: &Session, key: &str| session.game_state().and_then(|s| s.game.get(key).copied()).unwrap_or(f64::NAN);
+    let kept = dir.join(crate::input_cmds::BINDINGS_FILE);
+    let original = bindings(&registry, &mut session, "Player/Jump");
+    assert!(!original.is_empty() && !kept.exists(), "the Input Map's bindings, and nothing kept yet");
+
+    // A binding another action of the map has is told as a conflict, and kept all the same.
+    let set = registry.execute(&mut session, "input.bindings.set", &json!({"action": "Jump", "bindings": ["key:F", "mouse:Left"]})).unwrap();
+    assert_eq!(set["action"], "Player/Jump");
+    assert_eq!(set["sharedWith"][0]["action"], "Player/Fire", "{set}");
+    assert!(kept.is_file(), "kept for the next plays");
+    assert!(registry.execute(&mut session, "input.bindings.set", &json!({"action": "Nowhere", "bindings": []})).is_err());
+    assert!(registry.execute(&mut session, "input.bindings.set", &json!({"action": "Jump", "bindings": ["key:"]})).is_err());
+
+    // Play reads the player's bindings over the Input Map's.
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.input", &json!({"keys": ["F"]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(game(&session, "jump"), 1.0, "the player's binding");
+    registry.execute(&mut session, "play.input", &json!({"keys": ["Space"]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(game(&session, "jump"), 0.0, "the Input Map's is overridden");
+
+    // Listening: what is held counts once let go; the next press is the binding, and nothing
+    // reads meanwhile.
+    assert!(registry.execute(&mut session, "input.bindings.listen", &json!({"action": "Jump", "slot": 5})).is_err(), "past the end");
+    registry.execute(&mut session, "input.bindings.listen", &json!({"action": "Jump", "slot": 1})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.input", &json!({"keys": ["Space", "G"], "buttons": 1})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(game(&session, "fire"), 0.0, "no action reads while listening");
+    let after = registry.execute(&mut session, "input.bindings", &Value::Null).unwrap();
+    assert_eq!(after["listening"], Value::Null);
+    assert_eq!(after["rebound"]["binding"], "key:G", "{after}");
+    assert_eq!(bindings(&registry, &mut session, "Player/Jump"), ["key:F", "key:G"]);
+    // Esc cancels, and leaves the bindings be.
+    registry.execute(&mut session, "play.input", &json!({"keys": []})).unwrap();
+    registry.execute(&mut session, "input.bindings.listen", &json!({"action": "Jump"})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.input", &json!({"keys": ["Escape"]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(bindings(&registry, &mut session, "Player/Jump"), ["key:F", "key:G"]);
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    assert!(registry.execute(&mut session, "input.bindings.listen", &json!({"cancel": true})).is_err(), "only in play mode");
+
+    // Another session of the project reads them back; resetting goes back to the Input Map's.
+    let mut again = Session::default();
+    registry.execute(&mut again, "project.open", &json!({"path": dir})).unwrap();
+    assert_eq!(bindings(&registry, &mut again, "Player/Jump"), ["key:F", "key:G"]);
+    let reset = registry.execute(&mut again, "input.bindings.reset", &json!({"action": "Jump"})).unwrap();
+    assert!(reset["actions"].as_array().unwrap().iter().all(|a| a["changed"] == false), "{reset}");
+    assert_eq!(bindings(&registry, &mut again, "Player/Jump"), original);
+
+    // A bindings file that does not read is told at play start, and play goes on.
+    std::fs::write(&kept, "{").unwrap();
+    registry.execute(&mut again, "play.start", &Value::Null).unwrap();
+    assert!(again.console().iter().any(|l| l.text.contains("player's bindings")), "{:?}", again.console());
+    registry.execute(&mut again, "play.stop", &Value::Null).unwrap();
+
+    // Agents keep them only inside their write roots.
+    let scenes = dir.join("scenes");
+    again.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&scenes)).unwrap()));
+    std::fs::remove_file(&kept).unwrap();
+    assert!(registry.execute(&mut again, "input.bindings.set", &json!({"action": "Jump", "bindings": ["key:H"]})).is_err());
+    assert!(!kept.exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn players_rebind_an_object_s_own_input_map_kept_by_its_file() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-own-rebinding-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    let asset = json!({"maps": [{"name": "Player", "actions": [{"name": "Jump", "kind": "trigger", "bindings": ["key:K"]}]}]});
+    registry.execute(&mut session, "input.asset.set", &json!({"path": "second.binput", "asset": asset})).unwrap();
+    std::fs::write(dir.join("jumper.wasm"), action_reader(&[("Jump", "jump")])).unwrap();
+    let two =
+        create(&registry, &mut session, json!({"name": "Two", "components": {"inputMap": {"asset": "second.binput"}, "scripts": [{"module": "jumper.wasm"}]}}));
+    let plain = create(&registry, &mut session, json!({"name": "Plain"}));
+    let bindings = |registry: &CommandRegistry, session: &mut Session, object: &Value| -> Vec<String> {
+        let all = registry.execute(session, "input.bindings", &json!({"object": object})).unwrap();
+        let jump = all["actions"].as_array().unwrap().iter().find(|a| a["action"] == "Player/Jump").unwrap().clone();
+        jump["bindings"].as_array().unwrap().iter().map(|b| b["binding"].as_str().unwrap().to_owned()).collect()
+    };
+    let two = json!(two);
+    let project = registry.execute(&mut session, "input.bindings", &Value::Null).unwrap();
+    assert_eq!(bindings(&registry, &mut session, &two), ["key:K"], "the object's own map, not the project's");
+    let none = registry.execute(&mut session, "input.bindings", &json!({"object": plain})).unwrap_err().to_string();
+    assert!(none.contains("no Input Map of its own"), "{none}");
+
+    // Set outside play, it is kept by the object's Input Map file; the project's stay.
+    registry.execute(&mut session, "input.bindings.set", &json!({"object": two, "action": "Jump", "bindings": ["key:L"]})).unwrap();
+    let kept = dir.join(crate::input_cmds::BINDINGS_FILE);
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+    assert_eq!(file["maps"]["second.binput"]["Player/Jump"], json!(["key:L"]), "{file}");
+    assert_eq!(registry.execute(&mut session, "input.bindings", &Value::Null).unwrap(), project, "the project's bindings are left as they were");
+
+    // Play reads them over the file's; listening takes the next press for the object's own map.
+    let game = |session: &Session| session.game_state().and_then(|s| s.game.get("jump").copied()).unwrap_or(f64::NAN);
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.input", &json!({"keys": ["L"]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(game(&session), 1.0, "the player's binding of the object's own map");
+    registry.execute(&mut session, "play.input", &json!({"keys": []})).unwrap();
+    registry.execute(&mut session, "input.bindings.listen", &json!({"object": two, "action": "Jump"})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.input", &json!({"keys": ["M"]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(bindings(&registry, &mut session, &two), ["key:M"]);
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+    assert_eq!(file["maps"]["second.binput"]["Player/Jump"], json!(["key:M"]), "kept at the step's end: {file}");
+    assert!(registry.execute(&mut session, "input.bindings.listen", &json!({"object": plain, "action": "Jump"})).is_err());
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+
+    // Reset, the file keeps nothing for the object's map.
+    registry.execute(&mut session, "input.bindings.reset", &json!({"object": two})).unwrap();
+    assert_eq!(bindings(&registry, &mut session, &two), ["key:K"]);
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+    assert!(file.get("maps").is_none() && file["version"] == 1, "{file}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn fingers_and_on_screen_controls_drive_actions_and_gestures_are_told() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-touch-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    let touch = json!({"start": "", "touch": {"mouseFromTouch": false}, "maps": [{"name": "Touch", "actions": [
+        {"name": "Jump", "kind": "trigger", "bindings": ["touch:Tap", "screen:Jump"]},
+        {"name": "Walk", "kind": "value", "bindings": ["screen:Stick/X+"]},
+        {"name": "Zoom", "kind": "value", "bindings": ["touch:PinchOut"]}
+    ]}]});
+    registry.execute(&mut session, "input.asset.set", &json!({"path": "input/touch.binput", "asset": touch})).unwrap();
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("input/touch.binput")).unwrap()).unwrap();
+    assert_eq!(written["version"], json!(crate::input_cmds::VERSION));
+    assert_eq!(written["touch"]["mouseFromTouch"], false);
+    // A version 2 file, from before touch, reads with the usual settings.
+    let mut old = written.clone();
+    old["version"] = json!(2);
+    old.as_object_mut().unwrap().remove("touch");
+    old["maps"][0]["actions"] = json!([{"name": "Jump", "kind": "trigger", "bindings": ["key:Space"]}]);
+    std::fs::write(dir.join("input/old.binput"), old.to_string()).unwrap();
+    let read = registry.execute(&mut session, "input.asset", &json!({"path": "input/old.binput"})).unwrap();
+    assert_eq!(read["asset"]["touch"]["mouseFromTouch"], true, "{read}");
+
+    std::fs::write(dir.join("toucher.wasm"), action_reader(&[("Jump", "jump"), ("Walk", "walk"), ("Zoom", "zoom")])).unwrap();
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Toucher", "components": {"scripts": [{"module": "toucher.wasm"}], "inputMap": {"asset": "input/touch.binput", "start": ""}}}),
+    );
+    let game = |session: &Session, key: &str| session.game_state().and_then(|s| s.game.get(key).copied()).unwrap_or(f64::NAN);
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    // A quick still touch taps once it lifts.
+    registry.execute(&mut session, "play.input", &json!({"keys": [], "touches": [{"id": 1, "x": 0.2, "y": 0.1}]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    let state = registry.execute(&mut session, "input.state", &Value::Null).unwrap();
+    assert_eq!(state["touch"]["touches"].as_array().map(Vec::len), Some(1), "{state}");
+    assert_eq!(game(&session, "jump"), 0.0, "not while down");
+    registry.execute(&mut session, "play.input", &json!({"keys": []})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(game(&session, "jump"), 1.0, "a tap");
+    let state = registry.execute(&mut session, "input.state", &Value::Null).unwrap();
+    assert_eq!(state["touch"]["gestures"]["tap"], true, "{state}");
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(game(&session, "jump"), 0.0, "once");
+
+    // Two fingers spreading apart pinch out.
+    registry.execute(&mut session, "play.input", &json!({"keys": [], "touches": [{"id": 1, "x": -0.1, "y": 0}, {"id": 2, "x": 0.1, "y": 0}]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.input", &json!({"keys": [], "touches": [{"id": 1, "x": -0.3, "y": 0}, {"id": 2, "x": 0.3, "y": 0}]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert!(game(&session, "zoom") > 0.0, "spread apart");
+    let state = registry.execute(&mut session, "input.state", &Value::Null).unwrap();
+    assert!(state["touch"]["gestures"]["pinch"].as_f64().unwrap() > 1.0, "{state}");
+
+    // On-screen controls, by element name.
+    registry.execute(&mut session, "play.input", &json!({"keys": [], "screen": {"Jump": {"pressed": true}, "Stick": {"x": 3, "y": 0}}})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!((game(&session, "jump"), game(&session, "walk")), (1.0, 1.0), "pressed, and the stick leans at most 1");
+    assert!(registry.execute(&mut session, "play.input", &json!({"keys": [], "touches": [{"id": 1, "x": 0, "y": 0}, {"id": 1, "x": 1, "y": 0}]})).is_err());
+
+    // Vibration: none until the gamepad can.
+    let state = registry.execute(&mut session, "input.state", &Value::Null).unwrap();
+    assert_eq!(state["vibration"]["canVibrate"], false);
+    registry.execute(&mut session, "play.input", &json!({"keys": [], "pad": {"axes": [0, 0, 0, 0, 0, 0], "buttons": []}, "padVibrates": true})).unwrap();
+    let state = registry.execute(&mut session, "input.state", &Value::Null).unwrap();
+    assert_eq!(state["vibration"]["canVibrate"], true);
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Hostile params for the visual script debugger, in play mode with a script running: nothing
+/// panics, a refusal changes neither the scene nor the breakpoints, and no file is written but the
+/// breakpoints' own.
+#[test]
+fn hostile_script_debug_params_change_nothing() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-script-debug-hostile-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    script_file(&dir.join("walker.bscript"), &[("log", json!({ "message": "hello" }))]);
+    let real = create(&registry, &mut session, json!({"name": "Walker", "components": {"scripts": [{"module": "walker.bscript"}]}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("walk.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    let hostile = [
+        json!({"file": "../../outside.bscript", "node": 1, "on": true}),
+        json!({"file": "C:/Windows/win.ini", "node": 1, "on": true}),
+        json!({"file": format!("{}.bscript", "x".repeat(10_000)), "node": u32::MAX, "on": true}),
+        json!({"file": "walker.bscript", "node": -1, "on": "yes"}),
+        json!({"file": "walker.bscript", "node": 99_999, "on": true}),
+        json!({"file": "", "node": 1, "on": true}),
+        json!({"file": "walker.bscript", "object": "0".repeat(32)}),
+        json!({"file": "walker.bscript", "object": "not-hex"}),
+        json!({"file": null, "object": real}),
+        json!({"file": 5}),
+        json!({"file": "\u{0}.bscript", "node": 1, "on": false, "extra": 1}),
+        json!({"unexpected": true}),
+    ];
+    let ids: Vec<_> = registry.list(&session).into_iter().map(|c| c.id).filter(|id| id.starts_with("script.debug.")).collect();
+    assert_eq!(ids.len(), 5, "{ids:?}");
+    for id in &ids {
+        for bad in &hostile {
+            let (scene, breakpoints) =
+                (session.scene().to_doc(), registry.execute(&mut session, "script.debug.state", &json!({})).unwrap()["breakpoints"].clone());
+            if registry.execute(&mut session, id, bad).is_err() {
+                assert_eq!(session.scene().to_doc(), scene, "{id} changed the scene on failure with {bad}");
+                let after = registry.execute(&mut session, "script.debug.state", &json!({})).unwrap()["breakpoints"].clone();
+                assert_eq!(after, breakpoints, "{id} changed the breakpoints on failure with {bad}");
+            }
+        }
+    }
+    let written: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(written.iter().all(|name| ["walker.bscript", "walk.bscene", ".user"].contains(&name.as_str())), "{written:?}");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A visual script's function that a tree calls with Run Function reads a tree value (Tree Value),
+/// sets another (Set Tree Value) and ends the task (Finish Tree Task); the tree goes on.
+#[test]
+fn a_visual_script_reads_and_sets_tree_values_and_finishes_the_task_that_called_it() {
+    use bayleaf_graph::{Graph, Link, PinRef, VariableType};
+    // The tree: x starts at 5; it calls `aim` and waits for the script, then sets `done`.
+    let mut b = TreeBuild::new();
+    b.graph.add_variable("x", VariableType::Number, Some(json!(5.0))).unwrap();
+    b.value("y", VariableType::Number);
+    b.value("done", VariableType::TrueFalse);
+    let root = b.node("root", json!({}));
+    let sequence = b.node("sequence", json!({}));
+    b.under(root, "child", &[sequence]);
+    let call = b.node("runFunction", json!({"function": "aim", "finish": "When the Script Says"}));
+    let set = b.flag("setValue", "done", json!({"value": true}));
+    b.under(sequence, "children", &[call, set]);
+    let dir = behaviour_dir("visual-tree-nodes", &b);
+    // The script's `aim` keeps y = 2 × x in the tree, then says the task succeeded.
+    let catalog = &bayleaf_script::visual::CATALOG;
+    let mut script = Graph::empty(catalog);
+    script.add_function("aim").unwrap();
+    let mut node = |kind: &str, values: Value| {
+        let id = script.add_node(catalog, kind, [0.0, 0.0]).unwrap();
+        for (k, v) in values.as_object().unwrap() {
+            script.set_value(catalog, id, k, v.clone()).unwrap();
+        }
+        id
+    };
+    let begin = node("functionStart", json!({"function": "aim"}));
+    let x = node("treeValue", json!({"name": "x"}));
+    let twice = node("multiply", json!({"b": 2.0}));
+    let set_y = node("setTreeValue", json!({"name": "y"}));
+    let finish = node("finishTreeTask", json!({}));
+    for (from, out, to, input) in [(x, "value", twice, "a"), (twice, "result", set_y, "value"), (begin, "then", set_y, "run"), (set_y, "then", finish, "run")] {
+        script.connect(catalog, Link { from: PinRef::new(from, out), to: PinRef::new(to, input) }).unwrap();
+    }
+    assert!(bayleaf_script::visual::compile(&script).is_ok(), "{:?}", bayleaf_script::visual::compile(&script).err());
+    std::fs::write(dir.join("aim.bscript"), script.to_json()).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let tree = json!({"tree": "tree.bbehaviour", "rate": 10});
+    let archer = create(&registry, &mut session, json!({"name": "Archer", "components": {"behaviourTree": tree, "scripts": [{"module": "aim.bscript"}]}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("range.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 5})).unwrap();
+    let report = registry.execute(&mut session, "behaviour.get", &json!({"id": archer})).unwrap();
+    assert_eq!(report["values"]["y"], json!(10.0), "the script read x and set y: {report}");
+    assert_eq!(report["values"]["done"], json!(true), "the script finished the task, so the tree went on: {report}");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn capturing_reflections_asks_the_scene_s_volumes_and_an_edit_asks_them_too() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let plain = create(&registry, &mut session, json!({"name": "Plain"}));
+    assert!(registry.execute(&mut session, "render.reflections.capture", &json!({})).is_err(), "no volume to capture");
+    let volume = create(&registry, &mut session, json!({"name": "Room", "components": {"reflectionVolume": null}}));
+    let id = bayleaf_core::StableId::parse_hex(&volume).unwrap();
+    let asked = |session: &Session| session.scene.reflection_captures(id);
+    let before = asked(&session);
+    let result = registry.execute(&mut session, "render.reflections.capture", &json!({"id": volume})).unwrap();
+    assert_eq!(result["volumes"], json!([volume]));
+    assert_ne!(asked(&session), before, "the volume is asked to draw again");
+    assert!(registry.execute(&mut session, "render.reflections.capture", &json!({"id": plain})).is_err(), "an object without a volume");
+    let before = asked(&session);
+    registry.execute(&mut session, "scene.object.moveUp", &json!({"id": volume})).unwrap();
+    assert_ne!(asked(&session), before, "an edit asks the volumes to draw the changed scene");
+}
+
+/// Everything about reflections by command alone, as an agent does it: a Reflection Volume made,
+/// changed and captured; Screen Reflections set in a post-processing asset and turned off and on
+/// for the project; and the result seen through `scene.render`.
+#[test]
+fn reflections_are_made_set_captured_and_seen_by_command_alone() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-reflections-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let project = base.join("Shiny");
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap();
+    run(&mut session, "project.new", json!({"path": project}));
+    run(&mut session, "scene.new", json!({}));
+
+    // Screen Reflections in a post-processing asset the scene uses; out-of-range settings are refused.
+    let made = run(&mut session, "asset.create", json!({"kind": "postProcessing", "folder": project, "name": "shiny"}));
+    let path = made["path"].as_str().unwrap().to_owned();
+    let mut post = run(&mut session, "post.get", json!({"path": path}))["post"].clone();
+    assert_eq!(post["reflections"]["enabled"], false, "off in a new asset");
+    post["reflections"] = json!({"enabled": true, "intensity": 1, "maxDistance": 20, "steps": 64});
+    run(&mut session, "post.set", json!({"path": path, "post": post}));
+    for (field, value) in [("steps", json!(2)), ("steps", json!(4000)), ("intensity", json!(1.5)), ("maxDistance", json!(-1))] {
+        let mut bad = post.clone();
+        bad["reflections"][field] = value.clone();
+        assert!(registry.execute(&mut session, "post.set", &json!({"path": path, "post": bad})).is_err(), "{field} {value} is refused");
+    }
+    assert_eq!(run(&mut session, "post.get", json!({"path": path}))["post"]["reflections"]["steps"], 64, "the refused ones changed nothing");
+    run(&mut session, "scene.settings.set", json!({"postProcessing": "shiny.bpost"}));
+    let effects = |session: &mut Session, on: bool| {
+        run(session, "project.settings.set", json!({"settings": {"graphics": {"effects": {"reflections": on}}}}));
+        assert_eq!(run(session, "project.settings", json!({}))["settings"]["graphics"]["effects"]["reflections"], on);
+    };
+
+    // A mirror floor, a red cube above it lit from behind the camera, and the camera.
+    let transform = |position: [f32; 3], rotation: [f32; 3], scale: [f32; 3]| json!({"position": position, "rotation": rotation, "scale": scale});
+    let floor = json!({"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0.05});
+    create(&registry, &mut session, json!({"name": "Floor", "components": {"mesh": floor, "transform": transform([0.0; 3], [0.0; 3], [20.0, 1.0, 20.0])}}));
+    let cube = json!({"model": "shapes/Cube.glb", "color": [1, 0, 0, 1], "metallic": 0, "roughness": 0.9});
+    create(&registry, &mut session, json!({"name": "Cube", "components": {"mesh": cube, "transform": transform([0.0, 1.5, 0.0], [0.0; 3], [2.0; 3])}}));
+    let sun = json!({"color": [1, 1, 1], "intensity": 3});
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Sun", "components": {"directionalLight": sun, "transform": transform([0.0; 3], [-20.0, 0.0, 0.0], [1.0; 3])}}),
+    );
+    let lens = json!({"projection": "perspective", "fov": 50, "size": 5, "near": 0.1, "far": 100});
+    let camera = create(
+        &registry,
+        &mut session,
+        json!({"name": "Camera", "components": {"camera": lens, "transform": transform([0.0, 2.0, 7.0], [-12.0, 0.0, 0.0], [1.0; 3])}}),
+    );
+
+    let render = |session: &mut Session, name: &str| -> Option<Vec<[u8; 3]>> {
+        let png = base.join(name);
+        registry.execute(session, "scene.render", &json!({"path": png, "width": 64, "height": 64, "camera": camera})).ok()?;
+        let image = bayleaf_render::assets::load_image(&png).ok()?;
+        Some(image.rgba.chunks(4).map(|p| [p[0], p[1], p[2]]).collect())
+    };
+    let red = |pixels: &[[u8; 3]]| pixels.iter().filter(|[r, g, b]| u32::from(*r) > u32::from(*g) + 60 && u32::from(*r) > u32::from(*b) + 60).count();
+    effects(&mut session, false);
+    let Some(plain) = render(&mut session, "plain.png") else {
+        assert!(std::env::var_os("BAYLEAF_GPU_REQUIRED").is_none(), "scene.render drew nothing");
+        return; // no GPU here
+    };
+    effects(&mut session, true);
+    let screen = render(&mut session, "screen.png").unwrap();
+    assert!(red(&screen) > red(&plain) + 20, "with Screen Reflections the floor shows the red cube: {} red pixels, {} before", red(&screen), red(&plain));
+
+    // A Reflection Volume: made, changed (an impossible resolution refused), captured, seen.
+    effects(&mut session, false);
+    let volume = create(&registry, &mut session, json!({"name": "Room", "components": {"reflectionVolume": null}}));
+    let room = json!({"size": [16, 8, 16], "blendDistance": 1, "intensity": 1, "resolution": 64, "update": "once"});
+    run(&mut session, "scene.component.set", json!({"id": volume, "component": "reflectionVolume", "value": room}));
+    run(&mut session, "scene.component.set", json!({"id": volume, "component": "transform", "value": transform([0.0, 3.0, 4.0], [0.0; 3], [1.0; 3])}));
+    let mut bad = room.clone();
+    bad["resolution"] = json!(5);
+    assert!(registry.execute(&mut session, "scene.component.set", &json!({"id": volume, "component": "reflectionVolume", "value": bad})).is_err());
+    let captured = run(&mut session, "render.reflections.capture", json!({"id": volume}));
+    assert_eq!(captured["volumes"], json!([volume]));
+    let volumed = render(&mut session, "volume.png").unwrap();
+    let changed = plain.iter().zip(&volumed).filter(|(a, b)| a != b).count();
+    assert!(changed > 100, "the volume's pictures change what the floor reflects: {changed} pixels");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// A module that draws: a line and a label on every drawing, a point while its object is
+/// selected, a wire box in each update, and `extra` more lines on each drawing. Its drawing also
+/// tries to move its object.
+fn drawing_wasm(extra: u32) -> Vec<u8> {
+    let json = r#"{\"properties\": [[\"speed\", 1.0]], \"draw\": true, \"drawSelected\": true}"#;
+    let len = json.replace("\\\"", "\"").len();
+    wat::parse_str(format!(
+        r#"(module
+            (import "bayleaf" "transform_get" (func $get (param i32)))
+            (import "bayleaf" "transform_set" (func $set (param i32)))
+            (import "bayleaf" "draw" (func $draw (param i32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32) (result i32)))
+            (import "bayleaf" "draw_text" (func $text (param i32 i32 f32 f32 f32 f32 f32 f32 f32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 120) "Here")
+            (data (i32.const 400) "{json}")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_describe") (result i64) (i64.or (i64.shl (i64.const 400) (i64.const 32)) (i64.const {len})))
+            (func (export "bayleaf_update") (param $dt f32)
+              (drop (call $draw (i32.const 3) (f32.const 0) (f32.const 0) (f32.const 0) (f32.const 1) (f32.const 1) (f32.const 1) (f32.const 0)
+                (f32.const 0) (f32.const 1) (f32.const 0) (f32.const 1))))
+            (func (export "bayleaf_draw") (local $i i32)
+              (call $get (i32.const 0))
+              (f32.store (i32.const 0) (f32.const 50))
+              (call $set (i32.const 0))
+              (drop (call $draw (i32.const 0) (f32.const 0) (f32.const 0) (f32.const 0) (f32.const 0) (f32.const 2) (f32.const 0) (f32.const 0)
+                (f32.const 1) (f32.const 0) (f32.const 0) (f32.const 1)))
+              (drop (call $text (i32.const 120) (i32.const 4) (f32.const 0) (f32.const 3) (f32.const 0) (f32.const 1) (f32.const 1) (f32.const 1) (f32.const 1)))
+              (block $done (loop $more
+                (br_if $done (i32.ge_u (local.get $i) (i32.const {extra})))
+                (drop (call $draw (i32.const 0) (f32.const 0) (f32.const 0) (f32.const 0) (f32.const 1) (f32.const 0) (f32.const 0) (f32.const 0)
+                  (f32.const 1) (f32.const 1) (f32.const 1) (f32.const 1)))
+                (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                (br $more))))
+            (func (export "bayleaf_draw_selected")
+              (drop (call $draw (i32.const 6) (f32.const 0) (f32.const 1) (f32.const 0) (f32.const 0) (f32.const 0) (f32.const 0) (f32.const 0)
+                (f32.const 1) (f32.const 1) (f32.const 0) (f32.const 1)))))"#
+    ))
+    .unwrap()
+}
+
+fn drawn_kinds(drawings: &Value) -> Vec<String> {
+    drawings["drawings"].as_array().unwrap().iter().map(|d| d["kind"].as_str().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn scripts_draw_in_the_editor_outside_play_and_scene_drawings_reads_their_shapes() {
+    let (registry, mut session, id, dir) = scripted_scene("drawings", &drawing_wasm(0));
+    let other = create(&registry, &mut session, json!({"name": "Other"}));
+    registry.execute(&mut session, "scene.save", &Value::Null).unwrap();
+    let before = session.scene().to_doc();
+    let drawings = registry.execute(&mut session, "scene.drawings", &json!({})).unwrap();
+    assert_eq!(drawn_kinds(&drawings), ["line", "text"], "outside play, without starting the script: {drawings}");
+    let line = &drawings["drawings"][0];
+    assert_eq!((line["object"].as_str(), line["name"].as_str(), line["script"].as_str()), (Some(id.as_str()), Some("Spinner"), Some("Spin")));
+    assert_eq!(line["to"], json!([0.0, 2.0, 0.0]));
+    assert_eq!(line["color"], json!([1.0, 0.0, 0.0, 1.0]));
+    assert_eq!(drawings["drawings"][1]["text"], "Here");
+    let selected = registry.execute(&mut session, "scene.drawings", &json!({"selected": [id]})).unwrap();
+    assert_eq!(drawn_kinds(&selected), ["line", "text", "point"], "selected, On Draw Selected runs too");
+    let only_other = registry.execute(&mut session, "scene.drawings", &json!({"id": other, "selected": [id]})).unwrap();
+    assert!(drawn_kinds(&only_other).is_empty(), "filtered by object");
+    assert_eq!(session.scene().to_doc(), before, "drawing moved nothing");
+    assert!(!session.is_dirty(), "drawing dirties nothing");
+    assert!(session.console().iter().all(|l| l.level == crate::Level::Info), "{:?}", session.console());
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1})).unwrap();
+    let playing = registry.execute(&mut session, "scene.drawings", &json!({"id": id})).unwrap();
+    assert_eq!(drawn_kinds(&playing), ["wireBox", "line", "text"], "in play, what the step drew shows too");
+    let position = session.scene().component(bayleaf_core::StableId::parse_hex(&id).unwrap(), "transform").unwrap()["position"][0].as_f64().unwrap();
+    assert!(position < 1.0, "the drawing's move does not happen in play either");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_script_that_draws_past_the_limit_keeps_the_first_shapes_and_the_console_says_so_once() {
+    let limit = bayleaf_script::drawing::MAX_SHAPES;
+    let (registry, mut session, _, dir) = scripted_scene("drawing-limit", &drawing_wasm(limit + 5));
+    for _ in 0..3 {
+        let drawings = registry.execute(&mut session, "scene.drawings", &json!({})).unwrap();
+        assert_eq!(drawings["drawings"].as_array().unwrap().len(), limit as usize);
+    }
+    let said: Vec<_> = session.console().iter().filter(|l| l.text.contains("drew more than")).collect();
+    assert_eq!(said.len(), 1, "{:?}", session.console());
+    assert!(said[0].text.contains("Spinner") && said[0].level == crate::Level::Error);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_visual_script_draws_on_its_drawing_events_through_the_command() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    registry.execute(&mut session, "graph.new", &json!({"domain": "script"})).unwrap();
+    let draw = node(&registry, &mut session, "draw");
+    let sphere = node(&registry, &mut session, "drawWireSphere");
+    registry.execute(&mut session, "graph.node.set", &json!({"node": sphere, "name": "radius", "value": 3})).unwrap();
+    registry.execute(&mut session, "graph.link.add", &pins(draw, "then", sphere, "run")).unwrap();
+    let selected = node(&registry, &mut session, "drawSelected");
+    let label = node(&registry, &mut session, "drawText");
+    registry.execute(&mut session, "graph.node.set", &json!({"node": label, "name": "text", "value": "Guard"})).unwrap();
+    registry.execute(&mut session, "graph.link.add", &pins(selected, "then", label, "run")).unwrap();
+    let dir = std::env::temp_dir().join(format!("bayleaf-graph-draw-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    registry.execute(&mut session, "graph.save", &json!({"path": dir.join("guard.bscript")})).unwrap();
+    let id = create(&registry, &mut session, json!({"name": "Guard", "components": {"scripts": [{"module": "guard.bscript"}]}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("guard.bscene")})).unwrap();
+    let drawings = registry.execute(&mut session, "scene.drawings", &json!({})).unwrap();
+    assert_eq!(drawn_kinds(&drawings), ["wireSphere"], "{drawings}");
+    assert_eq!(drawings["drawings"][0]["radius"], json!(3.0));
+    let selected = registry.execute(&mut session, "scene.drawings", &json!({"selected": [id]})).unwrap();
+    assert_eq!(drawn_kinds(&selected), ["wireSphere", "text"]);
+    assert_eq!(selected["drawings"][1]["text"], "Guard");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Each drawing node's Line Style reaches what `scene.drawings` reports; a node left alone draws
+/// Dashed When Hidden, as nodes made before the setting did, and text has no style.
+#[test]
+fn a_visual_script_s_line_styles_show_in_scene_drawings() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    registry.execute(&mut session, "graph.new", &json!({"domain": "script"})).unwrap();
+    let mut previous = (node(&registry, &mut session, "draw"), "then");
+    for (kind, style) in [("drawLine", None), ("drawWireBox", Some("Solid")), ("drawPoint", Some("Dashed")), ("drawText", None)] {
+        let shape = node(&registry, &mut session, kind);
+        if let Some(style) = style {
+            registry.execute(&mut session, "graph.node.set", &json!({"node": shape, "name": "style", "value": style})).unwrap();
+        }
+        registry.execute(&mut session, "graph.link.add", &pins(previous.0, previous.1, shape, "run")).unwrap();
+        previous = (shape, "then");
+    }
+    let text = previous.0;
+    assert!(
+        registry.execute(&mut session, "graph.node.set", &json!({"node": text, "name": "style", "value": "Solid"})).is_err(),
+        "Draw Text has no line style"
+    );
+    let dir = std::env::temp_dir().join(format!("bayleaf-graph-draw-styles-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    registry.execute(&mut session, "graph.save", &json!({"path": dir.join("styles.bscript")})).unwrap();
+    create(&registry, &mut session, json!({"name": "Marker", "components": {"scripts": [{"module": "styles.bscript"}]}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("styles.bscene")})).unwrap();
+    let drawings = registry.execute(&mut session, "scene.drawings", &json!({})).unwrap();
+    assert_eq!(drawn_kinds(&drawings), ["line", "wireBox", "point", "text"], "{drawings}");
+    let styles: Vec<&Value> = drawings["drawings"].as_array().unwrap().iter().map(|d| &d["style"]).collect();
+    assert_eq!(styles, [&json!("dashedWhenHidden"), &json!("solid"), &json!("dashed"), &Value::Null]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_game_keeps_no_drawings_and_says_so_when_asked() {
+    let (registry, mut session, _, dir) = scripted_scene("drawing-game", &drawing_wasm(0));
+    session.set_script_drawings(false);
+    assert!(session.draw_scripts(&[]).is_empty());
+    assert!(registry.execute(&mut session, "scene.drawings", &json!({})).is_err(), "off is said, not an empty list");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A list of text with a text default on Add to List becomes a list of numbers: the default that
+/// no longer fits goes in the same undo step, and the graph saves and opens again.
+#[test]
+fn a_retyped_list_node_drops_the_default_that_no_longer_fits_and_its_graph_opens_again() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);
+    let dir = std::env::temp_dir().join(format!("bayleaf-graph-retyped-default-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    run(&mut session, "graph.new", json!({"domain": "script"})).unwrap();
+    run(&mut session, "graph.variable.add", json!({"name": "words", "type": "text", "shape": "list"})).unwrap();
+    // Add to List, with a Get List of `words` linked in.
+    let add = run(&mut session, "graph.node.fromFile", json!({"variable": "words", "position": [0, 0], "choice": 1})).unwrap()["node"].clone();
+    run(&mut session, "graph.node.set", json!({"node": add, "name": "value", "value": "c"})).unwrap();
+    let id = u32::try_from(add.as_u64().unwrap()).unwrap();
+    let steps = session.history().len();
+    run(&mut session, "graph.variable.set", json!({"name": "words", "type": "number"})).unwrap();
+    assert_eq!(session.graph().unwrap().graph.value(id, "value"), None, "text does not fit a list of numbers, so the default goes");
+    assert_eq!(session.history().len(), steps + 1, "in the same undo step");
+    run(&mut session, "edit.undo", Value::Null).unwrap();
+    assert_eq!(session.graph().unwrap().graph.value(id, "value"), Some(&json!("c")), "undo brings it back with the text");
+    run(&mut session, "edit.redo", Value::Null).unwrap();
+
+    let path = dir.join("words.bscript");
+    run(&mut session, "graph.save", json!({"path": path})).unwrap();
+    run(&mut session, "graph.close", Value::Null).unwrap();
+    let opened = run(&mut session, "graph.open", json!({"path": path})).unwrap();
+    assert!(opened.get("warnings").is_none(), "nothing had to be dropped: {opened}");
+    assert_eq!(opened["dirty"], json!(false));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A file saved with a text default on a list of numbers' Add to List, as the editor wrote them
+/// before such defaults went: it opens without the default, says so, and is unsaved.
+#[test]
+fn a_graph_file_with_a_default_of_another_type_opens_without_it_and_says_so() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-graph-unfit-default-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = json!({
+        "format": "bayleaf.graph",
+        "version": bayleaf_graph::VERSION,
+        "domain": "script",
+        "nodes": [
+            { "id": 1, "kind": "getList", "position": [-260, 0], "values": { "name": "words", "item": ["number", "text"] } },
+            { "id": 2, "kind": "listAdd", "position": [0, 0], "values": { "item": ["number", "text"], "value": "c" } }
+        ],
+        "links": [{ "from": { "node": 1, "pin": "list" }, "to": { "node": 2, "pin": "list" } }],
+        "variables": [{ "name": "words", "type": "number", "shape": "list", "start": [] }]
+    });
+    let path = dir.join("words.bscript");
+    std::fs::write(&path, file.to_string()).unwrap();
+    let opened = registry.execute(&mut session, "graph.open", &json!({"path": path})).unwrap();
+    let warnings = opened["warnings"].as_array().cloned().unwrap_or_default();
+    assert_eq!(warnings.len(), 1, "one value was dropped: {opened}");
+    assert!(warnings[0].as_str().is_some_and(|w| w.contains("node 2")), "the warning names the node: {warnings:?}");
+    assert_eq!(opened["dirty"], json!(true), "the graph differs from its file until saved");
+    let graph = &session.graph().unwrap().graph;
+    assert_eq!(graph.value(2, "value"), None);
+    assert!(graph.link_into(2, "list").is_some(), "the rest is as the file says");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Better reflections by command alone, as an agent does it: Screen Reflections at a low Quality
+/// in the post-processing asset the scene uses show a red cube in a mirror cube's face, and a Flat
+/// Mirror added to a pool and set (an out-of-range value refused) shows a red block the camera
+/// cannot see; each seen through `scene.render`.
+#[test]
+fn screen_reflections_and_flat_mirrors_are_set_and_seen_by_command_alone() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-mirrors-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let project = base.join("Mirrors");
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap();
+    run(&mut session, "project.new", json!({"path": project}));
+    run(&mut session, "scene.new", json!({}));
+    let made = run(&mut session, "asset.create", json!({"kind": "postProcessing", "folder": project, "name": "mirrors"}));
+    let path = made["path"].as_str().unwrap().to_owned();
+    let mut post = run(&mut session, "post.get", json!({"path": path}))["post"].clone();
+    post["reflections"] = json!({"enabled": true, "intensity": 1, "maxDistance": 20, "steps": 5});
+    run(&mut session, "post.set", json!({"path": path, "post": post}));
+    run(&mut session, "scene.settings.set", json!({"postProcessing": "mirrors.bpost"}));
+
+    let transform = |position: [f32; 3], rotation: [f32; 3], scale: [f32; 3]| json!({"position": position, "rotation": rotation, "scale": scale});
+    let shape =
+        |model: &str, color: [f32; 4], metallic: f32, roughness: f32| json!({"model": model, "color": color, "metallic": metallic, "roughness": roughness});
+    let grey = shape("shapes/Plane.glb", [0.5, 0.5, 0.5, 1.0], 0.0, 0.9);
+    create(&registry, &mut session, json!({"name": "Floor", "components": {"mesh": grey, "transform": transform([0.0; 3], [0.0; 3], [30.0, 1.0, 30.0])}}));
+    // A still pool far behind, with a large red block high above it.
+    let water = shape("shapes/Plane.glb", [1.0; 4], 1.0, 0.0);
+    let pool = create(
+        &registry,
+        &mut session,
+        json!({"name": "Pool", "components": {"mesh": water, "transform": transform([40.0, 0.1, 40.0], [0.0; 3], [10.0, 1.0, 10.0])}}),
+    );
+    let mirror = shape("shapes/Cube.glb", [1.0; 4], 1.0, 0.0);
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Mirror", "components": {"mesh": mirror, "transform": transform([0.0, 1.0, 0.0], [0.0, 45.0, 0.0], [2.0; 3])}}),
+    );
+    let red = shape("shapes/Cube.glb", [1.0, 0.0, 0.0, 1.0], 0.0, 0.9);
+    create(&registry, &mut session, json!({"name": "Red", "components": {"mesh": red, "transform": transform([3.2, 0.75, 0.0], [0.0; 3], [1.5; 3])}}));
+    let block = shape("shapes/Cube.glb", [1.0, 0.0, 0.0, 1.0], 0.0, 0.9);
+    create(&registry, &mut session, json!({"name": "Block", "components": {"mesh": block, "transform": transform([40.0, 40.0, 40.0], [0.0; 3], [30.0; 3])}}));
+    for (name, rotation) in [("Sun", [-35.0, -40.0, 0.0]), ("Up", [90.0, 0.0, 0.0])] {
+        let light = json!({"color": [1, 1, 1], "intensity": 3, "shadows": false});
+        create(&registry, &mut session, json!({"name": name, "components": {"directionalLight": light, "transform": transform([0.0; 3], rotation, [1.0; 3])}}));
+    }
+    let lens = json!({"projection": "perspective", "fov": 50, "size": 5, "near": 0.1, "far": 200});
+    let front = create(
+        &registry,
+        &mut session,
+        json!({"name": "Front", "components": {"camera": lens, "transform": transform([0.0, 2.0, 9.0], [-7.6, -3.2, 0.0], [1.0; 3])}}),
+    );
+    let down = create(
+        &registry,
+        &mut session,
+        json!({"name": "Down", "components": {"camera": lens, "transform": transform([40.0, 5.0, 40.0], [-90.0, 0.0, 0.0], [1.0; 3])}}),
+    );
+
+    let render = |session: &mut Session, name: &str, camera: &str| -> Option<bayleaf_render::assets::Image> {
+        let png = base.join(name);
+        registry.execute(session, "scene.render", &json!({"path": png, "width": 96, "height": 96, "camera": camera})).ok()?;
+        bayleaf_render::assets::load_image(&png).ok()
+    };
+    let pixel = |image: &bayleaf_render::assets::Image, x: u32, y: u32| {
+        let at = ((y * image.width + x) * 4) as usize;
+        [image.rgba[at], image.rgba[at + 1], image.rgba[at + 2]]
+    };
+    let red = |p: [u8; 3]| u32::from(p[0]) > u32::from(p[1]) + 60 && u32::from(p[0]) > u32::from(p[2]) + 60;
+    let reds = |image: &bayleaf_render::assets::Image| {
+        (0..image.height).flat_map(|y| (0..image.width).map(move |x| (x, y))).filter(|&(x, y)| red(pixel(image, x, y))).count()
+    };
+    let effects = |session: &mut Session, on: bool| {
+        run(session, "project.settings.set", json!({"settings": {"graphics": {"effects": {"reflections": on}}}}));
+    };
+
+    // Screen Reflections: the mirror cube's face toward the red cube shows it.
+    effects(&mut session, false);
+    let Some(plain) = render(&mut session, "plain.png", &front) else {
+        assert!(std::env::var_os("BAYLEAF_GPU_REQUIRED").is_none(), "scene.render drew nothing");
+        return; // no GPU here
+    };
+    effects(&mut session, true);
+    let screen = render(&mut session, "screen.png", &front).unwrap();
+    assert!(reds(&screen) > reds(&plain) + 20, "the mirror cube shows the red cube: {} red pixels, {} before", reds(&screen), reds(&plain));
+
+    // A Flat Mirror on the pool: added and set by command, a bad value refused, and seen. Without
+    // Scene Reflections, which would show the block too, only the Flat Mirror shows what is off
+    // the picture.
+    run(&mut session, "project.settings.set", json!({"settings": {"graphics": {"effects": {"reflections": true}, "sceneReflections": false}}}));
+    let middle = |image: &bayleaf_render::assets::Image| pixel(image, image.width / 2, image.height / 2);
+    let before = middle(&render(&mut session, "pool.png", &down).unwrap());
+    assert!(!red(before), "screen reflections cannot show the block off the picture: {before:?}");
+    run(&mut session, "scene.component.add", json!({"id": pool, "component": "flatMirror"}));
+    let settings = json!({"resolutionScale": 0.5, "intensity": 1, "distortion": 0});
+    run(&mut session, "scene.component.set", json!({"id": pool, "component": "flatMirror", "value": settings}));
+    let mut bad = settings.clone();
+    bad["resolutionScale"] = json!(2);
+    assert!(registry.execute(&mut session, "scene.component.set", &json!({"id": pool, "component": "flatMirror", "value": bad})).is_err(), "out of range");
+    let after = middle(&render(&mut session, "mirror.png", &down).unwrap());
+    assert!(red(after), "the Flat Mirror pool shows the red block above the camera: {after:?}");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn graph_types_lists_a_type_s_own_nodes_and_node_add_makes_one_with_its_values() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    registry.execute(&mut session, "graph.new", &json!({"domain": "script"})).unwrap();
+    let listed = registry.execute(&mut session, "graph.types", &json!({"type": "Character"})).unwrap();
+    let character = &listed["types"][0];
+    assert_eq!(character["valueType"], json!("component/Character"));
+    let nodes = character["nodes"].as_array().unwrap();
+    let labels: Vec<&str> = nodes.iter().filter_map(|n| n["label"].as_str()).collect();
+    for own in ["Walk", "Jump", "On Ground", "Character Velocity", "Set Character Velocity", "Push Character", "Character Height"] {
+        assert!(labels.contains(&own), "{own} is a Character's: {labels:?}");
+    }
+    assert!(!labels.iter().any(|l| l.starts_with("Set Character Height")), "physics fields are not set in play");
+    assert!(registry.execute(&mut session, "graph.types", &json!({"type": "Nobody"})).is_err(), "a type that is not there is said");
+    // Each listed node is made with its values and takes a Character where it says.
+    let height = nodes.iter().find(|n| n["label"] == "Character Height").unwrap();
+    let made = registry.execute(&mut session, "graph.node.add", &json!({"kind": height["kind"], "position": [0, 0], "values": height["values"]})).unwrap();
+    let get =
+        registry.execute(&mut session, "graph.node.add", &json!({"kind": "getComponent", "position": [0, 0], "values": {"component": "Character"}})).unwrap();
+    registry
+        .execute(
+            &mut session,
+            "graph.link.add",
+            &json!({"from": {"node": get["node"], "pin": "component"}, "to": {"node": made["node"], "pin": height["input"]}}),
+        )
+        .unwrap();
+    let point_light =
+        registry.execute(&mut session, "graph.node.add", &json!({"kind": "getComponent", "position": [0, 0], "values": {"component": "Point Light"}})).unwrap();
+    let refused = json!({"from": {"node": point_light["node"], "pin": "component"}, "to": {"node": made["node"], "pin": height["input"]}});
+    assert!(registry.execute(&mut session, "graph.link.add", &refused).is_err(), "a Point Light is no Character");
+}
+
+/// `scene.render` with overlays draws a physics shape's lines over the picture: one in front of a
+/// wall as it is, one behind the wall fainter, and says how many parts showed in each look.
+#[test]
+fn a_rendered_collider_behind_a_wall_is_drawn_fainter_than_one_in_front_of_it() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-hidden-overlays-{}", std::process::id()));
+    std::fs::create_dir_all(&base).unwrap();
+    let transform = |position: [f32; 3], scale: [f32; 3]| json!({"position": position, "rotation": [0, 0, 0], "scale": scale});
+    let wall = json!({"model": "shapes/Cube.glb", "color": [0.5, 0.5, 0.5, 1], "metallic": 0, "roughness": 0.8});
+    create(&registry, &mut session, json!({"name": "Wall", "components": {"mesh": wall, "transform": transform([0.0; 3], [8.0, 8.0, 0.2])}}));
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    // In front of the wall, in the top half of the picture; behind it, in the bottom half.
+    create(&registry, &mut session, json!({"name": "Front", "components": {"collider": collider, "transform": transform([0.0, 1.0, 1.5], [1.0; 3])}}));
+    create(&registry, &mut session, json!({"name": "Behind", "components": {"collider": collider, "transform": transform([0.0, -1.2, -2.0], [1.0; 3])}}));
+    let lens = json!({"projection": "perspective", "fov": 50, "size": 5, "near": 0.1, "far": 100});
+    let camera = create(&registry, &mut session, json!({"name": "Camera", "components": {"camera": lens, "transform": transform([0.0, 0.0, 6.0], [1.0; 3])}}));
+    let png = base.join("overlays.png");
+    let params = json!({"path": png, "width": 160, "height": 160, "camera": camera, "overlays": true});
+    let result = match registry.execute(&mut session, "scene.render", &params) {
+        Ok(result) => result,
+        Err(e) if std::env::var_os("BAYLEAF_GPU_REQUIRED").is_none() => return eprintln!("no GPU, skipped: {e}"),
+        Err(e) => panic!("{e}"),
+    };
+    assert!(result["overlays"]["seen"].as_u64().unwrap() > 0 && result["overlays"]["hidden"].as_u64().unwrap() > 0, "{result}");
+    let image = bayleaf_render::assets::load_image(&png).unwrap();
+    // How much greener than grey each half's lines are on average, and how many pixels they take:
+    // the physics shapes' colour, which lines crossing each other strengthen at their corners.
+    let green = |rows: std::ops::Range<u32>| {
+        let greens: Vec<i32> = rows
+            .flat_map(|y| (0..image.width).map(move |x| (y * image.width + x) as usize * 4))
+            .map(|at| i32::from(image.rgba[at + 1]) - (i32::from(image.rgba[at]) + i32::from(image.rgba[at + 2])) / 2)
+            .filter(|g| *g > 8)
+            .collect();
+        (greens.iter().sum::<i32>() / greens.len().max(1) as i32, greens.len())
+    };
+    let ((front, _), (behind, pixels)) = (green(0..image.height / 2), green(image.height / 2..image.height));
+    assert!(pixels > 20, "the shape behind the wall still shows: {pixels} pixels");
+    assert!(front > behind * 3 / 2, "the shape in front is drawn brighter than the one behind: {front} against {behind}");
+    std::fs::remove_dir_all(&base).ok();
+}
+/// A script made by commands alone keeps a Character in a variable of any component, gets it
+/// back with As Character and reads its height, then calls a function of the Boss's Health
+/// through its component and logs what it gave back; in play mode all of it happens in one step.
+#[test]
+fn a_script_built_by_commands_casts_a_character_and_calls_another_script_s_function() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap();
+    let add = |session: &mut Session, kind: &str, values: Value| {
+        run(session, "graph.node.add", json!({"kind": kind, "position": [0, 0], "values": values}))["node"].as_u64().unwrap()
+    };
+    let dir = std::env::temp_dir().join(format!("bayleaf-component-calls-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    run(&mut session, "scene.saveAs", json!({"path": dir.join("calls.bscene")}));
+
+    // Health: hurt(amount) logs what it took and gives back what is left of 10.
+    run(&mut session, "graph.new", json!({"domain": "script"}));
+    run(&mut session, "graph.function.add", json!({"name": "hurt"}));
+    let declared = json!({"name": "hurt", "inputs": [{"name": "amount", "type": "number"}], "outputs": [{"name": "left", "type": "number"}]});
+    run(&mut session, "graph.function.set", declared);
+    let begin = add(&mut session, "functionStart", json!({}));
+    run(&mut session, "graph.node.set", json!({"node": begin, "name": "function", "value": "hurt"}));
+    run(&mut session, "graph.node.set", json!({"node": begin, "name": "inputs", "value": ["amount:number"]}));
+    let said = add(&mut session, "log", json!({"message": "hurt"}));
+    run(&mut session, "graph.link.add", pins(begin, "then", said, "run"));
+    run(&mut session, "graph.link.add", pins(begin, "amount", said, "value"));
+    let left = add(&mut session, "subtract", json!({"a": 10}));
+    run(&mut session, "graph.link.add", pins(begin, "amount", left, "b"));
+    let give = add(&mut session, "functionReturn", json!({}));
+    run(&mut session, "graph.node.set", json!({"node": give, "name": "function", "value": "hurt"}));
+    run(&mut session, "graph.node.set", json!({"node": give, "name": "outputs", "value": ["left:number"]}));
+    run(&mut session, "graph.link.add", pins(said, "then", give, "run"));
+    run(&mut session, "graph.link.add", pins(left, "result", give, "left"));
+    run(&mut session, "graph.save", json!({"path": dir.join("health.bscript")}));
+    let listed = run(&mut session, "graph.functions", json!({"script": "Health"}));
+    let hurt = &listed["functions"][0];
+    assert_eq!((hurt["name"].as_str(), hurt["invoke"].as_bool()), (Some("hurt"), Some(true)), "{listed}");
+    assert_eq!(hurt["outputs"], json!(["left:number"]), "{listed}");
+
+    let character = json!({"height": 1.8, "radius": 0.4, "maxSlope": 45, "stepHeight": 0.3});
+    let hero = create(&registry, &mut session, json!({"name": "Hero", "components": {"characterBody": character}}));
+    let boss = create(&registry, &mut session, json!({"name": "Boss", "components": {"scripts": [{"module": "health.bscript"}]}}));
+    let on_boss = run(&mut session, "graph.functions", json!({"object": boss}));
+    assert!(on_boss["functions"].as_array().is_some_and(|f| f.iter().any(|f| f["name"] == "hurt")), "the Boss's scripts' functions: {on_boss}");
+
+    // The caller: held = the Hero's Character; As Character; log its height; Health.hurt(3) on the Boss.
+    run(&mut session, "graph.new", json!({"domain": "script"}));
+    run(&mut session, "graph.variable.add", json!({"name": "held", "type": "component"}));
+    let start = session.graph().unwrap().graph.nodes.iter().find(|n| n.kind == "start").map(|n| u64::from(n.id));
+    let start = start.unwrap_or_else(|| add(&mut session, "start", json!({})));
+    let find_hero = add(&mut session, "findNamed", json!({"name": "Hero"}));
+    let get_character = add(&mut session, "getComponent", json!({"component": "Character"}));
+    run(&mut session, "graph.link.add", pins(find_hero, "object", get_character, "target"));
+    let keep = add(&mut session, "setVariable", json!({}));
+    run(&mut session, "graph.node.set", json!({"node": keep, "name": "name", "value": "held"}));
+    run(&mut session, "graph.link.add", pins(start, "then", keep, "run"));
+    run(&mut session, "graph.link.add", pins(get_character, "component", keep, "value"));
+    let held = add(&mut session, "variable", json!({}));
+    run(&mut session, "graph.node.set", json!({"node": held, "name": "name", "value": "held"}));
+    let cast = add(&mut session, "asComponent", json!({"type": "Character"}));
+    run(&mut session, "graph.link.add", pins(held, "value", cast, "component"));
+    // The Character's own nodes come from graph.types; a component of any type does not go in.
+    let types = run(&mut session, "graph.types", json!({"type": "Character"}));
+    let height = types["types"][0]["nodes"].as_array().unwrap().iter().find(|n| n["label"] == "Character Height").cloned().unwrap();
+    let read = add(&mut session, height["kind"].as_str().unwrap(), height["values"].clone());
+    let input = height["input"].as_str().unwrap();
+    assert!(registry.execute(&mut session, "graph.link.add", &pins(held, "value", read, input)).is_err(), "any component needs As first");
+    run(&mut session, "graph.link.add", pins(cast, "component", read, input));
+    let told = add(&mut session, "log", json!({"message": "height"}));
+    run(&mut session, "graph.link.add", pins(keep, "then", told, "run"));
+    run(&mut session, "graph.link.add", pins(read, "value", told, "value"));
+
+    let find_boss = add(&mut session, "findNamed", json!({"name": "Boss"}));
+    let get_health = add(&mut session, "getComponent", json!({"component": "Health", "fields": []}));
+    run(&mut session, "graph.link.add", pins(find_boss, "object", get_health, "target"));
+    let call = add(&mut session, "callFunction", json!({}));
+    run(&mut session, "graph.node.set", json!({"node": call, "name": "script", "value": "Health"}));
+    let before = session.graph().cloned();
+    let missing = json!({"node": call, "name": "function", "value": "heal"});
+    assert!(registry.execute(&mut session, "graph.node.set", &missing).is_err(), "Health declares no heal");
+    assert_eq!(session.graph().cloned(), before, "a refused function changes nothing");
+    run(&mut session, "graph.node.set", json!({"node": call, "name": "function", "value": "hurt"}));
+    run(&mut session, "graph.node.set", json!({"node": call, "name": "amount", "value": 3}));
+    run(&mut session, "graph.link.add", pins(get_health, "component", call, "component"));
+    assert!(registry.execute(&mut session, "graph.link.add", &pins(get_character, "component", call, "component")).is_err(), "a Character is no Health");
+    run(&mut session, "graph.link.add", pins(told, "then", call, "run"));
+    // What hurt gave back, logged right after the call, and whether it ran.
+    let mut last = call;
+    for (pin, message) in [("left", "boss left"), ("called", "boss called")] {
+        let log = add(&mut session, "log", json!({"message": message}));
+        run(&mut session, "graph.link.add", pins(call, pin, log, "value"));
+        run(&mut session, "graph.link.add", pins(last, "then", log, "run"));
+        last = log;
+    }
+    run(&mut session, "graph.save", json!({"path": dir.join("caller.bscript")}));
+    run(&mut session, "scene.script.add", json!({"id": hero, "module": "caller.bscript"}));
+
+    run(&mut session, "play.start", Value::Null);
+    run(&mut session, "play.step", json!({"seconds": 0.1, "steps": 1}));
+    let console: Vec<String> = session.console().iter().map(|l| l.text.clone()).collect();
+    let at = |text: &str| console.iter().position(|l| l.contains(text));
+    assert!(at("height 1.8").is_some(), "the Character came back through As: {console:?}");
+    assert!(at("hurt 3").is_some(), "the Boss's Health ran hurt with the input: {console:?}");
+    // In the same step, after hurt ran: what it gave back, and that it ran.
+    assert!(at("boss left 7").is_some_and(|left| at("hurt 3").is_some_and(|hurt| hurt < left)), "{console:?}");
+    assert!(at("boss called true").is_some(), "{console:?}");
+    assert!(!session.console().iter().any(|l| l.level == crate::Level::Error), "{console:?}");
+    run(&mut session, "play.stop", Value::Null);
+    std::fs::remove_dir_all(&dir).ok();
 }

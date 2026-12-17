@@ -70,6 +70,34 @@ fn the_first_camera_object_is_the_scene_camera() {
 }
 
 #[test]
+fn a_cutscene_s_live_camera_shows_blending_from_the_one_before_and_objects_turned_off_are_not_drawn() {
+    let mut scene = Scene::new();
+    let lens = json!({"projection": "perspective", "fov": 60, "size": 5, "near": 0.1, "far": 100});
+    let first = object(&mut scene, "camera", lens.clone(), [0.0, 0.0, 0.0], [0.0; 3]);
+    let second = object(&mut scene, "camera", lens, [10.0, 0.0, 0.0], [0.0; 3]);
+    let eye = |scene: &Scene| scene_camera(scene, Viewport::shape(1.0)).unwrap().eye();
+    assert_eq!(crate::camera_object(&scene), Some(first));
+    scene.set_live_camera(Some(bayleaf_scene::LiveCamera { camera: second, from: None, blend: 1.0 }));
+    assert_eq!(crate::camera_object(&scene), Some(second), "the live camera is the one the game shows");
+    assert!((eye(&scene).x - 10.0).abs() < 1e-5);
+    scene.set_live_camera(Some(bayleaf_scene::LiveCamera { camera: second, from: Some(first), blend: 0.25 }));
+    let x = eye(&scene).x;
+    assert!(x > 1.0 && x < 4.0, "a quarter of the way from the first camera: {x}");
+
+    let shown = mesh(&mut scene, "cube", [0.0, 0.0, -3.0]);
+    let parent = mesh(&mut scene, "cube", [3.0, 0.0, -3.0]);
+    let child = scene.create_object(Some(parent), "Child").unwrap();
+    scene.add_component(child, "mesh").unwrap();
+    let drawn = |scene: &Scene| extract(scene, CameraView::framing(DVec3::ZERO, 5.0, 1.0), OPTIONS).items.len();
+    let all = drawn(&scene);
+    scene.set_off(parent, true);
+    assert_eq!(drawn(&scene), all - 2, "an object turned off is not drawn, nor what is under it");
+    assert!(scene.contains(shown) && scene.is_shown(shown));
+    scene.set_off(parent, false);
+    assert_eq!(drawn(&scene), all);
+}
+
+#[test]
 fn a_camera_with_pixels_per_unit_shows_whole_screen_pixels_and_moves_by_them() {
     use bayleaf_core::math::DMat4;
     use bayleaf_scene::components::{Camera, Projection};
@@ -106,6 +134,10 @@ fn every_node_material() -> Graph {
         let id = g.add_node(&CATALOG, def.kind, [0.0, 0.0]).unwrap();
         if def.kind == "texture" {
             g.set_value(&CATALOG, id, "image", json!("any.png")).unwrap();
+        }
+        // The output's Normal too, so the bent normal is compiled.
+        if def.kind == "normalMap" {
+            link(&mut g, id, "normal", out, "normal");
         }
         // Feed the previous node into the first input that accepts it, then chain onwards.
         if let Some(prev) = previous {
@@ -151,6 +183,26 @@ fn a_material_using_every_node_compiles() {
         assert!(graph.nodes.iter().any(|n| n.kind == def.kind), "{} is not in the test graph", def.kind);
     }
     assert!(compiled.animated, "the graph uses Time");
+}
+
+/// A changed number or colour changes only the material's values, not its shader, so dragging
+/// one in the editor needs no new pipelines.
+#[test]
+fn a_changed_value_keeps_the_shader_and_changes_the_values() {
+    let mut g = Graph::new(&CATALOG);
+    let out = g.nodes[0].id;
+    let number = g.add_node(&CATALOG, "number", [0.0, 0.0]).unwrap();
+    link(&mut g, number, "value", out, "roughness");
+    g.set_value(&CATALOG, out, "baseColor", json!([0.2, 0.4, 0.6])).unwrap();
+    g.set_value(&CATALOG, number, "value", json!(0.25)).unwrap();
+    let before = compile(&g).unwrap();
+    g.set_value(&CATALOG, number, "value", json!(0.75)).unwrap();
+    g.set_value(&CATALOG, out, "baseColor", json!([0.9, 0.1, 0.1])).unwrap();
+    let after = compile(&g).unwrap();
+    assert_eq!(before.surface, after.surface, "the same shader");
+    assert_eq!(before.key, after.key);
+    assert_ne!(before.values_key, after.values_key, "other values");
+    assert!(after.values.iter().any(|v| v[0] == 0.75) && after.values.iter().any(|v| v[..3] == [0.9, 0.1, 0.1]), "{:?}", after.values);
 }
 
 #[test]
@@ -257,6 +309,30 @@ fn an_effects_area_blends_its_effects_in_as_the_eye_comes_near_and_over_lower_pr
     effects_area(&mut scene, "cave.bpost", [0.0; 3], 1.0, -5);
     let overlap = post_at(&scene, &mut posts, [0.0; 3]);
     assert!(overlap.saturation.abs() < 1e-6 && overlap.vignette.abs() < 1e-6, "the highest priority blends last: {overlap:?}");
+}
+
+#[test]
+fn a_cutscenes_post_processing_keys_go_over_the_scenes_and_its_areas_as_the_project_allows() {
+    let mut posts = Posts([("base.bpost", post_asset(json!({"bloom": {"enabled": true, "strength": 0.5, "threshold": 2.0}})))].into());
+    let mut scene = Scene::new();
+    let mut settings = scene.settings().clone();
+    settings.post_processing = "base.bpost".to_owned();
+    scene.set_settings(settings).unwrap();
+    let own = post_at(&scene, &mut posts, [0.0; 3]);
+    scene.set_post_keys(bayleaf_scene::post::PostKeys { bloom: Some(3.0), saturation: Some(0.0), vignette: Some(0.7), ..Default::default() });
+    let keyed = post_at(&scene, &mut posts, [0.0; 3]);
+    assert!(keyed.bloom > own.bloom && keyed.saturation < own.saturation && keyed.vignette > own.vignette, "{own:?} then {keyed:?}");
+    assert!((keyed.bloom_threshold - own.bloom_threshold).abs() < 1e-6, "the asset's other settings stay");
+    assert!((keyed.exposure - own.exposure).abs() < 1e-6, "a value without a track stays the picture's");
+    let options = FrameOptions {
+        effects: crate::Effects { allowed: crate::EffectsAllowed { color: false, ..crate::EffectsAllowed::ALL }, ..OPTIONS.effects },
+        ..OPTIONS
+    };
+    let camera = CameraView::look_at(Vec3::ZERO, Vec3::NEG_Z, 60.0, 1.0);
+    let barred = crate::extract_with(&scene, camera, options, &mut posts).post;
+    assert!((barred.saturation - own.saturation).abs() < 1e-6, "an effect the project turns off stays off");
+    scene.set_post_keys(bayleaf_scene::post::PostKeys::default());
+    assert!((post_at(&scene, &mut posts, [0.0; 3]).bloom - own.bloom).abs() < 1e-6, "cleared, the picture's own again");
 }
 
 #[test]
@@ -518,6 +594,54 @@ fn shadow_casters_2d_give_their_outline_s_edges_counter_clockwise_once_a_light_c
     assert!(area(&boxed) > 0.0, "{boxed:?}");
 }
 
+/// One tile set, whose tile 1 is solid.
+struct SolidTiles;
+
+impl crate::AssetSource for SolidTiles {
+    fn material(&mut self, _: &str) -> Option<std::sync::Arc<crate::CompiledMaterial>> {
+        None
+    }
+    fn image(&mut self, _: &str) -> Option<std::sync::Arc<bayleaf_assets::Image>> {
+        None
+    }
+    fn model(&mut self, _: &str) -> Option<std::sync::Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn model_node(&mut self, _: &str, _: &str) -> Option<std::sync::Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn tile_set(&mut self, _: &str) -> Option<std::sync::Arc<bayleaf_scene::tiles::TileSet>> {
+        let set = bayleaf_scene::tiles::TileSet::cut("tiles.png", 32, 16, [16, 16]).ok()?;
+        Some(std::sync::Arc::new(bayleaf_scene::tiles::TileSet { solid: vec![1], ..set }))
+    }
+}
+
+#[test]
+fn a_tile_map_casts_from_the_outline_of_its_solid_tiles_and_each_edge_stops_its_caster_s_share_of_light() {
+    let mut scene = Scene::new();
+    // A row of three solid cells and a cell that is not solid, at x = 1 to 5.
+    let map = json!({"tileSet": "tiles.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1], "cells": [[0, 0, 1], [1, 0, 1], [2, 0, 1], [3, 0, 0]]});
+    let ground = object(&mut scene, "tileMap", map, [1.0, 0.0, 0.0], [0.0; 3]);
+    scene.add_component(ground, "shadowCaster2d").unwrap();
+    let glass = object(&mut scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [1, 1]}), [-3.0, 0.0, 0.0], [0.0; 3]);
+    scene.add_component(glass, "shadowCaster2d").unwrap();
+    scene.set_component(glass, "shadowCaster2d", json!({"opacity": 0.25})).unwrap();
+    let light = json!({"kind": "point", "color": [1, 1, 1], "intensity": 1, "radius": 5, "falloff": 1, "angle": 60, "softness": 0.3, "shadows": "hard"});
+    object(&mut scene, "light2d", light, [0.0, 3.0, 0.0], [0.0; 3]);
+    let camera = CameraView::flat(DVec3::ZERO, 5.0, 1.0);
+    let frame = crate::extract_with(&scene, camera, OPTIONS, &mut SolidTiles);
+    let tiles: Vec<([Vec2; 2], f32)> =
+        frame.shadow_edges2d.iter().copied().zip(frame.shadow_opacity2d.iter().copied()).filter(|([a, _], _)| a.x > 0.0).collect();
+    assert_eq!(tiles.len(), 4, "the row's solid cells are one box, the other cell none: {tiles:?}");
+    assert!(tiles.iter().any(|([a, b], _)| (*a - Vec2::new(1.0, 0.0)).length() < 1e-4 && (*b - Vec2::new(4.0, 0.0)).length() < 1e-4), "{tiles:?}");
+    assert!(tiles.iter().all(|(_, opacity)| *opacity == 1.0), "a caster stops all light unless it says otherwise");
+    let sprite: Vec<f32> = frame.shadow_edges2d.iter().zip(&frame.shadow_opacity2d).filter(|([a, _], _)| a.x < 0.0).map(|(_, o)| *o).collect();
+    assert!(sprite.len() == 4 && sprite.iter().all(|o| *o == 0.25), "the sprite's edges let three quarters through: {sprite:?}");
+    // Without its tile set a map casts nothing.
+    let bare = extract(&scene, camera, OPTIONS);
+    assert!(bare.shadow_edges2d.iter().all(|[a, _]| a.x < 0.0));
+}
+
 #[test]
 fn a_model_far_away_or_small_on_screen_draws_a_simpler_level() {
     let mut rocks = Rocks::new();
@@ -545,6 +669,34 @@ fn a_model_far_away_or_small_on_screen_draws_a_simpler_level() {
     // Seen straight on, distance does not shrink it.
     let flat = crate::extract_with(&scene, CameraView::flat(DVec3::ZERO, 10.0, 1.0), OPTIONS, &mut rocks);
     assert_eq!(level_of(&flat, near), level_of(&flat, far), "in 2D only its size on screen counts");
+}
+
+#[test]
+fn just_past_a_switch_the_fuller_level_fades_out_where_the_simpler_one_fades_in() {
+    let mut rocks = Rocks::new();
+    let mut scene = Scene::new();
+    let id = object(&mut scene, "mesh", json!({"model": "rock.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}), [0.0; 3], [0.0; 3]);
+    let (full, simpler) = (rocks.0.id, rocks.0.levels[0].id);
+    let drawn = |rocks: &mut Rocks, distance: f32| {
+        let camera = CameraView::look_at(Vec3::new(0.0, 0.0, distance), Vec3::ZERO, 60.0, 1.0);
+        let frame = crate::extract_with(&scene, camera, OPTIONS, rocks);
+        frame.items.iter().filter(|i| i.object == id).map(|i| (i.mesh.as_ref().unwrap().id, i.fade)).collect::<Vec<_>>()
+    };
+    // Walk the camera away until the simpler level first shows.
+    let mut distance = 1.0;
+    while !drawn(&mut rocks, distance).iter().any(|(mesh, _)| *mesh == simpler) {
+        distance *= 1.01;
+        assert!(distance < 1000.0, "the rock never gets simpler");
+    }
+    let both = drawn(&mut rocks, distance);
+    assert_eq!(both.iter().map(|(mesh, _)| *mesh).collect::<Vec<_>>(), [simpler, full], "both levels, the one switched to first: {both:?}");
+    let ([done, coming], [same, leaving]) = (both[0].1.unwrap(), both[1].1.unwrap());
+    assert!(coming < 0.0 && leaving < 0.0 && coming != leaving, "one fades in and the other out: {both:?}");
+    assert!(done == same && done < 0.5, "at the same point, just begun: {both:?}");
+    // Further away the switch is further along, and then done.
+    let further = drawn(&mut rocks, distance * 1.1);
+    assert!(further.len() == 2 && further[0].1.unwrap()[0] > done, "further along: {further:?}");
+    assert_eq!(drawn(&mut rocks, distance * 1.5), [(simpler, None)], "the switch is done");
 }
 
 #[test]
@@ -589,4 +741,236 @@ fn a_sprite_s_material_is_drawn_unless_it_reads_3d_lights_which_is_said_and_left
     assert!(!with, "drawn as a plain sprite");
     assert!(warnings.iter().any(|w| w.contains("lit.bmaterial") && w.contains("Main Light")), "{warnings:?}");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A face from craft-fonts (`CRAFT_FONTS_DIR`), or `None` with a note when there is no checkout.
+fn craft_font(relative: &str) -> Option<std::path::PathBuf> {
+    let Some(dir) = std::env::var_os("CRAFT_FONTS_DIR").filter(|d| !d.is_empty()) else {
+        eprintln!("skipped: set CRAFT_FONTS_DIR to a craft-fonts checkout to test with a real font");
+        return None;
+    };
+    let path = std::path::PathBuf::from(dir).join("fonts").join(relative);
+    path.is_file().then_some(path)
+}
+
+/// The glyphs a Text Label `label` on an object at `position` gives, seen by `camera`, with the
+/// project folder `dir`; and the frame's warnings.
+fn label_glyphs(dir: &std::path::Path, label: serde_json::Value, position: [f32; 3], camera: CameraView) -> (Vec<crate::DrawItem>, Vec<String>) {
+    let mut scene = Scene::new();
+    object(&mut scene, "textLabel", label, position, [0.0, 0.0, 0.0]);
+    let (mut materials, mut cache) = (crate::MaterialLibrary::new(), bayleaf_assets::AssetCache::new());
+    let allow = |p: &std::path::Path| Ok(p.to_path_buf());
+    let mut assets = crate::FileAssets { base: dir.to_path_buf(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+    let options = FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT };
+    let frame = crate::extract_with(&scene, camera, options, &mut assets);
+    (frame.items.into_iter().filter(|i| i.text.is_some()).collect(), assets.warnings)
+}
+
+#[test]
+fn a_text_label_is_a_quad_for_each_letter_from_its_font_s_atlas() {
+    let Some(face) = craft_font("source-sans-3/SourceSans3-Regular.ttf") else { return };
+    let dir = std::env::temp_dir().join(format!("bayleaf-text-label-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("fonts")).unwrap();
+    std::fs::copy(&face, dir.join("fonts/Body.ttf")).unwrap();
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 10.0), Vec3::ZERO, 60.0, 1.0);
+    let label = |text: &str, extra: serde_json::Value| {
+        let mut value = json!({"text": text, "size": 1, "color": [1, 1, 1, 1], "font": "fonts/Body.ttf"});
+        value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        value
+    };
+    let (short, warnings) = label_glyphs(&dir, label("Hi", json!({})), [0.0; 3], camera);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(short.len(), 2, "a quad for each letter");
+    assert!(short.iter().all(|g| g.textures.first().is_some_and(Option::is_some) && g.is_transparent()), "each shows the atlas, blended");
+    let (long, _) = label_glyphs(&dir, label("Hello there", json!({})), [0.0; 3], camera);
+    assert_eq!(long.len(), 10, "spaces draw nothing");
+    let across = |glyphs: &[crate::DrawItem]| {
+        let xs: Vec<f32> = glyphs.iter().map(|g| g.model.w_axis.x).collect();
+        xs.iter().copied().fold(f32::MIN, f32::max) - xs.iter().copied().fold(f32::MAX, f32::min)
+    };
+    assert!(across(&long) > across(&short), "longer text is wider");
+    // Centred on the object, and moved with it.
+    let middle = |glyphs: &[crate::DrawItem]| glyphs.iter().map(|g| g.model.w_axis.truncate()).sum::<Vec3>() / glyphs.len() as f32;
+    assert!(middle(&long).x.abs() < 0.5, "centred: {}", middle(&long));
+    let (moved, _) = label_glyphs(&dir, label("Hello there", json!({})), [3.0, 1.0, 0.0], camera);
+    assert!((middle(&moved) - middle(&long) - Vec3::new(3.0, 1.0, 0.0)).length() < 1e-3);
+    // Twice the size, twice as wide; left-aligned text starts at the object.
+    let (big, _) = label_glyphs(&dir, label("Hello there", json!({"size": 2})), [0.0; 3], camera);
+    assert!((across(&big) / across(&long) - 2.0).abs() < 0.05);
+    let (left, _) = label_glyphs(&dir, label("Hello there", json!({"align": "left"})), [0.0; 3], camera);
+    assert!(left.iter().all(|g| g.model.w_axis.x > -0.01), "starts at the object");
+    // A narrow wrap breaks the line: two rows.
+    let (wrapped, _) = label_glyphs(&dir, label("Hello there", json!({"wrap": 3})), [0.0; 3], camera);
+    let rows: std::collections::BTreeSet<i32> = wrapped.iter().map(|g| (g.model.w_axis.y * 4.0).round() as i32).collect();
+    assert!(rows.len() >= 2 && across(&wrapped) < across(&long), "{rows:?}");
+    // The outline goes to the shader in the atlas's distance.
+    let (outlined, _) = label_glyphs(&dir, label("Hi", json!({"outline": 0.05, "outlineColor": [1, 0, 0, 1]})), [0.0; 3], camera);
+    let look = outlined[0].text.unwrap();
+    assert!(look.distance && look.outline > 0.0 && look.outline_color.x == 1.0, "{look:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_text_label_facing_the_camera_turns_to_it_and_one_without_a_font_says_so() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-text-facing-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // No font, and no built-in one given: nothing is drawn, and the frame says why.
+    let camera = CameraView::look_at(Vec3::new(10.0, 0.0, 0.0), Vec3::ZERO, 60.0, 1.0);
+    let (none, warnings) = label_glyphs(&dir, json!({"text": "Hi", "size": 1, "color": [1, 1, 1, 1]}), [0.0; 3], camera);
+    assert!(none.is_empty());
+    assert!(warnings.iter().any(|w| w.contains("Text Label draws nothing")), "{warnings:?}");
+    let Some(face) = craft_font("source-sans-3/SourceSans3-Regular.ttf") else { return };
+    std::fs::copy(&face, dir.join("Body.ttf")).unwrap();
+    let normal = |face_camera: bool| {
+        let (glyphs, _) =
+            label_glyphs(&dir, json!({"text": "H", "size": 1, "color": [1, 1, 1, 1], "font": "Body.ttf", "faceCamera": face_camera}), [0.0; 3], camera);
+        glyphs[0].model.transform_vector3(Vec3::Z).normalize()
+    };
+    assert!(normal(false).dot(Vec3::Z) > 0.99, "fixed: in the object's XY plane");
+    assert!(normal(true).dot(Vec3::X) > 0.99, "facing the camera on the X axis: {}", normal(true));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn blended_particles_on_the_gpu_are_sorted_farthest_first_where_they_are_now_unless_too_many() {
+    use crate::particle_system::{GpuParticle, Motion, ParticleRing, ParticleSystem, SORT_MOST};
+    use std::sync::Arc;
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 10.0), Vec3::ZERO, 60.0, 1.0);
+    let start = |z: f32, speed: f32, life: f32| GpuParticle { position: [0.0, 0.0, z], born: 0.0, velocity: [0.0, 0.0, speed], life, rotation: 0.0, spin: 0.0 };
+    // Started near, moving away fast: by now the farthest. One started far and still; one near
+    // whose life is over; one between.
+    let ring = ParticleRing { slots: vec![start(5.0, -20.0, 9.0), start(-3.0, 0.0, 9.0), start(8.0, 0.0, 0.5), start(1.0, 0.0, 9.0)], started: 4 };
+    let system = |ring: ParticleRing, additive: bool| ParticleSystem {
+        key: 1,
+        ring: Arc::new(ring),
+        model: bayleaf_core::math::Mat4::IDENTITY,
+        time: 1.0,
+        motion: Motion { pull: Vec3::ZERO, drag: 0.0 },
+        over_life: Arc::new(Vec::new()),
+        over_life_key: 0,
+        image: Arc::new(crate::assets::Image::new(1, 1, 1, vec![255; 4])),
+        frames: [1, 1],
+        additive,
+        stretched: false,
+    };
+    let blended = system(ring.clone(), false);
+    assert!(blended.sorts());
+    let order: Vec<f32> = blended.back_to_front(camera.view).iter().map(|p| p.position[2]).collect();
+    assert_eq!(order, vec![5.0, -3.0, 1.0], "the one moved farthest first, the dead one left out");
+    assert!(!system(ring, true).sorts(), "added light needs no order");
+    let many = system(ParticleRing { slots: vec![GpuParticle::EMPTY; SORT_MOST + 1], started: 0 }, false);
+    assert!(!many.sorts() && many.unsorted(), "too many to sort: drawn as they started, and counted");
+}
+
+#[test]
+fn a_frame_lights_with_the_baked_areas_nearest_the_camera_the_one_it_is_in_first() {
+    use bayleaf_core::math::Mat4;
+    use std::sync::Arc;
+    let baked = Arc::new(bayleaf_scene::baked::BakedLight { counts: [1, 1, 1], light: vec![0.0; bayleaf_scene::baked::PER_POINT], light_map: None });
+    // Boxes 2 units wide along x, at x = 0, 10, 20, ...; a large one around x = 100 holds the eye.
+    let area = |x: f32, size: f32| crate::BakedLightItem {
+        to_box: crate::bake::box_to(Mat4::from_translation(Vec3::new(x, 0.0, 0.0)), [size; 3]).inverse(),
+        baked: baked.clone(),
+    };
+    let areas = vec![area(40.0, 2.0), area(10.0, 2.0), area(100.0, 300.0), area(30.0, 2.0), area(20.0, 2.0), area(0.0, 2.0)];
+    let kept = crate::extract::nearest_baked(areas, Vec3::new(-3.0, 0.0, 0.0));
+    let at = |item: &crate::BakedLightItem| item.to_box.inverse().transform_point3(Vec3::splat(0.5)).x;
+    let places: Vec<f32> = kept.iter().map(at).collect();
+    assert_eq!(kept.len(), crate::MAX_BAKED_AREAS);
+    assert_eq!(places[0], 100.0, "the box the eye is in comes first: {places:?}");
+    assert!(places[1..].windows(2).all(|w| w[0] < w[1]) && !places.contains(&40.0), "then the nearest, the farthest left out: {places:?}");
+}
+
+#[test]
+fn a_tile_layer_with_a_depth_of_its_own_draws_there_among_sprites_and_the_others_at_the_maps() {
+    let mut scene = Scene::new();
+    let layers = json!([
+        {"name": "Ground", "cells": [[0, 0, 0]]},
+        {"name": "Treetops", "cells": [[0, 0, 1]], "depth": {"layer": 2, "order": 5}}
+    ]);
+    let map = object(
+        &mut scene,
+        "tileMap",
+        json!({"tileSet": "lit.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1], "layer": 0, "order": 3, "tileLayers": layers}),
+        [0.0; 3],
+        [0.0; 3],
+    );
+    let walker = object(&mut scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [1, 1], "layer": 1}), [0.0; 3], [0.0; 3]);
+    let frame = crate::extract_with(&scene, CameraView::flat(DVec3::ZERO, 10.0, 1.0), OPTIONS, &mut Sheets);
+    let depth = |item: &crate::DrawItem| item.sprite.map(|s| (s.layer, s.order)).unwrap_or_default();
+    let tiles: Vec<(i32, i32)> = frame.items.iter().filter(|i| i.object == map).map(depth).collect();
+    let walking = frame.items.iter().find(|i| i.object == walker).map(depth).unwrap_or_default();
+    assert_eq!(tiles, vec![(0, 3), (2, 5)], "the ground at the map's depth, the treetops at their own");
+    assert!(tiles[0] < walking && walking < tiles[1], "the sprite walks over the ground and under the treetops: {tiles:?} {walking:?}");
+}
+
+/// The output's Normal bends the surface's normal only when it is linked or set, so a material
+/// without one draws as before; Custom Lighting Output has none.
+#[test]
+fn a_material_s_normal_bends_the_surface_only_when_given() {
+    let plain = Graph::new(&CATALOG);
+    assert!(!compile(&plain).unwrap().surface.contains("bl_normal_map"), "no Normal: the surface's own");
+    let mut set = Graph::new(&CATALOG);
+    let out = set.nodes[0].id;
+    set.set_value(&CATALOG, out, "normal", json!([0.3, 0.0, 1.0])).unwrap();
+    assert!(compile(&set).unwrap().surface.contains("bl_normal_map"), "a Normal set: bent");
+    let mut linked = Graph::new(&CATALOG);
+    let out = linked.nodes[0].id;
+    let map = linked.add_node(&CATALOG, "normalMap", [0.0, 0.0]).unwrap();
+    let image = linked.add_node(&CATALOG, "texture", [0.0, 0.0]).unwrap();
+    linked.set_value(&CATALOG, image, "image", json!("bumps.png")).unwrap();
+    link(&mut linked, image, "color", map, "color");
+    link(&mut linked, map, "normal", out, "normal");
+    let compiled = compile(&linked).unwrap();
+    assert!(compiled.surface.contains("bl_normal_map") && compiled.textures == ["bumps.png"], "{}", compiled.surface);
+}
+
+/// Gives one object a mesh of its own: a slope rising along X, made elsewhere than its components.
+struct Given(StableId, std::sync::Arc<crate::GivenMesh>);
+
+impl crate::AssetSource for Given {
+    fn material(&mut self, _: &str) -> Option<std::sync::Arc<crate::CompiledMaterial>> {
+        None
+    }
+    fn image(&mut self, _: &str) -> Option<std::sync::Arc<bayleaf_assets::Image>> {
+        None
+    }
+    fn model(&mut self, _: &str) -> Option<std::sync::Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn model_node(&mut self, _: &str, _: &str) -> Option<std::sync::Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn given_meshes(&mut self, object: StableId) -> Vec<std::sync::Arc<crate::GivenMesh>> {
+        if object == self.0 { vec![self.1.clone()] } else { Vec::new() }
+    }
+}
+
+#[test]
+fn a_given_mesh_is_drawn_and_met_like_a_model() {
+    let mut scene = Scene::new();
+    let ground = scene.create_object(None, "Ground").unwrap();
+    scene.set_component(ground, "transform", json!({"position": [10, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]})).unwrap();
+    let plain = scene.create_object(None, "Plain").unwrap();
+    let slope = bayleaf_assets::MeshData {
+        positions: vec![[-1.0, 0.0, -1.0], [1.0, 2.0, -1.0], [1.0, 2.0, 1.0], [-1.0, 0.0, 1.0]],
+        normals: vec![[0.0, 1.0, 0.0]; 4],
+        uvs: vec![[0.0; 2]; 4],
+        indices: vec![0, 2, 1, 0, 3, 2],
+        min: [-1.0, 0.0, -1.0],
+        max: [1.0, 2.0, 1.0],
+        ..(*crate::mesh::shape_mesh(bayleaf_scene::components::Shape::Cube)).clone()
+    };
+    let given = crate::GivenMesh { mesh: std::sync::Arc::new(slope), material: None, color: bayleaf_core::math::Vec4::ONE, metallic: 0.0, roughness: 0.5 };
+    let camera = CameraView::look_at(Vec3::new(10.0, 10.0, 0.0), Vec3::new(10.0, 0.0, 0.0), 60.0, 1.0);
+    let frame = crate::extract_with(&scene, camera, OPTIONS, &mut Given(ground, std::sync::Arc::new(given)));
+    let drawn: Vec<_> = frame.items.iter().filter(|i| i.mesh.is_some()).map(|i| i.object).collect();
+    assert_eq!(drawn, [ground], "only the object given a mesh draws one");
+    assert!(!frame.items.iter().any(|i| i.object == plain));
+    // Straight down onto the slope's middle: it meets the triangles, tilted toward -X.
+    let ray = crate::Ray { origin: Vec3::new(10.0, 10.0, 0.0) - frame.camera.origin.as_vec3(), direction: Vec3::NEG_Y };
+    let hit = crate::surface::surface_hit(&frame.items, ray, &|_| false).expect("the ray meets the given mesh");
+    assert_eq!(hit.object, ground);
+    assert!((hit.point.y + frame.camera.origin.y as f32 - 1.0).abs() < 1e-3, "a height of 1 in the slope's middle: {:?}", hit.point);
+    assert!(hit.normal.x < -0.1 && hit.normal.y > 0.1, "it faces up the slope's way: {:?}", hit.normal);
 }

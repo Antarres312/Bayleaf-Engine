@@ -727,6 +727,114 @@ impl SceneComponent for Sprite {
     }
 }
 
+/// Text standing in the world (version 70), for 2D and 3D scenes: a sign's words, a name over a
+/// character, a score that floats up. It draws from its font's atlas, sharp at any size, in the
+/// object's XY plane, the text block's middle on the object (its left or right edge, aligned so).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TextLabel {
+    /// The words shown; `{name}` is filled in from the game's values while it plays, as in
+    /// interfaces. A line break starts a new line.
+    #[serde(default)]
+    pub text: String,
+    /// A game text key (`sign.welcome`): its text in the language the game plays in is shown
+    /// instead of `text`. Empty: `text`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    /// A font file of the project (`.ttf`, `.otf`). Empty: the game's font for the language
+    /// (Project Settings > Game Text), else the built-in face.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub font: String,
+    /// The height of an em, in scene units.
+    pub size: f32,
+    /// Linear RGBA, each 0 to 1.
+    pub color: [f32; 4],
+    /// How far the outline reaches out from the letters, as a share of the size (0 to 0.1); 0 for none.
+    #[serde(default)]
+    pub outline: f32,
+    /// The outline's colour, linear RGBA.
+    #[serde(default = "black")]
+    pub outline_color: [f32; 4],
+    /// Where lines line up: `left`, `center` or `right`.
+    #[serde(default)]
+    pub align: LabelAlign,
+    /// Lines break at spaces before growing wider than this, in scene units; 0 never.
+    #[serde(default)]
+    pub wrap: f32,
+    /// Turns to face the camera, as a sign held up to it; else stays in the object's XY plane.
+    #[serde(default)]
+    pub face_camera: bool,
+}
+
+fn black() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
+}
+
+impl Default for TextLabel {
+    fn default() -> Self {
+        Self {
+            text: "Text".to_owned(),
+            key: String::new(),
+            font: String::new(),
+            size: 1.0,
+            color: [1.0, 1.0, 1.0, 1.0],
+            outline: 0.0,
+            outline_color: black(),
+            align: LabelAlign::Center,
+            wrap: 0.0,
+            face_camera: false,
+        }
+    }
+}
+
+/// Where a Text Label's lines line up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LabelAlign {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+/// Longest text of a Text Label, in bytes.
+pub const MAX_LABEL_TEXT: usize = 4096;
+/// Largest share of the size a Text Label's outline reaches.
+pub const MAX_LABEL_OUTLINE: f32 = 0.1;
+
+impl SceneComponent for TextLabel {
+    const NAME: &'static str = "textLabel";
+    const LABEL: &'static str = "Text Label";
+    const MENU: &'static str = "Rendering/Text Label";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        unit_range("color", &self.color)?;
+        unit_range("outlineColor", &self.outline_color)?;
+        file_field("font", &self.font, &["ttf", "otf"])?;
+        if self.text.len() > MAX_LABEL_TEXT {
+            return Err(format!("text is at most {MAX_LABEL_TEXT} bytes"));
+        }
+        if !(self.key.is_empty() || crate::text::valid_key(&self.key)) {
+            return Err(format!("{:?} is not a game text key: ASCII letters, digits, ., _, - and /", self.key));
+        }
+        if !(self.size.is_finite() && self.size > 0.0 && self.size <= 10_000.0) {
+            return Err("size must be more than 0 and at most 10000".to_owned());
+        }
+        if !(self.outline.is_finite() && (0.0..=MAX_LABEL_OUTLINE).contains(&self.outline)) {
+            return Err(format!("outline must be from 0 to {MAX_LABEL_OUTLINE}"));
+        }
+        if !(self.wrap.is_finite() && (0.0..=1_000_000.0).contains(&self.wrap)) {
+            return Err("wrap must be from 0 (never) to 1000000".to_owned());
+        }
+        Ok(())
+    }
+
+    fn options(field: &str) -> &'static [&'static str] {
+        if field == "align" { &["left", "center", "right"] } else { &[] }
+    }
+}
+
 /// How a Light 2D shines on the XY plane.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -762,7 +870,14 @@ pub struct Light2d {
     /// Whether Shadow Casters 2D stop a point or spot light's light (version 57).
     #[serde(default)]
     pub shadows: Shadows2d,
+    /// How wide the light itself is, in world units, for soft shadows: they blur as from a disc
+    /// this wide; 0 for a tenth of its radius (version 63).
+    #[serde(default)]
+    pub size: f32,
 }
+
+/// Widest a Light 2D is, in world units.
+pub const MAX_LIGHT_SIZE_2D: f32 = 1000.0;
 
 /// How a point or spot Light 2D's light is stopped by Shadow Casters 2D.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -773,8 +888,8 @@ pub enum Shadows2d {
     None,
     /// Shadows with sharp edges, as from a light that is a point.
     Hard,
-    /// Shadows whose edges blur wider away from the caster, as from a light a tenth of its radius
-    /// across.
+    /// Shadows whose edges blur wider away from the caster, as from a light its Size across (a
+    /// tenth of its radius when it has none).
     Soft,
 }
 
@@ -789,6 +904,7 @@ impl Default for Light2d {
             angle: 60.0,
             softness: 0.3,
             shadows: Shadows2d::None,
+            size: 0.0,
         }
     }
 }
@@ -803,6 +919,9 @@ impl SceneComponent for Light2d {
         unit_range("color", &self.color)?;
         light_amounts(self.intensity, self.radius).map_err(|e| e.replace("range", "radius"))?;
         unit_range("falloff and softness", &[self.falloff, self.softness])?;
+        if !(self.size.is_finite() && (0.0..=MAX_LIGHT_SIZE_2D).contains(&self.size)) {
+            return Err(format!("size must be 0 to {MAX_LIGHT_SIZE_2D} units"));
+        }
         if self.angle.is_finite() && self.angle > 0.0 && self.angle <= 360.0 { Ok(()) } else { Err("angle must be more than 0 and at most 360".to_owned()) }
     }
 
@@ -816,17 +935,32 @@ impl SceneComponent for Light2d {
 }
 
 /// Makes the object's 2D shape stop the light of point and spot 2D lights that cast shadows: its
-/// Collider 2D's shape, else its Sprite's rectangle. Its own sprite stays lit; what lies behind it,
-/// seen from the light, is in shadow.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// Collider 2D's shape, else its Sprite's rectangle; on a Tile Map, the outline of its solid
+/// tiles. Its own sprite stays lit; what lies behind it, seen from the light, is in shadow.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ShadowCaster2d {}
+pub struct ShadowCaster2d {
+    /// How much of the light it stops, 0 to 1: below 1 some light comes through, as through
+    /// coloured glass or leaves (version 63).
+    #[serde(default = "one")]
+    pub opacity: f32,
+}
+
+impl Default for ShadowCaster2d {
+    fn default() -> Self {
+        Self { opacity: 1.0 }
+    }
+}
 
 impl SceneComponent for ShadowCaster2d {
     const NAME: &'static str = "shadowCaster2d";
     const LABEL: &'static str = "Shadow Caster 2D";
     const MENU: &'static str = "Light/Shadow Caster 2D";
     const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        unit_range("opacity", &[self.opacity])
+    }
 }
 
 /// Tiles of a tile set (`.btileset`, see [`crate::tiles`]) laid on a grid of cells in the object's
@@ -863,6 +997,9 @@ pub enum TileGrid {
     Square,
     /// Diamonds: the square grid turned an eighth of a turn and squashed to the cell's height.
     Isometric,
+    /// Diamonds in rows half a cell apart, each odd row half a cell to the right, so the map
+    /// fills a rectangle (scene format 63).
+    IsometricStaggered,
     /// Hexagons with a corner up, in rows, each odd row half a cell to the right.
     HexPointyTop,
     /// Hexagons with a side up, in columns, each odd column half a cell up.
@@ -886,6 +1023,20 @@ pub struct TileLayer {
     /// place once. Cells not listed are empty.
     #[serde(default)]
     pub cells: Vec<[i32; 3]>,
+    /// Where its tiles draw among sprites, apart from the map's own layer and order: a layer of
+    /// treetops over the characters walking under them (version 73). `None` draws at the map's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<TileDepth>,
+}
+
+/// A tile layer's own draw depth among sprites, as a Sprite's layer and order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TileDepth {
+    #[serde(default)]
+    pub layer: i32,
+    #[serde(default)]
+    pub order: i32,
 }
 
 fn white() -> [f32; 4] {
@@ -953,7 +1104,12 @@ impl Default for TileMap {
 impl TileLayer {
     /// A visible layer that collides, holding `cells`.
     pub fn new(name: &str, cells: Vec<[i32; 3]>) -> Self {
-        Self { name: name.to_owned(), visible: true, color: white(), collides: true, cells }
+        Self { name: name.to_owned(), visible: true, color: white(), collides: true, cells, depth: None }
+    }
+
+    /// The layer and order among sprites its tiles draw at, in `map`: its own, else the map's.
+    pub fn draw_depth(&self, map: &TileMap) -> TileDepth {
+        self.depth.unwrap_or(TileDepth { layer: map.layer, order: map.order })
     }
 
     fn search(&self, x: i32, y: i32) -> Result<usize, usize> {
@@ -1049,6 +1205,11 @@ impl SceneComponent for TileMap {
                 return Err(format!("two tileLayers are named \"{}\"", layer.name));
             }
             unit_range("a tile layer's color", &layer.color)?;
+            if let Some(depth) = layer.depth
+                && ![depth.layer, depth.order].iter().all(|n| (-MAX_SPRITE_ORDER..=MAX_SPRITE_ORDER).contains(n))
+            {
+                return Err(format!("a tile layer's depth needs a layer and order between -{MAX_SPRITE_ORDER} and {MAX_SPRITE_ORDER}"));
+            }
             if layer.cells.iter().any(|[x, y, tile]| x.abs() > MAX_TILE_REACH || y.abs() > MAX_TILE_REACH || !(0..max_tile).contains(tile)) {
                 return Err(format!("cells must be [x, y, tile] with x and y at most {MAX_TILE_REACH} either way and tile from 0"));
             }
@@ -1060,7 +1221,7 @@ impl SceneComponent for TileMap {
     }
 
     fn options(field: &str) -> &'static [&'static str] {
-        if field == "grid" { &["square", "isometric", "hexPointyTop", "hexFlatTop"] } else { &[] }
+        if field == "grid" { &["square", "isometric", "isometricStaggered", "hexPointyTop", "hexFlatTop"] } else { &[] }
     }
 }
 
@@ -1627,7 +1788,7 @@ impl SceneComponent for Scripts {
             if script.module.is_empty() || script.module.contains('\0') {
                 return Err("a script needs a module path without NUL characters".to_owned());
             }
-            if script.properties.values().any(|v| !PropertyType::ALL.iter().any(|ty| PropertyShape::all().any(|shape| v.fits_shape(*ty, shape)))) {
+            if !script.properties.values().all(fits_some_property) {
                 return Err(format!(
                     "a script property must be a finite number, true or false, three finite numbers, text up to 1024 bytes, or a list or map of at most {MAX_PROPERTY_ITEMS} of one of them"
                 ));
@@ -1635,6 +1796,11 @@ impl SceneComponent for Scripts {
         }
         Ok(())
     }
+}
+
+/// Whether a script property's value fits some type and shape a script may declare.
+pub fn fits_some_property(value: &PropertyValue) -> bool {
+    PropertyType::ALL.iter().any(|ty| PropertyShape::all().any(|shape| value.fits_shape(*ty, shape)))
 }
 
 fn finite<'a>(what: &str, mut values: impl Iterator<Item = &'a f32>) -> Result<(), String> {
@@ -2248,11 +2414,16 @@ pub struct BakedLightArea {
     /// The baked light (`.bbake`), relative to the project folder; Bake Light writes it. Empty
     /// until baked.
     pub baked: String,
+    /// Texels of a light map a world unit along the surfaces of the still shapes inside the box,
+    /// 0 to 32: their light is baked a texel at a time too, for sharper shadows of the sky on large
+    /// surfaces than the points give. 0 bakes none (and is what areas made before it have).
+    #[serde(default)]
+    pub light_map_detail: f32,
 }
 
 impl Default for BakedLightArea {
     fn default() -> Self {
-        Self { size: [10.0, 4.0, 10.0], spacing: 1.0, bounces: 2, rays: 128, baked: String::new() }
+        Self { size: [10.0, 4.0, 10.0], spacing: 1.0, bounces: 2, rays: 128, baked: String::new(), light_map_detail: 4.0 }
     }
 }
 
@@ -2291,6 +2462,9 @@ impl SceneComponent for BakedLightArea {
         }
         if !(16..=1024).contains(&self.rays) {
             return Err("rays must be between 16 and 1024".to_owned());
+        }
+        if !(self.light_map_detail.is_finite() && (0.0..=32.0).contains(&self.light_map_detail)) {
+            return Err("lightMapDetail must be between 0 and 32".to_owned());
         }
         Ok(())
     }
@@ -2338,6 +2512,126 @@ impl SceneComponent for Decal {
     }
 }
 
+/// When a Reflection Volume draws the scene around it again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReflectionUpdate {
+    /// When the scene opens, when it is edited (not while it plays), when the volume changes, and
+    /// when `render.reflections.capture` asks.
+    #[default]
+    Once,
+    /// Every frame: moving things show in the reflections, at the cost of drawing the scene six
+    /// times more each frame.
+    EveryFrame,
+}
+
+impl ReflectionUpdate {
+    pub const NAMES: &'static [&'static str] = &["once", "everyFrame"];
+}
+
+/// A box in the world whose shiny surfaces reflect the shapes around them, not only the sky: from
+/// the box's centre the scene is drawn into six pictures, one each way, and surfaces inside the box
+/// reflect them, each reflection put where the box's walls say the thing it shows stands. Rougher
+/// surfaces reflect blurred copies. Within Blend Distance of the box's sides the reflection fades
+/// into what is outside it; where volumes overlap, the smaller one's reflection is in front.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReflectionVolume {
+    /// The box's width, height and depth, in the object's own space before its scale.
+    pub size: [f32; 3],
+    /// How far inside the box's sides, in world units, its reflection fades out; 0 for a sharp edge.
+    pub blend_distance: f32,
+    /// How bright the reflection is, 0 to 4; 1 as drawn.
+    pub intensity: f32,
+    /// Pixels along each side of the six pictures, 16 to 1024: more is sharper and takes more memory.
+    pub resolution: u32,
+    /// When the pictures are drawn again.
+    pub update: ReflectionUpdate,
+}
+
+impl Default for ReflectionVolume {
+    fn default() -> Self {
+        Self { size: [10.0, 5.0, 10.0], blend_distance: 1.0, intensity: 1.0, resolution: 128, update: ReflectionUpdate::Once }
+    }
+}
+
+/// Fewest and most pixels along each side of a Reflection Volume's pictures.
+pub const REFLECTION_RESOLUTIONS: std::ops::RangeInclusive<u32> = 16..=1024;
+
+impl SceneComponent for ReflectionVolume {
+    const NAME: &'static str = "reflectionVolume";
+    const LABEL: &'static str = "Reflection Volume";
+    const MENU: &'static str = "Rendering/Reflection Volume";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if !self.size.iter().all(|s| s.is_finite() && *s > 0.0 && *s <= 1.0e5) {
+            return Err("size values must be more than 0 and at most 100000".to_owned());
+        }
+        if !(self.blend_distance.is_finite() && (0.0..=1.0e5).contains(&self.blend_distance)) {
+            return Err("blend distance must be between 0 and 100000".to_owned());
+        }
+        if !(self.intensity.is_finite() && (0.0..=4.0).contains(&self.intensity)) {
+            return Err("intensity must be between 0 and 4".to_owned());
+        }
+        if !REFLECTION_RESOLUTIONS.contains(&self.resolution) {
+            return Err(format!("resolution must be between {} and {}", REFLECTION_RESOLUTIONS.start(), REFLECTION_RESOLUTIONS.end()));
+        }
+        Ok(())
+    }
+
+    fn options(field: &str) -> &'static [&'static str] {
+        if field == "update" { ReflectionUpdate::NAMES } else { &[] }
+    }
+}
+
+/// Makes the object's own shape a flat mirror (a mirror on a wall, still water, a polished floor):
+/// each frame the scene is drawn again, seen from the camera mirrored in the shape's flat side and
+/// cut off at it, so nothing behind the mirror shows, into a picture the shape shows as its
+/// reflection. For flat shapes only: the mirror lies on the side of the shape's box across its
+/// thinnest axis (up for a Plane or a flattened Cube, forward for a Quad), the side facing the
+/// camera, and a shape that is not flat reflects as if it were that side. How much the shape shows
+/// of it is its material's, as with any reflection: smooth metal all of it, water and polished
+/// floors more at grazing angles; rougher shapes show it blurred. Up to [`MAX_FLAT_MIRRORS`] are
+/// drawn a frame, those the camera sees nearest it; the mirror's picture shows no other mirror.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct FlatMirror {
+    /// The mirror's picture's size as a share of the view's along each side, 0.1 to 1: less is
+    /// blurrier and quicker.
+    pub resolution_scale: f32,
+    /// How bright the reflection is, 0 to 4; 1 as drawn.
+    pub intensity: f32,
+    /// How far the shape's own normals (a normal map's ripples) bend the reflection, 0 to 1.
+    pub distortion: f32,
+}
+
+impl Default for FlatMirror {
+    fn default() -> Self {
+        Self { resolution_scale: 0.5, intensity: 1.0, distortion: 0.1 }
+    }
+}
+
+/// Most Flat Mirrors drawn in one frame.
+pub const MAX_FLAT_MIRRORS: usize = 2;
+
+impl SceneComponent for FlatMirror {
+    const NAME: &'static str = "flatMirror";
+    const LABEL: &'static str = "Flat Mirror";
+    const MENU: &'static str = "Rendering/Flat Mirror";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if !(self.resolution_scale.is_finite() && (0.1..=1.0).contains(&self.resolution_scale)) {
+            return Err("resolution scale must be between 0.1 and 1".to_owned());
+        }
+        if !(self.intensity.is_finite() && (0.0..=4.0).contains(&self.intensity)) {
+            return Err("intensity must be between 0 and 4".to_owned());
+        }
+        unit_range("distortion", &[self.distortion])
+    }
+}
+
 /// The file extensions an Audio Source's clip may have.
 pub const SOUND_EXTENSIONS: &[&str] = &["wav", "ogg", "flac", "mp3", "aif", "aiff", "opus", "m4a", "aac"];
 
@@ -2368,7 +2662,15 @@ pub struct ModelAnimation {
     /// it (version 26).
     #[serde(default)]
     pub events: Vec<ClipMark>,
+    /// Other models (glTF files relative to the project folder) whose clips this model plays too,
+    /// by its joints' names: models made on the same skeleton share their clips (version 66). A
+    /// clip of a name the model has itself stays its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips_from: Vec<String>,
 }
+
+/// Most models one Model Animation takes clips from.
+pub const MAX_CLIPS_FROM: usize = 16;
 
 /// A moment of a clip that becomes a script event (a footstep).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2396,6 +2698,7 @@ impl Default for ModelAnimation {
             root_motion: false,
             root_joint: String::new(),
             events: Vec::new(),
+            clips_from: Vec::new(),
         }
     }
 }
@@ -2429,6 +2732,140 @@ impl SceneComponent for ModelAnimation {
         }
         if !(self.speed.is_finite() && (0.0..=10.0).contains(&self.speed)) {
             return Err("speed must be between 0 and 10".to_owned());
+        }
+        if self.clips_from.len() > MAX_CLIPS_FROM || self.clips_from.iter().any(|m| m.is_empty() || m.len() > 1024 || m.chars().any(char::is_control)) {
+            return Err(format!("clipsFrom holds at most {MAX_CLIPS_FROM} model files, each a path of 1 to 1024 bytes"));
+        }
+        Ok(())
+    }
+}
+
+/// What a limb of an Inverse Kinematics reaches for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LimbGoal {
+    /// The ground under it, found by physics: a foot set on uneven ground and laid along it.
+    #[default]
+    Ground,
+    /// An object, by name: a hand on a rail.
+    Object,
+}
+
+/// One limb of an Inverse Kinematics: its end joint and the two joints above it, which bend so the
+/// end reaches its goal.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct Limb {
+    /// The joint at the end of the limb (a foot, a hand), by name.
+    pub joint: String,
+    pub goal: LimbGoal,
+    /// The object the end reaches for when the goal is an object, by name (the first with that name).
+    pub target: String,
+    /// The way the middle joint (a knee, an elbow) points, in the object's own space.
+    pub pole: [f32; 3],
+    /// From 0 (as animated) to 1 (reaching).
+    pub weight: f32,
+}
+
+impl Default for Limb {
+    fn default() -> Self {
+        Self { joint: String::new(), goal: LimbGoal::Ground, target: String::new(), pole: [0.0, 0.0, 1.0], weight: 1.0 }
+    }
+}
+
+/// Most limbs one Inverse Kinematics bends.
+pub const MAX_LIMBS: usize = 8;
+
+/// Bends limbs of the object's animated model after its animation poses it, in play mode (version
+/// 66): feet onto uneven ground below them (laid along it, the hips lowered so the lower foot
+/// reaches), hands onto objects. Each limb's weight blends it in and out.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct InverseKinematics {
+    pub limbs: Vec<Limb>,
+    /// The joint lowered so each foot on the ground reaches it (the hips), by name; empty for none.
+    pub hips: String,
+    /// How far above and below a foot the ground is looked for, in world units.
+    pub ground_search: f32,
+}
+
+impl Default for InverseKinematics {
+    fn default() -> Self {
+        Self { limbs: Vec::new(), hips: String::new(), ground_search: 0.5 }
+    }
+}
+
+impl SceneComponent for InverseKinematics {
+    const NAME: &'static str = "inverseKinematics";
+    const LABEL: &'static str = "Inverse Kinematics";
+    const MENU: &'static str = "Rendering/Inverse Kinematics";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if self.limbs.len() > MAX_LIMBS {
+            return Err(format!("at most {MAX_LIMBS} limbs"));
+        }
+        if self.hips.len() > 256 {
+            return Err("hips is longer than 256 bytes".to_owned());
+        }
+        if !(self.ground_search.is_finite() && (0.0..=100.0).contains(&self.ground_search)) {
+            return Err("groundSearch must be from 0 to 100".to_owned());
+        }
+        for limb in &self.limbs {
+            if limb.joint.len() > 256 || limb.target.chars().count() > 256 {
+                return Err("each limb's joint and target are at most 256 bytes".to_owned());
+            }
+            if !limb.pole.iter().all(|p| p.is_finite() && p.abs() <= 1.0e6) {
+                return Err("each limb's pole must be finite numbers of at most a million".to_owned());
+            }
+            if !(limb.weight.is_finite() && (0.0..=1.0).contains(&limb.weight)) {
+                return Err("each limb's weight must be from 0 to 1".to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    fn options(field: &str) -> &'static [&'static str] {
+        if field == "goal" { &["ground", "object"] } else { &[] }
+    }
+}
+
+/// Bodies for the skeleton of the object's model (version 66): each a child object with a Bone
+/// Body, a Rigid Body, a capsule Collider and a Joint to its parent bone's body, as
+/// `skeleton.bodies.make` makes them. In play mode, while not limp they are kinematic and follow
+/// the animation, pushing what they meet; limp, they fall and swing on their joints, and the model
+/// follows them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SkeletonBodies {
+    pub limp: bool,
+}
+
+impl SceneComponent for SkeletonBodies {
+    const NAME: &'static str = "skeletonBodies";
+    const LABEL: &'static str = "Skeleton Bodies";
+    const MENU: &'static str = "Physics 3D/Skeleton Bodies";
+    const REMOVABLE: bool = true;
+}
+
+/// Marks the object as the body of a joint of its parent's model, for the parent's Skeleton
+/// Bodies (version 66).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BoneBody {
+    /// The joint, by its name in the parent's model.
+    pub joint: String,
+}
+
+impl SceneComponent for BoneBody {
+    const NAME: &'static str = "boneBody";
+    const LABEL: &'static str = "Bone Body";
+    const MENU: &'static str = "Physics 3D/Bone Body";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if self.joint.len() > 256 {
+            return Err("joint is longer than 256 bytes".to_owned());
         }
         Ok(())
     }
@@ -2468,6 +2905,126 @@ impl SceneComponent for KeyframeAnimation {
         }
         if !(self.speed.is_finite() && (0.0..=10.0).contains(&self.speed)) {
             return Err("speed must be between 0 and 10".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// What a Cutscene Player does at the cutscene's end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CutsceneEnd {
+    /// It stops, and the scene's own camera shows again.
+    #[default]
+    Once,
+    /// It starts over.
+    Loop,
+    /// It stays at its last moment, on its last camera, until stopped.
+    Hold,
+}
+
+impl CutsceneEnd {
+    pub const NAMES: &'static [&'static str] = &["once", "loop", "hold"];
+}
+
+/// Plays a cutscene (a `.btimeline` file made for a scene) in play mode: from the start, or when a
+/// script says. Its camera cuts choose the camera the game shows, its tracks move and turn on and
+/// off the scene's objects, play sounds and send messages. The object's scripts hear
+/// `cutsceneStarted` and `cutsceneFinished` (value 1 when it was skipped) (version 65).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CutscenePlayer {
+    /// The `.btimeline` file, relative to the project folder; empty for none.
+    pub cutscene: String,
+    /// Starts when play mode starts, or when the object is spawned; otherwise when a script says.
+    pub play_on_start: bool,
+    /// What happens at its end.
+    pub end: CutsceneEnd,
+    /// 1 as made; 0.5 half as fast.
+    pub speed: f32,
+    /// The player may skip it to its end.
+    pub skippable: bool,
+    /// The input action that skips it, by name (`Skip`, or `Menu/Skip`); empty for none, when only
+    /// scripts and `cutscene.skip` skip it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub skip_action: String,
+}
+
+impl Default for CutscenePlayer {
+    fn default() -> Self {
+        Self { cutscene: String::new(), play_on_start: true, end: CutsceneEnd::Once, speed: 1.0, skippable: true, skip_action: String::new() }
+    }
+}
+
+impl SceneComponent for CutscenePlayer {
+    const NAME: &'static str = "cutscenePlayer";
+    const LABEL: &'static str = "Cutscene Player";
+    const MENU: &'static str = "Rendering/Cutscene Player";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if self.cutscene.len() > 1024 || self.cutscene.contains('\0') {
+            return Err("cutscene is a path of at most 1024 bytes, without NUL".to_owned());
+        }
+        if !(self.cutscene.is_empty() || self.cutscene.ends_with(&format!(".{}", crate::timeline::EXTENSION))) {
+            return Err(format!("cutscene is a .{} file", crate::timeline::EXTENSION));
+        }
+        if !(self.speed.is_finite() && (0.0..=10.0).contains(&self.speed)) {
+            return Err("speed must be between 0 and 10".to_owned());
+        }
+        if self.skip_action.len() > 128 || self.skip_action.chars().any(char::is_control) {
+            return Err("skipAction is an action's name of at most 128 bytes".to_owned());
+        }
+        Ok(())
+    }
+
+    fn options(field: &str) -> &'static [&'static str] {
+        if field == "end" { CutsceneEnd::NAMES } else { &[] }
+    }
+}
+
+/// Turns its object (a camera, most often) to keep a target in frame in play mode: it looks along
+/// its −Z axis at the target's place plus `offset`, so that a camera shows that point at `framing`
+/// on the screen, catching up over `damping` seconds. In a cutscene's pose it turns at once
+/// (version 65).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FrameTarget {
+    /// The object it keeps in frame, by name (the first with that name); empty for none.
+    pub target: String,
+    /// Added to the target's place, in world units: to look at a head rather than the feet.
+    pub offset: [f32; 3],
+    /// Where on a camera's picture the point shows, from -1 to 1 across and up (0, 0 the middle);
+    /// a third of the way in is `[-0.33, 0.33]`.
+    pub framing: [f32; 2],
+    /// Seconds it takes to catch up most of the way when the target moves; 0 at once.
+    pub damping: f32,
+}
+
+impl Default for FrameTarget {
+    fn default() -> Self {
+        Self { target: String::new(), offset: [0.0; 3], framing: [0.0; 2], damping: 0.3 }
+    }
+}
+
+impl SceneComponent for FrameTarget {
+    const NAME: &'static str = "frameTarget";
+    const LABEL: &'static str = "Frame Target";
+    const MENU: &'static str = "Rendering/Frame Target";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if self.target.len() > 256 {
+            return Err("target is an object's name of at most 256 bytes".to_owned());
+        }
+        if !self.offset.iter().all(|v| v.is_finite() && v.abs() <= 1.0e6) {
+            return Err("offset must be finite and at most 1000000 from 0".to_owned());
+        }
+        if !self.framing.iter().all(|v| v.is_finite() && (-1.0..=1.0).contains(v)) {
+            return Err("framing must be between -1 and 1".to_owned());
+        }
+        if !(self.damping.is_finite() && (0.0..=10.0).contains(&self.damping)) {
+            return Err("damping must be between 0 and 10 seconds".to_owned());
         }
         Ok(())
     }
@@ -2515,11 +3072,156 @@ pub struct AudioSource {
     pub spatial: bool,
     /// How far a spatial sound is heard, in world units; it fades out toward it.
     pub range: f32,
+    /// The sound group it plays into (Project Settings > Sound), by name; empty, or a group the
+    /// project does not have, plays into the master group. Older scenes' sources play in Effects.
+    #[serde(default = "effects_group")]
+    pub group: String,
+}
+
+/// The group a sound plays into unless it says otherwise.
+pub const EFFECTS_GROUP: &str = "Effects";
+
+fn effects_group() -> String {
+    EFFECTS_GROUP.to_owned()
+}
+
+/// Most characters in a sound group's name.
+pub const MAX_GROUP_NAME: usize = 32;
+
+/// Whether `name` can name a sound group: empty (the master group) or up to
+/// [`MAX_GROUP_NAME`] characters with no control characters.
+pub fn check_group_name(field: &str, name: &str) -> Result<(), String> {
+    if name.chars().count() > MAX_GROUP_NAME || name.chars().any(char::is_control) {
+        return Err(format!("{field} must be a sound group's name: at most {MAX_GROUP_NAME} characters, none of them control characters"));
+    }
+    Ok(())
 }
 
 impl Default for AudioSource {
     fn default() -> Self {
-        Self { clip: String::new(), volume: 1.0, looping: false, play_on_start: true, spatial: true, range: 30.0 }
+        Self { clip: String::new(), volume: 1.0, looping: false, play_on_start: true, spatial: true, range: 30.0, group: effects_group() }
+    }
+}
+
+/// An echo on a sound group or in a Sound Area: the sound again after Delay seconds, each repeat
+/// Feedback as loud as the one before, added in at Mix.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SoundEcho {
+    pub on: bool,
+    /// Seconds before each repeat, 0.01 to 2.
+    pub delay: f32,
+    /// How loud each repeat is from the one before, 0 to 0.9.
+    pub feedback: f32,
+    /// How loud the repeats are added, 0 to 1.
+    pub mix: f32,
+}
+
+impl Default for SoundEcho {
+    fn default() -> Self {
+        Self { on: false, delay: 0.3, feedback: 0.35, mix: 0.3 }
+    }
+}
+
+impl SoundEcho {
+    pub fn check(&self, field: &str) -> Result<(), String> {
+        if !(self.delay.is_finite() && (0.01..=2.0).contains(&self.delay)) {
+            return Err(format!("{field}.delay must be between 0.01 and 2 seconds"));
+        }
+        if !(self.feedback.is_finite() && (0.0..=0.9).contains(&self.feedback)) {
+            return Err(format!("{field}.feedback must be between 0 and 0.9"));
+        }
+        unit_range(&format!("{field}.mix"), &[self.mix])
+    }
+}
+
+/// A low-pass filter (sounds above Cutoff fade, as through a wall) or a high-pass filter (sounds
+/// below it fade, as through a small speaker).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SoundFilter {
+    pub on: bool,
+    /// In Hz, 20 to 20000.
+    pub cutoff: f32,
+}
+
+impl SoundFilter {
+    /// A low-pass filter, off, at a cutoff that muffles clearly when turned on.
+    pub fn low_pass() -> Self {
+        Self { on: false, cutoff: 2_000.0 }
+    }
+
+    /// A high-pass filter, off, at a cutoff that thins clearly when turned on.
+    pub fn high_pass() -> Self {
+        Self { on: false, cutoff: 200.0 }
+    }
+
+    pub fn check(&self, field: &str) -> Result<(), String> {
+        if !(self.cutoff.is_finite() && (20.0..=20_000.0).contains(&self.cutoff)) {
+            return Err(format!("{field}.cutoff must be between 20 and 20000 Hz"));
+        }
+        Ok(())
+    }
+}
+
+/// A box in the world that changes a sound group while the listener (the first camera) is in it:
+/// the group's volume, and filters and an echo in place of its own, as in a cave or under water.
+/// It fades in over Fade Distance as the listener comes near; where areas overlap, the one the
+/// listener is deeper in counts last.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SoundArea {
+    /// The sound group it changes, by name; empty for the master group (every sound).
+    pub group: String,
+    /// The box's width, height and depth, in the object's own space before its scale.
+    pub size: [f32; 3],
+    /// How far outside the box, in world units, it starts to fade in; 0 for a sharp edge.
+    pub fade_distance: f32,
+    /// The group's volume is multiplied by this inside, 0 to 2.
+    pub volume: f32,
+    /// Each one that is on replaces the group's own inside.
+    #[serde(default = "SoundFilter::low_pass")]
+    pub low_pass: SoundFilter,
+    #[serde(default = "SoundFilter::high_pass")]
+    pub high_pass: SoundFilter,
+    #[serde(default)]
+    pub echo: SoundEcho,
+}
+
+impl Default for SoundArea {
+    fn default() -> Self {
+        Self {
+            group: effects_group(),
+            size: [10.0, 10.0, 10.0],
+            fade_distance: 2.0,
+            volume: 1.0,
+            low_pass: SoundFilter::low_pass(),
+            high_pass: SoundFilter::high_pass(),
+            echo: SoundEcho { on: true, ..SoundEcho::default() },
+        }
+    }
+}
+
+impl SceneComponent for SoundArea {
+    const NAME: &'static str = "soundArea";
+    const LABEL: &'static str = "Sound Area";
+    const MENU: &'static str = "Audio/Sound Area";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        check_group_name("group", &self.group)?;
+        if !self.size.iter().all(|s| s.is_finite() && *s > 0.0 && *s <= 1.0e6) {
+            return Err("size values must be more than 0 and at most 1000000".to_owned());
+        }
+        if !(self.fade_distance.is_finite() && (0.0..=1.0e5).contains(&self.fade_distance)) {
+            return Err("fade distance must be between 0 and 100000".to_owned());
+        }
+        if !(self.volume.is_finite() && (0.0..=2.0).contains(&self.volume)) {
+            return Err("volume must be between 0 and 2".to_owned());
+        }
+        self.low_pass.check("lowPass")?;
+        self.high_pass.check("highPass")?;
+        self.echo.check("echo")
     }
 }
 
@@ -2537,7 +3239,7 @@ impl SceneComponent for AudioSource {
         if !(self.range.is_finite() && self.range > 0.0 && self.range <= 100_000.0) {
             return Err("range must be more than 0 and at most 100000".to_owned());
         }
-        Ok(())
+        check_group_name("group", &self.group)
     }
 }
 
@@ -3342,6 +4044,85 @@ impl SceneComponent for BehaviourTree {
         file_field("tree", &self.tree, &["bbehaviour"])?;
         if !(self.rate.is_finite() && (0.0..=MAX_TREE_RATE).contains(&self.rate)) {
             return Err(format!("rate must be from 0 (every step) to {MAX_TREE_RATE} ticks a second"));
+        }
+        Ok(())
+    }
+}
+
+/// Most components and script properties a Saved Object names.
+pub const MAX_SAVED_NAMES: usize = 256;
+
+/// Marks an object whose state save games keep (version 64): its components and its scripts'
+/// properties, all of them or those named, matched by the object's id when a save is loaded. A
+/// copy of a prefab placed while playing (spawned) that carries one is saved and placed again; one
+/// from the scene that was removed while playing stays removed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct SavedObject {
+    /// Every component is kept (but this one and the list of scripts); else only `components`.
+    pub all_components: bool,
+    /// The components kept when not all are, by name (`transform`, `rigidBody`).
+    pub components: Vec<String>,
+    /// Every property of the object's scripts is kept; else only `properties`.
+    pub all_properties: bool,
+    /// The script properties kept when not all are, by name, on whichever script has them.
+    pub properties: Vec<String>,
+    /// A copy of a prefab placed while playing is saved, and placed again when the save is loaded.
+    pub spawned: bool,
+    /// Removed while playing, it is removed again when the save is loaded.
+    pub stays_removed: bool,
+}
+
+impl Default for SavedObject {
+    fn default() -> Self {
+        Self { all_components: true, components: Vec::new(), all_properties: true, properties: Vec::new(), spawned: true, stays_removed: true }
+    }
+}
+
+impl SavedObject {
+    /// Whether a save keeps the component `name`: never this one or the list of scripts (whose
+    /// properties are kept on their own).
+    pub fn keeps_component(&self, name: &str) -> bool {
+        !matches!(name, SavedObject::NAME | Scripts::NAME) && (self.all_components || self.components.iter().any(|c| c == name))
+    }
+
+    /// Whether a save keeps a script property of this name.
+    pub fn keeps_property(&self, name: &str) -> bool {
+        self.all_properties || self.properties.iter().any(|p| p == name)
+    }
+}
+
+/// Whether `name` may name a script property: 1 to 64 bytes, without `:` or control characters.
+pub fn valid_property_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && !name.contains(':') && !name.chars().any(char::is_control)
+}
+
+impl SceneComponent for SavedObject {
+    const NAME: &'static str = "savedObject";
+    const LABEL: &'static str = "Saved Object";
+    const MENU: &'static str = "Gameplay/Saved Object";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if self.components.len() > MAX_SAVED_NAMES || self.properties.len() > MAX_SAVED_NAMES {
+            return Err(format!("a Saved Object names at most {MAX_SAVED_NAMES} components and {MAX_SAVED_NAMES} properties"));
+        }
+        let registry = crate::registry::ComponentRegistry::builtin();
+        for (i, name) in self.components.iter().enumerate() {
+            if registry.find(name).is_none() || matches!(name.as_str(), SavedObject::NAME | Scripts::NAME) {
+                return Err(format!("{name:?} is not a component a save keeps"));
+            }
+            if self.components[..i].contains(name) {
+                return Err(format!("{name} is listed twice"));
+            }
+        }
+        for (i, name) in self.properties.iter().enumerate() {
+            if !valid_property_name(name) {
+                return Err(format!("{name:?} is not a property name: 1 to 64 bytes without : or control characters"));
+            }
+            if self.properties[..i].contains(name) {
+                return Err(format!("{name} is listed twice"));
+            }
         }
         Ok(())
     }

@@ -83,7 +83,7 @@ fn a_large_map_with_small_chunks_has_no_more_chunks_than_with_the_default_ones()
 #[test]
 fn the_layers_of_a_scatter_together_place_no_more_than_the_most() {
     let layer = |name: &str| ScatterLayer { density: 10_000.0, ..ScatterLayer::new(name, &Shape::Cube.model(), [1.0; 4]) };
-    let scatter = Scatter { layers: vec![layer("A"), layer("B"), layer("C")], area: [600.0, 600.0], seed: 3, painted: Vec::new() };
+    let scatter = Scatter { layers: vec![layer("A"), layer("B"), layer("C")], area: [600.0, 600.0], seed: 3, ..Scatter::default() };
     let placed = scattered(&scatter, &Surface::Flat(scatter.area));
     assert!(placed.len() <= MAX_SCATTERED, "{} placed", placed.len());
     // Every layer keeps its share.
@@ -119,7 +119,7 @@ fn is_drawn(drawn: &[Vec3], at: Vec3) -> bool {
 fn a_scattered_shape_partly_on_screen_is_drawn_with_a_narrow_lens() {
     let size = 4.0;
     let layer = ScatterLayer { density: 0.0, scale: [size, size], fade: [1000.0, 1000.0], ..ScatterLayer::new("Boxes", &Shape::Cube.model(), [1.0; 4]) };
-    let mut scatter = Scatter { layers: vec![layer], area: [1.0, 1.0], seed: 1, painted: Vec::new() };
+    let mut scatter = Scatter { layers: vec![layer], area: [1.0, 1.0], seed: 1, ..Scatter::default() };
     // Across the left and right edges at mid height, and across the bottom and top in the middle.
     for n in 0..=400 {
         let t = -20.0 + n as f32 * 0.1;
@@ -173,7 +173,7 @@ fn a_scatters_items_are_capped_counting_each_part_of_its_model() {
     let parts = (0..PARTS as u32).map(|i| bayleaf_render::assets::MeshPart { first: 0, count: third.min(3 * (i + 1)), material: None }).collect();
     let model = MeshData { parts, ..shape };
     let layer = ScatterLayer { density: 0.0, fade: [1000.0, 1000.0], ..ScatterLayer::new("Rocks", "rock.glb", [1.0; 4]) };
-    let mut scatter = Scatter { layers: vec![layer], area: [16.0, 16.0], seed: 2, painted: Vec::new() };
+    let mut scatter = Scatter { layers: vec![layer], area: [16.0, 16.0], seed: 2, ..Scatter::default() };
     for i in 0..60 {
         scatter.painted.push([0.0, (i % 8) as f32 - 4.0, 0.0, (i / 8) as f32 - 4.0, 0.0, 0.2]);
     }
@@ -198,7 +198,7 @@ fn tall_scattered_models_whose_tops_show_are_drawn() {
     let ground = Ground { map: &map, size: [1.0, 1.0], height: 1.0 };
     let tree = MeshData { min: [-0.5, 0.0, -0.5], max: [0.5, 8.0, 0.5], ..mesh::chunk_mesh(&ground, [0, 0], [2, 2], 1, 99, 0) };
     let layer = ScatterLayer { density: 5.0, scale: [1.0, 1.0], fade: [1000.0, 1000.0], ..ScatterLayer::new("Trees", "tree.glb", [1.0; 4]) };
-    let scatter = Scatter { layers: vec![layer], area: [32.0, 32.0], seed: 5, painted: Vec::new() };
+    let scatter = Scatter { layers: vec![layer], area: [32.0, 32.0], seed: 5, ..Scatter::default() };
     // Looking up, so the trees' feet are below the view and only their upper parts show.
     let eye = Vec3::new(0.0, 2.0, 40.0);
     let camera = CameraView::look_at(eye, eye + Vec3::new(0.0, 0.5, -0.866), 40.0, 1.0);
@@ -222,7 +222,7 @@ fn tall_scattered_models_whose_tops_show_are_drawn() {
 #[test]
 fn a_basic_shape_stands_on_the_ground_from_its_file_or_the_engine_s_own_copy() {
     let layer = ScatterLayer { density: 0.0, fade: [1000.0, 1000.0], ..ScatterLayer::new("Rocks", &Shape::Sphere.model(), [1.0; 4]) };
-    let scatter = Scatter { layers: vec![layer], area: [1.0, 1.0], seed: 1, painted: vec![[0.0, 2.0, 0.0, -1.0, 0.0, 2.0]] };
+    let scatter = Scatter { layers: vec![layer], area: [1.0, 1.0], seed: 1, painted: vec![[0.0, 2.0, 0.0, -1.0, 0.0, 2.0]], painted_up: Vec::new() };
     let camera = CameraView::look_at(Vec3::new(0.0, 5.0, 20.0), Vec3::ZERO, 40.0, 1.0);
     // Lifted by half its size of 2.
     let stands = Vec3::new(2.0, 1.0, -1.0);
@@ -242,7 +242,13 @@ fn far_things_are_flat_cards_facing_the_camera_and_near_ones_sway_as_their_layer
     let layer =
         ScatterLayer { density: 0.0, fade: [1000.0, 1000.0], wind: 0.4, card_distance: 30.0, ..ScatterLayer::new("Trees", &Shape::Cube.model(), [1.0; 4]) };
     // One near the camera and one past the card distance, both in view.
-    let scatter = Scatter { layers: vec![layer], area: [1.0, 1.0], seed: 1, painted: vec![[0.0, 0.0, 0.0, 10.0, 0.0, 2.0], [0.0, 0.0, 0.0, -40.0, 0.0, 2.0]] };
+    let scatter = Scatter {
+        layers: vec![layer],
+        area: [1.0, 1.0],
+        seed: 1,
+        painted: vec![[0.0, 0.0, 0.0, 10.0, 0.0, 2.0], [0.0, 0.0, 0.0, -40.0, 0.0, 2.0]],
+        painted_up: Vec::new(),
+    };
     let eye = Vec3::new(0.0, 3.0, 25.0);
     let camera = CameraView::look_at(eye, Vec3::new(0.0, 0.0, -10.0), 60.0, 1.0);
     let mut items = Vec::new();
@@ -305,4 +311,75 @@ fn a_terrain_with_normal_maps_gives_its_chunks_their_image_in_the_fifth_slot() {
         assert!(atlas.data, "read as numbers, not colours");
         assert!(item.material.as_ref().is_some_and(|m| m.surface.contains("SPLAT_NORMALS")));
     }
+}
+
+/// A flat plate facing +Z, 1 wide and 2 tall, standing on y 0 (a model, not a basic shape).
+fn plate() -> Arc<MeshData> {
+    let mut quad = (*bayleaf_render::assets::shapes::mesh("Quad").unwrap()).clone();
+    quad.positions.iter_mut().for_each(|p| p[1] = p[1] * 2.0 + 1.0);
+    quad.min = [-0.5, 0.0, 0.0];
+    quad.max = [0.5, 2.0, 0.0];
+    quad.id = 4242;
+    Arc::new(quad)
+}
+
+/// How many of the picture's pixels in view `view` show something.
+fn covered(image: &bayleaf_render::assets::Image, view: u32) -> usize {
+    let side = crate::card::SIDE as usize;
+    (0..side)
+        .flat_map(|y| (0..side).map(move |x| (x, y)))
+        .filter(|(x, y)| image.rgba[((y * image.width as usize) + view as usize * side + x) * 4 + 3] > 0)
+        .count()
+}
+
+#[test]
+fn pictures_taken_round_a_model_show_it_from_each_side() {
+    let model = plate();
+    let image = crate::card::picture(7, &model, Vec3::new(-0.5, 0.0, 0.0), Vec3::new(0.5, 2.0, 0.0));
+    assert_eq!((image.width, image.height), (crate::card::SIDE * crate::card::VIEWS, crate::card::SIDE));
+    let all = (crate::card::SIDE * crate::card::SIDE) as usize;
+    // Face on (from +Z and from -Z) the plate fills its picture; edge on (from +X) it is a line.
+    for view in [0, crate::card::VIEWS / 2] {
+        assert!(covered(&image, view) > all * 9 / 10, "view {view}: {}", covered(&image, view));
+    }
+    assert!(covered(&image, crate::card::VIEWS / 4) < all / 10);
+    // Seen at a slant it is narrower than face on.
+    assert!(covered(&image, 1) < covered(&image, 0));
+    // The views follow the way the thing is seen, turned with it.
+    use crate::card::view_for;
+    assert_eq!(view_for(0.0, 0.0), 0);
+    assert_eq!(view_for(std::f32::consts::FRAC_PI_2, 0.0), crate::card::VIEWS / 4);
+    assert_eq!(view_for(0.0, std::f32::consts::FRAC_PI_2), crate::card::VIEWS * 3 / 4);
+    assert_eq!(view_for(f32::NAN, 0.0), 0);
+}
+
+#[test]
+fn a_far_card_without_a_picture_shows_pictures_taken_round_its_model_made_once() {
+    let layer = ScatterLayer { density: 0.0, fade: [1000.0, 1000.0], card_distance: 30.0, ..ScatterLayer::new("Trees", "models/plate.glb", [1.0; 4]) };
+    let scatter = Scatter { layers: vec![layer], area: [1.0, 1.0], seed: 1, painted: vec![[0.0, 0.0, 0.0, -40.0, 0.0, 1.0]], painted_up: Vec::new() };
+    let camera = CameraView::look_at(Vec3::new(0.0, 3.0, 25.0), Vec3::new(0.0, 0.0, -10.0), 60.0, 1.0);
+    let mut cache = DrawCache::default();
+    let mut assets = Trees(plate());
+    let draw = |cache: &mut DrawCache, scatter: &Scatter, assets: &mut dyn AssetSource| {
+        let mut items = Vec::new();
+        cache.scatter_items(ID, scatter, None, &mut Out { world: Mat4::IDENTITY, camera: &camera, assets, items: &mut items });
+        items
+    };
+    let first = draw(&mut cache, &scatter, &mut assets);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].shape, Shape::Quad);
+    let picture = first[0].textures[0].clone().expect("a picture of the model");
+    assert_eq!(picture.width, crate::card::SIDE * crate::card::VIEWS);
+    // Seen from the front (+Z) it shows the front picture, a part of the image.
+    assert_eq!(first[0].uv_rect, crate::card::view_rect(0));
+    // Drawn again, the same picture: made once.
+    let again = draw(&mut cache, &scatter, &mut assets);
+    assert!(Arc::ptr_eq(&picture, again[0].textures[0].as_ref().unwrap()));
+    assert_eq!(cache.card_pictures(), 1);
+    // A picture the layer names is shown whole instead.
+    let mut given = scatter.clone();
+    given.layers[0].card_image = "card.png".to_owned();
+    let named = draw(&mut cache, &given, &mut Pictures);
+    assert_eq!(named[0].uv_rect, bayleaf_render::WHOLE_IMAGE);
+    assert_eq!(named[0].textures[0].as_ref().map(|i| i.width), Some(2));
 }

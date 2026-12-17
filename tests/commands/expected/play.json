@@ -97,6 +97,31 @@
           "Player",
           "Menu"
         ]
+      },
+      "touch": {
+        "gestures": {
+          "at": null,
+          "doubleTap": false,
+          "drag": [
+            0.0,
+            0.0
+          ],
+          "dragging": false,
+          "longPress": false,
+          "pinch": 1.0,
+          "rotate": 0.0,
+          "swipe": null,
+          "tap": false
+        },
+        "settings": {
+          "mouseFromTouch": true,
+          "touchFromMouse": false
+        },
+        "touches": []
+      },
+      "vibration": {
+        "canVibrate": false,
+        "last": null
       }
     },
     {
@@ -108,6 +133,31 @@
           "Player",
           "Menu"
         ]
+      },
+      "touch": {
+        "gestures": {
+          "at": null,
+          "doubleTap": false,
+          "drag": [
+            0.0,
+            0.0
+          ],
+          "dragging": false,
+          "longPress": false,
+          "pinch": 1.0,
+          "rotate": 0.0,
+          "swipe": null,
+          "tap": false
+        },
+        "settings": {
+          "mouseFromTouch": true,
+          "touchFromMouse": false
+        },
+        "touches": []
+      },
+      "vibration": {
+        "canVibrate": false,
+        "last": null
       }
     },
     {

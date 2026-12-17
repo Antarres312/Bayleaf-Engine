@@ -33,7 +33,10 @@ pub(crate) struct Play {
     /// Input Map assets read in this session, by path: their maps, or why they could not be read.
     input_assets: InputAssets,
     /// Whether the end of the game was already announced.
-    told_outcome: bool,
+    pub(crate) told_outcome: bool,
+    /// What save games need to know of the scene playing: its file, the copies of prefabs placed
+    /// and the kept objects it started with.
+    pub(crate) saves: crate::save_games::PlayRecord,
     /// The saved values as the project holds them; `None` when its file could not be read, so it
     /// is not written over.
     saved_on_disk: Option<std::collections::BTreeMap<String, f64>>,
@@ -59,6 +62,8 @@ pub(crate) struct Play {
     pub(crate) interface_roots: std::collections::HashMap<bayleaf_core::StableId, (String, Option<bayleaf_interface::Element>)>,
     /// The Keyframe Animations playing.
     pub(crate) timelines: crate::timeline_play::Players,
+    /// The Cutscene Players and where their cutscenes are.
+    pub(crate) cutscenes: crate::cutscene_play::Players,
     /// The scene's splines as curves, and how far each Follow Spline went.
     #[cfg(feature = "splines")]
     pub(crate) splines: crate::spline_play::PlaySplines,
@@ -72,9 +77,31 @@ pub(crate) struct Play {
     pointer_before: Option<[f32; 2]>,
     /// The game asked to lock the pointer and was not freed since (Esc).
     pub(crate) pointer_lock: bool,
+    /// The fingers from step to step, and the gestures they make.
+    gestures: bayleaf_script::touch::GestureTracker,
+    /// The fingers and gestures of the last step, as `input.state` tells them.
+    pub(crate) touched: (Vec<bayleaf_script::touch::Touch>, bayleaf_script::touch::Gestures),
+    /// The last vibration the game asked for, and the one the program has not played yet.
+    pub(crate) vibration: Option<Vibration>,
+    pub(crate) vibration_wanted: Option<Vibration>,
     /// The following camera's heading (Player Control), degrees about Y; `None` while nothing follows.
     #[cfg(feature = "gameplay")]
     follow_heading: Option<f32>,
+    /// An exported game's packed images (`crate::sheets::INDEX_FILE`), read when a script first
+    /// changes a sprite's image.
+    pub(crate) sheet_index: Option<crate::sheets::Index>,
+}
+
+/// A gamepad vibration the game asked for: the strong (low) and weak (high) motors, each 0 to 1,
+/// for a time, asked at a moment of play.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Vibration {
+    pub strong: f32,
+    pub weak: f32,
+    pub seconds: f32,
+    /// Seconds of play when it was asked.
+    pub at: f64,
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
@@ -128,7 +155,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Set Held Keys",
             menu: "",
             shortcut: "",
-            params: "{keys: [names], pointer?: [x, y] (-1 to 1, +y up; null when outside the view), buttons?: n (bit 0 left, 1 right, 2 middle), pad?: {axes: [left x, left y, right x, right y, left trigger, right trigger], buttons: [South, East, …]}, wheel?: notches turned since the last step (+up), motion?: [dx, dy] the mouse's own motion since the last step (about pixels, +y up; across a view 1000 points square for the movement bindings while locked), locked?: whether the pointer is locked to the game}; what scripts see as held, until the next call or the next editor frame",
+            params: "{keys: [names], pointer?: [x, y] (-1 to 1, +y up; null when outside the view), buttons?: n (bit 0 left, 1 right, 2 middle), pad?: {axes: [left x, left y, right x, right y, left trigger, right trigger], buttons: [South, East, …]}, padVibrates?: whether that gamepad can vibrate, wheel?: notches turned since the last step (+up), motion?: [dx, dy] the mouse's own motion since the last step (about pixels, +y up; across a view 1000 points square for the movement bindings while locked), locked?: whether the pointer is locked to the game, touches?: [{id, x, y}] the fingers on the view (-1 to 1, +y up, over a view 1000 points square: new ids go down, listed ones move, fingers not listed lift; the next steps tell the gestures), screen?: {name: {x, y, pressed}} on-screen controls held (a stick's lean, -1 to 1, at most 1 long)}; what scripts see as held, until the next call or the next editor frame",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: playing,
@@ -358,12 +385,16 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     session.no_prefab_open("play mode")?;
     let dir = session.script_dir();
     readable_modules(session, &session.scene)?;
+    // The colliders plugins make, as the scene is now.
+    crate::plugins::geometry::follow(session);
     let snapshot = session.scene.to_doc();
     let input = std::sync::Arc::clone(&session.input);
     // Input: the project's Input Map, and objects' own, ready before any script starts. A map that
     // cannot be read is reported, and play runs without it.
     let models = collider_models(session);
     let (mut host, input_assets, input_problems) = fresh_host(session, p.scripts, &models);
+    // Pictures and sounds in the language play starts in, before anything is loaded.
+    crate::language_files::follow(session, &host.game_text().language());
     // Saved values from earlier plays, before any script starts.
     let (saved_on_disk, saved_problem) = match crate::saved::read_saved(session) {
         Ok(values) => (Some(values), None),
@@ -372,6 +403,10 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     if let Some(values) = &saved_on_disk {
         host.with_state(|state| state.saved = values.clone());
     }
+    // Visual scripts with trace points, told what is watched as they load (breakpoints in their
+    // starts too).
+    host.set_debugging(!session.plain_scripts);
+    host.set_debug(crate::script_debug::watches(session));
     host.load_scene(&mut session.scene, &dir, 0.0, &input);
     let (scripts, running) = (host.len(), host.running());
     #[cfg(feature = "audio")]
@@ -389,8 +424,10 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let mut particles = bayleaf_particles::Particles::new();
     particles.set_base(session.script_dir());
     let lighting_file = crate::play_lighting::from_file(session);
+    let saves = crate::save_games::PlayRecord::of(session, crate::save_games::scene_file(session));
     session.play = Some(Play {
         lighting_file,
+        saves,
         lighting: None,
         #[cfg(any(feature = "physics", feature = "physics2d"))]
         physics,
@@ -407,6 +444,7 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         interfaces: std::collections::HashMap::new(),
         interface_roots: std::collections::HashMap::new(),
         timelines: crate::timeline_play::Players::default(),
+        cutscenes: crate::cutscene_play::Players::default(),
         #[cfg(feature = "splines")]
         splines: crate::spline_play::PlaySplines::default(),
         behaviours: crate::behaviour::Behaviours::default(),
@@ -421,9 +459,15 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         audio: Some(sound_open.0),
         pointer_before: None,
         pointer_lock: false,
+        gestures: bayleaf_script::touch::GestureTracker::default(),
+        touched: (Vec::new(), bayleaf_script::touch::Gestures::default()),
+        vibration: None,
+        vibration_wanted: None,
         #[cfg(feature = "gameplay")]
         follow_heading: None,
+        sheet_index: None,
     });
+    crate::script_debug::play_started(session);
     #[cfg(feature = "audio")]
     if let Some(why) = sound_open.1 {
         session.say(Level::Info, why);
@@ -432,6 +476,9 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         session.say(Level::Error, problem);
     }
     for problem in crate::timeline_play::start_under(session, None) {
+        session.say(Level::Error, problem);
+    }
+    for problem in crate::cutscene_play::start_under(session, None, true) {
         session.say(Level::Error, problem);
     }
     session.say(Level::Info, crate::msg!("Play mode started: {running} of {scripts} scripts running.", running = running, scripts = scripts));
@@ -486,6 +533,8 @@ fn fresh_host(session: &Session, runtime: Runtime, models: &(ColliderModels, Vec
             ScriptHost::new()
         })
         .with_natives(session.native_scripts.clone());
+    // What scripts draw is kept for the views, unless this is a game.
+    host.set_drawing(session.script_drawings_on());
     // Before any script loads: a module that runs many objects is split for several threads then.
     let project = crate::project_cmds::settings_of(session);
     let game = project.game;
@@ -501,7 +550,21 @@ fn fresh_host(session: &Session, runtime: Runtime, models: &(ColliderModels, Vec
         Ok(maps) => host.with_input(|set| set.project = maps.map(bayleaf_script::actions::InputState::new)),
         Err(problem) => problems.push(crate::msg!("The project's Input Map: {problem}", problem = problem)),
     }
-    let mut assets = InputAssets::new();
+    // The bindings the player chose in earlier plays: the project's now, objects' own as they come.
+    let mut assets = InputAssets::default();
+    match crate::input_cmds::read_player_bindings(session) {
+        Ok(saved) => {
+            if !saved.project.is_empty() {
+                let not_given = host
+                    .with_input(|set| set.project.as_mut().map(|state| crate::input_cmds::apply_player_bindings(state, &saved.project)).unwrap_or_default());
+                for problem in not_given {
+                    problems.push(crate::msg!("The player's bindings: {problem}", problem = problem));
+                }
+            }
+            assets.kept = saved.maps;
+        }
+        Err(problem) => problems.push(crate::msg!("The player's bindings: {problem}", problem = problem)),
+    }
     problems.extend(sync_object_input(session, &host, &mut assets));
     // Data files read as they were saved; play never writes them.
     let (data, data_problems) = crate::data_cmds::load_all(session);
@@ -510,6 +573,12 @@ fn fresh_host(session: &Session, runtime: Runtime, models: &(ColliderModels, Vec
     let (text, text_problems) = crate::game_text::for_play(session);
     host.set_game_text(text);
     problems.extend(text_problems);
+    // The sound groups' volumes, as the game's settings left them last time.
+    let (groups, volumes_problem) = crate::sound_groups::starting(session);
+    host.set_sound_volumes(crate::sound_groups::for_play(&groups));
+    problems.extend(volumes_problem);
+    // The save slots scripts list, load and delete.
+    host.save_slots().set(crate::save_games::slots_for_scripts(session));
     problems.extend(data_problems);
     // Rays from scripts meet Tile Maps' solid tiles, as 2D physics does.
     if crate::modules::is_on(session, "tilemap") {
@@ -589,10 +658,28 @@ fn build_physics(session: &Session, models: ColliderModels) -> Option<bayleaf_ph
     };
     let tile_sets = if worlds.two { crate::tile_cmds::tile_sets(session) } else { Default::default() };
     let layers = bayleaf_physics::LayerTable::new(project.layers.meets());
-    let (heightfields, uprights) = grounds(session, worlds.three);
-    let extras = bayleaf_physics::Extras { tile_sets, layers, models, heightfields, uprights, surfaces: surfaces(session, worlds.three) };
+    let (mut heightfields, uprights) = grounds(session, worlds.three);
+    let mut surfaces = surfaces(session, worlds.three);
+    if worlds.three {
+        plugin_colliders(session, &mut heightfields, &mut surfaces);
+    }
+    let extras = bayleaf_physics::Extras { tile_sets, layers, models, heightfields, uprights, surfaces };
     (settings.enabled && (worlds.three || worlds.two))
         .then(|| bayleaf_physics::Physics::build_with(&session.scene, settings.gravity.map(f64::from), precision, worlds, extras))
+}
+
+/// Builds the playing scene's physics again from where its objects are now (a save game loaded
+/// into it), with no velocities; nothing when no physics world runs.
+#[cfg(any(feature = "physics", feature = "physics2d"))]
+pub(crate) fn rebuild_physics(session: &mut Session) {
+    if session.play.as_ref().is_none_or(|p| p.physics.is_none()) {
+        return;
+    }
+    let models = collider_models(session);
+    let physics = build_physics(session, models.0);
+    if let Some(play) = session.play.as_mut() {
+        play.physics = physics;
+    }
 }
 
 /// The height fields of the scene's Terrains that collide, and the upright colliders of its
@@ -601,12 +688,74 @@ fn build_physics(session: &Session, models: ColliderModels) -> Option<bayleaf_ph
 fn grounds(session: &Session, three: bool) -> (bayleaf_physics::HeightFields, bayleaf_physics::Uprights) {
     #[cfg(feature = "terrain")]
     if three && crate::modules::is_on(session, "terrain") {
-        let fields = crate::terrain_cmds::heightfields_of(session).into_iter().map(|(id, field)| (id, std::sync::Arc::new(field))).collect();
-        let uprights = crate::terrain_cmds::scatter_colliders_of(session).into_iter().map(|(id, things)| (id, std::sync::Arc::new(things))).collect();
+        let fields = crate::terrain_cmds::heightfields_of(session)
+            .into_iter()
+            .map(|(id, f)| (id, std::sync::Arc::new(bayleaf_physics::HeightField { heights: f.heights, samples: f.samples, size: f.size, holes: f.holes })))
+            .collect();
+        let uprights = crate::terrain_cmds::scatter_colliders_of(session)
+            .into_iter()
+            .map(|(id, things)| {
+                let things = things.into_iter().map(|t| bayleaf_physics::Upright { foot: t.foot, radius: t.radius, height: t.height }).collect();
+                (id, std::sync::Arc::new(things))
+            })
+            .collect();
         return (fields, uprights);
     }
     let _ = (session, three);
     Default::default()
+}
+
+/// Gives physics the ground of the Terrains under `roots`, which joined the playing scene after
+/// its world was built (a streamed area's tiles), and the upright colliders of their scattered
+/// things that collide, so they collide like those there at the start. The scattered things stay
+/// within what [`crate::terrain_cmds`]'s limit for a scene leaves.
+pub(crate) fn add_grounds(session: &mut Session, roots: &[bayleaf_core::StableId]) {
+    #[cfg(all(feature = "terrain", any(feature = "physics", feature = "physics2d")))]
+    if crate::modules::is_on(session, "terrain") && session.play.as_ref().is_some_and(|p| p.physics.is_some()) {
+        let mut under = roots.to_vec();
+        let mut next = 0;
+        while let Some(&id) = under.get(next) {
+            under.extend_from_slice(session.scene.children(Some(id)));
+            next += 1;
+        }
+        let fields: bayleaf_physics::HeightFields = crate::terrain_cmds::heightfields_among(session, &under)
+            .into_iter()
+            .map(|(id, f)| (id, std::sync::Arc::new(bayleaf_physics::HeightField { heights: f.heights, samples: f.samples, size: f.size, holes: f.holes })))
+            .collect();
+        let left = session.play.as_ref().and_then(|p| p.physics.as_ref()).map_or(0, |p| p.uprights_left());
+        let uprights: bayleaf_physics::Uprights = crate::terrain_cmds::scatter_colliders_among(session, &under, left)
+            .into_iter()
+            .map(|(id, things)| {
+                let things = things.into_iter().map(|t| bayleaf_physics::Upright { foot: t.foot, radius: t.radius, height: t.height }).collect();
+                (id, std::sync::Arc::new(things))
+            })
+            .collect();
+        if let Some(physics) = session.play.as_mut().and_then(|p| p.physics.as_mut())
+            && !(fields.is_empty() && uprights.is_empty())
+        {
+            physics.add_grounds(fields, uprights);
+        }
+    }
+    let _ = (session, roots);
+}
+
+/// The colliders plugins made for objects from their data (`plugins::geometry`): height fields
+/// and triangles, each fixed, in place of the object's own Collider.
+#[cfg(any(feature = "physics", feature = "physics2d"))]
+fn plugin_colliders(session: &Session, heightfields: &mut bayleaf_physics::HeightFields, surfaces: &mut bayleaf_physics::Surfaces) {
+    use crate::plugins::geometry::Shape;
+    for (id, _, built) in session.plugins().geometry().all() {
+        match &built.collider {
+            Some(Shape::Heights { heights, samples, size, holes }) => {
+                let field = bayleaf_physics::HeightField { heights: heights.to_vec(), samples: *samples, size: *size, holes: holes.clone() };
+                heightfields.insert(id, std::sync::Arc::new(field));
+            }
+            Some(Shape::Triangles(mesh)) => {
+                surfaces.insert(id, std::sync::Arc::clone(mesh));
+            }
+            None => {}
+        }
+    }
 }
 
 /// The bent models that collide, for the 3D world; none without the splines module.
@@ -640,11 +789,15 @@ pub(crate) fn add_scene(session: &mut Session, loaded: &Scene, parent: Option<ba
     }
     let objects = loaded.export(loaded.children(None)).map_err(|e| e.to_string())?;
     let roots = session.scene.import(&objects, parent, None).map_err(|e| e.to_string())?;
+    add_grounds(session, &roots);
     start_scripts_of(session, &roots)?;
     for problem in crate::sound::start_sources(session, Some(&roots)) {
         session.say(Level::Error, problem);
     }
     for problem in crate::timeline_play::start_under(session, Some(&roots)) {
+        session.say(Level::Error, problem);
+    }
+    for problem in crate::cutscene_play::start_under(session, Some(&roots), true) {
         session.say(Level::Error, problem);
     }
     drain(session);
@@ -673,6 +826,17 @@ pub(crate) fn load_scene(session: &mut Session, relative: &str, additive: bool) 
         session.say(Level::Info, crate::msg!("Added the scene {relative}.", relative = relative));
         return Ok(roots);
     }
+    replace_scene(session, relative, loaded)
+}
+
+/// The scene play mode started from, as it was then (with edits not yet saved to its file).
+pub(crate) fn started_scene(session: &Session) -> Option<Scene> {
+    session.play.as_ref().and_then(|play| Scene::from_doc(&play.snapshot).ok())
+}
+
+/// Plays `loaded` (read from `relative`) in place of the playing scene: scripts restart, the game
+/// state stays.
+pub(crate) fn replace_scene(session: &mut Session, relative: &str, loaded: Scene) -> Result<Vec<bayleaf_core::StableId>, String> {
     // What the scripts said so far reaches the console before their host goes.
     drain(session);
     // The scenes it takes the place of let their packs go.
@@ -689,10 +853,12 @@ pub(crate) fn load_scene(session: &mut Session, relative: &str, additive: bool) 
     host.load_scene(&mut session.scene, &dir, time, &input);
     #[cfg(any(feature = "physics", feature = "physics2d"))]
     let physics = build_physics(session, models.0);
+    let saves = crate::save_games::PlayRecord::of(session, Some(relative.to_owned()));
     if let Some(play) = session.play.as_mut() {
         play.host = host;
         play.input_assets = input_assets;
         play.loaded.clear();
+        play.saves = crate::save_games::PlayRecord { started: play.saves.started.take(), ..saves };
         crate::behaviour::reset(&mut play.behaviours);
         crate::stream::clear(play);
         #[cfg(feature = "gameplay")]
@@ -714,6 +880,9 @@ pub(crate) fn load_scene(session: &mut Session, relative: &str, additive: bool) 
         session.say(Level::Error, problem);
     }
     for problem in crate::timeline_play::start_under(session, None) {
+        session.say(Level::Error, problem);
+    }
+    for problem in crate::cutscene_play::start_under(session, None, true) {
         session.say(Level::Error, problem);
     }
     #[cfg(feature = "gameplay")]
@@ -801,6 +970,12 @@ fn stop(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     parse::<NoParams>(params)?;
     keep_saved(session);
     let play = session.play.take().ok_or_else(|| CommandError::Said(crate::msg!("play mode is not running")))?;
+    crate::script_debug::play_stopped(session);
+    // The editor shows each file itself again.
+    crate::language_files::forget(session);
+    // Fingers down now are no one's in the next play.
+    session.touch_events.clear();
+    session.touch_down.clear();
     session.scene = Scene::from_doc(&play.snapshot)?;
     session.animation.clear();
     session.say(Level::Info, crate::msg!("Play mode stopped after {time} s; the scene is back as it was.", time = format!("{:.2}", play.time)));
@@ -824,6 +999,10 @@ fn step_command(session: &mut Session, params: &Value) -> Result<Value, CommandE
     }
     for _ in 0..p.steps {
         step(session, p.seconds);
+        // A breakpoint that ran stops the steps there.
+        if session.is_paused() && crate::script_debug::stopped(session) {
+            break;
+        }
     }
     Ok(json!({ "time": session.play_time() }))
 }
@@ -848,7 +1027,39 @@ struct InputParams {
     /// Whether the pointer is locked to the game (as the editor or player holds it).
     #[serde(default)]
     locked: bool,
+    /// The fingers on the view, each `{id, x, y}` (-1 to 1, +y up, over a view 1000 points
+    /// square); a finger down before and not listed lifts.
+    #[serde(default)]
+    touches: Vec<FingerParams>,
+    /// On-screen controls held, by element name: `{x, y, pressed}`.
+    #[serde(default)]
+    screen: std::collections::BTreeMap<String, ScreenParams>,
+    /// Whether the gamepad can vibrate.
+    #[serde(default, rename = "padVibrates")]
+    pad_vibrates: bool,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FingerParams {
+    id: u64,
+    x: f32,
+    y: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScreenParams {
+    #[serde(default)]
+    x: f32,
+    #[serde(default)]
+    y: f32,
+    #[serde(default)]
+    pressed: bool,
+}
+
+/// The side of the square view that `play.input` places fingers over, in points.
+const SIMULATED_VIEW: f32 = 1000.0;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -873,6 +1084,23 @@ fn input(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     if !p.motion.iter().all(|v| v.is_finite()) {
         return Err(CommandError::BadParams("motion must be two finite numbers".to_owned()));
     }
+    if p.touches.len() > bayleaf_script::touch::MAX_TOUCHES || p.touches.iter().any(|f| !(f.x.is_finite() && f.y.is_finite())) {
+        return Err(CommandError::BadParams(format!("touches: at most {} fingers, each at finite x and y", bayleaf_script::touch::MAX_TOUCHES)));
+    }
+    let mut ids: Vec<u64> = p.touches.iter().map(|f| f.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.len() != p.touches.len() {
+        return Err(CommandError::BadParams("touches: each finger has its own id".to_owned()));
+    }
+    if p.screen.len() > 64
+        || p.screen.iter().any(|(name, c)| name.is_empty() || name.len() > bayleaf_script::actions::MAX_SCREEN_NAME || !(c.x.is_finite() && c.y.is_finite()))
+    {
+        return Err(CommandError::BadParams(format!(
+            "screen: at most 64 controls, named in at most {} bytes, each with finite x and y",
+            bayleaf_script::actions::MAX_SCREEN_NAME
+        )));
+    }
     let pad = match p.pad {
         Some(pad) => {
             let mut bits = 0u32;
@@ -894,6 +1122,32 @@ fn input(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     session.set_pointer_locked(p.locked);
     // As over a view 1000 points square.
     session.add_mouse_motion(p.motion, [1000.0; 2]);
+    // Fingers: new ones go down, listed ones move, the others lift.
+    use bayleaf_script::touch::{Phase, TouchEvent};
+    let at = |x: f32, y: f32| [(x.clamp(-1.0, 1.0) + 1.0) / 2.0 * SIMULATED_VIEW, (1.0 - y.clamp(-1.0, 1.0)) / 2.0 * SIMULATED_VIEW];
+    let mut events: Vec<TouchEvent> = session
+        .touches_down()
+        .iter()
+        .filter(|(finger, _)| !p.touches.iter().any(|f| f.id == **finger))
+        .map(|(finger, position)| TouchEvent { finger: *finger, phase: Phase::End, position: *position })
+        .collect();
+    for finger in &p.touches {
+        let phase = if session.touches_down().contains_key(&finger.id) { Phase::Move } else { Phase::Start };
+        events.push(TouchEvent { finger: finger.id, phase, position: at(finger.x, finger.y) });
+    }
+    session.add_touch_events(&events, [SIMULATED_VIEW; 2]);
+    let screen = p
+        .screen
+        .into_iter()
+        .map(|(name, c)| {
+            // A stick leans at most 1 far.
+            let length = c.x.hypot(c.y);
+            let scale = if length > 1.0 { 1.0 / length } else { 1.0 };
+            (name, bayleaf_script::ScreenControl { value: [c.x * scale, c.y * scale], pressed: c.pressed })
+        })
+        .collect();
+    session.set_screen_controls(screen);
+    session.set_pad_vibrates(p.pad_vibrates);
     Ok(json!({}))
 }
 
@@ -921,6 +1175,7 @@ pub(crate) fn step(session: &mut Session, dt: f32) {
     if let Some(play) = session.play.as_mut() {
         play.host.set_timing(recording);
     }
+    crate::script_debug::step_begins(session);
     step_parts(session, dt);
     // Each script's time, and the whole step, for the profiler.
     let timings = session.play.as_mut().map(|p| p.host.take_timings()).unwrap_or_default();
@@ -939,21 +1194,26 @@ fn timed<T>(session: &mut Session, part: crate::profiler::Part, run: impl FnOnce
 
 /// The input for a step, with how far the pointer moved and the wheel turned since the last one
 /// (none in the further steps of one frame, where they stay put).
-fn with_motion(session: &mut Session) -> std::sync::Arc<bayleaf_script::Input> {
+fn with_motion(session: &mut Session, dt: f32) -> std::sync::Arc<bayleaf_script::Input> {
     let input = std::sync::Arc::clone(&session.input);
     let wheel = std::mem::take(&mut session.wheel);
     let (motion_raw, across) = std::mem::take(&mut session.mouse_moved);
+    let touch_events = std::mem::take(&mut session.touch_events);
     let Some(play) = session.play.as_mut() else { return input };
+    // The fingers' gestures in this step; a resting finger presses long as time goes by.
+    let gestures = play.gestures.step(&touch_events, session.touch_view, dt);
+    let touches = play.gestures.touches(session.touch_view);
+    play.touched = (touches.clone(), gestures);
     let pointed = match (input.pointer, std::mem::replace(&mut play.pointer_before, input.pointer)) {
         (Some(now), Some(before)) => [now[0] - before[0], now[1] - before[1]],
         _ => [0.0; 2],
     };
     // A locked pointer stays put: the mouse's own motion moves the movement bindings instead.
     let motion = if input.pointer_locked { across } else { pointed };
-    if motion == input.motion && wheel == input.wheel && motion_raw == input.motion_raw {
+    if motion == input.motion && wheel == input.wheel && motion_raw == input.motion_raw && gestures == input.gestures && touches == input.touches {
         return input;
     }
-    std::sync::Arc::new(bayleaf_script::Input { motion, wheel, motion_raw, ..(*input).clone() })
+    std::sync::Arc::new(bayleaf_script::Input { motion, wheel, motion_raw, gestures, touches, ..(*input).clone() })
 }
 
 fn step_parts(session: &mut Session, dt: f32) {
@@ -962,7 +1222,7 @@ fn step_parts(session: &mut Session, dt: f32) {
     while remaining > 0.0 {
         let dt = remaining.min(MAX_STEP);
         remaining -= dt;
-        let input = with_motion(session);
+        let input = with_motion(session, dt);
         // Objects that came or went (spawned, destroyed) get or drop their own Input Map.
         let mut assets = match session.play.as_mut() {
             Some(play) => std::mem::take(&mut play.input_assets),
@@ -1005,10 +1265,14 @@ fn step_parts(session: &mut Session, dt: f32) {
         apply_requests(session);
         // Behaviour trees decide after the scripts, and steer their objects before physics moves them.
         timed(session, Part::Scripts, |session| crate::behaviour::step(session, dt));
+        // The project's plugins' systems, after the scripts and behaviour trees decided.
+        timed(session, Part::Scripts, |session| crate::plugins::step(session, dt));
         crate::navigation::step(session, dt);
         crate::spline_play::follow(session, dt);
         // Keyframe Animations pose their parts after the scripts asked to play or stop them.
         crate::timeline_play::step(session, dt);
+        // Cutscenes after them, so what a cutscene poses wins in its moments.
+        crate::cutscene_play::step(session, dt);
         crate::animation::step(session, dt);
         timed(session, Part::Particles, |session| {
             if let Some(play) = session.play.as_mut() {
@@ -1042,6 +1306,8 @@ fn step_parts(session: &mut Session, dt: f32) {
         {
             let _ = session.scene.set(camera, placed);
         }
+        // Frame Targets turn last, toward where their targets ended up.
+        crate::frame_target::aim_all(&mut session.scene, Some(dt));
         timed(session, Part::Sound, |session| crate::sound::update(session, f64::from(dt)));
         timed(session, Part::Streaming, crate::stream::update);
         #[cfg(feature = "gameplay")]
@@ -1057,12 +1323,18 @@ fn step_parts(session: &mut Session, dt: f32) {
             }
         }
         drain(session);
+        // A breakpoint that ran stops play after its step: the rest of the time waits.
+        if crate::script_debug::after_step(session) {
+            break;
+        }
     }
 }
 
 /// Moves script output and errors into the console, labelled with the object's name.
 fn drain(session: &mut Session) {
     crate::game_text::keep_language(session);
+    crate::sound_groups::keep_volumes(session);
+    crate::input_cmds::keep_bindings(session);
     let Some(play) = session.play.as_mut() else { return };
     let logs = play.host.take_logs();
     let faults: Vec<ScriptFault> = play.host.take_faults();
@@ -1145,8 +1417,24 @@ fn apply_requests(session: &mut Session) {
                     None
                 };
             }),
+            Request::DropThrough { by, object, seconds } => physics_request(session, by, object, "has no Character 2D to drop through", |_p| {
+                #[cfg(any(feature = "physics", feature = "physics2d"))]
+                return _p.physics.as_mut().map(|p| p.drop_through(object, seconds));
+                #[cfg(not(any(feature = "physics", feature = "physics2d")))]
+                return {
+                    let _ = seconds;
+                    None
+                };
+            }),
             Request::MoveTo { by, object, to } => crate::navigation::request(session, by, object, Some(to)),
             Request::StopMoving { by, object } => crate::navigation::request(session, by, object, None),
+            Request::Vibrate { strong, weak, seconds, .. } => {
+                if let Some(play) = session.play.as_mut() {
+                    let asked = Vibration { strong, weak, seconds, at: play.time };
+                    play.vibration = Some(asked);
+                    play.vibration_wanted = Some(asked);
+                }
+            }
             Request::PointerLock { on, .. } => {
                 if let Some(play) = session.play.as_mut() {
                     play.pointer_lock = on;
@@ -1173,6 +1461,14 @@ fn apply_requests(session: &mut Session) {
             Request::StopSound { by, object } => {
                 if let Err(error) = crate::sound::stop_object(session, object) {
                     sound_problem(session, by, object, &error);
+                }
+            }
+            Request::Cutscene { by, object, action } => {
+                if let Err(error) = crate::cutscene_play::act(session, object, action) {
+                    let who = session.scene.name(by).unwrap_or("Object").to_owned();
+                    let target = session.scene.name(object).unwrap_or("Object").to_owned();
+                    session
+                        .say(Level::Error, crate::msg!("[{who}] cannot change the cutscene of {target}: {error}", who = who, target = target, error = error));
                 }
             }
             Request::KeyframeAnimation { by, object, play } => {
@@ -1227,6 +1523,23 @@ fn apply_requests(session: &mut Session) {
                 }
             }
             Request::SetLighting { by, field, value } => crate::play_lighting::apply(session, by, &field, value),
+            Request::SpriteImage { by, object, image } => {
+                if let Err(error) = crate::sheets::show_image(session, object, &image) {
+                    let who = session.scene.name(by).unwrap_or("Object").to_owned();
+                    let target = session.scene.name(object).unwrap_or("Object").to_owned();
+                    session.say(
+                        Level::Error,
+                        crate::msg!(
+                            "[{who}] could not show {image} on the Sprite of {target}: {error}",
+                            who = who,
+                            image = image,
+                            target = target,
+                            error = error
+                        ),
+                    );
+                }
+            }
+            asked @ (Request::SaveSlot { .. } | Request::LoadSlot { .. } | Request::DeleteSlot { .. }) => crate::save_games::script_request(session, asked),
             Request::SetField { by, object, component, field, value } => {
                 // The field keeps its shape (a colour keeps its alpha); the component checks the value.
                 let updated = session.scene.component(object, component).ok().and_then(|mut current| {
@@ -1539,8 +1852,27 @@ fn cast_shape(_: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &CastShapePa
     Err(CommandError::Said(crate::msg!("this build has no physics")))
 }
 
-/// Input Map assets read in a play session, by path: their maps, or why they could not be read.
-type InputAssets = std::collections::HashMap<String, Result<std::sync::Arc<bayleaf_script::actions::InputMaps>, String>>;
+/// Input Map assets read in a play session, by path: their maps, or why they could not be read;
+/// and the bindings a player chose for objects' own, by the asset's path, as last kept.
+#[derive(Default)]
+pub(crate) struct InputAssets {
+    maps: std::collections::HashMap<String, Result<std::sync::Arc<bayleaf_script::actions::InputMaps>, String>>,
+    kept: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<String>>>,
+}
+
+/// What the player's bindings now are, for the objects with these Input Maps that come later in
+/// this play.
+pub(crate) fn remember_bindings(session: &mut Session, changes: &crate::input_cmds::BindingChanges) {
+    let Some(play) = session.play.as_mut() else { return };
+    for (asset, overrides) in changes {
+        let Some(asset) = asset else { continue };
+        if overrides.is_empty() {
+            play.input_assets.kept.remove(asset);
+        } else {
+            play.input_assets.kept.insert(asset.clone(), overrides.clone());
+        }
+    }
+}
 
 /// The project's Input Map: the asset Project Settings names, actions still in an old project
 /// file, or for a scene outside any project the usual controls. `None` when the project has none.
@@ -1571,11 +1903,12 @@ fn sync_object_input(session: &Session, host: &ScriptHost, assets: &mut InputAss
         .collect();
     host.with_input(|set| {
         set.objects.retain(|id, _| wanted.iter().any(|(w, _)| w == id));
+        set.assets.retain(|id, _| wanted.iter().any(|(w, _)| w == id));
         for (id, component) in wanted {
             if set.objects.contains_key(&id) {
                 continue;
             }
-            let maps = assets.entry(component.asset.clone()).or_insert_with(|| {
+            let maps = assets.maps.entry(component.asset.clone()).or_insert_with(|| {
                 let loaded = crate::input_cmds::load_maps(session, std::path::Path::new(&component.asset));
                 if let Err(problem) = &loaded {
                     problems.push(crate::msg!("Input Map {asset}: {problem}", asset = component.asset, problem = problem));
@@ -1594,7 +1927,14 @@ fn sync_object_input(session: &Session, host: &ScriptHost, assets: &mut InputAss
                     state = state.active()
                 ));
             }
+            // The bindings a player chose for objects with this Input Map.
+            if let Some(saved) = assets.kept.get(&component.asset) {
+                for problem in crate::input_cmds::apply_player_bindings(&mut state, saved) {
+                    problems.push(crate::msg!("The player's bindings for {asset}: {problem}", asset = component.asset, problem = problem));
+                }
+            }
             set.objects.insert(id, state);
+            set.assets.insert(id, component.asset);
         }
     });
     problems
@@ -1672,7 +2012,7 @@ fn spawn_player(session: &mut Session) {
         return;
     }
     let start = bayleaf_gameplay::rules::start(&session.scene);
-    let placed = spawn_with(session, &rules.player_prefab, |transform| {
+    let placed = spawn_with(session, &rules.player_prefab, (None, &[]), |transform| {
         let scale = transform.scale;
         *transform = bayleaf_scene::components::Transform::from_matrix(start);
         transform.scale = scale;
@@ -1859,16 +2199,36 @@ fn contact_name(kind: bayleaf_physics::ContactKind) -> &'static str {
 
 /// Places a linked copy of a prefab at a world position and starts its scripts.
 pub(crate) fn spawn(session: &mut Session, prefab: &str, position: [f32; 3]) -> Result<bayleaf_core::StableId, String> {
-    spawn_with(session, prefab, |transform| transform.position = position.map(f64::from))
+    spawn_with(session, prefab, (None, &[]), |transform| transform.position = position.map(f64::from))
 }
 
-/// Places a linked copy of a prefab, `place` setting its transform, and starts its scripts.
-fn spawn_with(session: &mut Session, prefab: &str, place: impl FnOnce(&mut bayleaf_scene::components::Transform)) -> Result<bayleaf_core::StableId, String> {
+/// Places a linked copy of a prefab again, as a save game kept it: under `parent`, its objects
+/// taking `ids` in order; then starts its scripts.
+pub(crate) fn spawn_again(
+    session: &mut Session,
+    prefab: &str,
+    parent: Option<bayleaf_core::StableId>,
+    ids: &[bayleaf_core::StableId],
+) -> Result<bayleaf_core::StableId, String> {
+    spawn_with(session, prefab, (parent, ids), |_| {})
+}
+
+/// Places a linked copy of a prefab (under a parent, its objects taking the ids given), `place`
+/// setting its transform, and starts its scripts.
+fn spawn_with(
+    session: &mut Session,
+    prefab: &str,
+    (parent, ids): (Option<bayleaf_core::StableId>, &[bayleaf_core::StableId]),
+    place: impl FnOnce(&mut bayleaf_scene::components::Transform),
+) -> Result<bayleaf_core::StableId, String> {
     if session.scene.object_count() >= MAX_OBJECTS {
         return Err(format!("the scene already has {MAX_OBJECTS} objects"));
     }
     let objects = crate::prefab_cmds::read_prefab(session, prefab).map_err(|e| e.to_string())?;
-    let id = *session.scene.import(&objects, None, None).map_err(|e| e.to_string())?.first().ok_or("the prefab is empty")?;
+    let id = *session.scene.import_as(&objects, parent, None, ids).map_err(|e| e.to_string())?.first().ok_or("the prefab is empty")?;
+    if let Some(play) = session.play.as_mut() {
+        play.saves.spawned.push((id, prefab.to_owned()));
+    }
     let mut transform = session.scene.get::<bayleaf_scene::components::Transform>(id).cloned().unwrap_or_default();
     place(&mut transform);
     session.scene.set(id, transform).map_err(|e| e.to_string())?;
@@ -1878,6 +2238,9 @@ fn spawn_with(session: &mut Session, prefab: &str, place: impl FnOnce(&mut bayle
         session.say(Level::Error, problem);
     }
     for problem in crate::timeline_play::start_under(session, Some(&[id])) {
+        session.say(Level::Error, problem);
+    }
+    for problem in crate::cutscene_play::start_under(session, Some(&[id]), true) {
         session.say(Level::Error, problem);
     }
     Ok(id)

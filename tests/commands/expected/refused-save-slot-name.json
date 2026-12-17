@@ -1,0 +1,11 @@
+{
+  "error": "invalid params: \"../../outside\" cannot name a save slot: 1 to 64 bytes of letters, digits, spaces, - _ and ., starting with a letter or digit, not ending in a space or .",
+  "failedStep": 1,
+  "results": [
+    {
+      "running": 0,
+      "runtime": "interpreted",
+      "scripts": 0
+    }
+  ]
+}

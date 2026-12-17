@@ -18,6 +18,7 @@ pub mod collision;
 mod data_uri;
 pub mod detail;
 pub mod fixtures;
+pub mod font;
 pub mod import;
 pub mod morph;
 mod neutral;
@@ -299,8 +300,10 @@ fn read_limited(path: &Path) -> Result<(Vec<u8>, Option<SystemTime>), String> {
 pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "exr"];
 
 /// Reads a PNG, JPEG or OpenEXR file. The kind comes from the file's first bytes, not its name.
-/// Its import settings apply.
+/// Its import settings apply. A file with a stand-in (`bayleaf_core::files::stand_in`, a picture in
+/// the language the game plays in) reads as the stand-in, with the stand-in's own import settings.
 pub fn load_image(path: &Path) -> Result<Image, String> {
+    let path = &*bayleaf_core::files::stand_in(path);
     let settings = import::ImportSettings::read_for(path)?;
     let (bytes, modified) = read_limited(path)?;
     let mut image = decode_image(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -802,13 +805,10 @@ fn load_gltf(path: &Path, only: Option<&str>) -> Result<MeshData, String> {
     let mut mesh = match only {
         None => {
             let mut mesh = gather(&read, None, &detail::left_out(&names, 0), id(0))?;
-            let count = detail::level_count(&names);
-            if count > 1 && (gltf.animations().len() > 0 || gltf.skins().len() > 0) {
-                mesh.warnings.push("its simpler levels of detail are left out: a model with animations or skins draws its full level".to_owned());
-            } else {
-                for level in 1..count {
-                    mesh.levels.push(Arc::new(gather(&read, None, &detail::left_out(&names, level), id(level))?));
-                }
+            // An animated model's levels each have the whole skeleton, its nodes in the same order,
+            // so one pose moves any of them.
+            for level in 1..detail::level_count(&names) {
+                mesh.levels.push(Arc::new(gather(&read, None, &detail::left_out(&names, level), id(level))?));
             }
             mesh
         }
@@ -1446,8 +1446,11 @@ fn flat_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
     normals
 }
 
-/// Each file's result, by when the file and its import settings last changed.
-type Cached<T> = HashMap<PathBuf, ((Option<SystemTime>, Option<SystemTime>), Result<T, String>)>;
+/// The file read for a path (itself, or its stand-in), and when it and its import settings last changed.
+type Seen = (PathBuf, Option<SystemTime>, Option<SystemTime>);
+
+/// Each file's result, by the file read and when it and its import settings last changed.
+type Cached<T> = HashMap<PathBuf, (Seen, Result<T, String>)>;
 
 /// Loaded images and models, read again when their file changes.
 #[derive(Default)]
@@ -1461,7 +1464,19 @@ pub struct AssetCache {
     shaded: HashMap<(u64, shading::Normals), (u64, Arc<MeshData>)>,
     /// Meshes with their morphs mixed, by the copy's id (one for each object), with its version.
     morphed: HashMap<u64, (u64, Arc<MeshData>)>,
+    /// Fonts' faces, each with its atlas, by the font file.
+    fonts: Cached<SharedFace>,
+    /// Each font page's picture, by face and page, with the page's version.
+    font_pages: HashMap<(u64, usize), (u64, Arc<Image>)>,
+    /// The face text draws in when nothing names one: the program's own (see
+    /// [`AssetCache::set_fallback_font`]).
+    fallback: Option<SharedFace>,
+    /// A fallback face was asked for (and baked, or found not to bake): it is not tried again.
+    fallback_tried: bool,
 }
+
+/// A font's face, shared by what draws with it; its glyphs grow as text needs them.
+pub type SharedFace = Arc<std::sync::Mutex<font::FontFace>>;
 
 impl AssetCache {
     pub fn new() -> Self {
@@ -1470,6 +1485,53 @@ impl AssetCache {
 
     pub fn image(&mut self, path: &Path) -> Result<Arc<Image>, String> {
         cached(&mut self.images, path, |p| load_image(p).map(Arc::new))
+    }
+
+    /// The face of the font at `path`, with its atlas: kept beside it, else in `base`'s
+    /// [`font::CACHE_FOLDER`], else baked now and kept there (see [`font::atlas_for`]).
+    pub fn font(&mut self, path: &Path, base: &Path) -> Result<SharedFace, String> {
+        let cache = base.join(font::CACHE_FOLDER);
+        cached(&mut self.fonts, path, |p| font::load_face(p, base, Some(&cache)).map(|face| Arc::new(std::sync::Mutex::new(face))))
+    }
+
+    /// Whether the program's own face was given (see [`AssetCache::set_fallback_font`]).
+    pub fn fallback_tried(&self) -> bool {
+        self.fallback_tried
+    }
+
+    /// The program's own face, for text that names no font: `bytes` (a `.ttf` or `.otf`) baked
+    /// with the default settings; only the first time, as it does not change while the program runs.
+    pub fn set_fallback_font(&mut self, bytes: &[u8]) -> Result<(), String> {
+        if std::mem::replace(&mut self.fallback_tried, true) {
+            return Ok(());
+        }
+        let atlas = font::bake(bytes, &import::FontImport::default())?;
+        self.fallback = Some(Arc::new(std::sync::Mutex::new(font::FontFace::new(Arc::new(bytes.to_vec()), atlas)?)));
+        Ok(())
+    }
+
+    /// The program's own face, already baked (as [`AssetCache::set_fallback_font`] would).
+    pub fn set_fallback_face(&mut self, face: SharedFace) {
+        self.fallback_tried = true;
+        self.fallback = Some(face);
+    }
+
+    /// The program's own face, when it gave one.
+    pub fn fallback_font(&self) -> Option<SharedFace> {
+        self.fallback.clone()
+    }
+
+    /// Page `page` of `face` as an image, made again only when glyphs were added to it.
+    pub fn font_page(&mut self, face: &font::FontFace, page: usize) -> Option<Arc<Image>> {
+        let version = face.pages().get(page)?.version;
+        if let Some((seen, image)) = self.font_pages.get(&(face.id, page))
+            && *seen == version
+        {
+            return Some(image.clone());
+        }
+        let image = Arc::new(face.page_image(page)?);
+        self.font_pages.insert((face.id, page), (version, image.clone()));
+        Some(image)
     }
 
     pub fn model(&mut self, path: &Path) -> Result<Arc<MeshData>, String> {
@@ -1526,16 +1588,20 @@ impl AssetCache {
 const MAX_SHADED: usize = 512;
 
 fn cached<T: Clone>(map: &mut Cached<T>, path: &Path, load: impl Fn(&Path) -> Result<T, String>) -> Result<T, String> {
-    // The file and its import settings: either changing loads it again.
-    let modified = (bayleaf_core::files::modified(path), settings_modified(path));
-    if let Some((seen, result)) = map.get(path)
-        && *seen == modified
+    // The file read (a stand-in when the game's language gives it one) and its import settings:
+    // any of them changing loads it again.
+    let read = bayleaf_core::files::stand_in(path);
+    let modified = (bayleaf_core::files::modified(&read), settings_modified(&read));
+    if let Some(((seen_read, seen_file, seen_settings), result)) = map.get(path)
+        && *seen_read == *read
+        && (*seen_file, *seen_settings) == modified
         && modified.0.is_some()
     {
         return result.clone();
     }
+    let seen = (read.into_owned(), modified.0, modified.1);
     let result = load(path);
-    map.insert(path.to_path_buf(), (modified, result.clone()));
+    map.insert(path.to_path_buf(), (seen, result.clone()));
     result
 }
 

@@ -31,7 +31,8 @@ pub struct Module {
     pub needs: &'static [&'static str],
     /// The components it adds, by their key in scene files.
     pub components: &'static [&'static str],
-    /// The visual script node kinds it adds.
+    /// The visual script node kinds it adds that are still in the visual script catalog's own
+    /// list. Kinds a module registers through the node framework are its own (see [`nodes_of`]).
     pub nodes: &'static [&'static str],
     /// The commands it adds, by id.
     pub commands: &'static [&'static str],
@@ -99,6 +100,7 @@ pub const MODULES: &[Module] = &[
             "particleEmitter",
             "modelAnimation",
             "followJoint",
+            "inverseKinematics",
         ],
         nodes: &[
             "playParticles",
@@ -111,10 +113,14 @@ pub const MODULES: &[Module] = &[
             "triggerAnimation",
             "animationState",
             "jointPosition",
+            "setLimbWeight",
+            "setLimbTarget",
         ],
         commands: &[
+            "animation.clips.check",
             "animation.get",
             "animation.joint.get",
+            "animation.limb.set",
             "animation.parameter.set",
             "animation.play",
             "animation.preview",
@@ -157,7 +163,7 @@ pub const MODULES: &[Module] = &[
         needs: &["render2d"],
         components: &["tileMap"],
         nodes: &[],
-        commands: &["tileset.create", "tileset.get", "tileset.solid.set", "tileset.normal.set", "tilemap.paint", "tilemap.cells"],
+        commands: &["tileset.create", "tileset.get", "tileset.solid.set", "tileset.oneWay.set", "tileset.normal.set", "tilemap.paint", "tilemap.cells"],
         // Tiles draw in the 2D drawing path.
         built: cfg!(feature = "render2d"),
     },
@@ -189,9 +195,21 @@ pub const MODULES: &[Module] = &[
         description: "Rigid bodies, colliders, characters and joints that move and collide in 3D in play mode",
         area: Area::ThreeD,
         needs: &[],
-        components: &["rigidBody", "collider", "characterBody", "joint"],
-        nodes: &["triggerEntered", "triggerLeft", "collisionStarted", "collisionEnded", "addImpulse", "setVelocity", "velocity", "raycast", "walk", "jump"],
-        commands: &["physics.raycast", "physics.castShape", "physics.overlap"],
+        components: &["rigidBody", "collider", "characterBody", "joint", "skeletonBodies", "boneBody"],
+        nodes: &[
+            "triggerEntered",
+            "triggerLeft",
+            "collisionStarted",
+            "collisionEnded",
+            "addImpulse",
+            "setVelocity",
+            "velocity",
+            "raycast",
+            "walk",
+            "jump",
+            "setLimp",
+        ],
+        commands: &["physics.raycast", "physics.castShape", "physics.overlap", "skeleton.bodies.make", "skeleton.bodies.limp"],
         built: cfg!(feature = "physics"),
     },
     Module {
@@ -201,20 +219,33 @@ pub const MODULES: &[Module] = &[
         area: Area::TwoD,
         needs: &[],
         components: &["rigidBody2d", "collider2d", "characterBody2d", "joint2d"],
-        // Contacts, pushes, velocities, rays, walking and jumping work the same in 2D.
-        nodes: &["triggerEntered", "triggerLeft", "collisionStarted", "collisionEnded", "addImpulse", "setVelocity", "velocity", "raycast", "walk", "jump"],
+        // Contacts, pushes, velocities, rays, walking and jumping work the same in 2D; dropping
+        // through one-way colliders is 2D's own.
+        nodes: &[
+            "triggerEntered",
+            "triggerLeft",
+            "collisionStarted",
+            "collisionEnded",
+            "addImpulse",
+            "setVelocity",
+            "velocity",
+            "raycast",
+            "walk",
+            "jump",
+            "dropThrough",
+        ],
         commands: &["physics.raycast", "physics.castShape", "physics.overlap"],
         built: cfg!(feature = "physics2d"),
     },
     Module {
         id: "audio",
         name: "Sound",
-        description: "Audio Sources, and sounds that scripts play in play mode",
+        description: "Audio Sources and Sound Areas, sounds that scripts play in play mode, and the volumes of sound groups that the game's settings change",
         area: Area::Sound,
         needs: &[],
-        components: &["audioSource"],
-        nodes: &["playSound", "stopSound", "playSoundAt"],
-        commands: &["audio.playing", "audio.play", "audio.stop"],
+        components: &["audioSource", "soundArea"],
+        nodes: &["playSound", "stopSound", "playSoundAt", "groupVolume", "setGroupVolume"],
+        commands: &["audio.playing", "audio.play", "audio.stop", "audio.group.setVolume"],
         built: cfg!(feature = "audio"),
     },
     Module {
@@ -268,7 +299,8 @@ pub const MODULES: &[Module] = &[
         area: Area::World,
         needs: &[],
         components: &["spline", "followSpline", "spreadAlongSpline", "bendAlongSpline"],
-        nodes: &["splineAt", "splineLength"],
+        // Point on Spline and Spline Length register through the node framework (`spline_nodes`).
+        nodes: &[],
         commands: crate::spline_cmds::IDS,
         built: cfg!(feature = "splines"),
     },
@@ -495,7 +527,22 @@ pub fn of_component(name: &str) -> Option<&'static Module> {
 
 /// The module that adds the visual script node kind `kind` (the first, when several do).
 pub fn of_node(kind: &str) -> Option<&'static Module> {
-    MODULES.iter().find(|m| m.nodes.contains(&kind))
+    MODULES.iter().find(|m| adds_node(m, kind))
+}
+
+/// The node kinds `module` adds, in every graph domain: those its manifest lists, then those it
+/// registered through the node framework.
+pub fn nodes_of(module: &Module) -> Vec<&'static str> {
+    let mut kinds: Vec<&'static str> = module.nodes.to_vec();
+    for catalog in crate::graph_cmds::catalogs() {
+        kinds.extend(catalog.added.iter().filter(|set| set.owner == module.id).flat_map(|set| set.kinds.iter().map(|k| k.kind)));
+    }
+    kinds
+}
+
+/// Whether `module` adds the visual script node kind `kind`, by its manifest or by registering it.
+fn adds_node(module: &Module, kind: &str) -> bool {
+    module.nodes.contains(&kind) || crate::graph_cmds::catalog_for_domain("script").and_then(|c| c.owner(kind)) == Some(module.id)
 }
 
 /// The module that adds the command `id` (the first, when several do).
@@ -523,7 +570,17 @@ pub fn component_off(session: &Session, name: &str) -> Option<&'static Module> {
 /// The module that adds the node kind `kind` when the open project has it turned off (every one
 /// that adds it, when several do).
 pub fn node_off(session: &Session, kind: &str) -> Option<&'static Module> {
-    all_off(session, |m| m.nodes.contains(&kind))
+    all_off(session, |m| adds_node(m, kind))
+}
+
+/// The module that adds the node kind `kind` of `catalog`'s domain when the open project has it
+/// turned off: the module that registered it, or (for visual scripts) one its manifest lists.
+pub fn node_off_in(session: &Session, catalog: &bayleaf_graph::Catalog, kind: &str) -> Option<&'static Module> {
+    match catalog.owner(kind) {
+        Some(owner) => module(owner).filter(|m| !is_on(session, m.id)),
+        None if catalog.domain == bayleaf_script::visual::CATALOG.domain => node_off(session, kind),
+        None => None,
+    }
 }
 
 /// Why something `what` names cannot be used: its module is off.
@@ -694,7 +751,7 @@ fn list(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
                 "on": is_on(session, m.id),
                 "built": m.built,
                 "components": m.components,
-                "nodes": m.nodes,
+                "nodes": nodes_of(m),
                 "commands": m.commands,
                 "objects": objects,
             })
@@ -730,6 +787,8 @@ fn set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     project.version = PROJECT_VERSION;
     project.write(&path)?;
     session.modules = Some(on.clone());
+    // A plugin needs modules on: whether each runs may have changed.
+    crate::plugins::load(session);
     Ok(json!({ "modules": on, "added": added, "problems": problems(session).iter().map(ToString::to_string).collect::<Vec<_>>() }))
 }
 

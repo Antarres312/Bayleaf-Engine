@@ -17,6 +17,7 @@ fn settings() -> BakeSettings {
         side: false,
         jump_height: 2.0,
         jump_distance: 3.0,
+        gravity: 9.81,
     }
 }
 
@@ -510,6 +511,36 @@ fn crate_at(centre: DVec3, velocity: DVec3, cuts: bool) -> crate::Obstacle {
     crate::Obstacle { centre, half: DVec3::new(3.0, 1.0, 0.5), rotation: bayleaf_core::math::DQuat::IDENTITY, round: false, velocity, cuts }
 }
 
+/// A tilted obstacle held above the ground cuts the ground under where its shape is, not where its
+/// own turned axes would put a box: its centre's height is not taken for a sideways offset.
+#[test]
+fn a_tilted_raised_obstacle_cuts_the_ground_under_its_shape() {
+    use bayleaf_core::math::DQuat;
+    let grid = baked(floor_20(), &settings());
+    // A cube 1 on a side, its centre 1.4 above the floor at (3, 3), turned 55 degrees about X: its
+    // lowest corner comes within an agent's height of the floor.
+    let centre = DVec3::new(3.0, 1.4, 3.0);
+    let cube = crate::Obstacle {
+        centre,
+        half: DVec3::splat(0.5),
+        rotation: DQuat::from_rotation_x(55f64.to_radians()),
+        round: false,
+        velocity: DVec3::ZERO,
+        cuts: true,
+    };
+    let cut = crate::obstacle::blocked(&grid, &[cube]);
+    assert!(!cut.is_empty(), "it is low enough to be in the way");
+    let points: Vec<DVec3> = cut.iter().map(|&c| grid.position(c)).collect();
+    let middle = points.iter().copied().sum::<DVec3>() / points.len() as f64;
+    assert!((middle.x - 3.0).abs() < 0.3 && (middle.z - 3.0).abs() < 0.3, "the cut is centred under it: {middle}");
+    // Its shadow is no wider than the cube turned (at most its diagonal across), grown by the agent.
+    let far = points.iter().map(|p| DVec2::new(p.x - 3.0, p.z - 3.0).length()).fold(0.0, f64::max);
+    assert!(far < 0.5 * 2f64.sqrt() * 1.3 + grid.agent.radius + grid.cell, "{far}");
+    // Raised past an agent's height, it is not in the way at all.
+    let high = crate::Obstacle { centre: DVec3::new(3.0, 3.5, 3.0), ..cube };
+    assert!(crate::obstacle::blocked(&grid, &[high]).is_empty());
+}
+
 #[test]
 fn an_obstacle_that_cuts_paths_is_gone_round_where_it_is_now_without_baking_again() {
     let grid = baked(floor_20(), &settings());
@@ -726,4 +757,262 @@ fn a_side_view_area_takes_its_settings_from_the_scene_and_one_way_colliders_faci
     let geometry = crate::gather::geometry(&scene, &area, &Default::default());
     // The ledge is stood on and passed through; one solid only from its side is in the way.
     assert_eq!((geometry.shapes.len(), geometry.one_way.len()), (2, 1));
+}
+
+#[test]
+fn a_tile_map_s_one_way_tiles_facing_up_are_stood_on_and_its_other_solid_tiles_are_in_the_way() {
+    use bayleaf_scene::components::{NavigationArea, TileMap};
+    use bayleaf_scene::tiles::{OneWayTile, TileSet};
+    let mut scene = bayleaf_scene::Scene::new();
+    let area_id = scene.create_object(None, "Area").unwrap();
+    scene.set(area_id, NavigationArea { flat: true, side_view: true, size: [20.0, 8.0, 2.0], ..NavigationArea::default() }).unwrap();
+    let mut map = TileMap { tile_set: "tiles.btileset".to_owned(), ..TileMap::default() };
+    // A solid run, a run facing up and one facing sideways.
+    map.tile_layers[0].cells = vec![[0, -3, 0], [1, -3, 0], [0, 0, 1], [1, 0, 1], [4, 0, 2]];
+    let map_id = scene.create_object(None, "Map").unwrap();
+    scene.set(map_id, map).unwrap();
+    let ways = vec![OneWayTile { tile: 1, angle: 0.0 }, OneWayTile { tile: 2, angle: 90.0 }];
+    let set = TileSet { solid: vec![0, 1, 2], one_way: ways, ..TileSet::cut("tiles.png", 48, 16, [16, 16]).unwrap() };
+    let sources = crate::gather::Sources { tile_sets: [("tiles.btileset".to_owned(), std::sync::Arc::new(set))].into(), ..Default::default() };
+    let area = crate::gather::areas(&scene).remove(0);
+    let geometry = crate::gather::geometry(&scene, &area, &sources);
+    assert_eq!((geometry.shapes.len(), geometry.one_way.len()), (2, 1));
+}
+
+/// A scene with a Navigation Area 20 wide and deep round the origin, from y -2 to 4.
+fn scene_with_area() -> (bayleaf_scene::Scene, crate::gather::PlacedArea) {
+    use bayleaf_scene::components::{NavigationArea, Transform};
+    let mut scene = bayleaf_scene::Scene::new();
+    let id = scene.create_object(None, "Area").unwrap();
+    scene.set(id, Transform { position: [0.0, 1.0, 0.0], ..Transform::default() }).unwrap();
+    let s = settings();
+    let area = NavigationArea {
+        size: [20.0, 6.0, 20.0],
+        agent_radius: s.agent_radius as f32,
+        cell_size: s.cell_size as f32,
+        step_height: s.step_height as f32,
+        ..NavigationArea::default()
+    };
+    scene.set(id, area).unwrap();
+    let placed = crate::gather::areas(&scene).remove(0);
+    (scene, placed)
+}
+
+fn way(
+    scene: &bayleaf_scene::Scene,
+    area: &crate::gather::PlacedArea,
+    sources: &crate::gather::Sources,
+    from: DVec3,
+    to: DVec3,
+) -> Option<(NavGrid, Vec<crate::Waypoint>)> {
+    let grid = bake(&area.settings, area.min, area.max, &crate::gather::geometry(scene, area, sources)).unwrap();
+    let path = find_path(std::slice::from_ref(&grid), from, to, &[])?;
+    Some((grid, path))
+}
+
+/// A flat square surface 20 a side on y 0.
+fn flat_surface() -> std::sync::Arc<bayleaf_assets::collision::ColliderMesh> {
+    let corners = [[-10.0, 0.0, -10.0], [10.0, 0.0, -10.0], [10.0, 0.0, 10.0], [-10.0, 0.0, 10.0]];
+    bayleaf_assets::collision::ColliderMesh::surface(&corners, &[0, 1, 2, 0, 2, 3]).unwrap()
+}
+
+#[test]
+fn a_terrains_ground_is_walked_on_and_its_holes_are_gone_round() {
+    use crate::gather::{Ground, Sources};
+    use bayleaf_scene::components::Transform;
+    let (mut scene, area) = scene_with_area();
+    let id = scene.create_object(None, "Terrain").unwrap();
+    // 40 cells a side over 20 units, rising along X by half a unit.
+    let n = 41usize;
+    let heights: Vec<f32> = (0..n * n).map(|i| 0.25 * (i % n) as f32 / 40.0).collect();
+    let ground = Ground { heights, samples: n as u32, size: [20.0, 2.0, 20.0], holes: Vec::new() };
+    let mut sources = Sources { grounds: [(id, std::sync::Arc::new(ground.clone()))].into(), ..Sources::default() };
+    let (from, to) = (DVec3::new(0.0, 0.25, -5.0), DVec3::new(0.0, 0.25, 5.0));
+    assert!(way(&scene, &area, &Sources::default(), from, to).is_none(), "no ground without the Terrain");
+    let (_, straight) = way(&scene, &area, &sources, from, to).expect("over the Terrain");
+    assert!(length(&straight) < 10.5, "straight across: {straight:?}");
+    // On the ground's height where it ends: half way along X stands a quarter unit up.
+    assert!((straight.last().unwrap().position.y - 0.25).abs() < 0.15, "{straight:?}");
+    // A hole across the middle, from the left edge to x 6: the way goes round its end.
+    let holes = (0..32).flat_map(|x| [[x, 19], [x, 20]]).collect();
+    sources.grounds.insert(id, std::sync::Arc::new(Ground { holes, ..ground }));
+    let (_, round) = way(&scene, &area, &sources, from, to).expect("round the hole");
+    let flat: Vec<DVec2> = round.iter().map(|w| DVec2::new(w.position.x, w.position.z)).collect();
+    assert!(!crosses(&flat, DVec2::new(-10.0, -0.5), DVec2::new(6.0, 0.5), 0.1), "not over the hole: {flat:?}");
+    assert!(length(&round) > length(&straight) + 5.0, "round the end");
+    // Moved with its object, the ground goes with it: none is left under the area.
+    scene.set(id, Transform { position: [40.0, 0.0, 0.0], ..Transform::default() }).unwrap();
+    assert!(way(&scene, &area, &sources, from, to).is_none());
+}
+
+#[test]
+fn a_bent_surface_stands_in_for_its_objects_collider() {
+    use bayleaf_scene::components::{Collider, Transform};
+    let (mut scene, area) = scene_with_area();
+    let id = scene.create_object(None, "Road").unwrap();
+    // Its own Collider is a block with its top at y 3.5; the surface made for it is a flat road.
+    scene.set(id, Transform::default()).unwrap();
+    scene.set(id, Collider { size: [20.0, 1.0, 20.0], offset: [0.0, 3.0, 0.0], ..Collider::default() }).unwrap();
+    let sources = crate::gather::Sources { surfaces: [(id, flat_surface())].into(), ..Default::default() };
+    let (alone, _) = way(&scene, &area, &Default::default(), DVec3::new(0.0, 3.5, 0.0), DVec3::new(1.0, 3.5, 0.0)).expect("on the block");
+    assert!((0..alone.cells.len()).all(|c| alone.position(c).y > 3.0), "the Collider alone: its top");
+    let (grid, path) = way(&scene, &area, &sources, DVec3::new(-5.0, 0.0, -5.0), DVec3::new(5.0, 0.0, 5.0)).expect("along the road");
+    assert!(path.iter().all(|w| w.position.y.abs() < 0.15), "{path:?}");
+    assert!((0..grid.cells.len()).all(|c| grid.position(c).y < 0.5), "the block is not baked as well");
+}
+
+#[test]
+fn scattered_things_that_collide_are_gone_round() {
+    use crate::gather::{Sources, Upright};
+    let (mut scene, area) = scene_with_area();
+    let floor = scene.create_object(None, "Floor").unwrap();
+    let trees = scene.create_object(None, "Trees").unwrap();
+    // A close row of trunks across the middle, from the left edge to x 6.
+    let row: Vec<Upright> = (0..33).map(|i| Upright { foot: [-10.0 + 0.5 * i as f32, 0.0, 0.0], radius: 0.3, height: 2.0 }).collect();
+    let mut sources = Sources { surfaces: [(floor, flat_surface())].into(), ..Sources::default() };
+    let (from, to) = (DVec3::new(0.0, 0.0, -5.0), DVec3::new(0.0, 0.0, 5.0));
+    let (_, straight) = way(&scene, &area, &sources, from, to).unwrap();
+    assert!(length(&straight) < 10.5);
+    sources.uprights.insert(trees, std::sync::Arc::new(row));
+    let (_, round) = way(&scene, &area, &sources, from, to).expect("round the row");
+    let flat: Vec<DVec2> = round.iter().map(|w| DVec2::new(w.position.x, w.position.z)).collect();
+    assert!(!crosses(&flat, DVec2::new(-10.0, -0.3), DVec2::new(6.0, 0.3), 0.3), "between no trunks: {flat:?}");
+    assert!(length(&round) > length(&straight) + 5.0, "round the end");
+}
+
+#[test]
+fn a_jump_keeps_the_running_speed_it_needs_and_slower_agents_do_not_take_it() {
+    use crate::path::find_path_at;
+    let grid = platformer(2.0);
+    assert_eq!(grid.jump_speeds.len(), grid.jumps.len());
+    // Leaping farther across needs more speed; straight up through the one-way platform, none.
+    let across = |i: usize| (grid.position(grid.jumps[i].0 as usize).x - grid.position(grid.jumps[i].1 as usize).x).abs();
+    let (near, far) = (0..grid.jumps.len())
+        .filter(|i| across(*i) > 0.0)
+        .fold((0, 0), |(n, f), i| (if across(i) < across(n) || across(n) == 0.0 { i } else { n }, if across(i) > across(f) { i } else { f }));
+    assert!(grid.jump_speed(far) > grid.jump_speed(near), "{} {}", grid.jump_speed(far), grid.jump_speed(near));
+    assert!((0..grid.jumps.len()).any(|i| across(i) == 0.0 && grid.jump_speed(i) == 0.0));
+    let grids = [grid];
+    let on = |x: f64, y: f64| DVec3::new(x, y, 0.0);
+    let reaches =
+        |speed: f64| find_path_at(&grids, on(8.0, 0.0), on(4.0, 1.5), &[], &[], speed).is_some_and(|p| p.last().unwrap().position.distance(on(4.0, 1.5)) < 0.3);
+    assert!(reaches(4.0), "running, it jumps up onto the block");
+    assert!(!reaches(0.05), "barely moving, no jump onto the block is within its reach");
+    assert!(find_path(&grids, on(8.0, 0.0), on(4.0, 1.5), &[]).is_some(), "a path for no agent in particular takes every jump");
+    // A slow agent of the crowd finds no way up; a fast one does.
+    let params = |speed| AgentParams { speed, acceleration: 20.0, radius: 0.4, stopping_distance: 0.1, avoid_others: true };
+    let mut crowd = Crowd::new();
+    crowd.place(1u32, params(0.05), on(8.0, 0.0));
+    crowd.place(2u32, params(4.0), on(7.0, 0.0));
+    assert!(crowd.move_to(2, on(4.0, 1.5), &grids, &[]));
+    assert!(!crowd.move_to(1, on(4.0, 1.5), &grids, &[]) || crowd.agents[&1].path.last().unwrap().position.distance(on(4.0, 1.5)) > 0.3);
+}
+
+#[test]
+fn baked_jump_speeds_are_kept_in_the_file_and_older_files_take_every_jump() {
+    let grid = platformer(2.0);
+    let bytes = grid.to_bytes();
+    assert_eq!(NavGrid::from_bytes(&bytes).unwrap(), grid);
+    // Version 3 had each jump's two cells and no speed.
+    let jumps = grid.jumps.len();
+    let start = bytes.len() - jumps * 12;
+    let mut old = bytes[..start].to_vec();
+    old[4..8].copy_from_slice(&3u32.to_le_bytes());
+    for entry in bytes[start..].chunks(12) {
+        old.extend_from_slice(&entry[..8]);
+    }
+    let read = NavGrid::from_bytes(&old).unwrap();
+    assert_eq!(read.jumps, grid.jumps);
+    assert!(read.jump_speeds.is_empty() && (0..jumps).all(|i| read.jump_speed(i) == 0.0));
+    let grids = [read];
+    let on = |x: f64, y: f64| DVec3::new(x, y, 0.0);
+    assert!(crate::path::find_path_at(&grids, on(8.0, 0.0), on(4.0, 1.5), &[], &[], 0.05).is_some(), "an old jump needs no speed");
+    // A speed that is not a number is refused.
+    let mut wrong = bytes.clone();
+    let n = wrong.len();
+    wrong[n - 4..].copy_from_slice(&f32::NAN.to_le_bytes());
+    assert!(NavGrid::from_bytes(&wrong).is_err());
+}
+
+#[test]
+fn a_leap_with_the_launch_it_gives_comes_down_where_it_should() {
+    let g = 9.81;
+    for (from, to) in [(DVec3::new(0.0, 0.0, 0.0), DVec3::new(2.0, 1.5, 0.0)), (DVec3::new(0.0, 3.0, 0.0), DVec3::new(-2.5, 0.0, 0.0))] {
+        let (across, up) = crate::crowd::leap(from, to, g).unwrap();
+        // Flown step by step: it rises above the higher end and comes down on the far one.
+        let (mut p, mut v, dt) = (from, up, 1.0 / 600.0);
+        let mut top = p.y;
+        loop {
+            p += across * dt + DVec3::Y * v * dt;
+            v -= g * dt;
+            top = top.max(p.y);
+            if v < 0.0 && p.y <= to.y {
+                break;
+            }
+        }
+        assert!(p.distance(to) < 0.05, "{p} for {to}");
+        assert!(top > from.y.max(to.y) + 0.3);
+    }
+    assert!(crate::crowd::leap(DVec3::ZERO, DVec3::X, 0.0).is_none(), "nothing falls without gravity");
+}
+
+#[test]
+fn an_agent_whose_body_jumps_itself_is_not_carried_and_goes_on_when_it_lands() {
+    let grids = [platformer(2.0)];
+    let on = |x: f64, y: f64| DVec3::new(x, y, 0.0);
+    let params = AgentParams { speed: 4.0, acceleration: 20.0, radius: 0.4, stopping_distance: 0.1, avoid_others: true };
+    let mut crowd = Crowd::new();
+    crowd.place(1u32, params, on(8.0, 0.0));
+    crowd.set_jumps_by_body(1, true);
+    assert!(crowd.move_to(1, on(4.0, 1.5), &grids, &[]));
+    // It walks to the foot of the block; there it asks its body to jump instead of being carried.
+    let mut jump = None;
+    for _ in 0..600 {
+        crowd.step(&grids, 1.0 / 60.0);
+        jump = crowd.agents[&1].body_jump();
+        if jump.is_some() {
+            break;
+        }
+    }
+    let (from, to) = jump.expect("it reached a jump");
+    assert!(to.y > from.y + 1.0);
+    let at = crowd.agents[&1].position;
+    crowd.step(&grids, 0.2);
+    assert_eq!(crowd.agents[&1].position, at, "not carried: the body moves it");
+    // The body leaps: off the ground, up, and down on the far end; the agent goes on from there.
+    crowd.set_on_ground(1, false);
+    crowd.moved_to(1, from.lerp(to, 0.5) + DVec3::Y);
+    crowd.step(&grids, 0.1);
+    assert!(crowd.agents[&1].body_jump().is_some(), "still in the air");
+    crowd.set_on_ground(1, true);
+    crowd.moved_to(1, to);
+    crowd.step(&grids, 0.1);
+    assert!(crowd.agents[&1].body_jump().is_none());
+    for _ in 0..300 {
+        crowd.step(&grids, 1.0 / 60.0);
+    }
+    assert_eq!(crowd.agents[&1].status, Status::Arrived);
+    assert!(crowd.agents[&1].position.distance(on(4.0, 1.5)) < 0.3);
+
+    // A body that comes down short finds a new way from where it fell.
+    crowd.moved_to(1, on(8.0, 0.0));
+    assert!(crowd.move_to(1, on(4.0, 1.5), &grids, &[]));
+    let mut jump = None;
+    for _ in 0..600 {
+        crowd.step(&grids, 1.0 / 60.0);
+        jump = crowd.agents[&1].body_jump();
+        if jump.is_some() {
+            break;
+        }
+    }
+    let (from, _) = jump.expect("at the jump again");
+    crowd.set_on_ground(1, false);
+    crowd.step(&grids, 0.05);
+    crowd.set_on_ground(1, true);
+    crowd.moved_to(1, from + DVec3::X * 1.5);
+    crowd.step(&grids, 0.05);
+    assert!(crowd.agents[&1].body_jump().is_none(), "the jump is given up");
+    let sent = crowd.reroute(&grids, &[]);
+    assert_eq!(sent, vec![1], "it finds a new way");
+    assert_eq!(crowd.agents[&1].status, Status::Moving);
 }

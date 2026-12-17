@@ -110,8 +110,11 @@ Items earlier milestones left open, and gaps found while building the sample gam
   (Done but right-to-left: what the engine says to people (command errors, why a command is
   unavailable, console lines, play's problems) is an English template with its values, which the
   editor shows in its language, counts in the language's own forms; agents, the CLI and log files
-  read the English. Left: mirroring the editor for right-to-left languages, which are not offered
-  until then: the docked panels, toolbars, inspector rows and status bar each name a side today.)
+  read the English. Game interfaces mirror for right-to-left languages, which the game's language
+  menu offers ([interface](interface.md)); an image that points one way says so with the style
+  property `mirrorInRtl` and is drawn as in a mirror (layout and style version 6). Left: mirroring the editor for right-to-left languages,
+  which it does not offer until then: the docked panels, toolbars, inspector rows and status bar
+  each name a side today.)
 - **Interface text wrap.** A wrapped title overlapped the text under it on a small sign; check the
   layout of wrapped text inside fixed-size boxes.
   (Done: down a column text keeps the height of its lines, and what a fixed-size box cannot hold
@@ -242,8 +245,9 @@ Items earlier milestones left open, and gaps found while building the sample gam
   (Done as the Frame Readout, as "Stats" names another engine's Game view button: the Readout
   Rows menu beside it chooses the rows, `profile.readout` switches it, and screen readers read it as
   one group with every value. The numbers refresh every half second; while the game does not play,
-  the view draws only that often, so the frame rate then says how often it drew. The player's
-  launch option is still to come.)
+  the view draws only that often, so the frame rate then says how often it drew. The player shows
+  it with every row when started with `--frame-readout`, and the web player when its page's
+  address ends in `?frame-readout`.)
 
 ## M13 Working with Blender
 
@@ -259,8 +263,10 @@ the model loads again when the file is exported over. What is missing:
   model, a character with actions, a level and 2D art, and what each Blender feature becomes. Test
   files exported from Blender (our own work, recorded in `ATTRIBUTION.md`) join `tests/files/`, so
   a change in reading them shows.
-  (Put off by the operator on 2026-12-08: it needs Blender to export and check the files, and
-  Blender is not installed for this work.)
+  (The guide is written, [Bringing art from Blender](blender.md): the exporter settings for every
+  export, a model, a character with actions, a level with its custom properties, and 2D art with
+  pixels per unit from the camera. The test files are put off by the operator on 2026-12-08: they
+  need Blender to export and check them, and Blender is not installed for this work.)
 - **A file's objects stay objects.** Today every node of a file is merged into one mesh. Placing a
   model can instead make one object per node, with its name, its place in the hierarchy and its
   transform, linked to the file like a prefab: exporting again updates them and keeps what was
@@ -320,7 +326,8 @@ the model loads again when the file is exported over. What is missing:
 - **Pixels per unit from the camera.** The guide shows how an orthographic camera's scale and the
   render size give a sprite's pixels per unit, and the sequence import can take it as a setting.
   (Done in the import: `pixelsPerUnit`, or `viewWidth`, the scene units the camera saw across; the
-  sheet keeps it and a placed sprite takes its size from it. The guide is still to come.)
+  sheet keeps it and a placed sprite takes its size from it. The guide's 2D part works it out from
+  the camera's Orthographic Scale and the render's width, [blender](blender.md).)
 - **Open question: a Blender add-on.** One-click export into a project's folder would be a Python
   add-on against Blender's API, which makes the add-on GPL. Whether to write one, and where it
   would live, is the operator's decision (and a craft-contrib question); until then glTF and the
@@ -334,18 +341,27 @@ What a larger 3D scene needs to stay fast and look finished.
   objects hidden behind others.
   (Done for the view and for lights: a shape is drawn when any of its box is inside the camera's
   view, and into each shadow map face that sees it; shapes out of view still cast shadows into it.
-  Hiding what is behind other shapes is still to come.)
+  Hiding what is behind other shapes is done too, on the CPU so the web player has it: each frame
+  the largest solid, closed and convex shapes in view (up to 32: boxes, walls, rocks) cover a 128
+  by 72 picture, a cell only where one covers all of it, at the farthest depth its surface has over
+  the cell, and a shape whose box is behind that in every cell it covers is left out of the
+  camera's view (it still casts shadows). Project Settings > Graphics > Hide Covered Shapes turns
+  it off, and the profiler counts the hidden shapes (`hidden`).)
 - **Many copies drawn at once.** Objects that share a mesh and material draw as one instanced call;
   static objects can be merged.
   (Instancing is done, in the 3D and 2D paths alike, and a test now keeps it. Merging is done
   too: a Mesh's Still joins the still shapes that look the same within a 32-unit cell into one
   mesh in world space, drawn in one call and made again only when one of them moves, not when the
-  camera does. Still to come: merging shapes with a material graph, and with see-through colours.)
+  camera does. Shapes with the same material graph merge too, and see-through ones, joined
+  farthest from the camera first and made again when the camera's move changes that order.)
 - **Level of detail.** A model gives simpler meshes for distance (from Blender, objects named for
   their level, M13), switched (or faded) by screen size.
   (Done as a switch: nodes named `_LOD0`, `_LOD1`… give a model its levels, whole or placed as
   objects, and the import settings' Simpler Below sets the screen size where the next one starts.
-  Fading between levels, and levels for animated models, are still to come.)
+  Fading is done too: over the last fifth of a level's screen sizes the fuller level still draws,
+  the two dithered so each keeps the pixels the other leaves out. Animated and skinned models keep
+  their levels, each with the whole skeleton, so one pose moves any of them. Spline pieces,
+  scattered things and terrain chunks still switch without fading.)
 - **More lights.** Beyond 8 lights a frame: lights sorted into screen tiles or clusters, so a scene
   can have hundreds of small lights.
   (Done with clusters: the first 8 lights (suns first, then the nearest) light every point and may
@@ -361,7 +377,20 @@ What a larger 3D scene needs to stay fast and look finished.
   or PNG or JPEG), turned and made stronger or weaker, is drawn as the sky, lights shapes from all
   around (nine spherical harmonics) and is what they reflect, rougher surfaces its more blurred
   copies. Still to come: Radiance `.hdr` files (they need a decoder in craft-libs), a cube of six
-  images, reflection volumes and screen-space reflections.)
+  images.)
+  (Reflection volumes and screen reflections are done: a Reflection Volume draws the scene from its
+  middle into six pictures, kept as one octahedral map a volume with blurred copies for rougher
+  surfaces, which shapes inside its box reflect corrected for the box; up to 8 a frame, the smaller
+  in front, fading out over their Blend Distance, drawn again on edits and Capture Now, or every
+  frame. Screen Reflections, a post-processing effect, follow each smooth pixel's reflected ray
+  across the picture's depth and show what it meets there, falling back to the volume's or the sky's
+  reflection; they draw the solid shapes once more a frame and work on the web too.)
+  (Better reflections are done: Screen Reflections follow each ray through a pyramid of the
+  picture's nearest depths a pixel at a time near surfaces, so mirrors show sharp contact
+  reflections without stripes, and rough surfaces spread several rays and read blurred copies of the
+  picture, settled in one frame. A Flat Mirror draws the scene again from the camera mirrored in a
+  flat mesh's plane, cut off at it, for mirrors, still water and polished floors; up to 2 a frame,
+  no mirrors in mirrors.)
 - **Baked light.** Indirect light computed in the editor and stored (light maps or light volumes),
   for scenes whose light does not move.
   (Done with volumes: a Baked Light Area's box holds a grid of points, each with the light arriving
@@ -369,9 +398,15 @@ What a larger 3D scene needs to stay fast and look finished.
   point (the sky past what hides it, the lights past shadows, and light bounced off shapes, up to
   four bounces) and kept in a `.bbake` file; Object > Bake Light or the area's card bakes it.
   Shapes inside it take that light in place of the sky's even light, and rough ones reflect it.
-  Still to come: light maps for sharper baked shadows on large surfaces, several areas blended,
-  baking off the editor's thread with progress, and a model's textures' own colours beyond their
-  average.)
+  In the editor the bake runs on a thread of its own, with its progress in the status bar and
+  Cancel Bake, which keeps the light the unfinished areas had; light bounced off an image takes
+  its colour where the ray met it, not the image's average. Up to four areas light a frame, those
+  nearest the camera, each fading out half a cell past its sides and blended with the others where
+  they meet. An area's Light Map Detail also bakes a light map: the still shapes inside it are cut
+  into flat pieces where their faces turn (a second set of texture coordinates made for them;
+  shapes whose images read their own second set are left out), packed into one map of at most 1024 texels a side, and lit a
+  texel at a time on the same background thread; they draw with it in place of the points' light,
+  so the sky's shadows on large floors and walls are as sharp as its texels.)
 - **Decals.** Images projected onto surfaces (marks, dirt, signs).
   (Done: a Decal's box cuts the triangles of the still shapes inside it on the CPU and draws them
   again a hair above, with its image cast along the box's axis, so it is lit like the surface and
@@ -384,8 +419,14 @@ What a larger 3D scene needs to stay fast and look finished.
   a ring of slots the renderer writes to the GPU a few new ones at a time; the vertex shader works
   out where each is, its size, colour and flipbook frame from its start and age alone, as motion
   under gravity and drag has a closed form, so no compute shaders are needed (WebGL has none; not
-  yet tried in a browser). Still to come: sorting blended particles back to front, collisions with the
-  depth buffer, and shapes and material graphs as GPU particles.)
+  yet tried in a browser). Blended particles of an emitter with room for up to 4096 are sorted back
+  to front on the CPU each frame; larger ones are drawn in the order they started, and the
+  profiler counts them (`unsorted`). Still to come: collisions with the depth buffer (without
+  compute shaders a GPU particle keeps nothing from frame to frame, so it could only be stopped
+  where this frame's depth lies, never bounce, and would jump as the camera moves: left until
+  there is a compute path), and shapes and material graphs as GPU particles (they need a lit,
+  instanced shape path and material graphs compiled for the particle shader; such emitters stay on
+  the CPU meanwhile).)
 - **Image streaming.** Large images load their smaller mip levels first and the rest as the camera
   nears.
   (Done on the GPU's side: an image more than 1024 pixels on its longer side keeps on the GPU only
@@ -395,7 +436,9 @@ What a larger 3D scene needs to stay fast and look finished.
   frame), and lets sizes go 120 frames after nothing needs them; the profiler's `imageBytes` shows
   it. A single picture, as `scene.render` draws, starts with the sizes it needs. Still to come: the
   file itself is still read and decoded whole, and its sizes kept on the CPU; reading only the
-  small sizes from a prepared file first, off the main thread, would make loading faster too.)
+  small sizes from a prepared file first, off the main thread, would make loading faster too. Not
+  yet done because the asset cache, the GPU's sizes and the web player's loading all take an image
+  as whole: an image holding only some of its sizes, filled in later, is a change of its own.)
 
 ## M15 Building worlds
 
@@ -420,8 +463,8 @@ What a larger 3D scene needs to stay fast and look finished.
   radius, strength and falloff, and dabs at the middle by keyboard. `terrain.get` and
   `terrain.sample` read it back. Decisions: four layers at most, so weights fit in a vertex colour;
   terrain edits are refused in play, like other edits; the map is not part of the `.bscene`, so a
-  scene stays small and diffable. Later: the Inspector picks the map among the project's height maps
-  (`.bterrain`, a Project panel kind of its own). `terrain.import` sets the heights from a PNG (8 or
+  scene stays small and diffable. The Inspector picks the map among the project's height maps
+  (`.bterrain`, a Project panel kind of its own; done in 8d78377, noted here later). `terrain.import` sets the heights from a PNG (8 or
   16 bits a sample, its brightness the height, stretched to the map's samples, one undo step; the
   Terrain card's Height Picture and Import Heights). Holes: Sculpt Terrain's Cut Hole way
   (`cutHole`, the right button `fillHole`) cuts the ground away; a cell with a hole at a corner is
@@ -431,8 +474,17 @@ What a larger 3D scene needs to stay fast and look finished.
   a normal map (`normal`, scene format 58): the layers' maps are put together into one picture of
   four quarters for the splat shader's fifth image, each repeated as its layer's image is. The
   brush's outline in the 2D view, which sees the ground from its side: the ground's line across the
-  brush's width, with its ends marked, instead of a ring seen edge on. Still to come: a map larger
-  than one file (tiles that stream with Streamed Areas) and terrain on the GPU's own tessellation.)
+  brush's width, with its ends marked, instead of a ring seen edge on. A ground larger than one map:
+  `terrain.split` cuts a Terrain into tiles (2 to 16 a side), each a Terrain with a `.bterrain` of
+  its own placed where its part of the ground was, neighbours sharing their edge samples. A brush on
+  one tile also works on the tiles beside it that it reaches, as one undo step, and then makes the
+  edges they share agree, so smoothing across a seam opens no gap. `stream.split` at the tiles' size
+  puts each in a Streamed Area of its own; a tile that streams in during play (or comes with an
+  added scene) becomes ground for physics like one there from the start. Not done: terrain on the
+  GPU's own tessellation, as wgpu follows WebGPU, which has no tessellation stages; the ground's
+  levels of detail stay the chunks the terrain module makes simpler with distance. Scattered things
+  that collide on a tile streamed in during play get their cylinders as the tile comes, within the
+  scene's limit of 50,000. Still to come: a Scene view action for splitting.)
 - **Scattering** (part of terrain, usable without it): trees, grass and rocks painted onto surfaces,
   drawn instanced, with distance fading.
   (Done: a Scatter component with up to 16 layers, each a model (a basic shape is one of the
@@ -453,9 +505,11 @@ What a larger 3D scene needs to stay fast and look finished.
   as an upright card turned to the camera, as wide and tall as its model's box, showing
   `cardImage` (its see-through parts left out) or the layer's colour. A layer's `collisionRadius`
   gives each thing an upright cylinder in 3D physics, as tall as its model, built when physics
-  starts like the Terrain's height field (at most 50 000 in a scene, painted ones first). Still to
-  come: cards made from the model itself (pictures taken round it) rather than a picture the
-  project gives; painted things on a surface lean with a Terrain only.)
+  starts like the Terrain's height field (at most 50 000 in a scene, painted ones first). Without
+  a `cardImage` the card shows pictures taken round the model itself, eight views drawn once a
+  model (and again when its file changes) and kept, the one nearest the way the camera looks
+  shown. Things painted onto a surface keep the way it faced under them (`paintedUp`, scene
+  format 62), and a layer that follows the slope leans them with it.)
 - **Splines** (planned in `docs/modules.md`): curves edited in the Scene view; objects follow or
   spread along them; meshes bent along them (roads, fences, rails).
   (Done: the `splines` module (`crates/spline`, the engine's `splines` feature, on in the apps and
@@ -495,9 +549,9 @@ What a larger 3D scene needs to stay fast and look finished.
   Objects on the card) turns a Spread Along Spline into child objects where its copies were, each
   a Mesh with a Collider (box, triangles or convex) or a linked copy of its prefab, in one undo
   step, at most 2000.
-  Still to come: Navigation does not bake bent surfaces (it reads the scene's colliders, not the
-  surfaces physics builds), and a bent model is one mesh, so it is not split for culling far
-  along a long road.)
+  Navigation bakes a bent model that collides as physics meets it (see Navigation).
+  A bent model is drawn in pieces of at least 32 units along its spline (at most 256), each with its
+  own bounds, so a view takes only the pieces it sees of a long road (`spline.bend.get` says how many).)
 - **Navigation** (a module): walkable areas baked from the scene's colliders, paths found on them,
   agents that follow paths and avoid each other, links for jumps and doors; 2D as well as 3D.
   (Done: the `navigation` module (`crates/navigation`, the engine's `navigation` feature, on in the
@@ -514,12 +568,13 @@ What a larger 3D scene needs to stay fast and look finished.
   keep-right rule when head-on). Navigation Links join two points for a jump (crossed in an arc) or a
   door (walked through, closed when not Open), one way or both. Scripts: `nav_move_to`, `nav_stop`,
   `nav_status`, `nav_path` and the nodes Find Path, Move To, Stop Moving and Arrived; the commands
-  `navigation.path` and `navigation.agent.moveTo`/`stop`/`get`. A behaviour tree's Move To follows a
+  `navigation.path`, `navigation.overlay` (what the Scene view's overlay draws, the cells obstacles
+  cut included) and `navigation.agent.moveTo`/`stop`/`get`. A behaviour tree's Move To follows a
   path on the baked ground (`navigation::route`): an object with a Navigation Agent is taken by its
   agent at Move To's speed, any other walks the path's corners itself (a Character by physics, without
   crossing links); it finds a new way when its target moves a quarter of the distance left, and goes
   straight without navigation ground or a way. The Scene view's Navigation switch draws the baked
-  ground and the agents' ways ahead. An agent whose way crosses a link that shuts (a door closed, a
+  ground, the cells Navigation Obstacles cut where they are now, and the agents' ways ahead. An agent whose way crosses a link that shuts (a door closed, a
   link turned off or moved) finds a new way from where it is, or stops with no path when none is
   left. Flat areas take Tile Maps' solid tiles on their layers that collide, as 2D Physics shapes
   them (boxes on square grids, diamonds and hexagons on the others). An area's box turns with its
@@ -542,8 +597,18 @@ What a larger 3D scene needs to stay fast and look finished.
   high as Jump Height, across as far as Jump Distance, down from any height) where the agent's body
   clears what is solid on the way, and up through and down through one-way colliders that face up,
   which it stands on (`.bnav` version 3 keeps the side view and the jumps; older files still read).
-  Agents arc across those jumps. Still to come: jumps by physics for agents on a Character 2D (now
-  carried across, as across links), and jumps that depend on running speed.)
+  Agents arc across those jumps. Baking also takes the surfaces physics builds for the other
+  modules, gathered as physics gathers them: a Terrain's ground that collides (only its cells
+  under the area, its holes left out), the surface of a Bend Along Spline that collides (in place
+  of its object's Collider) and the upright cylinders of scattered things that collide, which
+  paths go round. An agent on a Character 2D (that gravity pulls) makes its jumps by physics:
+  at a jump link or a ledge jump it is not carried but its character leaps, at the speed up and
+  across that brings it down on the far end (the project's gravity times its own scale), and it
+  goes on once the character has left the ground and landed there; one that comes down elsewhere,
+  or not in time, finds a new way from where it is. Baked jumps keep the running speed they need
+  (`.bnav` version 4; older files' jumps need none): the time in the air of a leap as high as Jump
+  Height, falling by the project's gravity, against the distance across; an agent slower than
+  that does not take the jump, and finds another way or none.)
 - **More collider shapes.** Convex hulls and exact meshes of models for 3D physics (also set up
   from Blender, M13), height fields for terrain; one-way platforms for 2D.
   (Done: convex hulls and exact meshes (scene format 38), height fields for terrain (the Terrain
@@ -552,8 +617,13 @@ What a larger 3D scene needs to stay fast and look finished.
   mirrored object mirrors it). Bodies coming from the other side pass through and land on the solid
   side, and one halfway through goes on through, by a contact hook in the 2D world; a Character 2D
   passes a one-way collider while it moves out through the solid side or stands inside it, and
-  stands on it otherwise. Rays and shape casts still meet them from every side. Still to come:
-  one-way tiles in Tile Maps, and dropping down through a one-way collider on purpose.)
+  stands on it otherwise. Rays and shape casts still meet them from every side. One-way tiles too
+  (tile set format 5): a solid tile of a tile set may be One Way, with an Angle as a collider's
+  (`tileset.oneWay.set`, the tile set's Inspector); a Tile Map's one-way cells are their own runs
+  or outlines, held by the same contact rule, and side-view navigation stands on those facing up.
+  A Character 2D drops down through the one-way colliders and tiles it stands on when a script asks
+  (`character_drop_through`, the Rust SDK's `Object::drop_through`, the Drop Through node), for a
+  short time it gives (at most 5 seconds; once inside one it goes on through).)
 - **2D tile maps, further.** Tiles that pick their look from their neighbours (rules for edges and
   corners), several layers in one map, isometric and hexagonal grids, animated tiles.
   (Done: a Tile Map holds Tile Layers (scene format 56): each with a name, Visible, a Tint whose
@@ -573,10 +643,18 @@ What a larger 3D scene needs to stay fast and look finished.
   back, one undo step a stroke; a pattern a group lacks takes the nearest it has. Animated tiles
   list frames (a tile and its seconds each), shown in turn by the play clock and in the editor's
   view. The commands `tilemap.layer.add`/`remove`/`move`/`set`, `tilemap.locate`,
-  `tileset.group.set`/`remove` and `tileset.animation.set`. Still to come: joined painting on
-  hexagonal grids (six neighbours); groups that join other groups (grass meeting water); random
-  variations among a pattern's tiles; staggered isometric maps; a layer's own draw depth apart from
-  the map's.)
+  `tileset.group.set`/`remove` and `tileset.animation.set`. One-way tiles: see More collider
+  shapes above. Further (tile set format 5): Hexagon groups (64 tiles, one for each set of the six
+  sides that meet a cell) paint on both hexagonal grids, each other kind staying on square and
+  isometric ones; a group's Variants show now and then in place of a pattern's tile, by weight, the
+  same at a cell each time it is painted (picked by a hash of its place); and a group Joins others
+  whose tiles count as its own around it (grass running on into water, the water keeping its edge).
+  Staggered isometric maps (scene format 63): diamonds in rows half a cell apart, odd rows half a
+  cell right, so a map fills a rectangle; painting, joined groups (the isometric neighbours),
+  colliders, shadows and draw order work as on the isometric grid. A layer's own draw depth apart
+  from the map's (scene format 73): its sprite layer and order (`depth`, set by `tilemap.layer.set`
+  and the Tile Palette's Own Draw Depth, Draw Layer and Draw Order), so treetops draw over the
+  characters while the ground stays under them.)
 - **2D drawing, further.** Shadows from 2D shapes for Light 2D, sprites stretched by nine slices for
   frames and panels, images packed into sheets at export, 2D materials (material graphs on sprites).
   (Done: sprites cut in nine (scene format 57): a Sprite's Slices give the image's borders in pixels
@@ -584,8 +662,13 @@ What a larger 3D scene needs to stay fast and look finished.
   scene unit there; the corners keep that size however the sprite is sized or scaled, and the edges
   and middle stretch between them, or with Tile repeat at their own size. Borders wider than the
   sprite shrink alike. The 2D path cuts the image in the sprite shader, so a cut sprite is still one
-  quad and draws in the same call as other sprites of its image. Still to come: game interfaces'
-  images cut in nine (interfaces draw images, not sprites), and a Scene view handle for the borders.
+  quad and draws in the same call as other sprites of its image. Game interfaces' images cut in
+  nine too (interface format 3): the `slices` style property gives an image's borders in its own
+  pixels (one, two or four, as `padding`), drawn that many interface pixels wide and scaled with
+  the layout; borders wider than the box shrink alike, and a file using it is written as version
+  3. With the Bounds tool in the 2D view, a cut Sprite's four borders show as dashed lines across
+  it; dragging one moves that border in whole pixels, up to the opposite one, as one undo step
+  (the Sprite card's Slices fields do it by keyboard).
   Shadows from 2D shapes: a Shadow Caster 2D (part of 2D Lights) makes its object's Collider 2D
   shape, else its Sprite's rectangle, stop the light of point and spot Lights 2D whose Shadows are
   Hard or Soft (scene format 57). The outlines' edges go to the sprite shader with the frame (at
@@ -593,8 +676,12 @@ What a larger 3D scene needs to stay fast and look finished.
   is in shadow where an edge facing away from the light stands between them, so a caster's own
   sprite stays lit and what lies behind it is dark. A soft shadow is the share of four points across
   a light a tenth of its radius wide that reach the pixel, so its edge blurs wider away from the
-  caster. Still to come: Tile Maps' solid tiles casting shadows, shadows that let some light through,
-  and lights that cast from a shape of their own rather than a point.
+  caster. Further (scene format 63): a Shadow Caster 2D on a Tile Map casts from the outline of its
+  solid tiles on the layers that collide (sides two solid cells share left out, straight runs
+  joined, on every grid); a caster's Opacity (0 to 1) lets the rest of the light through, each
+  edge between a pixel and the light taking its share; and a Light 2D's Size makes its soft shadows
+  blur as from a disc that wide (eight points across it), rather than a tenth of its radius. Still
+  to come: lights shaped other than a disc, and shadows coloured by what they pass through.
   Images packed into sheets at export: an exported game's sprites' images go side by side into a few
   larger images (`sheets/`, at most 2048 pixels a side, each image ringed by copies of its edge
   pixels), images with the same import settings together, and each sprite in the game's scenes and
@@ -602,8 +689,9 @@ What a larger 3D scene needs to stay fast and look finished.
   part of its image a sprite shows, in pixels; scene format 57). A test exports a project and draws
   its scene before and after. Left as they are: sprites with a normal map or a Sprite Animation,
   images over 512 pixels a side, and an image alone in its group; the images themselves still go
-  along. Still to come: a script that switches a packed sprite to another image sets its Region too
-  (the export does not change scripts), normal maps packed into matching sheets, Sprite Animations'
+  along. A script that shows another image on a sprite (`sprite_image`, `Object::set_sprite_image`,
+  the Set Sprite Image node) sets its Region too: the export writes `sheets/index.json`, which
+  names each packed image's sheet and place, and an image not in it is shown whole. Still to come: normal maps packed into matching sheets, Sprite Animations'
   and Tile Sets' images packed with the rest, and game interfaces' images.
   2D materials (scene format 60): a Sprite's Material names a `.bmaterial` whose graph works out the
   sprite's colour in the 2D path. The graph is compiled as for meshes and put into the sprite shader
@@ -616,14 +704,45 @@ What a larger 3D scene needs to stay fast and look finished.
   one instanced call. Main Light and Other Lights read 3D lights, which sprites do not take: a
   sprite whose material uses them draws without it, and the Inspector and `scene.render`'s
   warnings say so. A GPU test draws sprites through materials and counts the calls,
-  and every node kind is drawn in the sprite shader. Still to come: a material's normal map or
-  normal turning a sprite toward 2D lights (a sprite with a material keeps no normal map), an
+  and every node kind is drawn in the sprite shader. The Material Output's Normal (tangent space;
+  a Normal Map node reads it from an image) bends meshes' normals and turns a sprite toward or away
+  from 2D lights. Still to come: an
   outline round a sprite (a material's outline is not drawn in 2D), and materials on Tile Maps.)
 
 ## M16 Gameplay systems
 
 - **Save games.** Slots that save and load the state of a scene's objects (their components and
   script properties, chosen per object), beside today's saved values.
+  (Done: the Saved Object component (`savedObject`, scene format 64) marks an object to keep, with
+  all or chosen components and script properties, whether copies of prefabs placed while playing
+  are kept and placed again, and whether a removed object stays removed. Slots are
+  `saves/slots/<name>.bsave` in the project (an exported game's own folder, as saved values are),
+  a versioned JSON format of our own (`bayleaf.save` 1, `crates/scene/src/save_game.rs`) with the
+  scene, the time, a label and an optional small picture; a slot from a newer engine is refused
+  with a message that says so. Loading starts the slot's scene again (or keeps the playing one),
+  matches objects by stable id, and restores components, script properties, transforms, body and
+  character velocities and the game's and players' values; then scripts get `gameLoaded`.
+  Scripts: `save_slot`, `load_slot`, `delete_slot`, `list_slots` (SDK `save_game`, `load_game`,
+  `delete_save`, `save_slots`); visual scripts: Save Game, Load Game, Delete Save, Slots, On
+  Loaded. Agents: `save.slot.list`, `save.slot.save`, `save.slot.load`, `save.slot.delete`. The
+  editor: the Saved Object's card and the Game tab's Saves section. Not kept: list and map script
+  properties, angular velocities, and objects of scenes added while playing (they get new ids
+  each time, so a slot cannot find them). A browser game keeps its slots in the browser's storage
+  with its saved values, and forgets a deleted one there too.)
+- **Game fonts.** A project's own fonts for its interfaces and for words in the world. (Done:
+  `.ttf` and `.otf` files are assets with an "Aa" page and an Inspector card; their import settings
+  (version 4) choose the characters baked ahead, the atlas size and whether it holds a distance
+  field or coverage; our own code bakes a single-channel atlas from the outlines, keeps it with its
+  kerning in `.build/fonts` (a JSON file of our own, `bayleaf.fontAtlas` 1, and a PNG) and draws
+  other characters into growing pages as text needs them; interface styles choose `fontFamily`,
+  `fontWeight` and `italic` (format 5) and the Game view, preview and player draw and measure with
+  them; the Text Label component (scene format 70) draws text in the world from the atlas with
+  `shaders/text.wgsl`, outlined, aligned, wrapped and facing the camera if asked; an export takes
+  each font and its atlas along and warns about fonts whose makers do not let games carry them;
+  `asset.font.list`, `asset.font.rebuild`, `asset.font.covers` ([fonts](fonts.md)); Text Labels
+  shape right-to-left and joined scripts (`harfrust`) and put them in display order (`unicode-bidi`),
+  and headless renders draw labels naming no font in a built-in face (Inter from craft-fonts,
+  embedded when built with `CRAFT_FONTS_DIR`; without it the picture says so).)
 - **Game text in many languages.** Text tables for the game's own text, chosen by the player's
   language, read by interfaces and scripts; the editor edits and exports them. (Done: text tables
   (`.btext`, keys with a text per language code) and the project's languages and default language
@@ -634,10 +753,31 @@ What a larger 3D scene needs to stay fast and look finished.
   `language_at`, `language_set` with the Rust SDK's `game_text`, `game_text_with`, `language`,
   `languages`, `set_language`, and the nodes Game Text, Language and Set Language; the `text.*`
   commands, a check of missing texts, clashing keys and differing placeholders (also in the
-  export check), and CSV/TSV for translators; the Game Text panel. Still to come: plural forms by
-  count, fonts chosen per language (scripts such as Chinese, Japanese and Korean need their own
-  faces in exported games), right-to-left text, pictures and sounds per language, and a language
-  menu the game gets without building one.)
+  export check), and CSV/TSV for translators; the Game Text panel. Plural forms by count: a counted
+  text has a key per form (`apples.one`, `apples.few`, `apples.other`), and our own table of each
+  common language's rule (`crates/scene/src/plural.rs`) picks the form for a count, else `.other`,
+  else the key, filling `{count}`; the check of missing texts leaves out forms a language does not
+  use; the script import `text_count` with the Rust SDK's `game_text_count`, the node Game Text by
+  Count, and `text.lookup`'s `count`. A language menu the game gets without building one: an
+  element that holds others bound to `language:menu` holds a button per language, named in that
+  language, that plays in it (the Interface panel's Add > Language Menu). Pictures and sounds per
+  language: the project's settings hold each picture's or sound's stand-in per language (project
+  format 23, `settings.text.files`); while the game plays, every read of the file reads the
+  stand-in of its language (else the default language's, else the file itself) through the game's
+  files, so scenes, interfaces, scripts and exported games read it alike; at a change of language
+  pictures switch at once and each sound played after it is in the new language, while sounds
+  already playing go on. `text.file.list`, `text.file.add`, `text.file.set` and `text.file.remove`;
+  the Game Text panel's Pictures and Sounds per Language; the export check names stand-ins that are
+  not there or are left behind, and an exported game keeps those pictures out of sprite sheets.
+  Counted text in interfaces' binds: `text:<key>#<value name>` shows the form the language uses
+  for a game value's number, following the value and the language. Fonts chosen per language:
+  Project Settings' game font and a font for each language that needs its own
+  (`settings.text.font`, `settings.text.fonts`, project format 24, `text.font.set`, the Game Text
+  panel's Fonts), used while the game plays in it, with the language menu naming each language in
+  its own font and the export check warning about a language no font covers ([fonts](fonts.md)).
+  Right-to-left text: interfaces mirror while the game plays in such a language, their text and
+  Text Labels' shaped and ordered as it reads; a label's key shows its default-language text in
+  the editor too.)
 - **Behaviour trees.** A graph domain of its own (a behaviour file, in `crates/graph` like the other
   graphs, edited in the Graph panel through `graph.*` commands) that decides what a character does,
   run by a component on the object, a few times a second or every step:
@@ -671,20 +811,114 @@ What a larger 3D scene needs to stay fast and look finished.
   path around walls (by the object's Navigation Agent when it has one, else walking the path's
   corners), finding a new way when its target moves far enough, and goes straight without it. Sight
   without physics has no walls. The Inspector's Behaviour Tree card shows the object's tree values
-  while it plays.
-  Still to come: more value types (text, files) and lists.)
+  while it plays. Tree values also hold text, files (a prefab, sound, material or data file) and
+  lists of any of their types; the list nodes (Add to List, Remove from List, Remove Value from
+  List, Clear List, List Item, List Length, List Contains) and Compare Text work on them, the panel
+  and the Inspector show them by type, agents set them through `behaviour.value.set`, and scripts
+  read and change them through `tree_text`, `tree_set_text` and the `tree_list_*` calls (a list
+  changes in place, and is copied for scripts only after it changed). Tree values may also be maps
+  of those types by text keys, with the map nodes (Set Map Value, Remove from Map, Clear Map, Map
+  Value, Map Count, Map Keys), shown by key in the panel and the Inspector, set by agents as an
+  object of values and read and changed by scripts through the `tree_map_*` calls (the SDK's
+  `Object::tree_map` and the others). A visual script function's text, file, list and map inputs
+  and outputs answer Run Function: a list or map is copied into the script's own and back
+  (`tree_load`, `tree_store`). Spawn and Play Sound take their prefab or sound from a file value
+  linked into Prefab Value or Sound Value. Decision: a tree's maps have text keys only. Visual
+  scripts reach tree values directly too: Tree Value and Set Tree Value read and set one of a type
+  chosen on the node (number, whole number, true/false, vector, object or text), and Finish Tree
+  Task ends a Run Function task waiting on When the Script Says; lists and maps stay with Run
+  Function's inputs and outputs.)
 - **Cinematics.** A timeline for a whole scene: camera cuts and moves, objects' animations, sounds and
   script events on tracks, played by a script or at start; cameras that follow a path or frame a
-  target.
+  target. (Done, as cutscenes (`docs/keyframe-animation.md`): a `.btimeline` (timeline format 3) made
+  for a scene, with camera cuts that blend, sound and event tracks, and the parts' property, On/Off
+  and clip tracks; the Cutscene Player (once, loop or hold, speed, skippable by an input action) and
+  the Frame Target (scene version 65); `cutscene.*` commands to edit and to play, the `cutscene_*`
+  host functions with the Rust SDK's `Object::play_cutscene` and the others, and the Play, Stop,
+  Pause and Move Cutscene To nodes and Cutscene Playing; the scripts of the player object hear
+  `cutsceneStarted` and `cutsceneFinished`; the Keyframes panel edits a cutscene's tracks and its
+  playhead shows the cut's camera, also to `scene.render`; Follow Spline goes to a keyed Start, so a
+  camera rides a path. Decisions: played through, each key happens once as the playhead passes it;
+  moved forward, a cutscene sends the messages it passes over and plays none of the sounds; moved
+  back, nothing. On/Off only stops drawing: scripts, physics and sounds of an object that is off go
+  on. Since timeline format 4: the Scene view's Cut Camera looks through the camera the cutscene
+  cuts to at the Keyframes panel's playhead; a sound track may be heard from an object's place in
+  the world, following it, up to its range (`cutscene.track.set`); and light tracks (a part's
+  light colour, intensity and range, whichever light it has) and post-processing tracks
+  (exposure, bloom, contrast, saturation and vignette, over the scene's own as the project allows)
+  are keyed and eased like property tracks. A cutscene's post-processing is not saved with the
+  scene and ends with the pose or the cutscene.)
 - **Animation, further.** Inverse kinematics (feet on uneven ground, hands on a target), ragdolls
   from a model's skeleton and the Joint component, clips shared by models with the same skeleton,
   mixes by two parameters (walk direction and speed).
-- **Sound, further.** Groups of sounds with their own volume (music, effects, voices) that the game's
-  settings change, effects on a group (echo, low-pass), quieter music while a voice plays, areas that
-  change the effects, and streaming for Ogg Vorbis and FLAC.
+  (Done: Model Animation's Clips From shares clips by joint names, moves scaled to the model, with
+  `animation.clips.check` naming the joints that do not fit; Mix on a Plane in animation states and
+  `animation.play`, weights by our own bands between points, with its points edited in the
+  animation states editor; the Inverse Kinematics component, with limbs reaching the ground below
+  (hips going down, feet turned to the ground) or an object, by weights scripts change; Skeleton
+  Bodies, made from the model's bones by a command and the Inspector, following the animation
+  kinematic and falling limp by script and back. Script functions and visual nodes for limb
+  weights, targets and limp; docs/animation.md. Scene format 66, graph format 13.
+  Each body's joint keeps its own limits: Make Bodies starts each by its kind of bone, read from
+  the bone's name (the spine turning least, then the head and neck, hands and feet, knees and
+  elbows, legs, and shoulders and arms most; 40 degrees for a bone it cannot tell), keeps the
+  limits a joint was given through a remake, and the Skeleton Bodies card's Joint Limits and
+  `skeleton.bodies.limit.set` change them. A limp model's object follows its bodies: across the
+  ground to where the topmost joint's body (the hips) lies, less where its rest pose stands it, and
+  to the ground found under it, keeping its turn, while the bodies stay where they lie; back from
+  limp it gets up where it fell.)
+- **Sound, further.** (Done: sound groups in Project Settings > Sound (Master; Music, Effects and
+  Voices; the project's own), each with a volume, mute, high-pass, low-pass and echo, and ducking of
+  another group with an amount, attack and release (Voices lower Music by default); Audio Sources
+  name their group; scripts and visual nodes (Group Volume, Set Group Volume) change volumes while
+  playing, kept in `saves/sound.json`; the Sound Area component changes a group's volume and effects
+  around the listener, blended over its fade distance; Ogg Vorbis and FLAC stream a page or frame at
+  a time; a cutscene's sound tracks play into Effects. Left: reverb, effects on a single source, a
+  group chosen per cutscene sound track, and a meter of each group's level in the editor.)
 - **Input, further.** Touch (taps, drags, pinches) and on-screen controls, players changing their own
   bindings in the game's menu (saved between plays), gamepad vibration.
+  (Done: fingers from the window (native and web player) make gestures each step (tap, double tap,
+  long press, drag, swipe, pinch and two-finger turn; `crates/script/src/touch.rs`), read by scripts
+  (`touch_count`, `touch_point`, `gesture`, `gesture_at`; the SDK's `touches`, `tapped`, `pinch` and
+  the others; the Touches and Gestures nodes) and by `touch:` bindings; the Input Map (version 3)
+  says whether a finger also moves the pointer and whether the mouse acts as a finger. On-screen
+  controls are interface elements (layout version 4): the Virtual Stick and the On-Screen Button,
+  shown on touch devices or always, held by a finger, the mouse or the keyboard, and read by
+  `screen:` bindings. Players rebind the project's Input Map (`binding_*` host functions, Rebind
+  Action, Cancel Rebind, Reset Bindings and Action Bindings nodes, `input.bindings*` commands): what
+  they choose is kept in `saves/input.json`, overrides the map from the next start, and conflicts
+  within a map are told. Gamepads vibrate through gilrs force feedback (strong and weak motors, up
+  to 10 s; `pad_vibrate`, Vibrate Gamepad, Gamepad Can Vibrate), and say "not supported here"
+  (`-1`) where they cannot, as on a browser without it. The web player vibrates a gamepad through the browser's
+  own gamepad vibration (its two-motor effect) where the browser offers it, reached from Rust
+  through `web-sys` and `js-sys` (built, not yet tried in a browser). Players also rebind an
+  object's own Input Map (the `binding_*` calls of a script on an object with its own map, and the
+  `input.bindings*` commands with `object`): what they choose is kept per Input Map file in
+  `saves/input.json` (its format 2) and applies to every object with that file from its start.
+  Decisions: listening takes the first input pressed after
+  what was held is let go, Esc cancels, and no action reads meanwhile; a conflict is allowed and
+  told, not refused; fingers that start on an on-screen control are not the game's, nor fingers
+  that touch down where a world panel's element takes the pointer (the first finger presses the
+  panel as the pointer does).)
 - **Prefab variants.** A prefab made from another, keeping its own changes and following the base's.
+  (Done: a variant's `.bprefab` names its base and keeps only its changes (scene format 69): changed
+  fields of the base's components, components and objects it removes, base objects it moves and
+  objects it adds, naming the base's objects by their ids in its file, which opening, saving and
+  Apply now keep. Reading one reads its base first, so the base's changes reach its variants and
+  their copies; a variant may be made from a variant, and one made from itself is refused.
+  `prefab.variant.create`, `.changes`, `.revert` and `.apply`; the Project panel's Create Variant; the
+  prefab bar says what an open variant is made from, and the Inspector's Variant card and each
+  component card say in words what differs from the base, with Revert and Apply to Base for each
+  changed field and for the whole component, and Put Back for a removed one. Each changed field's
+  own row is marked, in its name too, with an accent bar and a strong label, and has its Revert and
+  Apply to Base buttons beside it. A variant may order the base's objects its own way among their
+  siblings (scene format 74, `changes.order`): the objects it lists take the places they had in the
+  base, so ones the base adds later keep theirs and ones it removes leave the order. Decisions: a
+  variant's own objects come after the base's;
+  objects inside a copy of another prefab are matched by their place in that copy, and a variant
+  changes their values but not which objects there are; the base of an open variant cannot be
+  opened on top of it; an order is put back by moving the objects back, the Variant card saying
+  when an object is in another place than in the base.)
 
 ## M17 Editor and workflow
 
@@ -716,6 +950,24 @@ What a larger 3D scene needs to stay fast and look finished.
   - *Animation states*: a keyframe animation or a model's clip gives a state that plays it.
   - *Objects from the hierarchy*: Find Object Named with the object's name, or an object property
     set to it.
+
+  (Done: a file dragged from the Project panel (or an object from the hierarchy) onto the Graph
+  panel's canvas makes the node that uses it, already naming it, or offers a menu at the pointer,
+  the likeliest first; the canvas is ringed while it takes what is dragged and says why when it
+  does not. Dropped on a node's file field, or on Spawn Prefab's, Play Sound At's or Set Sprite
+  Image's File input, the file fills it. The Project panel's Add to Graph… opens the same menu by
+  keyboard. `graph.node.fileChoices` lists the choices and `graph.node.fromFile` makes one, its nodes
+  linked, as one undo step (no format change). Scripts give Get, Try Get and Set Component with
+  their properties as pins and, per event, Trigger Component Event and Subscribe to Event (with On
+  Component Event) fed by a Get Component; prefabs, sounds, data files and shapes, enums, scenes,
+  interface layouts, animation states' parameters (and Animation State), Input Maps' maps and
+  actions, keyframe animations and images give their nodes as listed; a material's image gives an
+  Image node; a model gives animation states a State per clip, a Clip linked in. Decisions: a
+  material, a model and a tile set give no visual script node yet, and the editor says so, since
+  Set Component has no file fields; Play Keyframe Animation and Animation State are offered but
+  say they do not name the file, as they act on the object's own; an object property set to a
+  dropped object is left out, as a property's object is chosen per object in the Inspector, not in
+  the graph.)
 - **Scripts that draw in the Scene view.** Today only the editor draws helpers over the scene
   (handles, collider outlines, which way a camera looks); a script cannot show its own, such as a patrol
   route, a sight cone or a trigger's reach. Two new built-in events a script may add, in Rust
@@ -728,14 +980,57 @@ What a larger 3D scene needs to stay fast and look finished.
   the ABI (`docs/script-abi.md`), and a limit on how much one script may draw a frame. Agents read
   what scripts drew through a command, as the Scene view's picture does not reach them. Draws made
   in an update (not only in the two events) show for that frame, for debugging while playing.
+  (Done: `bayleaf_draw` and `bayleaf_draw_selected`, called only for scripts whose description says
+  `"draw"` or `"drawSelected"`, so the others cost nothing a frame; the imports `draw` (line, ray,
+  arrow, wire box, sphere and circle, point) and `draw_text`; the SDK's `Script::DRAWS`,
+  `DRAWS_SELECTED`, `draw`, `draw_selected` and `draw` module, native scripts too; On Draw, On Draw
+  Selected and eight Draw nodes, with no graph format change. Outside play the editor loads only
+  the scripts whose modules draw, without starting them, again when the scene's objects or a module
+  file change; what the events do besides drawing is dropped, so nothing records undo or dirties
+  the file. At most 1,024 shapes per script of an object a step or a drawing, the first time past
+  it said in the console. The view palette's Script Drawings overlay (Shift+D, on by default) and
+  the Game view's Script Drawings toggle (off by default, while playing) paint them in the editor's
+  layer; the list lives in the engine (`bayleaf_engine::drawings`). `scene.drawings` (`{id?,
+  selected?}`) gives them to agents, headless and through MCP. Decision: only the editor shows
+  them; the player, native and web, turns drawings off (calls answer 0, the events never run) and
+  has no debug switch for them, as a game made for players has no use for them and the editor's
+  Game view already shows them while playing.)
 - **Debugging visual scripts.** Breakpoints on nodes, stepping, the values on pins while playing, and
   the path a step took drawn on the graph; a guide for debugging Rust scripts.
+  (Done for visual scripts: while the game plays, a script's graph follows the object chosen in its
+  Watch Object bar: the nodes it just ran light up, the flow links it took pulse, and a linked pin
+  tells the value it read last. F9 or a node's menu sets a breakpoint, which stops play after the
+  step in which the node ran, on any object; the node is marked and takes the keyboard, and the
+  graph shows the step's path to it with the values as they were there. Step to Next Node (F11)
+  walks the rest of the step, then plays on to the next node; Continue (F5). All through
+  `script.debug.watch`, `.breakpoint.set`, `.continue`, `.step` and `.state`. Decisions: trace
+  points are behind a host flag, not a debug build: play mode compiles visual scripts with them
+  (`visual::compile_traced`), and they call the host only while its file is watched or has
+  breakpoints (the module's `bayleaf_debug` global), else one test of that global each; exported
+  games and the player compile without them. A step always finishes, since a script cannot halt
+  halfway through a call, so the stop shows the step as recorded, node by node. Breakpoints are each
+  user's own, in the project's `.user/breakpoints.json`, never in the `.bscript`. Lists, maps and
+  components show no value yet; the guide for debugging Rust scripts is still to do.)
 - **Where a file is used.** The Project panel shows what names a file (scenes, prefabs, materials,
   data files), and renaming or moving a file mends every reference.
-- **Several scenes open at once.** Scenes added to the open one for editing (a level split by area or
-  by discipline), each saved to its own file.
+  (Done: `asset.usages` lists every file naming a file or folder and where (the object, node or
+  setting), from an index read again only for files that changed; `asset.unused` lists what nothing
+  names. `asset.rename` and `asset.move` mend the files naming what moved, in the same call, and
+  refuse before anything moves when one of them is outside the write roots. The file Inspector's
+  Used By section, Find Usages in the Project panel's menu, and its Unused Files filter.)
 - **Placing comfort.** Snapping to the grid, to surfaces and to vertices while moving; aligning and
   spreading selected objects; saved Scene view cameras.
+  (Done: the toolbar's Grid Snap makes moves, turns and sizes go in the Snap menu's steps without
+  Shift, and Shift then drags freely (Ctrl, a tenth of them). The Move tool's middle dot moves the
+  object across the view; with Snap > Snap to Surfaces it lays the object on the surface under the
+  pointer, its box resting on it, and Turn to the Surface turns its up to the surface. V held while
+  moving snaps the moved objects' nearest corner to the corner of another object under the pointer,
+  in 3D and 2D. Arrange aligns the selection's boxes (lowest side, middles or highest side) and
+  spreads them with equal gaps along X, Y or Z, through `scene.object.align` and
+  `scene.object.spread`, one undo step each. Views keeps the Scene view's camera with the scene
+  under a name (scene format 77, `settings.views`) through `scene.view.save`, lists and forgets them
+  (`scene.view.list`, `scene.view.delete`), and Ctrl+1 to Ctrl+9 go to the first nine;
+  `scene.render`'s `view` draws through one.)
 - **A view palette in the Scene view.** Beside the tool palette, a second palette of the same kind
   (on an edge of the view, dragged by its grip to any place on any edge) holds how the view draws,
   instead of the checkboxes in the toolbar: a drawing mode (Lit, Unlit, Wireframe, Lit with
@@ -744,15 +1039,96 @@ What a larger 3D scene needs to stay fast and look finished.
   hides the palette, remembered with the layout. Each option has a key while the view has focus and
   says its state to screen readers; `scene.render` takes the same drawing mode, so agents see what
   the palette shows.
+  (Done: the view palette starts on the right edge and steps off the tool palette when both share
+  an edge. Drawing modes Lit, Unlit, Wireframe, Lit with Wireframe, Normals and Lighting Only (keys 1
+  to 6) are radio buttons; overlays Grid, Colliders, Skeletons, Effects, Icons, Camera Lines and,
+  with its module, Navigation (Shift with G, C, J, E, I, L, N) are check boxes; each change is said
+  through the view's live region. Wireframe draws each triangle's edges as lines, so it works on the
+  web too. The toolbar's View Palette button shows or hides it, and the saved layout keeps it, the
+  mode and the overlays. `scene.render` takes `mode` (`lit`, `unlit`, `wireframe`, `litWireframe`,
+  `normals`, `lighting`). What scripts draw joined the overlays as Script Drawings (Shift+D) with
+  "Scripts that draw in the Scene view".)
 - **Game view sizes.** The Game view at chosen resolutions and aspect ratios, to check interfaces and
   cameras.
-- **Third-party plugins.** The plugin model `docs/modules.md` leaves open: what a plugin may touch, how
-  it is sandboxed (likely WebAssembly) and loaded; then editor plugins that add panels, inspectors,
-  importers and commands.
+  (Done: the Game view toolbar's Size menu offers Free (the whole view, as before), aspect ratios
+  (16:9, 16:10, 4:3, 3:2, 21:9, square and 9:16 upright) and resolutions (1280 × 720 to 3840 × 2160,
+  a handheld's 1280 × 800, 800 × 600, and phones and tablets upright and lying), and sizes of one's
+  own, named or not, as a resolution or an aspect ratio up to 8192 on a side, added and removed in
+  the same menu. An aspect ratio takes the largest box of its shape in the view; a resolution draws
+  the game at exactly its pixels and shows it as large as fits, or at 200%, 100%, 50% or 25% of its
+  pixels where that fits (the Scale menu), with bars around it, smoothed when not shown one to one.
+  Beside them the game's size in pixels and the scale it shows at; a change is said to screen
+  readers. Cameras draw at the chosen size (the Scene view's camera outlines follow it), interfaces
+  lay out at it, a point a pixel as `scene.render` lays them out, and shrink or grow with the
+  picture, and the pointer, fingers and on-screen controls reach the game through the scaling. The
+  chosen size, its scale and one's own sizes are kept with the editor's layout, as the person's way
+  of looking at the game whatever project is open. Agents check a size with `scene.render`'s
+  `width` and `height` (2048 on a side returned inline, 8192 written to a file). Not built: a
+  resolution larger than the view cannot be scrolled or shown past fitting; a resolution stands for
+  a screen at 100% display scaling, where a player at 150% lays its interface out at two thirds of
+  its pixels.)
+- **A framework for graph nodes, with the Inspector.** Node kinds registered while the editor runs
+  instead of each domain's fixed catalog, described as data (pins, settings with types, ranges,
+  choices and file kinds, category, search words, version and upgrade) with their compile step as
+  code, so the engine's modules and plugins add nodes the same way. Selecting a node shows all its
+  settings in the Inspector, with the same editors as components, undo and several nodes at once;
+  the card keeps a short form. Changes go through `graph.*` commands. Details in `docs/plugins.md`.
+  (Done: kinds as data with ranges, units, file kinds, search words, a per-node version (graph
+  version 17) and upgrade; `bayleaf_graph::register` and `registered` build a domain's catalog with
+  the sets modules register, the Splines nodes moving there with their compile step; a module's
+  nodes are kept and reported when it is off; `check_kinds` and a compile of each kind alone run
+  over every catalog; `graph.catalog` describes it all and `graph.nodes.set` sets several nodes in
+  one step; the Inspector shows the selected nodes' settings with mixed values and Show in Graph.
+  Left: compile hooks for added kinds in materials, animation states and behaviour trees, which
+  take only their own kinds so far; the Inspector edits settings, not unlinked input values, which
+  stay on the card.)
+- **Third-party plugins** (decided in `docs/plugins.md`). A plugin is a Rust crate written against
+  `bayleaf-plugin-api`, which the engine's own modules move onto too (Terrain first, as the test
+  that the API is complete). In the editor it runs isolated as WebAssembly (no rebuild, reloads
+  while the editor runs) or built in (the editor rebuilds itself with it, cached per set of
+  plugins, for full speed); the plugin suggests which, the project chooses. An exported desktop game
+  has its plugins compiled into the player natively; a web game runs each as the editor does. A manifest with an author-prefixed id, API
+  versions, needs and what it asks to reach; a warning before code runs built in; a safe start
+  without built-in plugins; licences checked when a plugin is turned on. In order: components,
+  systems and commands; graph nodes (the framework above); importers; editor parts described as
+  data the editor draws. (Done for part 1: `bayleaf-plugin-api` 0.1, the manifest, components described by
+  their fields, systems and commands, isolated with grants and reloading, built in through the native
+  API, Project Settings > Modules > Plugins, the `project.plugin*` commands, export into the native
+  player, the example `plugins/spinner` tested both ways; graph nodes from plugins in every domain
+  (described in the manifest, compiled from steps their code gives, the same both ways), compile
+  hooks for materials, animation states and behaviour trees, importers for file kinds through
+  `asset.import` and the import settings commands, and the `writeProjectFiles` grant. Editor parts
+  done: cards, panels and Scene view tools as data in the manifest, drawn by the editor and reached
+  by the `plugin.parts`, `plugin.card.show`, `plugin.panel.show` and `plugin.tool.*` commands. The
+  editor rebuilding itself with its built-in plugins when a project needs it, asked first
+  (`project.plugins.editorStatus`, `rebuild`, `rebuildCancel`, `restart`), kept per set and source,
+  with progress, Cancel, a failure that names the plugin, a restart that asks about unsaved changes,
+  and a safe start after a broken one; an exported game's `NOTICE.txt` of its plugins' licences.
+  The API pieces Terrain needs: plugins make and take away objects, give meshes the render extract
+  draws and height-field or triangle colliders, read and write binary files, and tools get where the
+  pointer meets the surface (`plugins/ground`, tested both ways). Web games with plugins: isolated
+  ones from the game's pack in the browser's sandbox, built-in ones compiled into a web player of the
+  game's own, built only when asked and kept per set.
+  Left: the network grant, an upgrade step for plugin node kinds, and Terrain on the API.)
 - **Undo for very large scenes.** Steps that store each command's inverse instead of a snapshot of the
-  whole scene (an open question in `docs/vision.md`).
+  whole scene (an open question in `docs/vision.md`). (Done: the scene records how each object,
+  component, hierarchy place and its settings were the first time an edit touches them
+  (`bayleaf_scene::changes`), and a step keeps only that, so its size follows the edit and not the
+  scene: about 200 bytes for a transform set in a 30,000-object scene, which the 500 steps of the
+  budget keep without dropping any. Merged gestures are one step, play mode records nothing, and
+  changes between commands (prefab copies following their file on closing a prefab) join the
+  neighbouring steps, so undo and redo give back the exact scene. `edit.history` lists the steps
+  to undo and redo with their command, kind, bytes and objects. No command falls back to a
+  snapshot of the scene; graphs, timelines and height maps keep their whole document per step.)
 - **Version control.** Scene and prefab files that merge cleanly, and a way to mend a conflicted file
-  in the editor.
+  in the editor. (Done, `docs/version-control.md`: scene format 82 lists objects by id with their
+  place among their siblings and writes short number lists on one line, so a line merge takes changes
+  to different objects and components and an unchanged scene saves the same bytes; `bayleaf-cli
+  merge` is a merge driver that merges by object, component and field and records what it cannot
+  decide in the file; File > Set Up Scene Merging sets a project up; the Mend Merge Conflicts window
+  shows each conflict with its base and both sides to keep one, for one or all, also for a file with
+  a line merge's markers; agents use `merge.files`, `merge.conflicts` and `merge.resolve`. Graph files
+  and prefab variants still merge by line.)
 - **Editor themes.** (Done: Project Settings > Preferences > Theme offers eight themes besides Auto:
   the standard Dark and Light, Soft Dark (dimmer, for less glare), Ink and Snow (high contrast dark and
   light, text at 7:1 and outlined controls), Ember (warm dark), Tide (cool blue dark) and Linen (warm,
@@ -760,7 +1136,11 @@ What a larger 3D scene needs to stay fast and look finished.
   keyboard; a chosen tile applies at once and stays whatever the system says. Auto follows the system
   between a dark and a light theme the person picks. Kept with the personalization; older settings'
   Light and Dark read back as the standard themes. Every theme meets the contrast tests in
-  `crates/ui-egui/src/theme.rs`. Later: an accent colour of one's own, within the same contrast rules.)
+  `crates/ui-egui/src/theme.rs`. An accent colour of one's own: Accent colour under the theme
+  tiles offers the theme's own and ten hues (Green to Amber) as named swatches, radio buttons by
+  keyboard; every theme makes the hue as light or dark as its own accent where it can, else as near
+  as keeps the same contrast rules (text on it 4.5:1, it on panels 3:1), and the contrast tests
+  check every theme with every hue.)
 
 ## M18 Platforms and reach
 
@@ -848,3 +1228,5 @@ Large enough to need their own design before they are planned:
   prediction and correction for movement, lobbies.
 - **Virtual and mixed reality** through OpenXR, if wgpu's support allows it.
 - **Consoles**, which need their makers' agreements and tools first.
+- **Scenes loaded on top of another** (additive loading), to think about some day. Several scenes
+  open at once for editing is not planned (decided 2026-12-15).

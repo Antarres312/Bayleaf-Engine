@@ -191,10 +191,15 @@ pub(crate) fn for_play(session: &Session) -> (bayleaf_script::SharedText, Vec<cr
     (Arc::new(bayleaf_script::GameText::new(texts, language)), problems)
 }
 
-/// Keeps the language for the next plays when scripts changed it (after a step or a message).
+/// When the language changed (after a step or a message): pictures and sounds follow it, and it is
+/// kept for the next plays.
 pub(crate) fn keep_language(session: &mut Session) {
     let Some(text) = session.play.as_ref().map(|p| p.host.game_text()) else { return };
-    if !text.take_changed() || session.project_dir().is_none() {
+    if !text.take_changed() {
+        return;
+    }
+    crate::language_files::follow(session, &text.language());
+    if session.project_dir().is_none() {
         return;
     }
     if let Err(error) = write_language(session, &text.language()) {
@@ -214,14 +219,27 @@ pub fn number_text(value: f64) -> String {
     if value.fract() == 0.0 { format!("{value:.0}") } else { format!("{value:.2}") }
 }
 
+/// The game value `name`: the game's own, else the first player's.
+fn game_value(game: Option<&bayleaf_script::GameState>, name: &str) -> Option<f64> {
+    let game = game?;
+    game.game.get(name).or_else(|| game.players.values().next().and_then(|p| p.get(name))).copied()
+}
+
 /// `key`'s text in the language the game plays in, with `{name}` filled in from the game's values
 /// (`game` first, then the first player's).
 pub fn shown_text(text: &bayleaf_script::GameText, key: &str, game: Option<&bayleaf_script::GameState>) -> String {
     let template = text.text(key);
-    bayleaf_scene::text::fill(&template, &|name| {
-        let game = game?;
-        game.game.get(name).or_else(|| game.players.values().next().and_then(|p| p.get(name))).map(|v| number_text(*v))
-    })
+    bayleaf_scene::text::fill(&template, &|name| game_value(game, name).map(number_text))
+}
+
+/// Counted text `key` in the language the game plays in, in the form the language uses for the
+/// game value `value` (rounded to a whole number; one not set yet counts as 0, as scripts read
+/// it), with `{count}` and the other `{name}` placeholders filled in as [`shown_text`] fills them.
+pub fn shown_counted_text(text: &bayleaf_script::GameText, key: &str, value: &str, game: Option<&bayleaf_script::GameState>) -> String {
+    // A float past the range of whole numbers saturates; not a number counts as 0.
+    let count = game_value(game, value).unwrap_or(0.0).round() as i64;
+    let template = text.text_count(key, count);
+    bayleaf_scene::text::fill(&template, &|name| game_value(game, name).map(number_text))
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
@@ -284,6 +302,12 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "{language}: the language a key without text in the player's language shows instead",
             language_set_default,
         ),
+        in_project(
+            "text.font.set",
+            "Set Game Font",
+            "{language?, font}: the font file (.ttf or .otf, relative to the project; \"\" for none) the game's text draws in: with language, that language's own (used while the game plays in it, and for its name in a language menu; for a script the game's font lacks, such as a CJK face for ja, ko or zh), else the game's. Returns {font, fonts: {code: font}}",
+            font_set,
+        ),
         spec(
             "text.check",
             "Check Game Text",
@@ -293,7 +317,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "text.lookup",
             "Look Up Game Text",
-            "{key, language?, values?: {name: text or number}}: what the game shows for key in language (the language the game plays in while playing, else the project's default), with {name} placeholders filled from values; returns {text, language, found (some table has the key)}",
+            "{key, language?, values?: {name: text or number}, count?}: what the game shows for key in language (the language the game plays in while playing, else the project's default), with {name} placeholders filled from values; with count, the counted text's form the language uses for that many (key.one, key.few, key.other…, else key) with {count} filled in; returns {text, language, found (some table has the key)}",
             lookup,
         ),
         spec(
@@ -416,7 +440,7 @@ struct TextSetParams {
 }
 
 /// The project's spelling of `language`, or why it is not one of its languages.
-fn project_language(session: &Session, language: &str) -> Result<String, String> {
+pub(crate) fn project_language(session: &Session, language: &str) -> Result<String, String> {
     let settings = crate::project_cmds::settings_of(session).text;
     settings
         .languages
@@ -488,8 +512,9 @@ fn key_remove(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     Ok(json!({}))
 }
 
-/// Changes the project's languages with `change`, checks them and writes the project file.
-fn change_languages(session: &Session, change: impl FnOnce(&mut TextSettings) -> Result<(), String>) -> Result<TextSettings, CommandError> {
+/// Changes the project's languages (or its files per language) with `change`, checks them and
+/// writes the project file.
+pub(crate) fn change_languages(session: &Session, change: impl FnOnce(&mut TextSettings) -> Result<(), String>) -> Result<TextSettings, CommandError> {
     let dir = session.project_dir().ok_or_else(|| CommandError::Said(crate::msg!("open a project first")))?;
     let file = crate::project_cmds::project_file_in(dir).ok_or_else(|| CommandError::Said(crate::msg!("the project file is gone")))?;
     let path = session.allowed(&file, Access::Write)?;
@@ -505,6 +530,39 @@ fn change_languages(session: &Session, change: impl FnOnce(&mut TextSettings) ->
 #[serde(deny_unknown_fields)]
 struct LanguageParams {
     language: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FontSetParams {
+    #[serde(default)]
+    language: Option<String>,
+    font: String,
+}
+
+fn font_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: FontSetParams = parse(params)?;
+    let font = p.font.trim().replace('\\', "/");
+    let settings = change_languages(session, |text| {
+        match &p.language {
+            None => text.font.clone_from(&font),
+            Some(language) => {
+                let code = text
+                    .languages
+                    .iter()
+                    .find(|l| l.eq_ignore_ascii_case(language))
+                    .cloned()
+                    .ok_or_else(|| format!("the project has no language {language:?}"))?;
+                if font.is_empty() {
+                    text.fonts.remove(&code);
+                } else {
+                    text.fonts.insert(code, font.clone());
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok(json!({ "font": settings.font, "fonts": settings.fonts }))
 }
 
 fn languages_json(settings: &TextSettings) -> Value {
@@ -531,7 +589,9 @@ fn language_remove(session: &mut Session, params: &Value) -> Result<Value, Comma
         if text.languages[at] == text.default_language {
             return Err(format!("{} is the default language; choose another default first", text.default_language));
         }
-        text.languages.remove(at);
+        let gone = text.languages.remove(at);
+        // Its own font goes with it.
+        text.fonts.retain(|code, _| !code.eq_ignore_ascii_case(&gone));
         Ok(())
     })?;
     Ok(languages_json(&settings))
@@ -634,7 +694,12 @@ fn language_rename(session: &mut Session, params: &Value) -> Result<Value, Comma
         if text.default_language == from {
             text.default_language.clone_from(&p.to);
         }
-        Ok(())
+        // Its own font follows it.
+        if let Some(font) = text.fonts.remove(&from) {
+            text.fonts.insert(p.to.clone(), font);
+        }
+        // And the pictures and sounds read in place of others in it.
+        crate::language_files::rename_language(&mut text.files, &from, &p.to)
     });
     let settings = match settings {
         Ok(settings) => settings,
@@ -723,6 +788,7 @@ pub(crate) fn export_findings(session: &Session) -> Vec<crate::export::Finding> 
             severity: Severity::Warning,
             message: format!("A text table does not read, so its keys show as themselves: {}", texts(problem)),
             file: None,
+            fix: None,
         });
     }
     for clash in check["clashes"].as_array().into_iter().flatten() {
@@ -731,6 +797,7 @@ pub(crate) fn export_findings(session: &Session) -> Vec<crate::export::Finding> 
             severity: Severity::Warning,
             message: format!("The game text key {} is in {}; the first one's texts are used.", texts(&clash["key"]), tables.join(" and ")),
             file: tables.first().cloned(),
+            fix: None,
         });
     }
     let default = texts(&check["defaultLanguage"]);
@@ -745,7 +812,7 @@ pub(crate) fn export_findings(session: &Session) -> Vec<crate::export::Finding> 
         } else {
             format!("{count} game texts have no {language} text; they show {shown}.")
         };
-        out.push(Finding { severity: Severity::Warning, message, file: None });
+        out.push(Finding { severity: Severity::Warning, message, file: None, fix: None });
     }
     out
 }
@@ -758,6 +825,9 @@ struct LookupParams {
     language: Option<String>,
     #[serde(default)]
     values: BTreeMap<String, Value>,
+    /// For a counted text: how many, which picks the form and fills `{count}`.
+    #[serde(default)]
+    count: Option<i64>,
 }
 
 fn lookup(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -773,7 +843,10 @@ fn lookup(session: &mut Session, params: &Value) -> Result<Value, CommandError> 
         }
         None => text.language(),
     };
-    let template = text.texts().text(&p.key, &language);
+    let template = match p.count {
+        Some(count) => text.texts().text_count(&p.key, &language, count),
+        None => text.texts().text(&p.key, &language),
+    };
     let filled = bayleaf_scene::text::fill(&template, &|name| match p.values.get(name)? {
         Value::String(s) => Some(s.clone()),
         Value::Number(n) => n.as_f64().map(number_text),

@@ -1,9 +1,13 @@
 //! Still shapes drawn merged: the shapes of objects whose Mesh says they never move
-//! ([`crate::Frame::still`]) and that look the same (no material graph, the same colour, images
-//! and finish), within one cell of [`CELL`] units of the world, are joined into one mesh in
-//! world space and drawn in one call, however different their meshes are. A merged mesh is kept
-//! while its shapes stay where they are, so it is made again only when one of them changes, not
-//! when the camera moves. The frame itself keeps every object's own shapes, for picking.
+//! ([`crate::Frame::still`]) and that look the same (the same material graph or none, the same
+//! colour, images and finish), within one cell of [`CELL`] units of the world, are joined into one
+//! mesh in world space and drawn in one call, however different their meshes are. A merged mesh is
+//! kept while its shapes stay where they are, so it is made again only when one of them changes,
+//! not when the camera moves. The frame itself keeps every object's own shapes, for picking.
+//!
+//! See-through shapes merge too: their shapes are joined farthest from the camera first, as they
+//! would be drawn one by one, so each blends over those behind it. Their mesh is made again when the
+//! camera's move changes that order.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -20,6 +24,14 @@ pub const CELL: f64 = 32.0;
 
 /// Most vertices in one merged mesh; shapes past it draw on their own.
 pub const MAX_VERTICES: usize = 1 << 20;
+
+/// The top bits of every merged mesh's id.
+const MERGED: u64 = 0x5711_0000_0000_0000;
+
+/// Whether the model `id` is a merged mesh, which the GPU lets go once no frame draws it.
+pub(crate) fn is_merged(id: u64) -> bool {
+    id >> 48 == MERGED >> 48
+}
 
 /// The merged meshes, kept between frames by what they hold.
 #[derive(Default)]
@@ -66,8 +78,13 @@ impl Merger {
             if members.len() < 2 {
                 continue;
             }
-            // Within the most vertices, in a steady order.
+            // Within the most vertices, in a steady order: see-through shapes farthest from the
+            // camera first, so each blends over those behind it.
             members.sort_by_key(|(index, _)| *index);
+            if members.first().is_some_and(|(_, m)| m.item.is_transparent()) {
+                let eye = frame.camera.origin + frame.camera.position.as_dvec3();
+                members.sort_by(|(_, a), (_, b)| b.world.w_axis.truncate().distance_squared(eye).total_cmp(&a.world.w_axis.truncate().distance_squared(eye)));
+            }
             let mut vertices = 0usize;
             members.retain(|(_, m)| {
                 vertices += m.mesh.positions.len();
@@ -106,25 +123,29 @@ impl Merger {
     }
 }
 
-/// Whether `item` may be merged: a solid 3D shape drawn with the built-in surface, not posed by
-/// a skeleton nor swayed by the wind, not selected (its outline draws from its own shape).
+/// Whether `item` may be merged: a 3D shape (solid or see-through) not posed by a skeleton nor
+/// swayed by the wind, not adding its light, not selected (its outline draws from its own shape).
+/// A material graph works out its colour from where the point is in the world and its texture
+/// coordinates, which merging keeps, so shapes with one merge as those without do.
 fn mergeable(item: &DrawItem, frame: &Frame) -> bool {
-    item.material.is_none()
-        && item.skin.is_none()
+    item.skin.is_none()
         && item.sprite.is_none()
+        && item.text.is_none()
         && !item.additive
         && item.fade.is_none()
         && item.look.wind == 0.0
-        && !item.is_transparent()
         && frame.selected != Some(item.object)
         && !frame.highlighted.contains(&item.object)
         && item.mesh.as_ref().is_none_or(|m| m.skeleton.is_none())
 }
 
-/// What shapes must share to merge: how they look, and their cell.
+/// What shapes must share to merge: how they look (their material graph too, and whether they are
+/// see-through), and their cell.
 fn group_key(item: &DrawItem, cell: DVec3) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     crate::gpu::texture_key(item).hash(&mut h);
+    item.material.as_ref().map(|m| (m.key, m.values_key)).hash(&mut h);
+    item.is_transparent().hash(&mut h);
     for v in item.color.to_array().into_iter().chain([item.metallic, item.roughness]).chain(item.uv_rect) {
         v.to_bits().hash(&mut h);
     }
@@ -190,7 +211,7 @@ fn join(members: &[(usize, Member<'_>)], anchor: DVec3, key: u64, signature: u64
     let (min, max) = if positions.is_empty() { ([0.0; 3], [0.0; 3]) } else { (min, max) };
     let count = indices.len() as u32;
     MeshData {
-        id: 0x5711_0000_0000_0000 | ((key ^ makeup(members)) & 0x0000_ffff_ffff_fffe),
+        id: MERGED | ((key ^ makeup(members)) & 0x0000_ffff_ffff_fffe),
         positions,
         normals,
         uvs,
@@ -287,6 +308,70 @@ mod tests {
         let c = merger.merge(&extract(&scene, camera(Vec3::new(0.0, 5.0, 10.0)), OPTIONS)).unwrap();
         let moved = mesh_of(&c).0;
         assert!(!Arc::ptr_eq(&mesh, &moved) && moved.id == mesh.id && moved.version != mesh.version);
+    }
+
+    fn material(key: u64, transparent: bool) -> Arc<crate::material::CompiledMaterial> {
+        Arc::new(crate::material::CompiledMaterial {
+            textures: Vec::new(),
+            surface: String::new(),
+            key,
+            transparent,
+            animated: false,
+            outline: None,
+            lights: false,
+            values: Vec::new(),
+            values_key: 0,
+        })
+    }
+
+    #[test]
+    fn still_shapes_with_one_material_graph_merge_and_those_with_another_stay_apart() {
+        let grey = [0.8, 0.8, 0.8, 1.0];
+        let mut scene = Scene::new();
+        let ids: Vec<StableId> = [8.0, 10.0, 12.0, 14.0].iter().map(|x| shape(&mut scene, "cube", grey, true, [*x, 0.0, 0.0])).collect();
+        let mut frame = extract(&scene, camera(Vec3::new(0.0, 5.0, 10.0)), OPTIONS);
+        for item in &mut frame.items {
+            // The first three share a graph, the last has its own.
+            item.material = Some(material(if item.object == ids[3] { 2 } else { 1 }, false));
+        }
+        let merged = Merger::new().merge(&frame).expect("three with one graph merge");
+        assert_eq!(merged.items.len(), 2, "the three became one, the other stays");
+        let joined = merged.items.iter().find(|i| i.mesh.as_ref().is_some_and(|m| is_merged(m.id))).unwrap();
+        assert_eq!(joined.material.as_ref().map(|m| m.key), Some(1), "drawn with their graph");
+        assert!(merged.items.iter().any(|i| i.object == ids[3] && i.mesh.is_none()), "the one with another graph draws on its own");
+    }
+
+    #[test]
+    fn see_through_shapes_merge_farthest_from_the_camera_first_and_again_when_it_goes_round() {
+        let glass = [0.5, 0.7, 1.0, 0.4];
+        let mut scene = Scene::new();
+        let near_one = shape(&mut scene, "cube", glass, true, [10.0, 0.0, 6.0]);
+        shape(&mut scene, "cube", glass, true, [10.0, 0.0, 3.0]);
+        let far_one = shape(&mut scene, "cube", glass, true, [10.0, 0.0, 0.0]);
+        // A solid shape alike in all else stays apart from the see-through ones.
+        let solid = shape(&mut scene, "cube", [0.5, 0.7, 1.0, 1.0], true, [12.0, 0.0, 3.0]);
+        let mut merger = Merger::new();
+        // The middle of the first and the last triangles of the merged mesh, in the frame.
+        let ends = |frame: &Frame| {
+            let item = frame.items.iter().find(|i| i.mesh.as_ref().is_some_and(|m| is_merged(m.id))).unwrap();
+            let mesh = item.mesh.clone().unwrap();
+            let middle = |t: &[u32]| t.iter().map(|i| item.model.transform_point3(Vec3::from(mesh.positions[*i as usize]))).sum::<Vec3>() / 3.0;
+            let n = mesh.indices.len();
+            (middle(&mesh.indices[..3]), middle(&mesh.indices[n - 3..]), mesh.id)
+        };
+        let from_front = extract(&scene, camera(Vec3::new(10.0, 2.0, 20.0)), OPTIONS);
+        let merged = merger.merge(&from_front).expect("three see-through cubes merge");
+        assert!(merged.items.iter().any(|i| i.object == solid && i.mesh.is_none()), "the solid one draws on its own");
+        let (first, last, id) = ends(&merged);
+        let eye = merged.camera.position;
+        assert!(first.distance(eye) > last.distance(eye), "the farthest cube's triangles come first: {first} then {last}");
+        let own = |id: StableId| from_front.items.iter().find(|i| i.object == id).unwrap().model.w_axis.truncate();
+        assert!(first.distance(own(far_one)) < 1.0 && last.distance(own(near_one)) < 1.0, "far cube first, near cube last");
+        // From behind, the other way round, in a mesh of its own.
+        let from_back = merger.merge(&extract(&scene, camera(Vec3::new(10.0, 2.0, -20.0)), OPTIONS)).unwrap();
+        let (first, last, other) = ends(&from_back);
+        let eye = from_back.camera.position;
+        assert!(first.distance(eye) > last.distance(eye) && other != id, "seen from behind, the near cube is now first");
     }
 
     #[test]

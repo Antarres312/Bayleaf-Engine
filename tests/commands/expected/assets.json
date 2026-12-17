@@ -178,9 +178,14 @@
       "truncated": false
     },
     {
+      "mended": [],
       "path": "$out/a/assets/overlay.bui"
     },
     {
+      "mended": [
+        "a.bproject",
+        "maps/main.bscene"
+      ],
       "path": "$out/a/maps"
     },
     {
@@ -334,9 +339,9 @@
           }
         ],
         "settings": {
-          "lighting": "scenes/daylight.blight"
+          "lighting": "maps/daylight.blight"
         },
-        "version": 60
+        "version": 82
       }
     },
     {

@@ -313,6 +313,22 @@ pub(crate) fn post_editor(ui: &mut egui::Ui, post: &mut bayleaf_engine::scene::p
         changed |= row(ui, t, "End", |ui, label, width| number(ui, label, width, &mut post.depth_fog.end, 0.0..=1_000_000.0, 0.5));
     });
     ui.add_space(theme::SECTION_GAP);
+    theme::headed(t, "Screen Reflections")
+        .about(tl("Smooth surfaces reflect what the picture shows. Where a reflection leaves the picture, they keep a Reflection Volume's or the sky's. Each picture draws the scene's solid shapes once more."))
+        .show(ui, |ui| {
+            changed |= switch(ui, &mut post.reflections.enabled);
+            changed |= row(ui, t, "Intensity", |ui, label, width| number(ui, label, width, &mut post.reflections.intensity, 0.0..=1.0, 0.01));
+            changed |= row(ui, t, "Max Distance", |ui, label, width| number(ui, label, width, &mut post.reflections.max_distance, 0.1..=1000.0, 0.1));
+            changed |= row(ui, t, "Quality", |ui, label, width| {
+                let steps = bayleaf_engine::scene::post::REFLECTION_STEPS;
+                ui.add_sized([width, ROW_HEIGHT], egui::DragValue::new(&mut post.reflections.steps).range(steps).speed(0.5).suffix(tl(" steps")))
+                    .wrap_drag()
+                    .labelled_by(label)
+                    .on_hover_text(tl("Steps along each reflected ray: more find thinner shapes and cost more"))
+                    .changed()
+            });
+        });
+    ui.add_space(theme::SECTION_GAP);
     theme::headed(t, "Ambient Occlusion").about(tl("Creases and corners go darker, worked out from depth.")).show(ui, |ui| {
         changed |= switch(ui, &mut post.occlusion.enabled);
         changed |= row(ui, t, "Strength", |ui, label, width| number(ui, label, width, &mut post.occlusion.strength, 0.0..=1.0, 0.01));

@@ -4,6 +4,10 @@
 const MAX_LIGHTS: u32 = 8u;
 const MAX_LIGHTS_2D: u32 = 32u;
 const MAX_SHADOW_EDGES_2D: u32 = 128u;
+const MAX_SHADOW_OPACITY_2D: u32 = 32u;
+const MAX_BAKED_AREAS: u32 = 4u;
+const MAX_REFLECTION_VOLUMES: u32 = 8u;
+const MAX_FLAT_MIRRORS: u32 = 2u;
 // The many lights' clusters: tiles across and down the screen, slices of depth, and texels a
 // table holds, then its width and the texels of its start (one a cluster), as in clusters.rs.
 const CLUSTER_TILES_X: u32 = 16u;
@@ -88,12 +92,44 @@ struct Globals {
     sky_view: vec4<f32>,
     // The light it gives a surface facing each way, over pi: nine spherical harmonics (rgb).
     sky_harmonics: array<vec4<f32>, 9>,
-    // Baked light: from the frame's space to its box, 0 to 1 along each side.
-    baked_box: mat4x4<f32>,
-    // x: 1 when there is baked light; y, z, w: its points along each side.
-    baked_view: vec4<f32>,
+    // Baked light, for each Baked Light Area the frame lights with: from the frame's space to its
+    // box, 0 to 1 along each side.
+    baked_box: array<mat4x4<f32>, MAX_BAKED_AREAS>,
+    // For each: x: its first layer in the baked light's images; y, z, w: its points along each side.
+    baked_view: array<vec4<f32>, MAX_BAKED_AREAS>,
+    // x, y, z: the size of the baked light's images; w: how many areas there are.
+    baked_images: vec4<f32>,
+    // For each area: x, y: the share of the light maps' layer its light map fills; z: 1 when it
+    // has one.
+    baked_maps: array<vec4<f32>, MAX_BAKED_AREAS>,
     // The edges of Shadow Casters 2D: from xy to zw, counter-clockwise round each shape.
     shadow_edges2d: array<vec4<f32>, MAX_SHADOW_EDGES_2D>,
+    // How much light each of those edges stops, 0 to 1, four to an entry in their order.
+    shadow_opacity2d: array<vec4<f32>, MAX_SHADOW_OPACITY_2D>,
+    // x: how the shapes are drawn: 0 lit, 1 unlit, 2 wireframe, 3 lit with wireframe, 4 normals,
+    // 5 lighting only.
+    view_mode: vec4<f32>,
+    // Reflection Volumes, smallest first, for each: from the frame's space to its box, 0 to 1
+    // along each side.
+    reflection_box: array<mat4x4<f32>, MAX_REFLECTION_VOLUMES>,
+    // For each: xyz: where it drew the scene from; w: its layer of `reflection_maps`.
+    reflection_at: array<vec4<f32>, MAX_REFLECTION_VOLUMES>,
+    // For each: xyz: its box's sides' lengths in the world; w: how far inside them it fades out.
+    reflection_size: array<vec4<f32>, MAX_REFLECTION_VOLUMES>,
+    // For each: x: how bright its reflection is.
+    reflection_look: array<vec4<f32>, MAX_REFLECTION_VOLUMES>,
+    // x: how many volumes there are; y: the maps' smallest copy's level.
+    reflections: vec4<f32>,
+    // Flat Mirrors, in the frame's order, for each: from the frame's space to the clip space of the
+    // camera that drew its picture.
+    mirror_view: array<mat4x4<f32>, MAX_FLAT_MIRRORS>,
+    // For each: its plane, xyz the normal toward the camera, w its offset.
+    mirror_plane: array<vec4<f32>, MAX_FLAT_MIRRORS>,
+    // For each: x, y: the share of its layer its picture fills (0: not drawn this frame); z: how
+    // bright its reflection is; w: how far the shapes' normals bend it.
+    mirror_look: array<vec4<f32>, MAX_FLAT_MIRRORS>,
+    // x: how many mirrors there are; y: their pictures' smallest copy's level.
+    mirrors: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -173,29 +209,151 @@ fn bl_sky_light(n: vec3<f32>) -> vec3<f32> {
 }
 
 // Baked light (see bayleaf_scene::baked): for red, green and blue, each point's four numbers of
-// the light a matte surface there gives back facing each way, blended between points.
+// the light a matte surface there gives back facing each way, blended between points; the areas'
+// grids one after another along the images' layers.
 @group(0) @binding(6) var baked_red: texture_3d<f32>;
 @group(0) @binding(7) var baked_green: texture_3d<f32>;
 @group(0) @binding(8) var baked_blue: texture_3d<f32>;
 @group(0) @binding(9) var baked_sampler: sampler;
+// The areas' light maps (see bayleaf_render::light_map), a layer each: the light a matte surface
+// gives back (rgb, over pi), as the grids'.
+@group(0) @binding(10) var light_maps: texture_2d_array<f32>;
+
+// The light map's light at `uv` (0 to 1 over the area's own map) for an item whose look's w
+// (`sides`) names a layer above its two bits of sides; w 0 where it has none.
+fn bl_light_map(sides: u32, uv: vec2<f32>) -> vec4<f32> {
+    let layer = sides >> 2u;
+    if (layer == 0u || layer > MAX_BAKED_AREAS) {
+        return vec4<f32>(0.0);
+    }
+    let share = globals.baked_maps[layer - 1u];
+    if (share.z < 0.5) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(textureSampleLevel(light_maps, baked_sampler, uv * share.xy, i32(layer - 1u), 0.0).rgb, 1.0);
+}
 
 // The baked light a matte surface at `pos` facing `n` gives back (rgb, over pi), and how much it
-// counts (w): 1 inside the box, fading to 0 over the outer half of its edge cells.
+// counts (w): 1 inside a box, fading to 0 over half a cell past its sides. Where boxes meet or
+// overlap, their light is blended by how much each counts there, so two boxes side by side light
+// the seam between them with both, and no even light shows through.
 fn bl_baked(pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
-    if (globals.baked_view.x < 0.5) {
-        return vec4<f32>(0.0);
-    }
-    let cell = (globals.baked_box * vec4<f32>(pos, 1.0)).xyz;
-    let edge = min(cell, vec3<f32>(1.0) - cell) * globals.baked_view.yzw * 2.0;
-    let weight = clamp(min(edge.x, min(edge.y, edge.z)), 0.0, 1.0);
-    if (weight <= 0.0) {
-        return vec4<f32>(0.0);
-    }
+    let areas = u32(globals.baked_images.w);
     let b = vec4<f32>(0.282095, 0.488603 * n.y, 0.488603 * n.z, 0.488603 * n.x);
-    let r = dot(textureSampleLevel(baked_red, baked_sampler, cell, 0.0), b);
-    let g = dot(textureSampleLevel(baked_green, baked_sampler, cell, 0.0), b);
-    let bl = dot(textureSampleLevel(baked_blue, baked_sampler, cell, 0.0), b);
-    return vec4<f32>(max(vec3<f32>(r, g, bl), vec3<f32>(0.0)), weight);
+    var sum = vec3<f32>(0.0);
+    var weights = 0.0;
+    var most = 0.0;
+    for (var i = 0u; i < areas; i = i + 1u) {
+        let cell = (globals.baked_box[i] * vec4<f32>(pos, 1.0)).xyz;
+        let counts = globals.baked_view[i].yzw;
+        // Cells inside the box along each axis (less than 0 outside it).
+        let edge = min(cell, vec3<f32>(1.0) - cell) * counts;
+        let weight = clamp(min(edge.x, min(edge.y, edge.z)) * 2.0 + 1.0, 0.0, 1.0);
+        if (weight <= 0.0) {
+            continue;
+        }
+        // Within its own grid's points, so blending between texels never reaches another area's.
+        let texel = clamp(cell * counts, vec3<f32>(0.5), counts - vec3<f32>(0.5));
+        let at = (texel + vec3<f32>(0.0, 0.0, globals.baked_view[i].x)) / globals.baked_images.xyz;
+        let r = dot(textureSampleLevel(baked_red, baked_sampler, at, 0.0), b);
+        let g = dot(textureSampleLevel(baked_green, baked_sampler, at, 0.0), b);
+        let bl = dot(textureSampleLevel(baked_blue, baked_sampler, at, 0.0), b);
+        sum = sum + max(vec3<f32>(r, g, bl), vec3<f32>(0.0)) * weight;
+        weights = weights + weight;
+        most = max(most, weight);
+    }
+    if (weights <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(sum / weights, most);
+}
+
+// What each Reflection Volume saw around it, a layer each, as an octahedral map (see
+// bl_octahedral): its smaller copies blurred more and more, for rougher surfaces.
+@group(0) @binding(11) var reflection_maps: texture_2d_array<f32>;
+@group(0) @binding(12) var reflection_sampler: sampler;
+
+// What each Flat Mirror's camera saw, a layer each, in the layer's top left corner (its share in
+// `globals.mirror_look`), with smaller, blurrier copies for rougher surfaces.
+@group(0) @binding(13) var mirror_maps: texture_2d_array<f32>;
+
+// What Flat Mirror `slot` (its place in the frame's mirrors plus 1; 0 for a shape that is none)
+// shows at the point `pos` of its shape, whose normal there is `n`, as rough as `roughness`, and
+// whether it shows it (w). The point is seen through the camera that drew the mirror's picture, so
+// it reads the picture where the camera sees it; a normal leaning away from the mirror's (a normal
+// map's ripples) moves the point along the mirror, as far as the mirror's distortion says.
+fn bl_mirrored(slot: u32, pos: vec3<f32>, n: vec3<f32>, roughness: f32) -> vec4<f32> {
+    if (slot == 0u || slot > min(u32(globals.mirrors.x), MAX_FLAT_MIRRORS)) {
+        return vec4<f32>(0.0);
+    }
+    let i = slot - 1u;
+    let look = globals.mirror_look[i];
+    if (look.x <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let plane = globals.mirror_plane[i].xyz;
+    let lean = (n - plane * dot(n, plane)) * look.w;
+    let clip = globals.mirror_view[i] * vec4<f32>(pos + lean, 1.0);
+    if (clip.w <= 1e-5) {
+        return vec4<f32>(0.0);
+    }
+    let level = clamp(roughness * 1.5, 0.0, 1.0) * globals.mirrors.y;
+    let half_texel = exp2(level) * 0.5 / vec2<f32>(textureDimensions(mirror_maps));
+    let uv = clamp((clip.xy / clip.w * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5)) * look.xy, half_texel, look.xy - half_texel);
+    let seen = textureSampleLevel(mirror_maps, reflection_sampler, uv, i32(i), level).rgb;
+    return vec4<f32>(seen * look.z, 1.0);
+}
+
+// Where direction `d` (unit length) lies on an octahedral map, 0 to 1 each way: the upper half of
+// the directions folded into the diamond in the middle, the lower half into the corners (as in
+// Engelhardt and Dachsbacher 2008, "Octahedron Environment Maps", here with +Y as the pole).
+fn bl_octahedral(d: vec3<f32>) -> vec2<f32> {
+    let a = d / max(abs(d.x) + abs(d.y) + abs(d.z), 1e-6);
+    var p = a.xz;
+    if (a.y < 0.0) {
+        p = (vec2<f32>(1.0) - abs(a.zx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), a.xz >= vec2<f32>(0.0));
+    }
+    return p * 0.5 + vec2<f32>(0.5);
+}
+
+// What the Reflection Volumes show a point `pos` looking along `dir` (unit length), as rough as
+// `roughness`, and how much they cover it (w, 0 outside every box). Each looks where the ray from
+// the point meets its box's walls (box projection, as in Bjorke 2004, "Image-Based Lighting", GPU
+// Gems ch. 19), so a reflection lands where the thing it shows stands; it fades out over its
+// blend distance inside the box's sides. The smaller volume of two that overlap is in front.
+// Scene Reflections, the last, drew no sky: where their pictures hold none of the shapes (their
+// alpha), the sky shows through in the ray's own direction, as far off as it is.
+fn bl_reflected(pos: vec3<f32>, dir: vec3<f32>, roughness: f32) -> vec4<f32> {
+    let count = min(u32(globals.reflections.x), MAX_REFLECTION_VOLUMES);
+    var sum = vec3<f32>(0.0);
+    var left = 1.0;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let local = (globals.reflection_box[i] * vec4<f32>(pos, 1.0)).xyz;
+        let size = globals.reflection_size[i];
+        // How far inside the nearest side the point is, in world units (less than 0 outside).
+        let edge = min(local, vec3<f32>(1.0) - local) * size.xyz;
+        let inside = min(edge.x, min(edge.y, edge.z));
+        if (inside <= 0.0) {
+            continue;
+        }
+        var weight = 1.0;
+        if (size.w > 0.0) {
+            weight = smoothstep(0.0, 1.0, inside / size.w);
+        }
+        let d = (globals.reflection_box[i] * vec4<f32>(dir, 0.0)).xyz;
+        let safe = select(d, vec3<f32>(1e-6), abs(d) < vec3<f32>(1e-6));
+        let leave = max((vec3<f32>(1.0) - local) / safe, -local / safe);
+        let t = max(min(leave.x, min(leave.y, leave.z)), 0.0);
+        let look = pos + dir * t - globals.reflection_at[i].xyz;
+        let uv = bl_octahedral(look / max(length(look), 1e-6));
+        let seen = textureSampleLevel(reflection_maps, reflection_sampler, uv, i32(globals.reflection_at[i].w), roughness * globals.reflections.y);
+        sum = sum + seen.rgb * globals.reflection_look[i].x * weight * left;
+        left = left * (1.0 - weight * clamp(seen.a, 0.0, 1.0));
+        if (left <= 0.001) {
+            break;
+        }
+    }
+    return vec4<f32>(sum, 1.0 - left);
 }
 
 fn bl_joint(index: u32) -> mat4x4<f32> {
@@ -248,4 +406,29 @@ fn bl_sky(dir: vec3<f32>) -> vec3<f32> {
         return mix(globals.sky_horizon.rgb, globals.sky_zenith.rgb, pow(dir.y, 0.6));
     }
     return mix(globals.sky_horizon.rgb, globals.sky_ground.rgb, pow(-dir.y, 0.4));
+}
+
+// How much a model matrix scales along the object's own axes.
+fn bl_object_scale(model: mat4x4<f32>) -> vec3<f32> {
+    return vec3<f32>(length(model[0].xyz), length(model[1].xyz), length(model[2].xyz));
+}
+
+// How a model matrix turns, in degrees about X, Y and Z, turned in that order as a Transform keeps
+// its rotation (the matrix is Rx * Ry * Rz times the scale).
+fn bl_object_rotation(model: mat4x4<f32>) -> vec3<f32> {
+    let s = max(bl_object_scale(model), vec3<f32>(1e-12));
+    let x = model[0].xyz / s.x;
+    let y = model[1].xyz / s.y;
+    let z = model[2].xyz / s.z;
+    // Row 0 of the third column is sin(Y).
+    let sin_y = clamp(z.x, -1.0, 1.0);
+    let turn_y = asin(sin_y);
+    var turn_x = atan2(-z.y, z.z);
+    var turn_z = atan2(-y.x, x.x);
+    if (abs(sin_y) > 0.99999) {
+        // Y a quarter turn: X and Z turn about the same axis, so Z takes none of it.
+        turn_x = atan2(y.z, y.y);
+        turn_z = 0.0;
+    }
+    return degrees(vec3<f32>(turn_x, turn_y, turn_z));
 }

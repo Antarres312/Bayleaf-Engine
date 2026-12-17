@@ -8,6 +8,8 @@ mod raw {
     #[link(wasm_import_module = "bayleaf")]
     unsafe extern "C" {
         pub fn log(ptr: *const u8, len: usize);
+        pub fn draw(kind: i32, ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32, size: f32, red: f32, green: f32, blue: f32, alpha: f32) -> i32;
+        pub fn draw_text(ptr: *const u8, len: usize, x: f32, y: f32, z: f32, red: f32, green: f32, blue: f32, alpha: f32) -> i32;
         pub fn transform_get(out: *mut f32);
         pub fn transform_set(ptr: *const f32);
         pub fn property(key_ptr: *const u8, key_len: usize) -> f32;
@@ -45,6 +47,9 @@ mod raw {
         pub fn animation_flag(handle: i32, ptr: *const u8, len: usize, value: i32) -> i32;
         pub fn animation_trigger(handle: i32, ptr: *const u8, len: usize) -> i32;
         pub fn animation_state(handle: i32, out: *mut u8, cap: usize) -> i32;
+        pub fn limb_weight(handle: i32, ptr: *const u8, len: usize, weight: f32) -> i32;
+        pub fn limb_target(handle: i32, ptr: *const u8, len: usize, target: i32) -> i32;
+        pub fn limp_set(handle: i32, limp: i32) -> i32;
         pub fn joint_transform(handle: i32, ptr: *const u8, len: usize, out: *mut f32) -> i32;
         pub fn tree_number(handle: i32, ptr: *const u8, len: usize) -> f64;
         pub fn tree_vector(handle: i32, ptr: *const u8, len: usize, out: *mut f32) -> i32;
@@ -52,6 +57,21 @@ mod raw {
         pub fn tree_set_number(handle: i32, ptr: *const u8, len: usize, value: f64) -> i32;
         pub fn tree_set_vector(handle: i32, ptr: *const u8, len: usize, x: f32, y: f32, z: f32) -> i32;
         pub fn tree_set_object(handle: i32, ptr: *const u8, len: usize, target: i32) -> i32;
+        pub fn tree_text(handle: i32, ptr: *const u8, len: usize, out: *mut u8, cap: usize) -> i32;
+        pub fn tree_set_text(handle: i32, ptr: *const u8, len: usize, text_ptr: *const u8, text_len: usize) -> i32;
+        pub fn tree_list_len(handle: i32, ptr: *const u8, len: usize) -> i32;
+        pub fn tree_list_get(handle: i32, ptr: *const u8, len: usize, index: i32, out: *mut u8) -> i32;
+        pub fn tree_list_text(handle: i32, ptr: *const u8, len: usize, index: i32, out: *mut u8, cap: usize) -> i32;
+        pub fn tree_list_put(handle: i32, ptr: *const u8, len: usize, op: i32, index: i32, value: *const u8) -> i32;
+        pub fn tree_list_remove(handle: i32, ptr: *const u8, len: usize, index: i32) -> i32;
+        pub fn tree_list_clear(handle: i32, ptr: *const u8, len: usize) -> i32;
+        pub fn tree_map_count(handle: i32, ptr: *const u8, len: usize) -> i32;
+        pub fn tree_map_key(handle: i32, ptr: *const u8, len: usize, index: i32, out: *mut u8, cap: usize) -> i32;
+        pub fn tree_map_get(handle: i32, ptr: *const u8, len: usize, index: i32, out: *mut u8) -> i32;
+        pub fn tree_map_text(handle: i32, ptr: *const u8, len: usize, index: i32, out: *mut u8, cap: usize) -> i32;
+        pub fn tree_map_put(handle: i32, ptr: *const u8, len: usize, key_ptr: *const u8, key_len: usize, value: *const u8) -> i32;
+        pub fn tree_map_remove(handle: i32, ptr: *const u8, len: usize, key_ptr: *const u8, key_len: usize) -> i32;
+        pub fn tree_map_clear(handle: i32, ptr: *const u8, len: usize) -> i32;
         pub fn tree_finish(handle: i32, succeeded: i32) -> i32;
         pub fn ui_set_text(handle: i32, name_ptr: *const u8, name_len: usize, text_ptr: *const u8, text_len: usize) -> i32;
         pub fn ui_set_value(handle: i32, name_ptr: *const u8, name_len: usize, value: f64) -> i32;
@@ -65,7 +85,14 @@ mod raw {
         pub fn sound_stop(handle: i32) -> i32;
         pub fn timeline_play(handle: i32) -> i32;
         pub fn timeline_stop(handle: i32) -> i32;
+        pub fn cutscene_play(handle: i32) -> i32;
+        pub fn cutscene_stop(handle: i32) -> i32;
+        pub fn cutscene_pause(handle: i32, paused: i32) -> i32;
+        pub fn cutscene_seek(handle: i32, seconds: f32) -> i32;
+        pub fn cutscene_playing(handle: i32) -> i32;
         pub fn sound_play_at(path_ptr: *const u8, path_len: usize, x: f32, y: f32, z: f32, volume: f32) -> i32;
+        pub fn sound_group_volume(name_ptr: *const u8, name_len: usize) -> f32;
+        pub fn sound_group_set_volume(name_ptr: *const u8, name_len: usize, volume: f32) -> i32;
         pub fn scene_unload(path_ptr: *const u8, path_len: usize) -> i32;
         pub fn object_of(reference: i32) -> i32;
         pub fn component_get(handle: i32, c_ptr: *const u8, c_len: usize, f_ptr: *const u8, f_len: usize, out: *mut f32) -> i32;
@@ -86,6 +113,7 @@ mod raw {
         pub fn action(name_ptr: *const u8, name_len: usize) -> f32;
         pub fn action_state(name_ptr: *const u8, name_len: usize) -> i32;
         pub fn character_jump(handle: i32, speed: f32) -> i32;
+        pub fn character_drop_through(handle: i32, seconds: f32) -> i32;
         pub fn character_grounded(handle: i32) -> i32;
         pub fn character_velocity(handle: i32, out: *mut f32) -> i32;
         pub fn character_set_velocity(handle: i32, x: f32, y: f32, z: f32) -> i32;
@@ -103,15 +131,33 @@ mod raw {
         pub fn raycast_all(args: *const f32, layers: i32, out: *mut u8, cap: i32) -> i32;
         pub fn layer_of(handle: i32) -> i32;
         pub fn layer_set(handle: i32, layer: i32) -> i32;
+        pub fn sprite_image(handle: i32, ptr: *const u8, len: usize) -> i32;
         pub fn layer_named(name_ptr: *const u8, name_len: usize) -> i32;
         pub fn layer_name(layer: i32, out: *mut u8, cap: usize) -> i32;
         pub fn text_get(key_ptr: *const u8, key_len: usize, out: *mut u8, cap: usize) -> i32;
+        pub fn text_count(key_ptr: *const u8, key_len: usize, count: i32, out: *mut u8, cap: usize) -> i32;
         pub fn language_get(out: *mut u8, cap: usize) -> i32;
         pub fn language_at(index: i32, out: *mut u8, cap: usize) -> i32;
         pub fn language_set(ptr: *const u8, len: usize) -> i32;
+        pub fn save_slot(name_ptr: *const u8, name_len: usize, label_ptr: *const u8, label_len: usize, flags: i32) -> i32;
+        pub fn load_slot(ptr: *const u8, len: usize) -> i32;
+        pub fn delete_slot(ptr: *const u8, len: usize) -> i32;
+        pub fn list_slots(index: i32, field: i32, out: *mut u8, cap: usize) -> i32;
         pub fn layer_mask(names_ptr: *const u8, names_len: usize) -> i32;
         pub fn pad_axis(index: i32) -> f32;
         pub fn pad_button(index: i32) -> i32;
+        pub fn pad_can_vibrate() -> i32;
+        pub fn pad_vibrate(strong: f32, weak: f32, seconds: f32) -> i32;
+        pub fn touch_count() -> i32;
+        pub fn touch_point(index: i32, out: *mut f32) -> i32;
+        pub fn gesture(kind: i32) -> f32;
+        pub fn gesture_at(out: *mut f32) -> i32;
+        pub fn binding_listen(name_ptr: *const u8, name_len: usize, slot: i32) -> i32;
+        pub fn binding_cancel() -> i32;
+        pub fn binding_listening() -> i32;
+        pub fn binding_reset(name_ptr: *const u8, name_len: usize) -> i32;
+        pub fn binding_get(name_ptr: *const u8, name_len: usize, index: i32, readable: i32, out: *mut u8, cap: usize) -> i32;
+        pub fn binding_conflicts(name_ptr: *const u8, name_len: usize, out: *mut u8, cap: usize) -> i32;
         pub fn state_get(scope: i32, handle: i32, name_ptr: *const u8, name_len: usize, out: *mut f64) -> i32;
         pub fn state_set(scope: i32, handle: i32, name_ptr: *const u8, name_len: usize, value: f64) -> i32;
         pub fn game_end(won: i32) -> i32;
@@ -130,6 +176,9 @@ mod raw {
         pub fn event_unsubscribe(handle: i32, script: i32, name_ptr: *const u8, name_len: usize) -> i32;
         pub fn event_source() -> i32;
         pub fn event_source_component() -> i32;
+        pub fn call_function(handle: i32, script: i32, name_ptr: *const u8, name_len: usize, values: *const u8, count: i32, out: *mut u8, wanted: i32) -> i32;
+        pub fn call_text(index: i32, out: *mut u8, cap: usize) -> i32;
+        pub fn call_return(values: *const u8, count: i32) -> i32;
         pub fn slot_select(slot: i32) -> i32;
         pub fn frame_get(out: *mut u8, cap: i32) -> i32;
         pub fn frame_set(ptr: *const u8, count: i32);
@@ -494,6 +543,17 @@ mod raw {
         // SAFETY: the safe wrappers pass a live slice.
         around_text("animation_trigger", unsafe { bytes(ptr, n) }, &[I32(handle)], &[])
     }
+    pub unsafe fn limb_weight(handle: i32, ptr: *const u8, n: usize, weight: f32) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        around_text("limb_weight", unsafe { bytes(ptr, n) }, &[I32(handle)], &[F32(weight)])
+    }
+    pub unsafe fn limb_target(handle: i32, ptr: *const u8, n: usize, target: i32) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        around_text("limb_target", unsafe { bytes(ptr, n) }, &[I32(handle)], &[I32(target)])
+    }
+    pub unsafe fn limp_set(handle: i32, limp: i32) -> i32 {
+        plain("limp_set", &[I32(handle), I32(limp)])
+    }
     pub unsafe fn animation_state(handle: i32, out: *mut u8, cap: usize) -> i32 {
         let (full, data) = run(|x| {
             let room = x.room(cap)?;
@@ -604,6 +664,157 @@ mod raw {
         // SAFETY: the safe wrappers pass a live slice.
         around_text("tree_set_object", unsafe { bytes(ptr, n) }, &[I32(handle)], &[I32(target)])
     }
+    /// A call that names a tree value and writes up to `cap` bytes of text at `out`; the text's
+    /// whole length (-1 without a host).
+    ///
+    /// # Safety
+    /// `ptr` and `n` describe a live slice, and `out` points to `cap` writable bytes.
+    unsafe fn tree_text_call(name: &'static str, handle: i32, ptr: *const u8, n: usize, index: Option<i32>, out: *mut u8, cap: usize) -> i32 {
+        // SAFETY: the caller promises a live slice.
+        let value = unsafe { bytes(ptr, n) };
+        let (full, data) = run(|x| {
+            let at = x.put(value)?;
+            let room = x.room(cap)?;
+            let mut args = vec![I32(handle), at, len(value.len())];
+            args.extend(index.map(I32));
+            args.extend([room, len(cap)]);
+            let full = x.call(name, &args)?.i32()?;
+            let got = usize::try_from(full).unwrap_or(0).min(cap);
+            Some((full, x.get(room, got)?))
+        })
+        .unwrap_or((-1, Vec::new()));
+        // SAFETY: the caller promises `cap` writable bytes at `out`.
+        unsafe { bytes_out(out, cap, &data) }
+        full
+    }
+    pub unsafe fn tree_text(handle: i32, ptr: *const u8, n: usize, out: *mut u8, cap: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice and `cap` writable bytes at `out`.
+        unsafe { tree_text_call("tree_text", handle, ptr, n, None, out, cap) }
+    }
+    pub unsafe fn tree_set_text(handle: i32, ptr: *const u8, n: usize, text_ptr: *const u8, text_len: usize) -> i32 {
+        // SAFETY: the safe wrappers pass live slices.
+        let (name, text) = unsafe { (bytes(ptr, n), bytes(text_ptr, text_len)) };
+        run(|x| {
+            let at = x.put(name)?;
+            let text_at = x.put(text)?;
+            x.call("tree_set_text", &[I32(handle), at, len(name.len()), text_at, len(text.len())])?.i32()
+        })
+        .unwrap_or(0)
+    }
+    pub unsafe fn tree_list_len(handle: i32, ptr: *const u8, n: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        let name = unsafe { bytes(ptr, n) };
+        run(|x| {
+            let at = x.put(name)?;
+            x.call("tree_list_len", &[I32(handle), at, len(name.len())])?.i32()
+        })
+        .unwrap_or(-1)
+    }
+    pub unsafe fn tree_list_get(handle: i32, ptr: *const u8, n: usize, index: i32, out: *mut u8) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice and 16 writable bytes at `out`.
+        unsafe { tree_slot_call("tree_list_get", handle, ptr, n, index, out) }
+    }
+    /// A call that names a tree value and an index, and writes the 16 bytes of one value at `out`;
+    /// whether there was one (0 without a host).
+    ///
+    /// # Safety
+    /// `ptr` and `n` describe a live slice, and `out` points to 16 writable bytes.
+    unsafe fn tree_slot_call(call: &'static str, handle: i32, ptr: *const u8, n: usize, index: i32, out: *mut u8) -> i32 {
+        // SAFETY: the caller promises a live slice.
+        let name = unsafe { bytes(ptr, n) };
+        let (found, data) = run(|x| {
+            let at = x.put(name)?;
+            let room = x.room(16)?;
+            let found = x.call(call, &[I32(handle), at, len(name.len()), I32(index), room])?.i32()?;
+            Some((found, x.get(room, 16)?))
+        })
+        .unwrap_or((0, Vec::new()));
+        // SAFETY: the caller promises 16 writable bytes at `out`.
+        unsafe { bytes_out(out, 16, &data) }
+        found
+    }
+    pub unsafe fn tree_list_text(handle: i32, ptr: *const u8, n: usize, index: i32, out: *mut u8, cap: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice and `cap` writable bytes at `out`.
+        unsafe { tree_text_call("tree_list_text", handle, ptr, n, Some(index), out, cap) }
+    }
+    /// `tree_list_put` with its value as a slot: a text goes into the exchange memory first.
+    pub fn tree_list_put(handle: i32, name: &[u8], op: i32, index: i32, value: &super::EventSlot<'_>) -> i32 {
+        run(|x| {
+            let at = x.put(name)?;
+            let place = match value {
+                super::EventSlot::Text(text) => {
+                    let crate::native::Value::I32(place) = x.put(text.as_bytes())? else { return None };
+                    Some(u32::try_from(place).ok()?)
+                }
+                _ => None,
+            };
+            let listed = super::encode_event(std::slice::from_ref(value), |_| place)?;
+            let slot = x.put(&listed)?;
+            x.call("tree_list_put", &[I32(handle), at, len(name.len()), I32(op), I32(index), slot])?.i32()
+        })
+        .unwrap_or(0)
+    }
+    pub unsafe fn tree_list_remove(handle: i32, ptr: *const u8, n: usize, index: i32) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        around_text("tree_list_remove", unsafe { bytes(ptr, n) }, &[I32(handle)], &[I32(index)])
+    }
+    pub unsafe fn tree_list_clear(handle: i32, ptr: *const u8, n: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        around_text("tree_list_clear", unsafe { bytes(ptr, n) }, &[I32(handle)], &[])
+    }
+    pub unsafe fn tree_map_count(handle: i32, ptr: *const u8, n: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        let name = unsafe { bytes(ptr, n) };
+        run(|x| {
+            let at = x.put(name)?;
+            x.call("tree_map_count", &[I32(handle), at, len(name.len())])?.i32()
+        })
+        .unwrap_or(-1)
+    }
+    pub unsafe fn tree_map_key(handle: i32, ptr: *const u8, n: usize, index: i32, out: *mut u8, cap: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice and `cap` writable bytes at `out`.
+        unsafe { tree_text_call("tree_map_key", handle, ptr, n, Some(index), out, cap) }
+    }
+    pub unsafe fn tree_map_get(handle: i32, ptr: *const u8, n: usize, index: i32, out: *mut u8) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice and 16 writable bytes at `out`.
+        unsafe { tree_slot_call("tree_map_get", handle, ptr, n, index, out) }
+    }
+    pub unsafe fn tree_map_text(handle: i32, ptr: *const u8, n: usize, index: i32, out: *mut u8, cap: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice and `cap` writable bytes at `out`.
+        unsafe { tree_text_call("tree_map_text", handle, ptr, n, Some(index), out, cap) }
+    }
+    /// `tree_map_put` with its value as a slot: a text goes into the exchange memory first.
+    pub fn tree_map_put(handle: i32, name: &[u8], key: &[u8], value: &super::EventSlot<'_>) -> i32 {
+        run(|x| {
+            let at = x.put(name)?;
+            let key_at = x.put(key)?;
+            let place = match value {
+                super::EventSlot::Text(text) => {
+                    let crate::native::Value::I32(place) = x.put(text.as_bytes())? else { return None };
+                    Some(u32::try_from(place).ok()?)
+                }
+                _ => None,
+            };
+            let listed = super::encode_event(std::slice::from_ref(value), |_| place)?;
+            let slot = x.put(&listed)?;
+            x.call("tree_map_put", &[I32(handle), at, len(name.len()), key_at, len(key.len()), slot])?.i32()
+        })
+        .unwrap_or(0)
+    }
+    pub unsafe fn tree_map_remove(handle: i32, ptr: *const u8, n: usize, key_ptr: *const u8, key_len: usize) -> i32 {
+        // SAFETY: the safe wrappers pass live slices.
+        let (name, key) = unsafe { (bytes(ptr, n), bytes(key_ptr, key_len)) };
+        run(|x| {
+            let at = x.put(name)?;
+            let key_at = x.put(key)?;
+            x.call("tree_map_remove", &[I32(handle), at, len(name.len()), key_at, len(key.len())])?.i32()
+        })
+        .unwrap_or(0)
+    }
+    pub unsafe fn tree_map_clear(handle: i32, ptr: *const u8, n: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        around_text("tree_map_clear", unsafe { bytes(ptr, n) }, &[I32(handle)], &[])
+    }
     pub unsafe fn tree_finish(handle: i32, succeeded: i32) -> i32 {
         plain("tree_finish", &[I32(handle), I32(succeeded)])
     }
@@ -652,9 +863,37 @@ mod raw {
     pub unsafe fn timeline_stop(handle: i32) -> i32 {
         plain("timeline_stop", &[I32(handle)])
     }
+    pub unsafe fn cutscene_play(handle: i32) -> i32 {
+        plain("cutscene_play", &[I32(handle)])
+    }
+    pub unsafe fn cutscene_stop(handle: i32) -> i32 {
+        plain("cutscene_stop", &[I32(handle)])
+    }
+    pub unsafe fn cutscene_pause(handle: i32, paused: i32) -> i32 {
+        plain("cutscene_pause", &[I32(handle), I32(paused)])
+    }
+    pub unsafe fn cutscene_seek(handle: i32, seconds: f32) -> i32 {
+        plain("cutscene_seek", &[I32(handle), F32(seconds)])
+    }
+    pub unsafe fn cutscene_playing(handle: i32) -> i32 {
+        plain("cutscene_playing", &[I32(handle)])
+    }
     pub unsafe fn sound_play_at(ptr: *const u8, n: usize, x: f32, y: f32, z: f32, volume: f32) -> i32 {
         // SAFETY: the safe wrappers pass a live slice.
         text_call("sound_play_at", unsafe { bytes(ptr, n) }, &[F32(x), F32(y), F32(z), F32(volume)])
+    }
+    pub unsafe fn sound_group_volume(ptr: *const u8, n: usize) -> f32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        let name = unsafe { bytes(ptr, n) };
+        run(|x| {
+            let at = x.put(name)?;
+            x.call("sound_group_volume", &[at, len(name.len())])?.f32()
+        })
+        .unwrap_or(-1.0)
+    }
+    pub unsafe fn sound_group_set_volume(ptr: *const u8, n: usize, volume: f32) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        text_call("sound_group_set_volume", unsafe { bytes(ptr, n) }, &[F32(volume)])
     }
     pub unsafe fn scene_unload(ptr: *const u8, n: usize) -> i32 {
         // SAFETY: the safe wrappers pass a live slice.
@@ -790,6 +1029,9 @@ mod raw {
     pub unsafe fn character_jump(handle: i32, speed: f32) -> i32 {
         plain("character_jump", &[I32(handle), F32(speed)])
     }
+    pub unsafe fn character_drop_through(handle: i32, seconds: f32) -> i32 {
+        plain("character_drop_through", &[I32(handle), F32(seconds)])
+    }
     pub unsafe fn character_grounded(handle: i32) -> i32 {
         plain("character_grounded", &[I32(handle)])
     }
@@ -907,6 +1149,10 @@ mod raw {
     pub unsafe fn layer_set(handle: i32, layer: i32) -> i32 {
         plain("layer_set", &[I32(handle), I32(layer)])
     }
+    pub unsafe fn sprite_image(handle: i32, ptr: *const u8, n: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        numbers_then_text("sprite_image", &[I32(handle)], unsafe { bytes(ptr, n) })
+    }
     pub unsafe fn layer_named(ptr: *const u8, n: usize) -> i32 {
         // SAFETY: the safe wrappers pass a live slice.
         run(|x| {
@@ -935,6 +1181,21 @@ mod raw {
             let at = x.put(key)?;
             let room = x.room(cap)?;
             let full = x.call("text_get", &[at, len(key.len()), room, len(cap)])?.i32()?;
+            let got = usize::try_from(full).unwrap_or(0).min(cap);
+            Some((full, x.get(room, got)?))
+        })
+        .unwrap_or((0, Vec::new()));
+        // SAFETY: callers pass `cap` writable bytes at `out`.
+        unsafe { bytes_out(out, cap, &data) }
+        full
+    }
+    pub unsafe fn text_count(key_ptr: *const u8, key_len: usize, count: i32, out: *mut u8, cap: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        let key = unsafe { bytes(key_ptr, key_len) };
+        let (full, data) = run(|x| {
+            let at = x.put(key)?;
+            let room = x.room(cap)?;
+            let full = x.call("text_count", &[at, len(key.len()), I32(count), room, len(cap)])?.i32()?;
             let got = usize::try_from(full).unwrap_or(0).min(cap);
             Some((full, x.get(room, got)?))
         })
@@ -976,6 +1237,36 @@ mod raw {
         })
         .unwrap_or(0)
     }
+    pub unsafe fn save_slot(name_ptr: *const u8, name_len: usize, label_ptr: *const u8, label_len: usize, flags: i32) -> i32 {
+        // SAFETY: the safe wrappers pass live slices.
+        let (name, label) = unsafe { (bytes(name_ptr, name_len), bytes(label_ptr, label_len)) };
+        run(|x| {
+            let name_at = x.put(name)?;
+            let label_at = x.put(label)?;
+            x.call("save_slot", &[name_at, len(name.len()), label_at, len(label.len()), I32(flags)])?.i32()
+        })
+        .unwrap_or(0)
+    }
+    pub unsafe fn load_slot(ptr: *const u8, n: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        text_call("load_slot", unsafe { bytes(ptr, n) }, &[])
+    }
+    pub unsafe fn delete_slot(ptr: *const u8, n: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        text_call("delete_slot", unsafe { bytes(ptr, n) }, &[])
+    }
+    pub unsafe fn list_slots(index: i32, field: i32, out: *mut u8, cap: usize) -> i32 {
+        let (full, data) = run(|x| {
+            let room = x.room(cap)?;
+            let full = x.call("list_slots", &[I32(index), I32(field), room, len(cap)])?.i32()?;
+            let got = if index < 0 { 0 } else { usize::try_from(full).unwrap_or(0).min(cap) };
+            Some((full, x.get(room, got)?))
+        })
+        .unwrap_or((-1, Vec::new()));
+        // SAFETY: callers pass `cap` writable bytes at `out`.
+        unsafe { bytes_out(out, cap, &data) }
+        full
+    }
     pub unsafe fn layer_mask(ptr: *const u8, n: usize) -> i32 {
         // SAFETY: the safe wrappers pass a live slice.
         let text = unsafe { bytes(ptr, n) };
@@ -990,6 +1281,91 @@ mod raw {
     }
     pub unsafe fn pad_button(index: i32) -> i32 {
         plain("pad_button", &[I32(index)])
+    }
+    pub unsafe fn pad_can_vibrate() -> i32 {
+        plain("pad_can_vibrate", &[])
+    }
+    pub unsafe fn pad_vibrate(strong: f32, weak: f32, seconds: f32) -> i32 {
+        plain("pad_vibrate", &[F32(strong), F32(weak), F32(seconds)])
+    }
+    /// `draw`'s numbers after its kind, in order.
+    pub fn draw(kind: i32, numbers: [f32; 11]) -> i32 {
+        let args: Vec<_> = std::iter::once(I32(kind)).chain(numbers.map(F32)).collect();
+        plain("draw", &args)
+    }
+    /// `draw_text`'s text and its numbers after it, in order.
+    pub fn draw_text(text: &str, numbers: [f32; 7]) -> i32 {
+        text_call("draw_text", text.as_bytes(), &numbers.map(F32))
+    }
+    pub unsafe fn touch_count() -> i32 {
+        plain("touch_count", &[])
+    }
+    pub unsafe fn touch_point(index: i32, out: *mut f32) -> i32 {
+        let (id, data) = run(|x| {
+            let (id, data) = with_out::<f32>("touch_point", &[I32(index)], 2, x)?;
+            Some((id.i32()?, data))
+        })
+        .unwrap_or((0, Vec::new()));
+        // SAFETY: callers pass room for 2 f32.
+        unsafe { numbers_out(out, &data) };
+        id
+    }
+    pub unsafe fn gesture(kind: i32) -> f32 {
+        run(|x| x.call("gesture", &[I32(kind)])?.f32()).unwrap_or(0.0)
+    }
+    pub unsafe fn gesture_at(out: *mut f32) -> i32 {
+        let (found, data) = run(|x| {
+            let (found, data) = with_out::<f32>("gesture_at", &[], 2, x)?;
+            Some((found.i32()?, data))
+        })
+        .unwrap_or((0, Vec::new()));
+        // SAFETY: callers pass room for 2 f32.
+        unsafe { numbers_out(out, &data) };
+        found
+    }
+    pub unsafe fn binding_listen(ptr: *const u8, n: usize, slot: i32) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        text_call("binding_listen", unsafe { bytes(ptr, n) }, &[I32(slot)])
+    }
+    pub unsafe fn binding_cancel() -> i32 {
+        plain("binding_cancel", &[])
+    }
+    pub unsafe fn binding_listening() -> i32 {
+        plain("binding_listening", &[])
+    }
+    pub unsafe fn binding_reset(ptr: *const u8, n: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        text_call("binding_reset", unsafe { bytes(ptr, n) }, &[])
+    }
+    pub unsafe fn binding_get(ptr: *const u8, n: usize, index: i32, readable: i32, out: *mut u8, cap: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        let name = unsafe { bytes(ptr, n) };
+        let (full, data) = run(|x| {
+            let at = x.put(name)?;
+            let room = x.room(cap)?;
+            let full = x.call("binding_get", &[at, len(name.len()), I32(index), I32(readable), room, len(cap)])?.i32()?;
+            let got = if index < 0 { 0 } else { usize::try_from(full).unwrap_or(0).min(cap) };
+            Some((full, x.get(room, got)?))
+        })
+        .unwrap_or((-1, Vec::new()));
+        // SAFETY: callers pass `cap` writable bytes at `out`.
+        unsafe { bytes_out(out, cap, &data) }
+        full
+    }
+    pub unsafe fn binding_conflicts(ptr: *const u8, n: usize, out: *mut u8, cap: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        let name = unsafe { bytes(ptr, n) };
+        let (full, data) = run(|x| {
+            let at = x.put(name)?;
+            let room = x.room(cap)?;
+            let full = x.call("binding_conflicts", &[at, len(name.len()), room, len(cap)])?.i32()?;
+            let got = usize::try_from(full).unwrap_or(0).min(cap);
+            Some((full, x.get(room, got)?))
+        })
+        .unwrap_or((-1, Vec::new()));
+        // SAFETY: callers pass `cap` writable bytes at `out`.
+        unsafe { bytes_out(out, cap, &data) }
+        full
     }
     pub unsafe fn state_get(scope: i32, handle: i32, ptr: *const u8, n: usize, out: *mut f64) -> i32 {
         // SAFETY: the safe wrappers pass a live slice.
@@ -1041,6 +1417,56 @@ mod raw {
     }
     pub unsafe fn event_source_component() -> i32 {
         plain("event_source_component", &[])
+    }
+
+    /// Texts go into the exchange memory first, and the values list where they went; then the
+    /// outputs' places, as `prefilled` asks for them. The answer and the places as written.
+    pub fn call_function(handle: i32, script: i32, name: &[u8], values: &[super::EventSlot<'_>], prefilled: &[u8]) -> (i32, Vec<u8>) {
+        run(|x| {
+            let at = x.put(name)?;
+            let listed = put_event(x, values)?;
+            let list = x.put(&listed)?;
+            let out = x.put(prefilled)?;
+            let wanted = len(prefilled.len() / 16);
+            let answer = x.call("call_function", &[I32(handle), I32(script), at, len(name.len()), list, len(values.len()), out, wanted])?.i32()?;
+            Some((answer, x.get(out, prefilled.len())?))
+        })
+        .unwrap_or((0, Vec::new()))
+    }
+    pub unsafe fn call_text(index: i32, out: *mut u8, cap: usize) -> i32 {
+        let (full, data) = run(|x| {
+            let room = x.room(cap)?;
+            let full = x.call("call_text", &[I32(index), room, len(cap)])?.i32()?;
+            let got = usize::try_from(full).unwrap_or(0).min(cap);
+            Some((full, x.get(room, got)?))
+        })
+        .unwrap_or((0, Vec::new()));
+        if !out.is_null() {
+            // SAFETY: the safe wrapper passes `cap` writable bytes at `out`; `data` is at most `cap` long.
+            unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), out, data.len()) };
+        }
+        full
+    }
+    pub fn call_return(values: &[super::EventSlot<'_>]) -> i32 {
+        run(|x| {
+            let listed = put_event(x, values)?;
+            let list = x.put(&listed)?;
+            x.call("call_return", &[list, len(values.len())])?.i32()
+        })
+        .unwrap_or(0)
+    }
+
+    /// The list `event_send` reads, its texts put in the exchange memory first.
+    fn put_event(x: &mut Exchange, values: &[super::EventSlot<'_>]) -> Option<Vec<u8>> {
+        let mut places = Vec::new();
+        for value in values {
+            if let super::EventSlot::Text(text) = value {
+                let crate::native::Value::I32(place) = x.put(text.as_bytes())? else { return None };
+                places.push(u32::try_from(place).ok()?);
+            }
+        }
+        let mut places = places.into_iter();
+        super::encode_event(values, |_| places.next())
     }
 
     /// Texts go into the exchange memory first, and the values list where they went.
@@ -1248,8 +1674,10 @@ mod bridge {
     pub fn run<R>(f: impl FnOnce(&mut Exchange<'_>) -> Option<R>) -> Option<R> {
         let current = CURRENT.with(Cell::get)?;
         // SAFETY: `with_bridge` set the pointer from a live `&mut dyn Bridge` on this thread and
-        // clears it before that borrow ends; host calls do not re-enter the script, so no other
-        // reference to the bridge is in use while this one is.
+        // clears it before that borrow ends. A host call may run another script's function
+        // (`call_function`): that script runs under a bridge of its own, set and taken away again
+        // by its own `with_bridge` within the call, and the host never runs this script again in
+        // it, so no other reference to this bridge is in use while this one is.
         let bridge = unsafe { &mut *current };
         f(&mut Exchange { bridge, next: 0 })
     }
@@ -1491,6 +1919,24 @@ pub(crate) fn animation_trigger(handle: i32, name: &str) -> bool {
     unsafe { raw::animation_trigger(handle, name.as_ptr(), name.len()) != 0 }
 }
 
+pub(crate) fn limb_weight(handle: i32, joint: &str, weight: f32) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `joint`; the host only reads.
+    unsafe { raw::limb_weight(handle, joint.as_ptr(), joint.len(), weight) != 0 }
+}
+
+pub(crate) fn limb_target(handle: i32, joint: &str, target: i32) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `joint`; the host only reads.
+    unsafe { raw::limb_target(handle, joint.as_ptr(), joint.len(), target) != 0 }
+}
+
+pub(crate) fn limp_set(handle: i32, limp: bool) -> bool {
+    crate::batch::sync();
+    // SAFETY: the host reads only the two numbers.
+    unsafe { raw::limp_set(handle, i32::from(limp)) != 0 }
+}
+
 pub(crate) fn animation_state(handle: i32) -> Option<String> {
     crate::batch::sync();
     // SAFETY: a null pointer with no room only asks for the length.
@@ -1546,6 +1992,164 @@ pub(crate) fn tree_set_object(handle: i32, name: &str, target: i32) -> bool {
     crate::batch::sync();
     // SAFETY: the pointer and length describe `name`; the host only reads.
     unsafe { raw::tree_set_object(handle, name.as_ptr(), name.len(), target) != 0 }
+}
+
+pub(crate) fn tree_text(handle: i32, name: &str) -> Option<String> {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`; a null pointer with no room only asks for the length.
+    let len = unsafe { raw::tree_text(handle, name.as_ptr(), name.len(), std::ptr::null_mut(), 0) };
+    let len = usize::try_from(len).ok()?;
+    let mut bytes = vec![0u8; len];
+    // SAFETY: `bytes` has exactly `len` writable bytes, at most what the host writes.
+    unsafe { raw::tree_text(handle, name.as_ptr(), name.len(), bytes.as_mut_ptr(), bytes.len()) };
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+pub(crate) fn tree_set_text(handle: i32, name: &str, text: &str) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointers and lengths describe `name` and `text`; the host only reads.
+    unsafe { raw::tree_set_text(handle, name.as_ptr(), name.len(), text.as_ptr(), text.len()) != 0 }
+}
+
+/// An item of a list tree value as the host lists it: a kind and three words, a text's bytes
+/// read apart.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum TreeSlot {
+    Number(f32),
+    Whole(i32),
+    Flag(bool),
+    Vector([f32; 3]),
+    Text(String),
+    Object(i32),
+}
+
+pub(crate) fn tree_list(handle: i32, name: &str) -> Option<Vec<TreeSlot>> {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`; the host only reads.
+    let count = unsafe { raw::tree_list_len(handle, name.as_ptr(), name.len()) };
+    let count = usize::try_from(count).ok()?;
+    let mut items = Vec::with_capacity(count);
+    for i in 0..count {
+        let index = i32::try_from(i).ok()?;
+        let mut slot = [0u8; 16];
+        // SAFETY: the pointer and length describe `name`; `slot` is the 16 bytes the host writes.
+        let found = unsafe { raw::tree_list_get(handle, name.as_ptr(), name.len(), index, slot.as_mut_ptr()) };
+        if found == 0 {
+            break;
+        }
+        items.push(tree_slot(&slot, |bytes| {
+            // SAFETY: the pointer and length describe `name`; `bytes` has room for the text's length the host gave.
+            unsafe { raw::tree_list_text(handle, name.as_ptr(), name.len(), index, bytes.as_mut_ptr(), bytes.len()) };
+        }));
+    }
+    Some(items)
+}
+
+/// One value of a tree's list or map from the 16 bytes the host wrote; `text` fills a text's bytes.
+fn tree_slot(slot: &[u8; 16], text: impl FnOnce(&mut [u8])) -> TreeSlot {
+    let word = |k: usize| u32::from_le_bytes([slot[4 * k], slot[4 * k + 1], slot[4 * k + 2], slot[4 * k + 3]]);
+    match word(0) {
+        0 => TreeSlot::Number(f32::from_bits(word(1))),
+        1 => TreeSlot::Whole(word(1) as i32),
+        2 => TreeSlot::Flag(word(1) != 0),
+        3 => TreeSlot::Vector([f32::from_bits(word(1)), f32::from_bits(word(2)), f32::from_bits(word(3))]),
+        4 => {
+            let mut bytes = vec![0u8; word(1) as usize];
+            text(&mut bytes);
+            TreeSlot::Text(String::from_utf8_lossy(&bytes).into_owned())
+        }
+        _ => TreeSlot::Object(word(1) as i32),
+    }
+}
+
+/// The keys and values of the map tree value `name`, in the keys' order; `None` when there is no
+/// such map.
+pub(crate) fn tree_map(handle: i32, name: &str) -> Option<Vec<(String, TreeSlot)>> {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`; the host only reads.
+    let count = unsafe { raw::tree_map_count(handle, name.as_ptr(), name.len()) };
+    let count = usize::try_from(count).ok()?;
+    let mut entries = Vec::with_capacity(count);
+    for i in 0..count {
+        let index = i32::try_from(i).ok()?;
+        // SAFETY: the pointer and length describe `name`; a null pointer with no room only asks for the length.
+        let key_len = unsafe { raw::tree_map_key(handle, name.as_ptr(), name.len(), index, std::ptr::null_mut(), 0) };
+        let Ok(key_len) = usize::try_from(key_len) else { break };
+        let mut key = vec![0u8; key_len];
+        // SAFETY: `key` has exactly the key's length in writable bytes.
+        unsafe { raw::tree_map_key(handle, name.as_ptr(), name.len(), index, key.as_mut_ptr(), key.len()) };
+        let mut slot = [0u8; 16];
+        // SAFETY: the pointer and length describe `name`; `slot` is the 16 bytes the host writes.
+        let found = unsafe { raw::tree_map_get(handle, name.as_ptr(), name.len(), index, slot.as_mut_ptr()) };
+        if found == 0 {
+            break;
+        }
+        let value = tree_slot(&slot, |bytes| {
+            // SAFETY: the pointer and length describe `name`; `bytes` has room for the text's length the host gave.
+            unsafe { raw::tree_map_text(handle, name.as_ptr(), name.len(), index, bytes.as_mut_ptr(), bytes.len()) };
+        });
+        entries.push((String::from_utf8_lossy(&key).into_owned(), value));
+    }
+    Some(entries)
+}
+
+/// Asks to keep `value` under `key` in the map tree value `name`.
+pub(crate) fn tree_map_put(handle: i32, name: &str, key: &str, value: &EventSlot<'_>) -> bool {
+    crate::batch::sync();
+    #[cfg(target_arch = "wasm32")]
+    {
+        // In WebAssembly a text's place is its address in the script's memory.
+        let Some(slot) = encode_event(std::slice::from_ref(value), |text| u32::try_from(text.as_ptr() as usize).ok()) else { return false };
+        // SAFETY: the pointers and lengths describe `name`, `key` and the 16 bytes of `slot`, and a
+        // text in it lives for this call; the host only reads.
+        unsafe { raw::tree_map_put(handle, name.as_ptr(), name.len(), key.as_ptr(), key.len(), slot.as_ptr()) != 0 }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        raw::tree_map_put(handle, name.as_bytes(), key.as_bytes(), value) != 0
+    }
+}
+
+pub(crate) fn tree_map_remove(handle: i32, name: &str, key: &str) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointers and lengths describe `name` and `key`; the host only reads.
+    unsafe { raw::tree_map_remove(handle, name.as_ptr(), name.len(), key.as_ptr(), key.len()) != 0 }
+}
+
+pub(crate) fn tree_map_clear(handle: i32, name: &str) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`; the host only reads.
+    unsafe { raw::tree_map_clear(handle, name.as_ptr(), name.len()) != 0 }
+}
+
+/// Asks to change the list tree value `name`: `op` 0 adds `value` at the end, 1 inserts it at
+/// `index`, 2 puts it in place of the item at `index`.
+pub(crate) fn tree_list_put(handle: i32, name: &str, op: i32, index: i32, value: &EventSlot<'_>) -> bool {
+    crate::batch::sync();
+    #[cfg(target_arch = "wasm32")]
+    {
+        // In WebAssembly a text's place is its address in the script's memory.
+        let Some(slot) = encode_event(std::slice::from_ref(value), |text| u32::try_from(text.as_ptr() as usize).ok()) else { return false };
+        // SAFETY: the pointers and lengths describe `name` and the 16 bytes of `slot`, and a text
+        // in it lives for this call; the host only reads.
+        unsafe { raw::tree_list_put(handle, name.as_ptr(), name.len(), op, index, slot.as_ptr()) != 0 }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        raw::tree_list_put(handle, name.as_bytes(), op, index, value) != 0
+    }
+}
+
+pub(crate) fn tree_list_remove(handle: i32, name: &str, index: i32) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`; the host only reads.
+    unsafe { raw::tree_list_remove(handle, name.as_ptr(), name.len(), index) != 0 }
+}
+
+pub(crate) fn tree_list_clear(handle: i32, name: &str) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`; the host only reads.
+    unsafe { raw::tree_list_clear(handle, name.as_ptr(), name.len()) != 0 }
 }
 
 pub(crate) fn tree_finish(handle: i32, succeeded: bool) -> bool {
@@ -1630,11 +2234,65 @@ pub(crate) fn timeline_stop(handle: i32) -> bool {
     unsafe { raw::timeline_stop(handle) != 0 }
 }
 
+pub(crate) fn cutscene_play(handle: i32) -> bool {
+    crate::batch::sync();
+    // SAFETY: a plain number in and out.
+    unsafe { raw::cutscene_play(handle) != 0 }
+}
+
+pub(crate) fn cutscene_stop(handle: i32) -> bool {
+    crate::batch::sync();
+    // SAFETY: a plain number in and out.
+    unsafe { raw::cutscene_stop(handle) != 0 }
+}
+
+pub(crate) fn cutscene_pause(handle: i32, paused: bool) -> bool {
+    crate::batch::sync();
+    // SAFETY: plain numbers in and out.
+    unsafe { raw::cutscene_pause(handle, i32::from(paused)) != 0 }
+}
+
+pub(crate) fn cutscene_seek(handle: i32, seconds: f32) -> bool {
+    crate::batch::sync();
+    // SAFETY: plain numbers in and out.
+    unsafe { raw::cutscene_seek(handle, seconds) != 0 }
+}
+
+pub(crate) fn cutscene_playing(handle: i32) -> bool {
+    crate::batch::sync();
+    // SAFETY: a plain number in and out.
+    unsafe { raw::cutscene_playing(handle) != 0 }
+}
+
 pub(crate) fn sound_play_at(path: &str, position: [f32; 3], volume: f32) -> bool {
     crate::batch::sync();
     let [x, y, z] = position;
     // SAFETY: the pointer and length describe `path`; the host only reads.
     unsafe { raw::sound_play_at(path.as_ptr(), path.len(), x, y, z, volume) != 0 }
+}
+
+/// Longest sound group name the host reads, in bytes; no group has a longer one.
+const MAX_GROUP_NAME_BYTES: usize = 128;
+
+/// `None`, without asking the host, for a name no group has.
+pub(crate) fn sound_group_volume(group: &str) -> Option<f32> {
+    if group.len() > MAX_GROUP_NAME_BYTES {
+        return None;
+    }
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `group`; the host only reads.
+    let volume = unsafe { raw::sound_group_volume(group.as_ptr(), group.len()) };
+    (volume >= 0.0).then_some(volume)
+}
+
+/// False, without asking the host, for a name no group has or a volume that is not a number.
+pub(crate) fn sound_group_set_volume(group: &str, volume: f32) -> bool {
+    if group.len() > MAX_GROUP_NAME_BYTES || !volume.is_finite() {
+        return false;
+    }
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `group`; the host only reads.
+    unsafe { raw::sound_group_set_volume(group.as_ptr(), group.len(), volume) != 0 }
 }
 
 pub(crate) fn scene_load(path: &str, additive: bool) -> bool {
@@ -1767,6 +2425,152 @@ pub(crate) fn pad_button(index: i32) -> bool {
     unsafe { raw::pad_button(index) != 0 }
 }
 
+pub(crate) fn pad_can_vibrate() -> bool {
+    crate::batch::sync();
+    // SAFETY: a plain number out.
+    unsafe { raw::pad_can_vibrate() != 0 }
+}
+
+/// A shape kept for this frame (see [`crate::draw`]); numbers that are not finite are not sent
+/// (the host stops a script that sends them).
+pub(crate) fn draw(kind: i32, a: [f32; 3], b: [f32; 3], size: f32, color: [f32; 4]) -> bool {
+    if !(a.iter().chain(&b).chain(&color).all(|v| v.is_finite()) && size.is_finite()) {
+        return false;
+    }
+    crate::batch::sync();
+    let ([ax, ay, az], [bx, by, bz], [red, green, blue, alpha]) = (a, b, color);
+    #[cfg(target_arch = "wasm32")]
+    // SAFETY: plain numbers in and out.
+    let kept = unsafe { raw::draw(kind, ax, ay, az, bx, by, bz, size, red, green, blue, alpha) };
+    #[cfg(not(target_arch = "wasm32"))]
+    let kept = raw::draw(kind, [ax, ay, az, bx, by, bz, size, red, green, blue, alpha]);
+    kept != 0
+}
+
+/// A text label kept for this frame; longer than 256 bytes, or numbers that are not finite, it is
+/// not sent.
+pub(crate) fn draw_text(text: &str, at: [f32; 3], color: [f32; 4]) -> bool {
+    if text.len() > 256 || !at.iter().chain(&color).all(|v| v.is_finite()) {
+        return false;
+    }
+    crate::batch::sync();
+    let ([x, y, z], [red, green, blue, alpha]) = (at, color);
+    #[cfg(target_arch = "wasm32")]
+    // SAFETY: the pointer and length describe `text`; the host only reads.
+    let kept = unsafe { raw::draw_text(text.as_ptr(), text.len(), x, y, z, red, green, blue, alpha) };
+    #[cfg(not(target_arch = "wasm32"))]
+    let kept = raw::draw_text(text, [x, y, z, red, green, blue, alpha]);
+    kept != 0
+}
+
+/// 1 asked, 0 asked too often in this call, -1 no gamepad here that vibrates. Numbers that are
+/// not finite are not sent (the host stops a script that sends them).
+pub(crate) fn pad_vibrate(strong: f32, weak: f32, seconds: f32) -> i32 {
+    if !(strong.is_finite() && weak.is_finite() && seconds.is_finite()) {
+        return 0;
+    }
+    crate::batch::sync();
+    // SAFETY: plain numbers in and out.
+    unsafe { raw::pad_vibrate(strong, weak, seconds) }
+}
+
+pub(crate) fn touch_count() -> usize {
+    crate::batch::sync();
+    // SAFETY: a plain number out.
+    usize::try_from(unsafe { raw::touch_count() }).unwrap_or(0)
+}
+
+/// The finger at `index`: its number and where it is; `None` past the last.
+pub(crate) fn touch_point(index: usize) -> Option<(u32, [f32; 2])> {
+    crate::batch::sync();
+    let mut xy = [0.0f32; 2];
+    // SAFETY: `xy` is 2 writable f32, exactly what the host writes.
+    let id = unsafe { raw::touch_point(i32::try_from(index).unwrap_or(i32::MAX), xy.as_mut_ptr()) };
+    u32::try_from(id).ok().filter(|id| *id > 0).map(|id| (id, xy))
+}
+
+pub(crate) fn gesture(kind: i32) -> f32 {
+    crate::batch::sync();
+    // SAFETY: a plain number in and out.
+    unsafe { raw::gesture(kind) }
+}
+
+pub(crate) fn gesture_at() -> Option<[f32; 2]> {
+    crate::batch::sync();
+    let mut xy = [0.0f32; 2];
+    // SAFETY: `xy` is 2 writable f32, exactly what the host writes.
+    let found = unsafe { raw::gesture_at(xy.as_mut_ptr()) };
+    (found != 0).then_some(xy)
+}
+
+/// Longest action name the host takes (`map/action`); longer ones are a fault there, so they are
+/// not sent.
+const MAX_ACTION_NAME: usize = 129;
+
+pub(crate) fn binding_listen(action: &str, slot: usize) -> bool {
+    let Ok(slot) = i32::try_from(slot) else { return false };
+    if action.len() > MAX_ACTION_NAME {
+        return false;
+    }
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `action`, which the host only reads.
+    unsafe { raw::binding_listen(action.as_ptr(), action.len(), slot) != 0 }
+}
+
+pub(crate) fn binding_cancel() -> bool {
+    crate::batch::sync();
+    // SAFETY: a plain number out.
+    unsafe { raw::binding_cancel() != 0 }
+}
+
+pub(crate) fn binding_listening() -> bool {
+    crate::batch::sync();
+    // SAFETY: a plain number out.
+    unsafe { raw::binding_listening() != 0 }
+}
+
+pub(crate) fn binding_reset(action: &str) -> bool {
+    if action.len() > MAX_ACTION_NAME {
+        return false;
+    }
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `action`, which the host only reads.
+    unsafe { raw::binding_reset(action.as_ptr(), action.len()) != 0 }
+}
+
+/// The action's bindings, as written or (`readable`) as players read them; `None` for an action
+/// the project's Input Map does not have.
+pub(crate) fn bindings(action: &str, readable: bool) -> Option<Vec<String>> {
+    if action.len() > MAX_ACTION_NAME {
+        return None;
+    }
+    crate::batch::sync();
+    // SAFETY: an index below 0 asks only for the count; no room is given and none is written.
+    let count = unsafe { raw::binding_get(action.as_ptr(), action.len(), -1, 0, std::ptr::null_mut(), 0) };
+    let count = usize::try_from(count).ok()?;
+    let mut out = Vec::with_capacity(count);
+    for index in 0..i32::try_from(count).unwrap_or(0) {
+        let text = host_text(|room, cap| {
+            // SAFETY: the pointer and length describe `action`; `room` has `cap` writable bytes.
+            unsafe { raw::binding_get(action.as_ptr(), action.len(), index, i32::from(readable), room, cap) }
+        })?;
+        out.push(text);
+    }
+    Some(out)
+}
+
+/// The actions of the same map that share a binding with `action`, as `map/action`.
+pub(crate) fn binding_conflicts(action: &str) -> Vec<String> {
+    if action.len() > MAX_ACTION_NAME {
+        return Vec::new();
+    }
+    let text = host_text(|room, cap| {
+        // SAFETY: the pointer and length describe `action`; `room` has `cap` writable bytes.
+        unsafe { raw::binding_conflicts(action.as_ptr(), action.len(), room, cap) }
+    });
+    text.map(|t| t.split(", ").filter(|s| !s.is_empty()).map(str::to_owned).collect()).unwrap_or_default()
+}
+
 /// The handle of the first object a ray hits (0 for none), its distance and the hit point.
 pub(crate) fn raycast(origin: [f32; 3], direction: [f32; 3], max: f32) -> (i32, [f32; 4]) {
     crate::batch::sync();
@@ -1840,6 +2644,12 @@ pub(crate) fn layer_set(handle: i32, layer: u32) -> bool {
     unsafe { raw::layer_set(handle, i32::try_from(layer).unwrap_or(-1)) != 0 }
 }
 
+pub(crate) fn sprite_image(handle: i32, image: &str) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `image`; the host only reads.
+    unsafe { raw::sprite_image(handle, image.as_ptr(), image.len()) != 0 }
+}
+
 /// The number of the layer named `name`.
 pub(crate) fn layer_named(name: &str) -> Option<u32> {
     crate::batch::sync();
@@ -1878,6 +2688,20 @@ pub(crate) fn text_get(key: &str) -> String {
     .unwrap_or_else(|| key.to_owned())
 }
 
+/// Counted text `key`'s form for `count` in the language the game plays in, `{count}` filled in; a
+/// key no table can hold gives itself.
+pub(crate) fn text_count(key: &str, count: i32) -> String {
+    if key.len() > MAX_TEXT_KEY {
+        return key.to_owned();
+    }
+    host_text(|out, cap| {
+        // SAFETY: the pointer and length describe `key`, which the host only reads; `out` has
+        // `cap` writable bytes.
+        unsafe { raw::text_count(key.as_ptr(), key.len(), count, out, cap) }
+    })
+    .unwrap_or_else(|| key.to_owned())
+}
+
 /// The language the game plays in.
 pub(crate) fn language_get() -> String {
     host_text(|out, cap| {
@@ -1912,6 +2736,48 @@ pub(crate) fn language_set(code: &str) -> bool {
     crate::batch::sync();
     // SAFETY: the pointer and length describe `code`, which the host only reads.
     unsafe { raw::language_set(code.as_ptr(), code.len()) != 0 }
+}
+
+/// Longest slot name and label the host takes; longer ones are a fault there, so they are not sent.
+const MAX_SLOT_NAME: usize = 64;
+const MAX_SLOT_LABEL: usize = 256;
+
+pub(crate) fn save_slot(name: &str, label: &str, picture: bool) -> bool {
+    if name.len() > MAX_SLOT_NAME || label.len() > MAX_SLOT_LABEL {
+        return false;
+    }
+    crate::batch::sync();
+    // SAFETY: both pointers and lengths describe `name` and `label`, which the host only reads.
+    unsafe { raw::save_slot(name.as_ptr(), name.len(), label.as_ptr(), label.len(), i32::from(picture)) != 0 }
+}
+
+/// Loads (`delete` false) or deletes a slot; false for a name no slot listed has.
+pub(crate) fn slot_ask(name: &str, delete: bool) -> bool {
+    if name.len() > MAX_SLOT_NAME {
+        return false;
+    }
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`, which the host only reads.
+    let asked = unsafe { if delete { raw::delete_slot(name.as_ptr(), name.len()) } else { raw::load_slot(name.as_ptr(), name.len()) } };
+    asked != 0
+}
+
+/// Each slot's name, label and time, newest first.
+pub(crate) fn save_slots() -> Vec<[String; 3]> {
+    crate::batch::sync();
+    // SAFETY: an index below 0 asks only for the count; no room is given and none is written.
+    let count = unsafe { raw::list_slots(-1, 0, std::ptr::null_mut(), 0) };
+    (0..count.max(0))
+        .filter_map(|index| {
+            let field = |field: i32| {
+                host_text(|out, cap| {
+                    // SAFETY: `out` has `cap` writable bytes.
+                    unsafe { raw::list_slots(index, field, out, cap) }
+                })
+            };
+            Some([field(0)?, field(1)?, field(2)?])
+        })
+        .collect()
 }
 
 /// The name of `layer`, empty for one without a name.
@@ -1988,6 +2854,12 @@ pub(crate) fn character_jump(handle: i32, speed: f32) -> bool {
     crate::batch::sync();
     // SAFETY: plain numbers in and out.
     unsafe { raw::character_jump(handle, speed) != 0 }
+}
+
+pub(crate) fn character_drop_through(handle: i32, seconds: f32) -> bool {
+    crate::batch::sync();
+    // SAFETY: plain numbers in and out.
+    unsafe { raw::character_drop_through(handle, seconds) != 0 }
 }
 
 pub(crate) fn character_grounded(handle: i32) -> bool {
@@ -2193,6 +3065,81 @@ pub(crate) fn event_send_to(handle: i32, script: i32, name: &str, values: &[Even
     #[cfg(not(target_arch = "wasm32"))]
     {
         raw::event_send_to(handle, Some(script), name.as_bytes(), values) != 0
+    }
+}
+
+/// An output `call_function` wrote: its value, a text read with `call_text`.
+pub(crate) enum CallSlot {
+    Number(f32),
+    Whole(i32),
+    Flag(bool),
+    Vector([f32; 3]),
+    Text(String),
+    Object(i32),
+}
+
+/// Asks for each output as the function gives it.
+const AS_GIVEN: u32 = u32::MAX;
+
+/// Runs function `name` of the component's script now, with `values`: the host's answer and the
+/// outputs it gave, in order.
+pub(crate) fn call_function(handle: i32, script: i32, name: &str, values: &[EventSlot<'_>]) -> (i32, Vec<CallSlot>) {
+    crate::batch::sync();
+    const PLACES: usize = 16;
+    let mut prefilled = vec![0u8; PLACES * 16];
+    for place in prefilled.as_chunks_mut::<16>().0 {
+        place[..4].copy_from_slice(&AS_GIVEN.to_le_bytes());
+    }
+    #[cfg(target_arch = "wasm32")]
+    let answer = {
+        let Some(listed) = encode_event(values, |text| u32::try_from(text.as_ptr() as usize).ok()) else { return (0, Vec::new()) };
+        // SAFETY: the pointers and lengths describe `name`, `listed` and `prefilled`, and each text
+        // in the list lives for this call; the host reads them and writes only `prefilled`'s bytes.
+        unsafe { raw::call_function(handle, script, name.as_ptr(), name.len(), listed.as_ptr(), values.len() as i32, prefilled.as_mut_ptr(), PLACES as i32) }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let answer = {
+        let (answer, written) = raw::call_function(handle, script, name.as_bytes(), values, &prefilled);
+        if written.len() == prefilled.len() {
+            prefilled = written;
+        }
+        answer
+    };
+    let mut out = Vec::new();
+    for (index, place) in prefilled.as_chunks::<16>().0.iter().enumerate() {
+        let word = |i: usize| u32::from_le_bytes([place[i * 4], place[i * 4 + 1], place[i * 4 + 2], place[i * 4 + 3]]);
+        let number = |i: usize| f32::from_bits(word(i));
+        out.push(match word(0) {
+            0 => CallSlot::Number(number(1)),
+            1 => CallSlot::Whole(word(1) as i32),
+            2 => CallSlot::Flag(word(1) != 0),
+            3 => CallSlot::Vector([number(1), number(2), number(3)]),
+            4 => {
+                let mut bytes = vec![0u8; word(1) as usize];
+                // SAFETY: `bytes` has exactly the text's length in writable bytes.
+                unsafe { raw::call_text(index as i32, bytes.as_mut_ptr(), bytes.len()) };
+                CallSlot::Text(String::from_utf8_lossy(&bytes).into_owned())
+            }
+            5 => CallSlot::Object(word(1) as i32),
+            _ => break,
+        });
+    }
+    (answer, out)
+}
+
+/// Gives back what the function this script answers gives (see [`crate::Script::call`]).
+pub(crate) fn call_return(values: &[EventSlot<'_>]) -> bool {
+    crate::batch::sync();
+    #[cfg(target_arch = "wasm32")]
+    {
+        let Some(listed) = encode_event(values, |text| u32::try_from(text.as_ptr() as usize).ok()) else { return false };
+        // SAFETY: the pointer describes `listed`, and each text in it lives for this call; the host
+        // only reads.
+        unsafe { raw::call_return(listed.as_ptr(), values.len() as i32) != 0 }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        raw::call_return(values) != 0
     }
 }
 

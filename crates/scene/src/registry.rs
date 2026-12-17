@@ -1,6 +1,18 @@
 //! Type-erased access to scene components by name, as JSON values.
+//!
+//! Besides the engine's own components, a scene keeps the components plugins add (`docs/plugins.md`),
+//! by keys of three or more dotted parts: the plugin's id, then the component's name
+//! (`example.spinner.spin`). A plugin built into the program registers its components' types
+//! ([`register_native`]) and they are stored as such; any other plugin's component is kept as
+//! written, as a JSON value ([`PluginComponents`]), whether or not the plugin is there, so a
+//! scene never loses one.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, RwLock};
 
 use bayleaf_ecs::{Entity, World};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::spline::{BendAlongSpline, FollowSpline, Spline, SpreadAlongSpline};
@@ -48,6 +60,38 @@ impl ComponentKind {
             remove: remove::<T>,
             options: T::options,
         }
+    }
+
+    /// A component of a plugin built into the program (`docs/plugins.md`): a plain value type,
+    /// stored in the ECS as itself, read and written as JSON by serde, under the key `name` (the
+    /// plugin's id and the component's name, `example.spinner.spin`).
+    pub fn of_value<T: Serialize + DeserializeOwned + Default + bayleaf_ecs::Component>(name: &'static str, label: &'static str, menu: &'static str) -> Self {
+        Self {
+            name,
+            label,
+            removable: true,
+            listed: true,
+            menu,
+            has: has_value::<T>,
+            get: get_value::<T>,
+            set: set_value::<T>,
+            add_default: add_default_value::<T>,
+            default: default_of::<T>,
+            remove: remove_value::<T>,
+            options: |_| &[],
+        }
+    }
+
+    /// The value `entity` holds of this component, if it has one.
+    pub fn read(&self, world: &World, entity: Entity) -> Option<Value> {
+        (self.get)(world, entity)
+    }
+
+    /// Writes `value` (checked as a value from a file is) as this component of `entity`, adding it
+    /// when the entity has none; for a plugin built into the program, which changes components in
+    /// place ([`crate::Scene::world_mut`]).
+    pub fn write(&self, world: &mut World, entity: Entity, value: Value) -> Result<(), String> {
+        (self.set)(world, entity, value)
     }
 
     /// Allowed values of a text field, empty when any text is allowed.
@@ -107,6 +151,81 @@ fn remove<T: SceneComponent>(world: &mut World, entity: Entity) -> bool {
     matches!(world.remove::<T>(entity), Ok(Some(_)))
 }
 
+fn has_value<T: bayleaf_ecs::Component>(world: &World, entity: Entity) -> bool {
+    world.get::<T>(entity).is_some()
+}
+
+fn get_value<T: Serialize + bayleaf_ecs::Component>(world: &World, entity: Entity) -> Option<Value> {
+    world.get::<T>(entity).and_then(|v| serde_json::to_value(v).ok())
+}
+
+fn set_value<T: DeserializeOwned + bayleaf_ecs::Component>(world: &mut World, entity: Entity, value: Value) -> Result<(), String> {
+    let parsed: T = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    world.insert(entity, parsed).map_err(|e| e.to_string())
+}
+
+fn add_default_value<T: Default + bayleaf_ecs::Component>(world: &mut World, entity: Entity) -> Result<(), String> {
+    world.insert(entity, T::default()).map_err(|e| e.to_string())
+}
+
+fn default_of<T: Serialize + Default>() -> Value {
+    serde_json::to_value(T::default()).unwrap_or(Value::Null)
+}
+
+fn remove_value<T: bayleaf_ecs::Component>(world: &mut World, entity: Entity) -> bool {
+    matches!(world.remove::<T>(entity), Ok(Some(_)))
+}
+
+/// The components of plugins an object carries that no type registered here stands for, by key,
+/// each kept as written.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PluginComponents(pub BTreeMap<String, Value>);
+
+/// Longest key a plugin's component may have.
+pub const MAX_PLUGIN_KEY: usize = 128;
+
+/// Whether `name` is a plugin component's key: three or more parts separated by dots (the plugin's
+/// author, its name, then the component's), each a lowercase letter followed by letters and digits,
+/// at most [`MAX_PLUGIN_KEY`] characters in all. The engine's own components have no dots.
+pub fn is_plugin_key(name: &str) -> bool {
+    name.len() <= MAX_PLUGIN_KEY && name.split('.').count() >= 3 && name.split('.').all(is_id_part)
+}
+
+/// One part of a dotted id: a lowercase ASCII letter, then ASCII letters and digits.
+pub fn is_id_part(part: &str) -> bool {
+    let mut chars = part.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase()) && chars.all(|c| c.is_ascii_alphanumeric())
+}
+
+/// `text` as a string that lives as long as the program: each distinct text is kept once. For the
+/// few names plugins bring (component keys, labels), which the scene hands out as `&'static str`.
+pub fn intern(text: &str) -> &'static str {
+    static KEPT: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let mut kept = KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(found) = kept.get(text) {
+        return found;
+    }
+    let leaked: &'static str = Box::leak(text.to_owned().into_boxed_str());
+    kept.insert(leaked);
+    leaked
+}
+
+/// The component types of plugins built into the program, registered once as it starts.
+static NATIVE: RwLock<Vec<ComponentKind>> = RwLock::new(Vec::new());
+
+/// Registers the component type of a plugin built into the program ([`ComponentKind::of_value`]),
+/// for every scene made from now on; one already registered under its name is replaced. Its key
+/// must be a plugin component's key ([`is_plugin_key`]).
+pub fn register_native(kind: ComponentKind) -> Result<(), String> {
+    if !is_plugin_key(kind.name) {
+        return Err(format!("{:?} is not a plugin component's key (author.plugin.component)", kind.name));
+    }
+    let mut native = NATIVE.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    native.retain(|k| k.name != kind.name);
+    native.push(kind);
+    Ok(())
+}
+
 /// Every component type the scene can store, in inspector order.
 #[derive(Clone)]
 pub struct ComponentRegistry {
@@ -124,6 +243,7 @@ impl ComponentRegistry {
                 ComponentKind::of::<Sprite>(),
                 ComponentKind::of::<TileMap>(),
                 ComponentKind::of::<SpriteAnimation>(),
+                ComponentKind::of::<crate::components::TextLabel>(),
                 ComponentKind::of::<Camera>(),
                 ComponentKind::of::<DirectionalLight>(),
                 ComponentKind::of::<PointLight>(),
@@ -134,6 +254,8 @@ impl ComponentRegistry {
                 ComponentKind::of::<EffectsArea>(),
                 ComponentKind::of::<BakedLightArea>(),
                 ComponentKind::of::<Decal>(),
+                ComponentKind::of::<crate::components::ReflectionVolume>(),
+                ComponentKind::of::<crate::components::FlatMirror>(),
                 ComponentKind::of::<RigidBody>(),
                 ComponentKind::of::<Collider>(),
                 ComponentKind::of::<CharacterBody>(),
@@ -144,8 +266,14 @@ impl ComponentRegistry {
                 ComponentKind::of::<Joint2d>(),
                 ComponentKind::of::<ModelAnimation>(),
                 ComponentKind::of::<KeyframeAnimation>(),
+                ComponentKind::of::<crate::components::CutscenePlayer>(),
+                ComponentKind::of::<crate::components::FrameTarget>(),
                 ComponentKind::of::<FollowJoint>(),
+                ComponentKind::of::<crate::components::InverseKinematics>(),
+                ComponentKind::of::<crate::components::SkeletonBodies>(),
+                ComponentKind::of::<crate::components::BoneBody>(),
                 ComponentKind::of::<AudioSource>(),
+                ComponentKind::of::<crate::components::SoundArea>(),
                 ComponentKind::of::<ParticleEmitter>(),
                 ComponentKind::of::<Interface>(),
                 ComponentKind::of::<StreamedArea>(),
@@ -163,11 +291,15 @@ impl ComponentRegistry {
                 ComponentKind::of::<GameRules>(),
                 ComponentKind::of::<PlayerStart>(),
                 ComponentKind::of::<BehaviourTree>(),
+                ComponentKind::of::<crate::components::SavedObject>(),
                 ComponentKind::of::<InputMap>(),
                 ComponentKind::of::<Scripts>(),
                 ComponentKind::of::<Tags>(),
                 ComponentKind::of::<Prefab>(),
-            ],
+            ]
+            .into_iter()
+            .chain(NATIVE.read().map(|native| native.clone()).unwrap_or_default())
+            .collect(),
         }
     }
 

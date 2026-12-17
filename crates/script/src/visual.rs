@@ -15,8 +15,14 @@ use PinType::{Any, Bool, Float, Flow, Vec3};
 mod batch;
 mod collections;
 pub use collections::adopted_item;
+mod calls;
+mod drawing;
 mod fields;
-pub use fields::{COMPONENTS, ComponentNodes, component_of, script_fields};
+mod members;
+pub use fields::{AS_KIND, BUILTIN, COMPONENTS, ComponentNodes, builtin_named, component_of, named_component_type, script_fields};
+pub use members::{ACTIONS, FIELD_KINDS, TypeNode, type_nodes};
+mod registered;
+pub use registered::{ActionStep, Expr, KindCompiler, KindStep, ValueStep};
 mod typed;
 pub use typed::{INTERFACE_KINDS, PROPERTY_KINDS, VARIABLE_KINDS, interface_text, item_type, item_value, named_type, node_type, unified_of};
 
@@ -70,11 +76,11 @@ const TEXT_OUT: &[PinDef] = &[pin("result", "Result", PinType::Text)];
 const RUN: PinDef = pin("run", "Run", Flow);
 const THEN: PinDef = pin("then", "Then", Flow);
 const MATH_OUT: &[PinDef] = &[pin("result", "Result", Any)];
-const MESSAGE: SettingDef = SettingDef { name: "message", label: "Message", kind: SettingKind::Name("hit") };
+const MESSAGE: SettingDef = SettingDef { name: "message", label: "Message", kind: SettingKind::Name("hit"), ..SettingDef::BASE };
 const CONTACT_OUT: &[PinDef] = &[THEN, pin("other", "Other Object", PinType::Object)];
 /// An event node for a physics contact: what it runs after, and the other object.
 const fn contact(kind: &'static str, label: &'static str, description: &'static str) -> NodeDef {
-    NodeDef { kind, label, category: "Physics", description, inputs: &[], outputs: CONTACT_OUT, settings: &[], unique: false }
+    NodeDef { kind, label, category: "Physics", description, inputs: &[], outputs: CONTACT_OUT, settings: &[], unique: false, ..NodeDef::BASE }
 }
 
 /// Whether an event node runs on a message: On Message, the interface's events and contacts.
@@ -92,10 +98,23 @@ fn answer_calls(c: &mut Compiler<'_>, functions: &str, message: &mut String) {
         let mut args = String::new();
         for param in &function.inputs {
             let key = tree_key(c, &param.name);
+            // A list or map is copied from the tree into one of the script's own, named after it.
+            if !param.shape.is_single() {
+                let (at, len) = c.text(format!("tree:{}", param.name).as_bytes());
+                let map = i32::from(param.shape == Shape::Map);
+                let _ = write!(
+                    args,
+                    " (block (result i64) (drop (call $tree_load {key} (i32.const {at}) (i32.const {len}) (i32.const {map}))) (call $mk (i32.const {at}) (i32.const {len})))"
+                );
+                continue;
+            }
             let read = match param.ty {
                 VariableType::WholeNumber => format!(" (i32.trunc_sat_f64_s (call $tree_number {key}))"),
                 VariableType::TrueFalse => format!(" (f64.ne (call $tree_number {key}) (f64.const 0))"),
                 VariableType::Object => format!(" (call $tree_object {key})"),
+                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+                    format!(" (call $tree_text_of {key})")
+                }
                 VariableType::Vector | VariableType::Color => {
                     let (out, _) = c.reserve(&[], 12);
                     format!(
@@ -126,10 +145,19 @@ fn answer_calls(c: &mut Compiler<'_>, functions: &str, message: &mut String) {
         for (param, parts) in function.outputs.iter().zip(&kept) {
             let key = tree_key(c, &param.name);
             let get = |j: usize| parts.get(j).map_or_else(String::new, |g| format!("(global.get {g})"));
+            if !param.shape.is_single() {
+                // The list or map it gives back, by its name, becomes the tree's.
+                let map = i32::from(param.shape == Shape::Map);
+                let _ = writeln!(after, "        (drop (call $tree_store {key} (call $tp {0}) (call $tl {0}) (i32.const {map})))", get(0));
+                continue;
+            }
             let set = match param.ty {
                 VariableType::WholeNumber => format!("(call $tree_set_number {key} (f64.convert_i32_s {}))", get(0)),
                 VariableType::TrueFalse => format!("(call $tree_set_number {key} (f64.convert_i32_u {}))", get(0)),
                 VariableType::Object => format!("(call $tree_set_object {key} {})", get(0)),
+                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+                    format!("(call $tree_set_text {key} (call $tp {0}) (call $tl {0}))", get(0))
+                }
                 VariableType::Vector | VariableType::Color => format!("(call $tree_set_vector {key} {} {} {})", get(0), get(1), get(2)),
                 _ => format!("(call $tree_set_number {key} (f64.promote_f32 {}))", get(0)),
             };
@@ -151,61 +179,95 @@ fn tree_key(c: &mut Compiler<'_>, name: &str) -> String {
 }
 
 /// Whether a script function answers a behaviour tree's Run Function: one whose inputs and outputs
-/// are each a value a tree holds (a number, whole number, true/false, vector, colour or object).
+/// are each what a tree holds: one value (a number, whole number, true/false, vector, colour,
+/// object, text or file), a list of them, or a map of them by text.
 fn answers_call(function: &bayleaf_graph::Function) -> bool {
-    function.inputs.iter().chain(&function.outputs).all(|p| {
-        p.shape.is_single()
-            && matches!(
-                p.ty,
-                VariableType::Number | VariableType::WholeNumber | VariableType::TrueFalse | VariableType::Vector | VariableType::Color | VariableType::Object
-            )
-    })
+    function.inputs.iter().chain(&function.outputs).all(|p| (p.shape != Shape::Map || p.key == VariableType::Text) && !p.ty.is_component())
+}
+
+/// Why a list or map of components, a component property or an event's component value does not
+/// compile: they are not kept yet.
+pub(crate) const NO_COMPONENT_LISTS: &str = "lists and maps do not hold components yet; keep their objects instead";
+const NO_COMPONENT_PROPERTIES: &str = "a property cannot hold a component yet; use an object property and Get Component";
+const NO_COMPONENT_EVENTS: &str = "an event cannot bring a component yet; bring its object instead";
+
+/// What a graph declares that holds components where they are not kept yet: a component property,
+/// a list or map of components (a variable, a function's input or output), an event's component
+/// value. One problem each.
+fn component_problems(graph: &Graph) -> Vec<Problem> {
+    let mut problems: Vec<Problem> = graph
+        .nodes
+        .iter()
+        .filter(|n| typed_property_type(&n.kind).is_some_and(VariableType::is_component))
+        .map(|n| Problem::on(n.id, NO_COMPONENT_PROPERTIES))
+        .collect();
+    for p in graph.properties.iter().filter(|p| p.ty.is_component() || p.key.is_component()) {
+        problems.push(Problem::graph(format!("property {}: {NO_COMPONENT_PROPERTIES}", p.name)));
+    }
+    for v in graph.variables.iter().filter(|v| !v.shape.is_single() && (v.ty.is_component() || v.key.is_component())) {
+        problems.push(Problem::graph(format!("variable {}: {NO_COMPONENT_LISTS}", v.name)));
+    }
+    for f in &graph.functions {
+        for p in f.inputs.iter().chain(&f.outputs).filter(|p| !p.shape.is_single() && (p.ty.is_component() || p.key.is_component())) {
+            problems.push(Problem::graph(format!("function {}, {}: {NO_COMPONENT_LISTS}", f.name, p.name)));
+        }
+    }
+    for e in &graph.events {
+        for p in e.params.iter().filter(|p| p.ty.is_component() || p.key.is_component()) {
+            problems.push(Problem::graph(format!("event {}, {}: {NO_COMPONENT_EVENTS}", e.name, p.name)));
+        }
+    }
+    problems
 }
 
 fn takes_messages(kind: &str) -> bool {
     matches!(kind, "message" | "interfacePressed" | "interfaceChanged" | "eventStart" | "componentEventStart") || contact_message(kind).is_some()
 }
 
-/// The message the physics step sends for a contact event node.
+/// The message the engine sends for an event node that runs on one of its own: the physics step's
+/// contacts, and a save being loaded.
 fn contact_message(kind: &str) -> Option<&'static str> {
     match kind {
         "triggerEntered" => Some("triggerEnter"),
         "triggerLeft" => Some("triggerExit"),
         "collisionStarted" => Some("collision"),
         "collisionEnded" => Some("collisionEnd"),
+        "gameLoaded" => Some(crate::LOADED_MESSAGE),
         _ => None,
     }
 }
-const VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("count") };
-const VECTOR_VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("target") };
+const VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("count"), ..SettingDef::BASE };
+const VECTOR_VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("target"), ..SettingDef::BASE };
 /// An action of an Input Map: `Jump` in the active map, or `Player/Jump`, live only while Player is active.
-const ACTION: SettingDef = SettingDef { name: "action", label: "Action", kind: SettingKind::Text("Jump") };
-const STATE_NAME: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("score") };
+const ACTION: SettingDef = SettingDef { name: "action", label: "Action", kind: SettingKind::Text("Jump"), ..SettingDef::BASE };
+const STATE_NAME: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("score"), ..SettingDef::BASE };
 /// Whose value: the game's, a player's (the one named in Player, else the first), this object's own
 /// when it is a player, or a saved one that lasts from one play to the next.
-const STATE_SCOPE: SettingDef = SettingDef { name: "scope", label: "Scope", kind: SettingKind::Choice(&["Game", "Player", "This Object", "Saved"]) };
-const STATE_PLAYER: SettingDef = SettingDef { name: "player", label: "Player", kind: SettingKind::Text("") };
-const FLAG: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("done") };
+const STATE_SCOPE: SettingDef =
+    SettingDef { name: "scope", label: "Scope", kind: SettingKind::Choice(&["Game", "Player", "This Object", "Saved"]), ..SettingDef::BASE };
+const STATE_PLAYER: SettingDef = SettingDef { name: "player", label: "Player", kind: SettingKind::Text(""), ..SettingDef::BASE };
+const FLAG: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("done"), ..SettingDef::BASE };
 /// A scene file of the project, relative to its folder.
-const SCENE_FILE: SettingDef = SettingDef { name: "scene", label: "Scene File", kind: SettingKind::Text("") };
-const TEXT_VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("label") };
-const OBJECT_VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("thing") };
-const COLOR_VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("tint") };
-const WHOLE_VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("total") };
+const SCENE_FILE: SettingDef = SettingDef::new("scene", "Scene File", SettingKind::Text("")).file(&["bscene"]);
+const TEXT_VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("label"), ..SettingDef::BASE };
+const OBJECT_VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("thing"), ..SettingDef::BASE };
+const COLOR_VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("tint"), ..SettingDef::BASE };
+const WHOLE_VARIABLE: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("total"), ..SettingDef::BASE };
 /// Most bytes a text variable keeps; longer text is cut at a character.
 pub const TEXT_VARIABLE_BYTES: u32 = 1024;
 /// The object an action works on or a value is read from, from a search or This Object; when it is not
 /// linked, the node uses the object named in Object Name (or its own default).
-pub(crate) const TARGET: PinDef = pin("target", "Object", PinType::Object);
+/// The object a node works on, when linked ([`KindCompiler::target`] reads it with [`OBJECT_NAME`]).
+pub const TARGET: PinDef = pin("target", "Object", PinType::Object);
 /// A file a node works on, by its path, from a pin (a file variable or property, say); while
 /// nothing is linked there, the node's own file setting says which.
 const FILE_PIN: PinDef = pin("file", "File", PinType::Text);
 /// The property a Property or Set Property node names, declared in the script's panel.
-const PROPERTY_NAME: SettingDef = SettingDef { name: "name", label: "Property", kind: SettingKind::Name("") };
+const PROPERTY_NAME: SettingDef = SettingDef { name: "name", label: "Property", kind: SettingKind::Name(""), ..SettingDef::BASE };
 /// The type of the variable or property a Variable, Set Variable, Property or Set Property node
 /// names (`["vector"]`; a number when left out), which its Value pin takes; kept in step with the
 /// declaration by the `graph.*` commands, and not shown.
-const TYPE_ITEM: SettingDef = SettingDef { name: "item", label: "Type", kind: SettingKind::Names };
+const TYPE_ITEM: SettingDef = SettingDef { name: "item", label: "Type", kind: SettingKind::Names, ..SettingDef::BASE };
 
 /// A Property node of one type: the property's value as an output.
 macro_rules! get_property {
@@ -219,6 +281,7 @@ macro_rules! get_property {
             outputs: &[pin("value", "Value", $ty)],
             settings: &[PROPERTY_NAME, TYPE_ITEM],
             unique: false,
+            ..NodeDef::BASE
         }
     };
 }
@@ -235,23 +298,36 @@ macro_rules! set_property {
             outputs: &[THEN],
             settings: &[PROPERTY_NAME, TYPE_ITEM],
             unique: false,
+            ..NodeDef::BASE
         }
     };
 }
 /// The function a Function, Return or Call Function node belongs to, and its pins (`name:type`),
 /// kept in step with the function by `graph.function.set`.
+/// Call Function's: a function's, and the script whose function it calls (empty for this script's)
+/// with the scripts that one derives from.
+const CALL_SETTINGS: [SettingDef; 5] = [
+    FUNCTION_SETTINGS[0],
+    FUNCTION_SETTINGS[1],
+    FUNCTION_SETTINGS[2],
+    SettingDef { name: "script", label: "Script", kind: SettingKind::Text(""), ..SettingDef::BASE },
+    fields::BASES,
+];
+
 pub(crate) const FUNCTION_SETTINGS: [SettingDef; 3] = [
-    SettingDef { name: "function", label: "Function", kind: SettingKind::Name("") },
-    SettingDef { name: "inputs", label: "Inputs", kind: SettingKind::Names },
-    SettingDef { name: "outputs", label: "Outputs", kind: SettingKind::Names },
+    SettingDef { name: "function", label: "Function", kind: SettingKind::Name(""), ..SettingDef::BASE },
+    SettingDef { name: "inputs", label: "Inputs", kind: SettingKind::Names, ..SettingDef::BASE },
+    SettingDef { name: "outputs", label: "Outputs", kind: SettingKind::Names, ..SettingDef::BASE },
 ];
 
 /// The node kinds that name a function in their `function` setting.
 pub const FUNCTION_KINDS: [&str; 3] = ["functionStart", "functionReturn", "callFunction"];
 /// The event an On Event or Trigger Event node names, and its values' pins (`name:type`), kept in
 /// step with the graph's declaration by `graph.event.set`.
-pub(crate) const EVENT_SETTINGS: [SettingDef; 2] =
-    [SettingDef { name: "event", label: "Event", kind: SettingKind::Name("") }, SettingDef { name: "params", label: "Values", kind: SettingKind::Names }];
+pub(crate) const EVENT_SETTINGS: [SettingDef; 2] = [
+    SettingDef { name: "event", label: "Event", kind: SettingKind::Name(""), ..SettingDef::BASE },
+    SettingDef { name: "params", label: "Values", kind: SettingKind::Names, ..SettingDef::BASE },
+];
 /// The node kinds that name an event in their `event` setting.
 pub const EVENT_KINDS: [&str; 2] = ["eventStart", "triggerEvent"];
 /// A component input: a script on an object, from a Get Component that names a script or This
@@ -260,24 +336,29 @@ pub(crate) const COMPONENT_IN: PinDef = pin("component", "Component", PinType::C
 /// The script whose event a node names (its name as the Inspector shows it), the event, and its
 /// values' pins (`name:type`). The Graph panel picks the event from the script's own list.
 pub(crate) const COMPONENT_EVENT_SETTINGS: [SettingDef; 3] =
-    [SettingDef { name: "script", label: "Script", kind: SettingKind::Text("") }, EVENT_SETTINGS[0], EVENT_SETTINGS[1]];
+    [SettingDef { name: "script", label: "Script", kind: SettingKind::Text(""), ..SettingDef::BASE }, EVENT_SETTINGS[0], EVENT_SETTINGS[1]];
 /// The node kinds that name another script's event, with values: triggering it, and hearing it.
 pub const COMPONENT_EVENT_KINDS: [&str; 2] = ["triggerComponentEvent", "componentEventStart"];
 /// Every node kind that names another script's event (subscribing too).
 pub const SCRIPT_EVENT_KINDS: [&str; 4] = ["triggerComponentEvent", "componentEventStart", "subscribeEvent", "unsubscribeEvent"];
-/// The list a list node works on, one the script declares, and the type code of what it holds
-/// (`["number"]`), kept in step with the declaration by `graph.variable.set` and `graph.property.set`.
-pub(crate) const LIST_SETTINGS: [SettingDef; 2] =
-    [SettingDef { name: "name", label: "List", kind: SettingKind::Name("") }, SettingDef { name: "item", label: "Holds", kind: SettingKind::Names }];
-/// The map a map node works on, and what it holds, as for a list.
-pub(crate) const MAP_SETTINGS: [SettingDef; 2] =
-    [SettingDef { name: "name", label: "Map", kind: SettingKind::Name("") }, SettingDef { name: "item", label: "Holds", kind: SettingKind::Names }];
+/// What a list or map node holds: the type code of its values, then of a map's keys
+/// (`["number", "text"]`). The list or map pin linked in sets it (`graph.link.add`), and on Get List
+/// and Get Map the declaration keeps it in step (`graph.variable.set`, `graph.property.set`).
+const HOLDS: SettingDef = SettingDef { name: "item", label: "Holds", kind: SettingKind::Names, ..SettingDef::BASE };
+/// The list Get List gives, one the script declares, and what it holds. The other list nodes work
+/// only on the list linked into their List pin (graph version 15).
+pub(crate) const LIST_SETTINGS: [SettingDef; 2] = [SettingDef { name: "name", label: "List", kind: SettingKind::Name(""), ..SettingDef::BASE }, HOLDS];
+/// The map Get Map gives, and what it holds, as for a list.
+pub(crate) const MAP_SETTINGS: [SettingDef; 2] = [SettingDef { name: "name", label: "Map", kind: SettingKind::Name(""), ..SettingDef::BASE }, HOLDS];
+/// Get List and Get Map: the list and map nodes that name a declared list or map.
+pub const COLLECTION_GETTERS: [&str; 2] = ["getList", "getMap"];
 /// The node kinds that work on a declared list.
 pub const LIST_KINDS: [&str; 10] =
     ["getList", "listAdd", "listInsert", "listSet", "listRemove", "listClear", "listItem", "listLength", "listFind", "listForEach"];
 /// The node kinds that work on a declared map.
 pub const MAP_KINDS: [&str; 7] = ["getMap", "mapSet", "mapRemove", "mapClear", "mapGet", "mapCount", "mapForEach"];
-/// Every node kind that names a declared list or map in its `name` setting.
+/// Every list and map node. Get List and Get Map name a declared one in their `name` setting; the
+/// others work on the one linked in.
 pub const COLLECTION_KINDS: [&str; 17] = [
     "getList",
     "getMap",
@@ -308,28 +389,31 @@ const MAP: PinDef = PinDef::new("map", "Map", PinType::Map(VariableType::Text, V
 /// The value a list or map node puts in, and gives.
 const VALUE_IN: PinDef = number("value", "Value", Float, 0.0);
 const VALUE_OUT: PinDef = pin("value", "Value", Float);
-/// A list node.
+/// A list node: it works on the list linked into its List pin.
 const fn list_node(kind: &'static str, label: &'static str, description: &'static str, inputs: &'static [PinDef], outputs: &'static [PinDef]) -> NodeDef {
-    NodeDef { kind, label, category: "Lists", description, inputs, outputs, settings: &LIST_SETTINGS, unique: false }
+    NodeDef { kind, label, category: "Lists", description, inputs, outputs, settings: &[HOLDS], unique: false, ..NodeDef::BASE }
 }
-/// A map node.
+/// A map node: it works on the map linked into its Map pin.
 const fn map_node(kind: &'static str, label: &'static str, description: &'static str, inputs: &'static [PinDef], outputs: &'static [PinDef]) -> NodeDef {
-    NodeDef { kind, label, category: "Maps", description, inputs, outputs, settings: &MAP_SETTINGS, unique: false }
+    NodeDef { kind, label, category: "Maps", description, inputs, outputs, settings: &[HOLDS], unique: false, ..NodeDef::BASE }
 }
-const OBJECT_NAME: SettingDef = SettingDef { name: "object", label: "Object Name", kind: SettingKind::Text("") };
+/// The name of the object a node works on when none is linked into its [`TARGET`].
+pub const OBJECT_NAME: SettingDef = SettingDef { name: "object", label: "Object Name", kind: SettingKind::Text(""), ..SettingDef::BASE };
 /// The parameter an animation node sets.
-const ANIMATION_PARAMETER: SettingDef = SettingDef { name: "parameter", label: "Parameter", kind: SettingKind::Name("speed") };
+const ANIMATION_PARAMETER: SettingDef = SettingDef { name: "parameter", label: "Parameter", kind: SettingKind::Name("speed"), ..SettingDef::BASE };
 /// The morph target of a model a node sets, by its name in the file.
-const MORPH: SettingDef = SettingDef { name: "morph", label: "Morph Target", kind: SettingKind::Name("Smile") };
+const MORPH: SettingDef = SettingDef { name: "morph", label: "Morph Target", kind: SettingKind::Name("Smile"), ..SettingDef::BASE };
+/// The joint a limb of an object's Inverse Kinematics ends at, by its name in the model.
+const LIMB: SettingDef = SettingDef { name: "joint", label: "Limb Ends At", kind: SettingKind::Text("Hand.L"), ..SettingDef::BASE };
 /// The interface element a node works on, by its name.
-const ELEMENT: SettingDef = SettingDef { name: "element", label: "Element", kind: SettingKind::Text("Start") };
+const ELEMENT: SettingDef = SettingDef { name: "element", label: "Element", kind: SettingKind::Text("Start"), ..SettingDef::BASE };
 /// What Interface Value and Set Interface Value read or set: an element's number, or its text. The
 /// editor sets it from the kind of the element chosen.
-const INTERFACE_TYPE: SettingDef = SettingDef { name: "type", label: "Type", kind: SettingKind::Choice(&["Number", "Text"]) };
+const INTERFACE_TYPE: SettingDef = SettingDef { name: "type", label: "Type", kind: SettingKind::Choice(&["Number", "Text"]), ..SettingDef::BASE };
 /// What a search looks for: a component (Point Light, Character), a tag, or a script (by its name).
-const KIND: SettingDef = SettingDef { name: "kind", label: "Component, Tag or Script", kind: SettingKind::Text("Point Light") };
+const KIND: SettingDef = SettingDef { name: "kind", label: "Component, Tag or Script", kind: SettingKind::Text("Point Light"), ..SettingDef::BASE };
 /// The layers a query looks on, by name and separated by commas; empty for every layer.
-const LAYERS: SettingDef = SettingDef { name: "layers", label: "Layers", kind: SettingKind::Text("") };
+const LAYERS: SettingDef = SettingDef { name: "layers", label: "Layers", kind: SettingKind::Text(""), ..SettingDef::BASE };
 
 const fn node(
     kind: &'static str,
@@ -339,23 +423,36 @@ const fn node(
     inputs: &'static [PinDef],
     outputs: &'static [PinDef],
 ) -> NodeDef {
-    NodeDef { kind, label, category, description, inputs, outputs, settings: &[], unique: false }
+    NodeDef { kind, label, category, description, inputs, outputs, settings: &[], unique: false, ..NodeDef::BASE }
 }
 
 const fn action(kind: &'static str, label: &'static str, description: &'static str, inputs: &'static [PinDef]) -> NodeDef {
-    NodeDef { kind, label, category: "Actions", description, inputs, outputs: &[THEN], settings: &[], unique: false }
+    NodeDef { kind, label, category: "Actions", description, inputs, outputs: &[THEN], settings: &[], unique: false, ..NodeDef::BASE }
 }
 
-/// The node kinds of visual scripts.
+/// A drawing node that draws lines or a dot: an action with a Line Style ([`drawing::LINE_STYLE`]).
+const fn draw_action(kind: &'static str, label: &'static str, description: &'static str, inputs: &'static [PinDef]) -> NodeDef {
+    NodeDef { settings: &[drawing::LINE_STYLE], ..action(kind, label, description, inputs) }
+}
+
+/// The node kinds of visual scripts: [`CATALOG`]'s and those the engine's modules registered
+/// (`bayleaf_graph::register`), as editors, commands and the compiler use them.
+pub fn catalog() -> &'static Catalog {
+    bayleaf_graph::registered(&CATALOG)
+}
+
+/// The node kinds visual scripts always have. [`catalog`] adds those the engine's modules register.
 pub const CATALOG: Catalog = Catalog {
     domain: "script",
     label: "Visual Script",
     extension: "bscript",
+    converts: true,
     starter: &[("start", [40.0, 40.0]), ("update", [40.0, 200.0])],
     variant: fields::variant,
     upgrade,
     fractional: &["sine", "squareRoot", "lerp"],
-    nodes: &[
+    added: std::borrow::Cow::Borrowed(&[]),
+    nodes: std::borrow::Cow::Borrowed(&[
         node(
             "init",
             "On Init",
@@ -366,6 +463,105 @@ pub const CATALOG: Catalog = Catalog {
         ),
         node("start", "On Start", "Events", "Runs once when play mode starts, after every script ran On Init.", &[], &[THEN]),
         node("update", "On Update", "Events", "Runs every simulation step.", &[], &[THEN, pin("dt", "Step Seconds", Float)]),
+        // Scripts that draw (see `drawing`): the events that run to draw, and the shapes.
+        node(
+            "draw",
+            "On Draw",
+            "Events",
+            "Runs each time the Scene view draws, for every object with this script, in the editor outside play too. Draw with the Draw nodes; what it changes of the scene or the game does not happen.",
+            &[],
+            &[THEN],
+        ),
+        node("drawSelected", "On Draw Selected", "Events", "As On Draw, only while the object is selected.", &[], &[THEN]),
+        draw_action(
+            "drawLine",
+            "Draw Line",
+            "Draws a line for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+            &[
+                RUN,
+                vector("from", "From", [0.0; 3]),
+                vector("to", "To", [0.0, 1.0, 0.0]),
+                PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2])),
+            ],
+        ),
+        draw_action(
+            "drawRay",
+            "Draw Ray",
+            "Draws a line from a point, as long as Direction, for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+            &[
+                RUN,
+                vector("from", "From", [0.0; 3]),
+                vector("direction", "Direction", [0.0, 0.0, 1.0]),
+                PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2])),
+            ],
+        ),
+        draw_action(
+            "drawArrow",
+            "Draw Arrow",
+            "Draws a line with a head at To, for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+            &[
+                RUN,
+                vector("from", "From", [0.0; 3]),
+                vector("to", "To", [0.0, 1.0, 0.0]),
+                PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2])),
+            ],
+        ),
+        draw_action(
+            "drawWireBox",
+            "Draw Wire Box",
+            "Draws the edges of a box lined up with the world's axes (its centre and full size) for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+            &[
+                RUN,
+                vector("center", "Center", [0.0; 3]),
+                vector("size", "Size", [1.0; 3]),
+                PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2])),
+            ],
+        ),
+        draw_action(
+            "drawWireSphere",
+            "Draw Wire Sphere",
+            "Draws a sphere's outline (three circles across the axes) for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+            &[
+                RUN,
+                vector("center", "Center", [0.0; 3]),
+                number("radius", "Radius", Float, 1.0),
+                PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2])),
+            ],
+        ),
+        draw_action(
+            "drawWireCircle",
+            "Draw Wire Circle",
+            "Draws a circle around Normal (a direction; up lays it on the ground) for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+            &[
+                RUN,
+                vector("center", "Center", [0.0; 3]),
+                vector("normal", "Normal", [0.0, 1.0, 0.0]),
+                number("radius", "Radius", Float, 1.0),
+                PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2])),
+            ],
+        ),
+        draw_action(
+            "drawPoint",
+            "Draw Point",
+            "Draws a dot Size pixels across at any distance (0 for the usual size) for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+            &[
+                RUN,
+                vector("position", "Position", [0.0; 3]),
+                number("size", "Size", Float, 0.0),
+                PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2])),
+            ],
+        ),
+        action(
+            "drawText",
+            "Draw Text",
+            "Draws text at a point in the world, facing the view, for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
+            &[
+                RUN,
+                vector("position", "Position", [0.0; 3]),
+                text("text", "Text", "Label"),
+                PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2])),
+            ],
+        ),
         NodeDef {
             kind: "message",
             label: "On Message",
@@ -375,6 +571,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN, pin("value", "Value", Float)],
             settings: &[MESSAGE],
             unique: false,
+            ..NodeDef::BASE
         },
         contact(
             "triggerEntered",
@@ -393,6 +590,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[MESSAGE, OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "action",
@@ -403,6 +601,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("value", "Value", Float), pin("held", "Held", Bool)],
             settings: &[ACTION],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "actionPressed",
@@ -413,6 +612,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[ACTION],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "actionReleased",
@@ -423,6 +623,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[ACTION],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "keyPressed",
@@ -431,8 +632,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Runs once in the step when the key goes down (names like W, Space, ArrowUp).",
             inputs: &[],
             outputs: &[THEN],
-            settings: &[SettingDef { name: "key", label: "Key", kind: SettingKind::Name("Space") }],
+            settings: &[SettingDef { name: "key", label: "Key", kind: SettingKind::Name("Space"), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "timer",
@@ -441,8 +643,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Runs every given number of seconds of play.",
             inputs: &[],
             outputs: &[THEN],
-            settings: &[SettingDef { name: "seconds", label: "Seconds", kind: SettingKind::Float(1.0) }],
+            settings: &[SettingDef { name: "seconds", label: "Seconds", kind: SettingKind::Float(1.0), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setVariable",
@@ -453,6 +656,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[VARIABLE, TYPE_ITEM],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "variable",
@@ -463,16 +667,18 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("value", "Value", Float)],
             settings: &[VARIABLE, TYPE_ITEM],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "log",
             label: "Log",
             category: "Actions",
-            description: "Writes the message, and the value if one is linked, to the console.",
-            inputs: &[RUN, text("text", "Text", ""), pin("value", "Value", Float)],
+            description: "Writes the message, and the value if one is linked (any one value: a number, vector, true/false, whole number, text or object's name), to the console.",
+            inputs: &[RUN, text("text", "Text", ""), pin("value", "Value", PinType::Value)],
             outputs: &[THEN],
-            settings: &[SettingDef { name: "message", label: "Message", kind: SettingKind::Text("Hello") }],
+            settings: &[SettingDef { name: "message", label: "Message", kind: SettingKind::Text("Hello"), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         action("setPosition", "Set Position", "Moves the object to a position (relative to its parent).", &[RUN, vector("position", "Position", [0.0; 3])]),
         action("moveBy", "Move By", "Moves the object by an offset.", &[RUN, vector("offset", "Offset", [0.0; 3])]),
@@ -488,6 +694,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("true", "True", Flow), pin("false", "False", Flow)],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "number",
@@ -496,8 +703,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "A fixed number.",
             inputs: &[],
             outputs: &[pin("value", "Value", Float)],
-            settings: &[SettingDef { name: "value", label: "Value", kind: SettingKind::Float(1.0) }],
+            settings: &[SettingDef { name: "value", label: "Value", kind: SettingKind::Float(1.0), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         node(
             "vector",
@@ -536,6 +744,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &FUNCTION_SETTINGS,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "functionReturn",
@@ -546,16 +755,18 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[],
             settings: &FUNCTION_SETTINGS,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "callFunction",
             label: "Call Function",
             category: "Functions",
-            description: "Runs a function of this script with its inputs, then goes on; its outputs are what the function gave back.",
-            inputs: &[RUN],
+            description: "Runs a function of this script with its inputs, then goes on; its outputs are what the function gave back. With a component linked, a function of that component's script (Script), at once with these inputs: its outputs are what it gave back, and Called says whether it ran (a component that is none or gone gives zeros).",
+            inputs: &[RUN, fields::CALL_COMPONENT_IN],
             outputs: &[THEN],
-            settings: &FUNCTION_SETTINGS,
+            settings: &CALL_SETTINGS,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "eventStart",
@@ -566,6 +777,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &EVENT_SETTINGS,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "triggerEvent",
@@ -576,6 +788,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[EVENT_SETTINGS[0], EVENT_SETTINGS[1], OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         node(
             "thisComponent",
@@ -585,6 +798,39 @@ pub const CATALOG: Catalog = Catalog {
             &[],
             &[pin("component", "Component", PinType::Component)],
         ),
+        NodeDef {
+            kind: fields::AS_KIND,
+            label: "As Component",
+            category: "Find",
+            description: fields::AS,
+            inputs: &[fields::ANY_COMPONENT_IN],
+            outputs: &[pin("found", "Found", Bool), pin("component", "Component", PinType::Component)],
+            settings: &[fields::AS_TYPE, fields::BASES],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "componentField",
+            label: "Get Field",
+            category: "Components",
+            description: members::GET_FIELD,
+            inputs: &[members::COMPONENT_IN],
+            outputs: &[pin("value", "Value", Float)],
+            settings: &[members::TYPE, members::FIELD, fields::FIELDS, fields::BASES],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "setComponentField",
+            label: "Set Field",
+            category: "Components",
+            description: members::SET_FIELD,
+            inputs: &[RUN, members::COMPONENT_IN, number("value", "Value", Float, 0.0)],
+            outputs: &[THEN],
+            settings: &[members::TYPE, members::FIELD, fields::FIELDS, fields::BASES],
+            unique: false,
+            ..NodeDef::BASE
+        },
         node(
             "componentObject",
             "Object of Component",
@@ -602,6 +848,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &COMPONENT_EVENT_SETTINGS,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "subscribeEvent",
@@ -612,6 +859,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &COMPONENT_EVENT_SETTINGS,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "unsubscribeEvent",
@@ -622,6 +870,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &COMPONENT_EVENT_SETTINGS,
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "componentEventStart",
@@ -632,9 +881,20 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &COMPONENT_EVENT_SETTINGS,
             unique: false,
+            ..NodeDef::BASE
         },
-        list_node("getList", "Get List", "The list itself, to pass on: into a list node, a function or an event.", &[], &[LIST]),
-        list_node("listAdd", "Add to List", "Puts the value at the end of the list: the one linked in, else the one named.", &[RUN, LIST, VALUE_IN], &[THEN]),
+        NodeDef {
+            kind: "getList",
+            label: "Get List",
+            category: "Lists",
+            description: "A list this script declares, named in List, to pass on: into a list node, a function or an event.",
+            inputs: &[],
+            outputs: &[LIST],
+            settings: &LIST_SETTINGS,
+            unique: false,
+            ..NodeDef::BASE
+        },
+        list_node("listAdd", "Add to List", "Puts the value at the end of the list linked in.", &[RUN, LIST, VALUE_IN], &[THEN]),
         list_node(
             "listInsert",
             "Insert into List",
@@ -679,11 +939,21 @@ pub const CATALOG: Catalog = Catalog {
             &[RUN, LIST],
             &[pin("each", "Each", Flow), VALUE_OUT, pin("index", "Index", PinType::Int), THEN],
         ),
-        map_node("getMap", "Get Map", "The map itself, to pass on: into a map node, a function or an event.", &[], &[MAP]),
+        NodeDef {
+            kind: "getMap",
+            label: "Get Map",
+            category: "Maps",
+            description: "A map this script declares, named in Map, to pass on: into a map node, a function or an event.",
+            inputs: &[],
+            outputs: &[MAP],
+            settings: &MAP_SETTINGS,
+            unique: false,
+            ..NodeDef::BASE
+        },
         map_node(
             "mapSet",
             "Set Map Value",
-            "Keeps the value under the key, in place of what was there, in the map linked in, else the one named.",
+            "Keeps the value under the key, in place of what was there, in the map linked in.",
             &[RUN, MAP, KEY, VALUE_IN],
             &[THEN],
         ),
@@ -733,6 +1003,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "mouseDown",
@@ -741,8 +1012,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "True while the mouse button (Left, Right or Middle) is held.",
             inputs: &[],
             outputs: &[pin("down", "Held", Bool)],
-            settings: &[SettingDef { name: "button", label: "Button", kind: SettingKind::Name("Left") }],
+            settings: &[SettingDef { name: "button", label: "Button", kind: SettingKind::Name("Left"), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "positionOf",
@@ -753,6 +1025,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("position", "Position", Vec3)],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setPositionOf",
@@ -763,6 +1036,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "spawn",
@@ -771,8 +1045,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Places a copy of a prefab file at a world position, after this step. A prefab linked into File (a Prefab variable or property, say) comes before the one chosen here.",
             inputs: &[RUN, FILE_PIN, vector("position", "Position", [0.0; 3])],
             outputs: &[THEN],
-            settings: &[SettingDef { name: "prefab", label: "Prefab File", kind: SettingKind::Text("") }],
+            settings: &[SettingDef::new("prefab", "Prefab File", SettingKind::Text("")).file(&["bprefab"])],
             unique: false,
+            ..NodeDef::BASE
         },
         node("thisObject", "This Object", "Find", "The object this script runs on.", &[], &[pin("object", "Object", PinType::Object)]),
         NodeDef {
@@ -784,6 +1059,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[],
             settings: &[fields::DATA_SHAPE, fields::FIELDS],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "findNamed",
@@ -792,8 +1068,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "The first object with this name, in hierarchy order, as the step began. Found is false when there is none.",
             inputs: &[text("named", "Name", "")],
             outputs: &[pin("object", "Object", PinType::Object), pin("found", "Found", Bool)],
-            settings: &[SettingDef { name: "name", label: "Name", kind: SettingKind::Text("Player") }],
+            settings: &[SettingDef { name: "name", label: "Name", kind: SettingKind::Text("Player"), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "findWith",
@@ -804,6 +1081,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("object", "Object", PinType::Object), pin("found", "Found", Bool)],
             settings: &[KIND],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "countWith",
@@ -814,6 +1092,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("count", "Count", PinType::Int)],
             settings: &[KIND],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "forEachWith",
@@ -824,6 +1103,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("each", "Each", Flow), pin("object", "Object", PinType::Object), pin("index", "Index", PinType::Int), THEN],
             settings: &[KIND],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "destroyObject",
@@ -834,6 +1114,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "getComponent",
@@ -842,8 +1123,9 @@ pub const CATALOG: Catalog = Catalog {
             description: fields::GET,
             inputs: &[TARGET],
             outputs: &[],
-            settings: &[fields::COMPONENT, fields::FIELDS],
+            settings: &[fields::COMPONENT, fields::FIELDS, fields::BASES],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "tryGetComponent",
@@ -852,18 +1134,20 @@ pub const CATALOG: Catalog = Catalog {
             description: fields::TRY_GET,
             inputs: &[TARGET],
             outputs: &[pin("found", "Found", Bool)],
-            settings: &[fields::COMPONENT, fields::FIELDS],
+            settings: &[fields::COMPONENT, fields::FIELDS, fields::BASES],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setComponent",
-            label: "Set Component",
+            label: "Set Component Values",
             category: "Actions",
             description: fields::SET,
             inputs: &[RUN, TARGET],
             outputs: &[THEN],
-            settings: &[fields::COMPONENT, fields::FIELDS],
+            settings: &[fields::COMPONENT, fields::FIELDS, fields::BASES],
             unique: false,
+            ..NodeDef::BASE
         },
         action("playSound", "Play Sound", "Plays the Audio Source of the linked object (else this object), after this step.", &[RUN, TARGET]),
         action("stopSound", "Stop Sound", "Stops the sounds the linked object (else this object) plays, after this step.", &[RUN, TARGET]),
@@ -879,6 +1163,38 @@ pub const CATALOG: Catalog = Catalog {
             "Stops the Keyframe Animation of the linked object (else this object) where it is, after this step.",
             &[RUN, TARGET],
         ),
+        action(
+            "playCutscene",
+            "Play Cutscene",
+            "Plays the cutscene of the linked object's Cutscene Player (else this object's) from its start, after this step. Its scripts hear cutsceneStarted.",
+            &[RUN, TARGET],
+        ),
+        action(
+            "stopCutscene",
+            "Stop Cutscene",
+            "Stops the cutscene of the linked object's Cutscene Player (else this object's) where it is, after this step; the scene's own camera shows again.",
+            &[RUN, TARGET],
+        ),
+        action(
+            "pauseCutscene",
+            "Pause Cutscene",
+            "Pauses the cutscene of the linked object's Cutscene Player (else this object's) where it is, or with Paused off goes on with it, after this step.",
+            &[RUN, TARGET, PinDef::with("paused", "Paused", Bool, PinDefault::Bool(true))],
+        ),
+        action(
+            "seekCutscene",
+            "Move Cutscene To",
+            "Moves the cutscene of the linked object's Cutscene Player (else this object's) to Seconds from its start, after this step. Going forward sends the messages it passes, in order, and plays none of its sounds.",
+            &[RUN, TARGET, number("seconds", "Seconds", Float, 0.0)],
+        ),
+        node(
+            "cutscenePlaying",
+            "Cutscene Playing",
+            "Actions",
+            "True while the cutscene of the linked object's Cutscene Player (else this object's) plays, as of the last step: not once it was stopped, paused, or reached its end.",
+            &[TARGET],
+            &[pin("playing", "Playing", Bool)],
+        ),
         NodeDef {
             kind: "playSoundAt",
             label: "Play Sound At",
@@ -886,8 +1202,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Plays a sound file once from a world position, after this step, heard from the first camera. A sound linked into File (a Sound variable or property, say) comes before the one chosen here.",
             inputs: &[RUN, FILE_PIN, vector("position", "Position", [0.0; 3]), number("volume", "Volume", Float, 1.0)],
             outputs: &[THEN],
-            settings: &[SettingDef { name: "sound", label: "Sound File", kind: SettingKind::Text("") }],
+            settings: &[SettingDef::new("sound", "Sound File", SettingKind::Text("")).file(bayleaf_graph::SOUND_EXTENSIONS)],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "loadScene",
@@ -898,6 +1215,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[SCENE_FILE],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "unloadScene",
@@ -908,6 +1226,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[SCENE_FILE],
             unique: false,
+            ..NodeDef::BASE
         },
         action("destroySelf", "Destroy This Object", "Deletes this object and its children after this step.", &[RUN]),
         NodeDef {
@@ -919,6 +1238,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("value", "Value", Float), pin("set", "Is Set", Bool)],
             settings: &[STATE_NAME, STATE_SCOPE, STATE_PLAYER],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setGameValue",
@@ -929,6 +1249,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[STATE_NAME, STATE_SCOPE, STATE_PLAYER],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "changeGameValue",
@@ -939,6 +1260,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[STATE_NAME, STATE_SCOPE, STATE_PLAYER],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setInputMap",
@@ -948,10 +1270,11 @@ pub const CATALOG: Catalog = Catalog {
             inputs: &[RUN],
             outputs: &[THEN],
             settings: &[
-                SettingDef { name: "map", label: "Map", kind: SettingKind::Name("Menu") },
-                SettingDef { name: "scope", label: "Scope", kind: SettingKind::Choice(&["Project", "This Object"]) },
+                SettingDef { name: "map", label: "Map", kind: SettingKind::Name("Menu"), ..SettingDef::BASE },
+                SettingDef { name: "scope", label: "Scope", kind: SettingKind::Choice(&["Project", "This Object"]), ..SettingDef::BASE },
             ],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "endGame",
@@ -962,6 +1285,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "gameText",
@@ -972,6 +1296,18 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("text", "Text", PinType::Text)],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "gameTextCount",
+            label: "Game Text by Count",
+            category: "Game",
+            description: "The text of Key for Count things, in the form the language the game plays in uses for that many: the key with .one, .few, .other and so on after it (each language has its own forms), else the key's text; {count} in it becomes Count.",
+            inputs: &[text("key", "Key", "shop.apples"), PinDef::with("count", "Count", PinType::Int, PinDefault::Int(1))],
+            outputs: &[pin("text", "Text", PinType::Text)],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "language",
@@ -982,6 +1318,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("code", "Language", PinType::Text)],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setLanguage",
@@ -992,6 +1329,89 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "groupVolume",
+            label: "Group Volume",
+            category: "Game",
+            description: "The volume of the project's sound group named Group (Music, Effects, Voices or one of its own), 0 to 1, as the game's settings set it; 0 when the project has no such group.",
+            inputs: &[text("group", "Group", "Music")],
+            outputs: &[pin("volume", "Volume", PinType::Float)],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "saveGame",
+            label: "Save Game",
+            category: "Game",
+            description: "Saves the game to the slot named Slot after this step, with Label to show in a list of saves (and a small picture of the game when With Picture is on): the objects with a Saved Object keep what it says, and the game's and players' values. A slot of that name is saved over. A name that cannot be a slot's (1 to 64 letters, digits, spaces, - _ and ., starting with a letter or digit) saves nothing.",
+            inputs: &[RUN, text("slot", "Slot", "slot1"), text("label", "Label", ""), PinDef::with("picture", "With Picture", Bool, PinDefault::Bool(false))],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "setGroupVolume",
+            label: "Set Group Volume",
+            category: "Game",
+            description: "Sets the volume of the sound group named Group, 0 to 1, as a settings menu does: its sounds and the groups in it follow at once, and the game keeps it for its next plays. A group the project does not have changes nothing.",
+            inputs: &[RUN, text("group", "Group", "Music"), number("volume", "Volume", Float, 1.0)],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "loadGame",
+            label: "Load Game",
+            category: "Game",
+            description: "Loads the slot named Slot after this step: its scene starts again and its objects take the state the slot kept; then every script runs On Loaded. A slot not listed when the step began loads nothing.",
+            inputs: &[RUN, text("slot", "Slot", "slot1")],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "deleteSave",
+            label: "Delete Save",
+            category: "Game",
+            description: "Deletes the slot named Slot after this step. A slot not listed when the step began is left alone.",
+            inputs: &[RUN, text("slot", "Slot", "slot1")],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "saveSlots",
+            label: "Slots",
+            category: "Game",
+            description: "The game's save slots, newest first: how many there are, and the name, label and time (as 2026-12-15T10:30:00Z, UTC) of the one at Index (0 the newest; empty past the last). A slot saved in this step is listed from the next.",
+            inputs: &[number("index", "Index", PinType::Int, 0.0)],
+            outputs: &[
+                pin("count", "Count", PinType::Int),
+                pin("name", "Name", PinType::Text),
+                pin("label", "Label", PinType::Text),
+                pin("savedAt", "Saved At", PinType::Text),
+            ],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "gameLoaded",
+            label: "On Loaded",
+            category: "Events",
+            description: "Runs when a save was loaded, after the objects took the state it kept, in every script.",
+            inputs: &[],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "playParticles",
@@ -1002,6 +1422,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "stopParticles",
@@ -1012,6 +1433,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "burstParticles",
@@ -1022,6 +1444,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "playClip",
@@ -1038,6 +1461,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "stopClip",
@@ -1048,6 +1472,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setAnimationNumber",
@@ -1058,6 +1483,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[ANIMATION_PARAMETER, OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setMorphWeight",
@@ -1068,6 +1494,40 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[MORPH, OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "setLimbWeight",
+            label: "Set Limb Weight",
+            category: "Animation",
+            description: "Sets how much the limb of the object's Inverse Kinematics that ends at the joint in Limb Ends At reaches: 0 as animated, 1 all the way. Which object: as Play Clip.",
+            inputs: &[RUN, TARGET, PinDef::with("weight", "Weight", PinType::Float, PinDefault::Float(1.0))],
+            outputs: &[THEN],
+            settings: &[LIMB, OBJECT_NAME],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "setLimbTarget",
+            label: "Set Limb Target",
+            category: "Animation",
+            description: "Sets the object that the limb ending at the joint in Limb Ends At reaches for (none when Reach For is not linked). Which object: as Play Clip.",
+            inputs: &[RUN, TARGET, pin("reach", "Reach For", PinType::Object)],
+            outputs: &[THEN],
+            settings: &[LIMB, OBJECT_NAME],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "setLimp",
+            label: "Set Limp",
+            category: "Animation",
+            description: "Turns the object's Skeleton Bodies limp, so they fall and the model follows them, or back to following its animation. Which object: as Play Clip.",
+            inputs: &[RUN, TARGET, PinDef::with("limp", "Limp", Bool, PinDefault::Bool(true))],
+            outputs: &[THEN],
+            settings: &[OBJECT_NAME],
+            unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setAnimationFlag",
@@ -1078,6 +1538,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[ANIMATION_PARAMETER, OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "triggerAnimation",
@@ -1088,6 +1549,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[ANIMATION_PARAMETER, OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "animationState",
@@ -1098,6 +1560,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("state", "State", PinType::Text), pin("running", "In States", Bool)],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "jointPosition",
@@ -1106,8 +1569,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Where the joint named in Joint of the object's model is in the world, as the last step posed it (Found is false when the object is not animated or has no such joint). Which object: as Play Clip.",
             inputs: &[TARGET],
             outputs: &[pin("position", "Position", Vec3), pin("found", "Found", Bool)],
-            settings: &[SettingDef { name: "joint", label: "Joint", kind: SettingKind::Text("") }, OBJECT_NAME],
+            settings: &[SettingDef { name: "joint", label: "Joint", kind: SettingKind::Text(""), ..SettingDef::BASE }, OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "interfacePressed",
@@ -1118,6 +1582,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[ELEMENT],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "interfaceChanged",
@@ -1128,6 +1593,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN, pin("value", "Value", Float)],
             settings: &[ELEMENT],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setInterfaceValue",
@@ -1138,6 +1604,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[ELEMENT, OBJECT_NAME, INTERFACE_TYPE],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "showInterface",
@@ -1146,8 +1613,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Shows or hides the element named in Element, or the whole interface when Element is empty. Which interface: as Set Interface Value.",
             inputs: &[RUN, TARGET, PinDef::with("visible", "Visible", Bool, PinDefault::Bool(true))],
             outputs: &[THEN],
-            settings: &[SettingDef { name: "element", label: "Element", kind: SettingKind::Text("") }, OBJECT_NAME],
+            settings: &[SettingDef { name: "element", label: "Element", kind: SettingKind::Text(""), ..SettingDef::BASE }, OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "addInterfaceElement",
@@ -1157,11 +1625,12 @@ pub const CATALOG: Catalog = Catalog {
             inputs: &[RUN, TARGET, text("name", "Name", "Item")],
             outputs: &[THEN],
             settings: &[
-                SettingDef { name: "into", label: "Into", kind: SettingKind::Text("") },
-                SettingDef { name: "what", label: "What", kind: SettingKind::Text("button") },
+                SettingDef { name: "into", label: "Into", kind: SettingKind::Text(""), ..SettingDef::BASE },
+                SettingDef { name: "what", label: "What", kind: SettingKind::Text("button"), ..SettingDef::BASE },
                 OBJECT_NAME,
             ],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "interfaceValue",
@@ -1172,6 +1641,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("value", "Value", Float), pin("found", "Found", Bool)],
             settings: &[ELEMENT, OBJECT_NAME, INTERFACE_TYPE],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "removeInterfaceElement",
@@ -1182,6 +1652,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "walk",
@@ -1192,6 +1663,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "jump",
@@ -1202,16 +1674,41 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
-        node("onGround", "On Ground", "Physics", "True while this object's character stands on something.", &[], &[pin("grounded", "On Ground", Bool)]),
-        node(
-            "characterVelocity",
-            "Character Velocity",
-            "Physics",
-            "The velocity this object's character carries from step to step, as the step began: what jumps, gravity and pushes gave it, without its walking (0 when it is not a character).",
-            &[],
-            &[pin("velocity", "Velocity", Vec3)],
-        ),
+        NodeDef {
+            kind: "dropThrough",
+            label: "Drop Through",
+            category: "Physics",
+            description: "Lets a 2D character (the linked object, else the first one named in Object Name, else this object) drop down through the one-way colliders and tiles it stands on, for some seconds (at most 5).",
+            inputs: &[RUN, TARGET, number("seconds", "Seconds", Float, 0.25)],
+            outputs: &[THEN],
+            settings: &[OBJECT_NAME],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "onGround",
+            label: "On Ground",
+            category: "Physics",
+            description: "True while a character stands on something (the linked object or Character, else the first one named in Object Name, else this object).",
+            inputs: &[TARGET],
+            outputs: &[pin("grounded", "On Ground", Bool)],
+            settings: &[OBJECT_NAME],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "characterVelocity",
+            label: "Character Velocity",
+            category: "Physics",
+            description: "The velocity a character carries from step to step (the linked object or Character, else the first one named in Object Name, else this object), as the step began: what jumps, gravity and pushes gave it, without its walking (0 when it is not a character).",
+            inputs: &[TARGET],
+            outputs: &[pin("velocity", "Velocity", Vec3)],
+            settings: &[OBJECT_NAME],
+            unique: false,
+            ..NodeDef::BASE
+        },
         NodeDef {
             kind: "setCharacterVelocity",
             label: "Set Character Velocity",
@@ -1221,6 +1718,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "pushCharacter",
@@ -1231,6 +1729,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         node(
             "gravity",
@@ -1249,6 +1748,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setVelocity",
@@ -1259,15 +1759,19 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
-        node(
-            "velocity",
-            "Velocity",
-            "Physics",
-            "This object's physics velocity as the step began (0 without a body).",
-            &[],
-            &[pin("velocity", "Velocity", Vec3)],
-        ),
+        NodeDef {
+            kind: "velocity",
+            label: "Velocity",
+            category: "Physics",
+            description: "A physics body's velocity as the step began (the linked object or Rigid Body, else the first one named in Object Name, else this object; 0 without a body).",
+            inputs: &[TARGET],
+            outputs: &[pin("velocity", "Velocity", Vec3)],
+            settings: &[OBJECT_NAME],
+            unique: false,
+            ..NodeDef::BASE
+        },
         NodeDef {
             kind: "findPath",
             label: "Find Path",
@@ -1277,6 +1781,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("found", "Found", Bool), pin("next", "Next Corner", Vec3), pin("corners", "Corners", PinType::Int)],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "moveTo",
@@ -1287,6 +1792,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "stopMoving",
@@ -1297,6 +1803,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
+            ..NodeDef::BASE
         },
         node(
             "arrived",
@@ -1306,26 +1813,6 @@ pub const CATALOG: Catalog = Catalog {
             &[],
             &[pin("arrived", "Arrived", Bool), pin("moving", "Moving", Bool), pin("noPath", "No Path", Bool)],
         ),
-        NodeDef {
-            kind: "splineAt",
-            label: "Point on Spline",
-            category: "Splines",
-            description: "Where the Spline of the linked object (else the first one named in Object Name, else this object) is, Distance world units along it from its first point, as the step began: the point, the way the spline runs there and its up, in world space. A closed spline goes round again; an open one holds at its ends. Found is false when the object has no Spline (or the Splines module is off), and the rest is 0.",
-            inputs: &[TARGET, number("distance", "Distance", Float, 0.0)],
-            outputs: &[pin("found", "Found", Bool), pin("point", "Point", Vec3), pin("direction", "Direction", Vec3), pin("up", "Up", Vec3)],
-            settings: &[OBJECT_NAME],
-            unique: false,
-        },
-        NodeDef {
-            kind: "splineLength",
-            label: "Spline Length",
-            category: "Splines",
-            description: "How long the Spline of the linked object (else the first one named in Object Name, else this object) is, in world units, as the step began; 0 without one.",
-            inputs: &[TARGET],
-            outputs: &[pin("length", "Length", Float)],
-            settings: &[OBJECT_NAME],
-            unique: false,
-        },
         NodeDef {
             kind: "raycast",
             label: "Cast Ray",
@@ -1340,6 +1827,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("hit", "Hit", Bool), pin("distance", "Hit Distance", Float), pin("point", "Hit Point", Vec3)],
             settings: &[LAYERS],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "forEachNear",
@@ -1350,6 +1838,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("each", "Each", Flow), pin("object", "Object", PinType::Object), pin("index", "Index", PinType::Int), THEN],
             settings: &[LAYERS],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "forEachInBox",
@@ -1360,6 +1849,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("each", "Each", Flow), pin("object", "Object", PinType::Object), pin("index", "Index", PinType::Int), THEN],
             settings: &[LAYERS],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "forEachRayHit",
@@ -1383,6 +1873,7 @@ pub const CATALOG: Catalog = Catalog {
             ],
             settings: &[LAYERS],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "layerOf",
@@ -1393,6 +1884,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[pin("name", "Layer", PinType::Text), pin("number", "Layer Number", PinType::Int)],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setLayer",
@@ -1401,8 +1893,20 @@ pub const CATALOG: Catalog = Catalog {
             description: "Puts the linked object (else this object) on the layer named in Layer (Project Settings > Layers) after this step. Physics meets only the layers the project's table says meet. A name the project has not given stops the script with a reason.",
             inputs: &[RUN, TARGET],
             outputs: &[THEN],
-            settings: &[SettingDef { name: "layer", label: "Layer", kind: SettingKind::Text("Default") }],
+            settings: &[SettingDef { name: "layer", label: "Layer", kind: SettingKind::Text("Default"), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "setSpriteImage",
+            label: "Set Sprite Image",
+            category: "Actions",
+            description: "Shows another image (PNG or JPEG) on the linked object's (else this object's) Sprite after this step, all of it: a file linked into File, else the one chosen here. In an exported game whose images went into sheets, the sprite shows the image's part of its sheet. An object without a Sprite says so in the console.",
+            inputs: &[RUN, TARGET, FILE_PIN],
+            outputs: &[THEN],
+            settings: &[SettingDef::new("image", "Image File", SettingKind::Text("")).file(bayleaf_assets::IMAGE_EXTENSIONS)],
+            unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "getLighting",
@@ -1413,6 +1917,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: LIGHTING_PINS,
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "setLighting",
@@ -1423,6 +1928,7 @@ pub const CATALOG: Catalog = Catalog {
             outputs: &[THEN],
             settings: &[],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "padStick",
@@ -1431,8 +1937,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "Where a gamepad stick (Left or Right) points, from -1 to 1 (x right, y up); 0 without a gamepad.",
             inputs: &[],
             outputs: &[pin("direction", "Direction", Vec3), pin("connected", "Gamepad Connected", Bool)],
-            settings: &[SettingDef { name: "stick", label: "Stick", kind: SettingKind::Name("Left") }],
+            settings: &[SettingDef { name: "stick", label: "Stick", kind: SettingKind::Name("Left"), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "padTrigger",
@@ -1441,8 +1948,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "How far a gamepad trigger (Left or Right) is pressed, from 0 to 1.",
             inputs: &[],
             outputs: &[pin("amount", "Amount", Float)],
-            settings: &[SettingDef { name: "trigger", label: "Trigger", kind: SettingKind::Name("Right") }],
+            settings: &[SettingDef { name: "trigger", label: "Trigger", kind: SettingKind::Name("Right"), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "padButton",
@@ -1451,8 +1959,9 @@ pub const CATALOG: Catalog = Catalog {
             description: "True while the gamepad button is held: South, East, West, North, LeftBumper, RightBumper, Select, Start, Up, Down, Left, Right and others.",
             inputs: &[],
             outputs: &[pin("down", "Held", Bool)],
-            settings: &[SettingDef { name: "button", label: "Button", kind: SettingKind::Name("South") }],
+            settings: &[SettingDef { name: "button", label: "Button", kind: SettingKind::Name("South"), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "keyDown",
@@ -1461,8 +1970,88 @@ pub const CATALOG: Catalog = Catalog {
             description: "True while the key is held (names like W, Space, ArrowUp).",
             inputs: &[],
             outputs: &[pin("down", "Held", Bool)],
-            settings: &[SettingDef { name: "key", label: "Key", kind: SettingKind::Name("Space") }],
+            settings: &[SettingDef { name: "key", label: "Key", kind: SettingKind::Name("Space"), ..SettingDef::BASE }],
             unique: false,
+            ..NodeDef::BASE
+        },
+        node(
+            "touches",
+            "Touches",
+            "Inputs",
+            "How many fingers are on the game view, and where the one at Index is (0 the first down), from -1 to 1 (x right, y up); Down is false past the last finger.",
+            &[number("index", "Index", PinType::Int, 0.0)],
+            &[pin("count", "Count", PinType::Int), pin("position", "Position", Vec3), pin("down", "Down", Bool)],
+        ),
+        node(
+            "gestures",
+            "Gestures",
+            "Inputs",
+            "What the fingers did in this step: a tap, a double tap, a long press (each true in the step it happens), a swipe's way (1 left, 2 right, 3 up, 4 down, 0 none), one finger dragging and how far it moved (in the view's units, y up), two fingers pinching (how far apart they are now over the last step: above 1 spreading) and turning (radians, counterclockwise), and where it happened.",
+            &[],
+            &[
+                pin("tapped", "Tapped", Bool),
+                pin("doubleTapped", "Double Tapped", Bool),
+                pin("longPressed", "Long Pressed", Bool),
+                pin("swipe", "Swipe", PinType::Int),
+                pin("dragging", "Dragging", Bool),
+                pin("drag", "Drag", Vec3),
+                pin("pinch", "Pinch", Float),
+                pin("turn", "Turn", Float),
+                pin("position", "Position", Vec3),
+            ],
+        ),
+        NodeDef {
+            kind: "vibratePad",
+            label: "Vibrate Gamepad",
+            category: "Inputs",
+            description: "Makes the gamepad vibrate after this step: its strong (low, heavy) and weak (high, light) motors, each 0 to 1, for Seconds (at most 10); a new one replaces the one before. Nothing happens where no gamepad can vibrate (Gamepad Can Vibrate says so).",
+            inputs: &[RUN, number("strong", "Strong", Float, 1.0), number("weak", "Weak", Float, 1.0), number("seconds", "Seconds", Float, 0.25)],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        node(
+            "padCanVibrate",
+            "Gamepad Can Vibrate",
+            "Inputs",
+            "True while a gamepad that can vibrate is connected here; false without one, or where the system or the browser cannot make it vibrate.",
+            &[],
+            &[pin("can", "Can Vibrate", Bool)],
+        ),
+        NodeDef {
+            kind: "rebindAction",
+            label: "Rebind Action",
+            category: "Inputs",
+            description: "Listens for a new binding for the action (Jump, or Player/Jump for a map that is not active) of the project's Input Map: the next key, mouse button, gamepad button or stick the player presses takes its binding at Slot (0 the first; one past the last adds one). What is held as it begins counts only once let go, Esc cancels, and no action reads while it listens. The player's bindings are kept between plays.",
+            inputs: &[RUN, number("slot", "Slot", PinType::Int, 0.0)],
+            outputs: &[THEN],
+            settings: &[ACTION],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        action("cancelRebind", "Cancel Rebind", "Stops listening for a new binding.", &[RUN]),
+        action(
+            "resetBindings",
+            "Reset Bindings",
+            "Gives the action named in Action its bindings from the Input Map again, or every action when Action is empty, and keeps that for the next plays.",
+            &[RUN, text("action", "Action", "")],
+        ),
+        NodeDef {
+            kind: "actionBindings",
+            label: "Action Bindings",
+            category: "Inputs",
+            description: "The action's bindings as a player reads them (Space, Gamepad South, Left Stick Up): how many, and the one at Index; whether rebinding listens now; and the actions of its map that share a binding with it (map/action, separated by commas), to warn the player.",
+            inputs: &[number("index", "Index", PinType::Int, 0.0)],
+            outputs: &[
+                pin("count", "Count", PinType::Int),
+                pin("name", "Name", PinType::Text),
+                pin("listening", "Listening", Bool),
+                pin("conflicts", "Shared With", PinType::Text),
+            ],
+            settings: &[ACTION],
+            unique: false,
+            ..NodeDef::BASE
         },
         node("add", "Add", "Math", "A + B.", &[number("a", "A", Any, 0.0), number("b", "B", Any, 0.0)], MATH_OUT),
         node("subtract", "Subtract", "Math", "A − B.", &[number("a", "A", Any, 0.0), number("b", "B", Any, 0.0)], MATH_OUT),
@@ -1560,20 +2149,27 @@ pub const CATALOG: Catalog = Catalog {
             inputs: &[],
             outputs: &[pin("value", "Value", PinType::Int)],
             settings: &[
-                SettingDef { name: "enum", label: "Enum", kind: SettingKind::Text("") },
-                SettingDef { name: "value", label: "Name", kind: SettingKind::Float(0.0) },
+                SettingDef { name: "enum", label: "Enum", kind: SettingKind::Text(""), ..SettingDef::BASE },
+                SettingDef { name: "value", label: "Name", kind: SettingKind::Float(0.0), ..SettingDef::BASE },
             ],
             unique: false,
+            ..NodeDef::BASE
         },
         NodeDef {
             kind: "toWhole",
             label: "To Whole Number",
             category: "Math",
-            description: "A number made whole: Nearest (halves away from zero), Down, Up or Toward Zero. Numbers past the 32-bit range stop at its ends.",
-            inputs: &[number("value", "Value", Float, 0.0)],
+            description: "A number made whole: Nearest (halves away from zero), Down, Up or Toward Zero. Numbers past the 32-bit range stop at its ends. A whole number stays as it is; true is 1 and false 0.",
+            inputs: &[number("value", "Value", PinType::Value, 0.0)],
             outputs: &[pin("result", "Result", PinType::Int)],
-            settings: &[SettingDef { name: "rounding", label: "Rounding", kind: SettingKind::Choice(&["Nearest", "Down", "Up", "Toward Zero"]) }],
+            settings: &[SettingDef {
+                name: "rounding",
+                label: "Rounding",
+                kind: SettingKind::Choice(&["Nearest", "Down", "Up", "Toward Zero"]),
+                ..SettingDef::BASE
+            }],
             unique: false,
+            ..NodeDef::BASE
         },
         node(
             "remainder",
@@ -1614,9 +2210,25 @@ pub const CATALOG: Catalog = Catalog {
             "numberToText",
             "To Text",
             "Text",
-            "A number (up to three decimals), a whole number (every digit) or a vector, as (x, y, z), written as text.",
-            &[number("value", "Value", Any, 0.0)],
+            "Any one value written as text: a number (up to three decimals), a whole number (every digit), a vector as (x, y, z), true or false, an object's name (none when there is no object) or text as it is.",
+            &[number("value", "Value", PinType::Value, 0.0)],
             TEXT_OUT,
+        ),
+        node(
+            "toNumber",
+            "To Number",
+            "Math",
+            "A whole number or true/false as a number: true is 1 and false 0. A number stays as it is; for text use Text to Number.",
+            &[number("value", "Value", PinType::Value, 0.0)],
+            &[pin("result", "Result", Float)],
+        ),
+        node(
+            "toTrueFalse",
+            "To True/False",
+            "Logic",
+            "Whether the value is something: a number or whole number other than 0, text that is not empty, or an object that is there.",
+            &[number("value", "Value", PinType::Value, 0.0)],
+            &[pin("result", "Result", Bool)],
         ),
         node(
             "textToNumber",
@@ -1686,8 +2298,105 @@ pub const CATALOG: Catalog = Catalog {
         node("lowerCase", "Lower Case", "Text", "The text with A to Z made a to z.", &[text("text", "Text", "")], TEXT_OUT),
         node("trimText", "Trim Text", "Text", "The text without spaces, tabs and line breaks at its start and end.", &[text("text", "Text", "")], TEXT_OUT),
         node("nameOf", "Name Of", "Text", "The name of the linked object, else this object.", &[TARGET], TEXT_OUT),
-    ],
+        NodeDef {
+            kind: "treeValue",
+            label: "Tree Value",
+            category: "Behaviour Trees",
+            description: "The value named in Name of the behaviour tree of the linked object, else this object, as the last step left it (while its tree calls this script with Run Function, as the tree holds it now), of the type chosen in Type: a number, whole number, true/false, vector, object or text (a file value gives its path). Zero, none or empty when the tree has no such value.",
+            inputs: &[TARGET],
+            outputs: TREE_VALUE_OUTPUTS[0],
+            settings: &[TREE_VALUE_NAME, TREE_VALUE_TYPE],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "setTreeValue",
+            label: "Set Tree Value",
+            category: "Behaviour Trees",
+            description: "Sets the value named in Name of the behaviour tree of the linked object, else this object, to Value, of the type chosen in Type, after this step (while its tree calls this script with Run Function, at once). A value the tree does not have, or of another type, is an error in the console.",
+            inputs: SET_TREE_VALUE_INPUTS[0],
+            outputs: &[THEN],
+            settings: &[TREE_VALUE_NAME, TREE_VALUE_TYPE],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "finishTreeTask",
+            label: "Finish Tree Task",
+            category: "Behaviour Trees",
+            description: "Finishes the Run Function task this object's behaviour tree waits on (one whose Finishes is When the Script Says): as succeeded when Succeeded is true, else as failed. While the tree calls this script, the tree goes on in the same tick. Nothing happens when no task waits.",
+            inputs: &[RUN, PinDef::with("succeeded", "Succeeded", Bool, PinDefault::Bool(true))],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
+        },
+    ]),
 };
+
+/// What a node's Object input works on while nothing is linked there and its Object Name (where
+/// it has one) is empty: this object for most nodes, every object for Send Message and Trigger
+/// Event; `None` where the node needs one (Position Of, Set Position Of). An object linked in that
+/// holds none stays none.
+pub fn unlinked_object(kind: &str) -> Option<&'static str> {
+    match kind {
+        "sendMessage" | "triggerEvent" => Some("Every Object"),
+        "positionOf" | "setPositionOf" => None,
+        _ => Some("This Object"),
+    }
+}
+
+/// The value of a behaviour tree that a Tree Value or Set Tree Value node names.
+const TREE_VALUE_NAME: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name(""), ..SettingDef::BASE };
+/// The types a Tree Value or Set Tree Value node reads or sets, as its Type says; its Value pin
+/// takes that type. A tree's lists and maps reach a script as a Run Function's inputs and outputs.
+pub const TREE_VALUE_TYPES: [&str; 6] = ["Number", "Whole Number", "True/False", "Vector", "Object", "Text"];
+const TREE_VALUE_TYPE: SettingDef = SettingDef { name: "type", label: "Type", kind: SettingKind::Choice(&TREE_VALUE_TYPES), ..SettingDef::BASE };
+/// Tree Value (reads) and Set Tree Value.
+pub const TREE_VALUE_KINDS: [&str; 2] = ["treeValue", "setTreeValue"];
+/// Tree Value's outputs, by type (as [`TREE_VALUE_TYPES`]).
+const TREE_VALUE_OUTPUTS: [&[PinDef]; 6] = [
+    &[pin("value", "Value", Float)],
+    &[pin("value", "Value", PinType::Int)],
+    &[pin("value", "Value", Bool)],
+    &[pin("value", "Value", Vec3)],
+    &[pin("value", "Value", PinType::Object)],
+    &[pin("value", "Value", PinType::Text)],
+];
+/// Set Tree Value's inputs, by type.
+const SET_TREE_VALUE_INPUTS: [&[PinDef]; 6] = [
+    &[RUN, TARGET, number("value", "Value", Float, 0.0)],
+    &[RUN, TARGET, PinDef::with("value", "Value", PinType::Int, PinDefault::Int(0))],
+    &[RUN, TARGET, PinDef::with("value", "Value", Bool, PinDefault::Bool(false))],
+    &[RUN, TARGET, vector("value", "Value", [0.0; 3])],
+    &[RUN, TARGET, pin("value", "Value", PinType::Object)],
+    &[RUN, TARGET, text("value", "Value", "")],
+];
+
+/// Which of [`TREE_VALUE_TYPES`] a Tree Value or Set Tree Value node holds: a number when unset.
+fn tree_value_type(node: &bayleaf_graph::Node) -> usize {
+    node.values.get("type").and_then(serde_json::Value::as_str).and_then(|t| TREE_VALUE_TYPES.iter().position(|x| *x == t)).unwrap_or(0)
+}
+
+/// The pins Tree Value and Set Tree Value take from their Type (the catalog's are a number's).
+pub(crate) fn tree_variant(node: &bayleaf_graph::Node) -> Option<&'static NodeDef> {
+    /// The definitions made so far: at most one per kind and type, so the leak is bounded.
+    static MADE: std::sync::Mutex<Vec<(bool, usize, &'static NodeDef)>> = std::sync::Mutex::new(Vec::new());
+    let at = tree_value_type(node);
+    if at == 0 {
+        return None;
+    }
+    let set = node.kind == "setTreeValue";
+    let base = CATALOG.nodes.iter().find(|d| d.kind == node.kind)?;
+    let mut made = MADE.lock().ok()?;
+    if let Some((_, _, def)) = made.iter().find(|(s, a, _)| *s == set && *a == at) {
+        return Some(def);
+    }
+    let pins = if set { NodeDef { inputs: SET_TREE_VALUE_INPUTS.get(at)?, ..*base } } else { NodeDef { outputs: TREE_VALUE_OUTPUTS.get(at)?, ..*base } };
+    let def: &'static NodeDef = Box::leak(Box::new(pins));
+    made.push((set, at, def));
+    Some(def)
+}
 
 /// The nodes of one type each that Variable, Set Variable, Property and Set Property replaced
 /// (version 9), and Interface Value and Set Interface Value (version 12): not in the catalog, so no graph adds one, but a file before version 9 is upgraded
@@ -1703,6 +2412,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[THEN],
         settings: &[ELEMENT, OBJECT_NAME, INTERFACE_TYPE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "interfaceText",
@@ -1713,6 +2423,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[pin("text", "Text", PinType::Text)],
         settings: &[ELEMENT, OBJECT_NAME, INTERFACE_TYPE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "setVectorVariable",
@@ -1723,6 +2434,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[THEN],
         settings: &[VECTOR_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "vectorVariable",
@@ -1733,6 +2445,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[pin("value", "Value", Vec3)],
         settings: &[VECTOR_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "setFlag",
@@ -1743,6 +2456,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[THEN],
         settings: &[FLAG],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "flag",
@@ -1753,6 +2467,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[pin("value", "Value", Bool)],
         settings: &[FLAG],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "setWholeVariable",
@@ -1763,6 +2478,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[THEN],
         settings: &[WHOLE_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "wholeVariable",
@@ -1773,6 +2489,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[pin("value", "Value", PinType::Int)],
         settings: &[WHOLE_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "setTextVariable",
@@ -1783,6 +2500,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[THEN],
         settings: &[TEXT_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "textVariable",
@@ -1793,6 +2511,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[pin("value", "Value", PinType::Text)],
         settings: &[TEXT_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "setObjectVariable",
@@ -1803,6 +2522,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[THEN],
         settings: &[OBJECT_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "objectVariable",
@@ -1813,6 +2533,29 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[pin("value", "Value", PinType::Object), pin("found", "Found", Bool)],
         settings: &[OBJECT_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
+    },
+    NodeDef {
+        kind: "setComponentVariable",
+        label: "Set Component Variable",
+        category: "Variables",
+        description: "Keeps a component under a name, for this script on this object, from step to step. It starts as none.",
+        inputs: &[RUN, pin("value", "Value", PinType::Component)],
+        outputs: &[THEN],
+        settings: &[OBJECT_VARIABLE],
+        unique: false,
+        ..NodeDef::BASE
+    },
+    NodeDef {
+        kind: "componentVariable",
+        label: "Component Variable",
+        category: "Variables",
+        description: "The component Set Component Variable last kept under this name; none (Found false) before that, or once its object is gone.",
+        inputs: &[],
+        outputs: &[pin("value", "Value", PinType::Component), pin("found", "Found", Bool)],
+        settings: &[OBJECT_VARIABLE],
+        unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "setColorVariable",
@@ -1823,6 +2566,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[THEN],
         settings: &[COLOR_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     NodeDef {
         kind: "colorVariable",
@@ -1833,6 +2577,7 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[pin("value", "Value", PinType::Color)],
         settings: &[COLOR_VARIABLE],
         unique: false,
+        ..NodeDef::BASE
     },
     get_property!("wholeProperty", "Whole Number Property", "A whole-number property: set per object in the Inspector, else its default.", PinType::Int),
     get_property!("flagProperty", "True/False Property", "A true/false property: set per object in the Inspector, else its default.", Bool),
@@ -1848,6 +2593,29 @@ const TYPED_NODES: &[NodeDef] = &[
         outputs: &[pin("value", "Value", PinType::Object), pin("found", "Found", Bool)],
         settings: &[PROPERTY_NAME],
         unique: false,
+        ..NodeDef::BASE
+    },
+    NodeDef {
+        kind: "componentProperty",
+        label: "Component Property",
+        category: "Properties",
+        description: "A component property; properties cannot hold components yet, so this does not compile.",
+        inputs: &[],
+        outputs: &[pin("value", "Value", PinType::Component), pin("found", "Found", Bool)],
+        settings: &[PROPERTY_NAME],
+        unique: false,
+        ..NodeDef::BASE
+    },
+    NodeDef {
+        kind: "setComponentProperty",
+        label: "Set Component Property",
+        category: "Properties",
+        description: "Sets a component property; properties cannot hold components yet, so this does not compile.",
+        inputs: &[RUN, pin("value", "Value", PinType::Component)],
+        outputs: &[THEN],
+        settings: &[PROPERTY_NAME],
+        unique: false,
+        ..NodeDef::BASE
     },
     set_property!(
         "setWholeProperty",
@@ -1932,6 +2700,10 @@ struct Compiler<'g> {
     /// Where each property's name is placed, once per name, so a module that runs many objects can
     /// keep each property's value as last read.
     property_keys: std::collections::BTreeMap<String, (u32, u32)>,
+    /// The module gets trace points ([`compile_traced`]).
+    trace: bool,
+    /// Where each input's name a trace point names is placed, once per name.
+    trace_keys: std::collections::BTreeMap<String, (u32, u32)>,
 }
 
 /// Compiles a visual script into a WebAssembly module.
@@ -1945,8 +2717,14 @@ fn typed_variable_kinds(ty: VariableType) -> [&'static str; 2] {
         VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => ["textVariable", "setTextVariable"],
         VariableType::Object => ["objectVariable", "setObjectVariable"],
         VariableType::Color => ["colorVariable", "setColorVariable"],
+        VariableType::Component(_) => COMPONENT_VARIABLE_KINDS,
     }
 }
+
+/// The node kinds the compiler reads a component variable's Variable and Set Variable as.
+pub(crate) const COMPONENT_VARIABLE_KINDS: [&str; 2] = ["componentVariable", "setComponentVariable"];
+/// The node kinds a component property's Property and Set Property would be (they do not compile).
+const COMPONENT_PROPERTY_KINDS: [&str; 2] = ["componentProperty", "setComponentProperty"];
 
 /// The Property and Set Property node kinds for each property type.
 fn typed_property_kinds(ty: VariableType) -> [&'static str; 2] {
@@ -1958,6 +2736,7 @@ fn typed_property_kinds(ty: VariableType) -> [&'static str; 2] {
         VariableType::Color => ["colorProperty", "setColorProperty"],
         VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => ["textProperty", "setTextProperty"],
         VariableType::Object => ["objectProperty", "setObjectProperty"],
+        VariableType::Component(_) => COMPONENT_PROPERTY_KINDS,
     }
 }
 
@@ -1994,6 +2773,8 @@ pub fn scene_property_type(ty: VariableType) -> PropertyType {
         VariableType::Sound => PropertyType::Sound,
         VariableType::Material => PropertyType::Material,
         VariableType::Data => PropertyType::Data,
+        // Not a property type yet (`NO_COMPONENT_PROPERTIES`): its object, as close as there is.
+        VariableType::Component(_) => PropertyType::Object,
     }
 }
 
@@ -2067,6 +2848,10 @@ fn upgrade(graph: &mut Graph, read: u32) {
     if read < 12 {
         typed::upgrade_interface(graph);
     }
+    // Version 15: list and map nodes work only on what is linked in.
+    if read < 15 {
+        collections::upgrade_named(graph);
+    }
 }
 
 /// Before version 5: what each Property node kept goes to the declared properties (see [`upgrade`]).
@@ -2104,9 +2889,59 @@ pub fn compile(graph: &Graph) -> Result<Vec<u8>, Vec<Problem>> {
     wat::parse_str(&text).map_err(|e| vec![Problem::graph(format!("internal compiler error: {e}"))])
 }
 
+/// Compiles a visual script with trace points: before each action runs, and as each input reads a
+/// value through its link, the module tells the host (`debug_node`, `debug_number`, `debug_whole`,
+/// `debug_text`), but only while the host has set the module's exported global `bayleaf_debug`
+/// to 1. The editor's play mode loads scripts this way; exported games and the player never do, so
+/// there they cost nothing, and in the editor a script nobody watches pays one test of that global
+/// per trace point.
+pub fn compile_traced(graph: &Graph) -> Result<Vec<u8>, Vec<Problem>> {
+    let text = to_wat_traced(graph)?;
+    wat::parse_str(&text).map_err(|e| vec![Problem::graph(format!("internal compiler error: {e}"))])
+}
+
 /// The WebAssembly text of a visual script.
 pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
-    graph.check(&CATALOG).map_err(|e| vec![Problem::graph(e.to_string())])?;
+    to_wat_with(graph, false)
+}
+
+/// The WebAssembly text of a visual script with trace points ([`compile_traced`]).
+pub fn to_wat_traced(graph: &Graph) -> Result<String, Vec<Problem>> {
+    to_wat_with(graph, true)
+}
+
+/// On Key Pressed and On Action Pressed: `code` runs when the key or action is down now and was not
+/// in the last step, which a global of `state` remembers.
+fn pressed(c: &mut Compiler<'_>, event: &bayleaf_graph::Node, code: &str, update: &mut String, state: &mut Vec<String>) {
+    let held = if event.kind == "keyPressed" {
+        let key = c.setting_text(event.id, "key", "Space");
+        let (at, len) = c.text(key.as_bytes());
+        format!("(call $key_down (i32.const {at}) (i32.const {len}))")
+    } else {
+        let action = c.setting_text(event.id, "action", "Jump");
+        let (at, len) = c.text(action.as_bytes());
+        format!("(f32.gt (call $action (i32.const {at}) (i32.const {len})) (f32.const 0.5))")
+    };
+    let was = format!("$was_{}", event.id);
+    state.push(format!("(global {was} (mut i32) (i32.const 0))"));
+    let _ = writeln!(update, "    (if (i32.and {held} (i32.eqz (global.get {was})))\n      (then\n{code}      ))\n    (global.set {was} {held})");
+}
+
+/// The globals of component variables: each keeps its object by reference (as an object variable
+/// does) and its place.
+fn component_globals(c: &Compiler<'_>, graph: &Graph) -> String {
+    let names: std::collections::BTreeSet<String> = graph
+        .nodes
+        .iter()
+        .filter(|n| COMPONENT_VARIABLE_KINDS.contains(&n.kind.as_str()))
+        .map(|n| c.setting_text(n.id, "name", "thing"))
+        .chain(graph.variables.iter().filter(|v| v.ty.is_component() && v.shape.is_single()).map(|v| v.name.clone()))
+        .collect();
+    names.iter().map(|name| format!("  (global $cmp_{name} (mut i64) (i64.const 0))\n")).collect()
+}
+
+fn to_wat_with(graph: &Graph, trace: bool) -> Result<String, Vec<Problem>> {
+    graph.check(catalog()).map_err(|e| vec![Problem::graph(e.to_string())])?;
     let mismatched = typed::mismatched(graph);
     if !mismatched.is_empty() {
         return Err(mismatched);
@@ -2124,6 +2959,8 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
         globals: Vec::new(),
         text_vars: std::collections::BTreeMap::new(),
         property_keys: std::collections::BTreeMap::new(),
+        trace,
+        trace_keys: std::collections::BTreeMap::new(),
     };
     declare_storage(&mut c);
     let mut problems = Vec::new();
@@ -2141,19 +2978,7 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
             Ok(code) if event.kind == "start" => start.push_str(&code),
             Ok(code) if event.kind == "update" => update.push_str(&code),
             Ok(code) if event.kind == "keyPressed" || event.kind == "actionPressed" => {
-                // Runs when the key or action is down now and was not in the last step.
-                let held = if event.kind == "keyPressed" {
-                    let key = c.setting_text(event.id, "key", "Space");
-                    let (at, len) = c.text(key.as_bytes());
-                    format!("(call $key_down (i32.const {at}) (i32.const {len}))")
-                } else {
-                    let action = c.setting_text(event.id, "action", "Jump");
-                    let (at, len) = c.text(action.as_bytes());
-                    format!("(f32.gt (call $action (i32.const {at}) (i32.const {len})) (f32.const 0.5))")
-                };
-                let was = format!("$was_{}", event.id);
-                state.push(format!("(global {was} (mut i32) (i32.const 0))"));
-                let _ = writeln!(update, "    (if (i32.and {held} (i32.eqz (global.get {was})))\n      (then\n{code}      ))\n    (global.set {was} {held})");
+                pressed(&mut c, event, &code, &mut update, &mut state);
             }
             Ok(code) if event.kind == "actionReleased" => {
                 let action = c.setting_text(event.id, "action", "Jump");
@@ -2198,8 +3023,10 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
             return Err(vec![Problem::graph("the script is too large; reuse fewer shared chains")]);
         }
     }
+    let drawn = drawing::Events::compile(&mut c, graph, &mut problems);
     let functions = compile_functions(&mut c, &mut problems);
     answer_calls(&mut c, &functions, &mut message);
+    let answers = calls::call_answers(&mut c, &functions);
     // A variable node names one value, never a list or map.
     for node in graph.nodes.iter().filter(|n| VariableType::ALL.iter().any(|ty| typed_variable_kinds(*ty).contains(&n.kind.as_str()))) {
         let name = c.setting_text(node.id, "name", "");
@@ -2208,15 +3035,16 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
         }
     }
     // Nodes naming a property that is not declared still declare it, at the type's zero.
-    for node in graph.nodes.iter().filter(|n| typed_property_type(&n.kind).is_some()) {
+    for node in graph.nodes.iter().filter(|n| typed_property_type(&n.kind).is_some_and(|ty| !ty.is_component())) {
         if let Err(p) = c.property_of(node.id) {
             problems.push(p);
         }
     }
+    problems.extend(component_problems(graph));
     if !problems.is_empty() {
         return Err(problems);
     }
-    let description = description(graph, &c.properties).map_err(|p| vec![p])?;
+    let description = drawn.describe(description(graph, &c.properties).map_err(|p| vec![p])?);
     let (describe_at, describe_len) = c.text(description.as_bytes());
     let texts = starting_texts(&mut c);
     let pages = c.next.div_ceil(65536).max(1);
@@ -2265,13 +3093,14 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
     for (name, _) in named(VariableType::Object, "thing") {
         let _ = writeln!(out, "  (global $obj_{name} (mut i32) (i32.const 0))");
     }
+    out.push_str(&component_globals(&c, graph));
     for (name, (_, len)) in &c.text_vars {
         let _ = writeln!(out, "  (global $txt_{name} (mut i32) (i32.const {len}))");
     }
     for global in state.iter().chain(&c.globals) {
         let _ = writeln!(out, "  {global}");
     }
-    let layout = batch::Layout::of(out[kept_from..].lines().filter(|l| !l.trim().is_empty()), texts);
+    let layout = batch::Layout::of(out[kept_from..].lines().filter(|l| !l.trim().is_empty()), texts).filter(|_| drawn.is_empty());
     let _ = writeln!(out, "  (memory (export \"memory\") {pages})");
     for (at, bytes) in &c.data {
         let mut escaped = String::with_capacity(bytes.len() * 3);
@@ -2284,9 +3113,13 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
         out,
         "  (func (export \"bayleaf_describe\") (result i64) (i64.or (i64.shl (i64.const {describe_at}) (i64.const 32)) (i64.const {describe_len})))"
     );
-    out.push_str(&entry_points(graph, layout.as_ref(), heap, &fresh, [&init, &start, &update, &message]));
+    out.push_str(&entry_points(graph, layout.as_ref(), heap, &fresh, [&init, &start, &update, &message], answers.as_ref()));
+    out.push_str(&drawn.exports(&fresh));
     out.push_str(&functions);
     let mut out = without_unused_fields(out);
+    if c.trace {
+        out = with_trace_points(&out);
+    }
     // Running many objects, this object's transform, the time and the properties come from the
     // frame and the caches during an update of all.
     if layout.is_some() {
@@ -2311,11 +3144,20 @@ fn starting_texts(c: &mut Compiler<'_>) -> Vec<batch::TextSlot> {
 
 /// The exported functions that run the events' code (`init`, `start`, `update`, `message`): for every
 /// object of the file in one instance when the script can run that way (`layout`), else for one.
-fn entry_points(graph: &Graph, layout: Option<&batch::Layout>, heap: u32, fresh: &str, [init, start, update, message]: [&String; 4]) -> String {
+/// `answers` is the body of `bayleaf_call` and its locals, when other scripts can call a function of
+/// this one (see `calls::call_answers`).
+fn entry_points(
+    graph: &Graph,
+    layout: Option<&batch::Layout>,
+    heap: u32,
+    fresh: &str,
+    [init, start, update, message]: [&String; 4],
+    answers: Option<&(String, String)>,
+) -> String {
     let has_init = graph.nodes.iter().any(|n| n.kind == "init");
     let has_message = graph.nodes.iter().any(|n| takes_messages(&n.kind)) || graph.functions.iter().any(answers_call);
     if let Some(layout) = layout {
-        return layout.exports(heap, has_init.then_some(init.as_str()), start, update, has_message.then_some(message.as_str()));
+        return layout.exports(heap, has_init.then_some(init.as_str()), start, update, has_message.then_some(message.as_str()), answers);
     }
     let mut out = String::new();
     if has_init {
@@ -2326,21 +3168,39 @@ fn entry_points(graph: &Graph, layout: Option<&batch::Layout>, heap: u32, fresh:
     if has_message {
         let _ = writeln!(out, "  (func (export \"bayleaf_message\") (param $value f32)\n{fresh}    (global.set $message (local.get $value))\n{message}  )");
     }
+    if let Some((locals, body)) = answers {
+        let _ = writeln!(out, "  (func (export \"bayleaf_call\") (param $f i32) (result i32){locals}\n{fresh}{body}    (local.get $done))");
+    }
     out
 }
 
 /// The module without the component functions' imports and helpers when nothing in it reads or
 /// sets a component field: the host gathers every object's fields each step for scripts that
 /// import them, so a script that does not should not.
+///
+/// The same for the imports calling other scripts' functions (`call_function`, `call_text`) and
+/// answering such calls (`call_return`): a script that imports `call_function` runs alone when a step
+/// runs on several threads, so only one that calls should.
 fn without_unused_fields(module: String) -> String {
     let body = &module[PRELUDE.len()..];
-    let uses = ["(call $field_value", "(call $set_field", "(call $component_get", "(call $component_set"];
-    if uses.iter().any(|call| body.contains(call)) {
+    let unused_import = |name: &str| !body.contains(&format!("(call ${name} "));
+    let dropped: Vec<&str> = ["call_function", "call_text", "call_return"].into_iter().filter(|name| unused_import(name)).collect();
+    let uses = ["(call $field_value", "(call $set_field", "(call $component_get", "(call $component_set", "(call $builtin_component"];
+    let strip_fields = !uses.iter().any(|call| body.contains(call));
+    if !strip_fields && dropped.is_empty() {
         return module;
     }
     let mut prelude = String::with_capacity(PRELUDE.len());
     let mut skipping = false;
     for line in PRELUDE.lines() {
+        if dropped.iter().any(|name| line.contains(&format!("(import \"bayleaf\" \"{name}\""))) {
+            continue;
+        }
+        if !strip_fields {
+            prelude.push_str(line);
+            prelude.push('\n');
+            continue;
+        }
         if line.contains("(import \"bayleaf\" \"component_get\"") || line.contains("(import \"bayleaf\" \"component_set\"") {
             continue;
         }
@@ -2419,9 +3279,24 @@ impl Compiler<'_> {
         format!("(i64.const {})", (i64::from(at) << 32) | i64::from(len))
     }
 
-    /// A number, whole number or vector as text; a vector as "(x, y, z)".
+    /// Any one value as text: a vector as "(x, y, z)", true/false as "true" or "false", an object
+    /// as its name ("none" when there is none), text as it is.
     fn value_text(&mut self, node: u32, value: Val) -> Result<String, Problem> {
-        let Val::V([x, y, z]) = value else { return number_text(node, value) };
+        let [x, y, z] = match value {
+            Val::V(parts) => parts,
+            Val::B(b) => {
+                let (yes, no) = (self.literal("true"), self.literal("false"));
+                return Ok(format!("(select {yes} {no} {b})"));
+            }
+            Val::O(h) => {
+                let none = self.literal("none");
+                return Ok(format!("(call $name_or {h} {none})"));
+            }
+            Val::T(t) => return Ok(t),
+            Val::C(_) => return Err(Problem::on(node, "a component cannot be written as text; use Name Of on its object")),
+            Val::L(_) | Val::M(_) => return Err(Problem::on(node, "a list or map cannot be written as text; use List Item or Map Value")),
+            other => return number_text(node, other),
+        };
         let (open, comma, close) = (self.literal("("), self.literal(", "), self.literal(")"));
         let mut text = open;
         for (i, part) in [x, y, z].into_iter().enumerate() {
@@ -2431,6 +3306,36 @@ impl Compiler<'_> {
             text = format!("(call $join {text} (call $num_text {part}))");
         }
         Ok(format!("(call $join {text} {close})"))
+    }
+
+    /// A value an input reads through its link, telling the host as it passes (a trace point).
+    /// Lists, maps and components pass untold.
+    fn traced(&mut self, node: u32, pin: &str, value: Val) -> Val {
+        let (at, len) = match self.trace_keys.get(pin) {
+            Some(key) => *key,
+            None => {
+                let key = self.text(pin.as_bytes());
+                self.trace_keys.insert(pin.to_owned(), key);
+                key
+            }
+        };
+        let tell = |call: &str, extra: &str, expr: &str| format!("(call {call} (i32.const {node}) (i32.const {at}) (i32.const {len}){extra} {expr})");
+        match value {
+            Val::F(e) => Val::F(tell("$dbg_f", " (i32.const -1)", &e)),
+            Val::V(parts) => {
+                let mut k = 0;
+                Val::V(parts.map(|e| {
+                    let told = tell("$dbg_f", &format!(" (i32.const {k})"), &e);
+                    k += 1;
+                    told
+                }))
+            }
+            Val::I(e) => Val::I(tell("$dbg_i", " (i32.const 0)", &e)),
+            Val::B(e) => Val::B(tell("$dbg_i", " (i32.const 1)", &e)),
+            Val::O(e) => Val::O(tell("$dbg_i", " (i32.const 2)", &e)),
+            Val::T(e) => Val::T(tell("$dbg_t", "", &e)),
+            other @ (Val::C(_) | Val::L(_) | Val::M(_)) => other,
+        }
     }
 
     /// Places bytes followed by `room` free bytes.
@@ -2477,7 +3382,7 @@ impl Compiler<'_> {
     /// The text of a name setting (or its default, as the editor shows it) placed in memory, or a
     /// problem when it is empty.
     fn named(&mut self, node: u32, setting: &str, missing: &str) -> Result<(u32, u32), Problem> {
-        let default = self.graph.node_def(&CATALOG, node).ok().and_then(|(_, def)| def.setting(setting)).map_or("", |s| match s.kind {
+        let default = self.graph.node_def(catalog(), node).ok().and_then(|(_, def)| def.setting(setting)).map_or("", |s| match s.kind {
             SettingKind::Text(d) | SettingKind::Name(d) => d,
             _ => "",
         });
@@ -2509,6 +3414,26 @@ impl Compiler<'_> {
         })
     }
 
+    /// An As node's outputs: the linked component as one of the node's type (none when it is not
+    /// one), and whether it is.
+    fn as_type(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
+        let n = self.graph.node(node).cloned().ok_or_else(|| Problem::on(node, "there is no such node"))?;
+        let ty = named_component_type(&n, "type", "Character").ok_or_else(|| Problem::on(node, "name the type: a component (Character) or a script"))?;
+        if self.graph.link_into(node, "component").is_none() {
+            return Err(Problem::on(node, "link the component to look at"));
+        }
+        let component = self.input(node, "component").and_then(|v| as_component(node, v))?;
+        let cast = match (builtin_named(ty.id()), ty.script_name()) {
+            (Some(builtin), _) => format!("(call $component_as_builtin {component} (i32.const {}))", builtin.code()),
+            (None, Some(script)) => {
+                let (at, len) = self.text(script.as_bytes());
+                format!("(call $component_as_script {component} (i32.const {at}) (i32.const {len}))")
+            }
+            (None, None) => return Err(Problem::on(node, format!("{} is not a component type this engine knows", ty.label()))),
+        };
+        Ok(if pin == "found" { Val::B(format!("(i64.ne {cast} (i64.const 0))")) } else { Val::C(cast) })
+    }
+
     /// An On Event's value `pin`, read from the event being delivered; only on its own actions.
     fn event_value(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
         if self.scope.as_deref() != Some(event_scope(node).as_str()) {
@@ -2530,6 +3455,7 @@ impl Compiler<'_> {
             VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
                 Val::T(format!("(call $event_string {at})"))
             }
+            VariableType::Component(_) => return Err(Problem::on(node, NO_COMPONENT_EVENTS)),
             VariableType::Object => Val::O(format!("(call $event_object {at})")),
             VariableType::Vector | VariableType::Color => Val::V([0, 1, 2].map(|j| format!("(call $event_vector {at} (i32.const {j}))"))),
         })
@@ -2574,7 +3500,6 @@ impl Compiler<'_> {
         if name.is_empty() {
             return Err(Problem::on(node, "choose the event to trigger"));
         }
-        let (at, len) = self.text(name.as_bytes());
         // To one component, or to an object (else every object).
         let to_component = self.graph.node(node).is_some_and(|n| n.kind == "triggerComponentEvent");
         let send = if to_component {
@@ -2584,6 +3509,22 @@ impl Compiler<'_> {
             format!("(call $event_send {}", self.target(node, Ok("(i32.const -1)"))?)
         };
         let params = self.event_params(node);
+        self.send_values(node, &send, &name, &params, indent, code)
+    }
+
+    /// Sends the message `name` with `params`' values, from the node's inputs of those names, through
+    /// `send` (the call up to its name: `event_send` and an object, or `event_send_to` and a
+    /// component): per value a kind and three words, in memory taken for this call.
+    fn send_values(&mut self, node: u32, send: &str, name: &str, params: &[bayleaf_graph::Param], indent: &str, code: &mut String) -> Result<(), Problem> {
+        let (at, len) = self.text(name.as_bytes());
+        let list = self.value_list(node, params, indent, code)?;
+        let _ = writeln!(code, "{indent}(drop {send} (i32.const {at}) (i32.const {len}) (global.get {list}) (i32.const {})))", params.len());
+        Ok(())
+    }
+
+    /// `params`' values, from the node's inputs of those names, listed as `event_send` reads them
+    /// (per value a kind and three words) in memory taken for this call: the global holding where.
+    fn value_list(&mut self, node: u32, params: &[bayleaf_graph::Param], indent: &str, code: &mut String) -> Result<String, Problem> {
         let list = format!("$events_{node}");
         self.global(format!("(global {list} (mut i32) (i32.const 0))"));
         let _ = writeln!(code, "{indent}(global.set {list} (call $alloc (i32.const {})))", params.len().max(1) * 16);
@@ -2606,6 +3547,7 @@ impl Compiler<'_> {
                 VariableType::Vector | VariableType::Color => 3,
                 VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => 4,
                 VariableType::Object => 5,
+                VariableType::Component(_) => return Err(Problem::on(node, NO_COMPONENT_EVENTS)),
             };
             let _ = writeln!(code, "{indent}(i32.store {} (i32.const {kind}))", place(0));
             match ty {
@@ -2621,6 +3563,7 @@ impl Compiler<'_> {
                 VariableType::Object => {
                     let _ = writeln!(code, "{indent}(i32.store {} {})", place(4), as_object(node, value)?);
                 }
+                VariableType::Component(_) => return Err(Problem::on(node, NO_COMPONENT_EVENTS)),
                 VariableType::Vector | VariableType::Color => {
                     for (j, part) in as_vec(node, value)?.iter().enumerate() {
                         let _ = writeln!(code, "{indent}(f32.store {} {part})", place(4 + j * 4));
@@ -2636,8 +3579,7 @@ impl Compiler<'_> {
                 }
             }
         }
-        let _ = writeln!(code, "{indent}(drop {send} (i32.const {at}) (i32.const {len}) (global.get {list}) (i32.const {})))", params.len());
-        Ok(())
+        Ok(list)
     }
 
     /// Where the file a node works on is, and how long its path: the text linked into its File pin,
@@ -2757,6 +3699,19 @@ impl Compiler<'_> {
     }
 
     /// A Set Layer node: the layer it names, by its bit's place.
+    /// Play, Stop, Pause and Move Cutscene To: a call on the linked object's Cutscene Player, else this one's.
+    fn cutscene(&mut self, next: u32, kind: &str, indent: &str, code: &mut String) -> Result<(), Problem> {
+        let handle = self.target(next, Ok("(call $self_handle)"))?;
+        let call = match kind {
+            "pauseCutscene" => format!("$cutscene_pause {handle} {}", self.input(next, "paused").and_then(|v| as_bool(next, v))?),
+            "seekCutscene" => format!("$cutscene_seek {handle} {}", self.input(next, "seconds").and_then(|v| as_float(next, v))?),
+            "playCutscene" => format!("$cutscene_play {handle}"),
+            _ => format!("$cutscene_stop {handle}"),
+        };
+        let _ = writeln!(code, "{indent}(drop (call {call}))");
+        Ok(())
+    }
+
     fn set_layer(&mut self, next: u32, indent: &str, code: &mut String) -> Result<(), Problem> {
         let handle = self.target(next, Ok("(call $self_handle)"))?;
         let name = self.setting_text(next, "layer", "Default");
@@ -2785,19 +3740,17 @@ impl Compiler<'_> {
     }
 
     /// A value Get Lighting gives.
-    /// Point on Spline (`at`, which reads its Distance) and Spline Length: the target's Spline
-    /// sampled through `$spline_value`, its found flag straight from the host.
-    fn spline_value(&mut self, node: u32, at: bool, pin: &str) -> Result<Val, Problem> {
-        let handle = self.target(node, Ok("(call $self_handle)"))?;
-        let distance = if at { self.input(node, "distance").and_then(|v| as_float(node, v))? } else { lit(0.0) };
-        let part = |offset: u32| format!("(call $spline_value {handle} {distance} (i32.const {offset}))");
-        Ok(match pin {
-            "found" => Val::B(format!("(call $spline_sample {handle} {distance} (i32.const 576))")),
-            "point" => Val::V([part(0), part(4), part(8)]),
-            "direction" => Val::V([part(12), part(16), part(20)]),
-            "up" => Val::V([part(24), part(28), part(32)]),
-            _ => Val::F(part(36)),
-        })
+    /// The Slots node's outputs: how many slots there are, and the name, label or time of the one
+    /// at Index.
+    fn slot_value(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
+        let field = match pin {
+            "count" => return Ok(Val::I("(call $list_slots (i32.const -1) (i32.const 0) (i32.const 0) (i32.const 0))".to_owned())),
+            "name" => 0,
+            "label" => 1,
+            _ => 2,
+        };
+        let index = self.input(node, "index").and_then(|v| as_int(node, v))?;
+        Ok(Val::T(format!("(call $slot_text {index} (i32.const {field}))")))
     }
 
     fn lighting_value(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
@@ -2868,32 +3821,16 @@ impl Compiler<'_> {
         let graph = self.graph;
         let Some(link) = graph.links_from(node, pin).next() else { return Ok(String::new()) };
         let next = link.to.node;
-        let (n, def) = graph.node_def(&CATALOG, next).map_err(|e| Problem::on(next, e.to_string()))?;
+        let (n, def) = graph.node_def(catalog(), next).map_err(|e| Problem::on(next, e.to_string()))?;
         let indent = "    ".repeat(depth + 1);
         let mut code = String::new();
+        if self.trace {
+            let _ = writeln!(code, "{indent}(call $dbg_node (i32.const {next}) (i32.const {node}))");
+        }
         let vec3 = |c: &mut Self, name: &str| c.input(next, name).and_then(|v| as_vec(next, v));
         match n.kind.as_str() {
             "log" => {
-                // The message, then the linked text, then the linked number, with spaces between.
-                let message = self.setting_text(next, "message", "Hello");
-                let mut line = self.literal(&message);
-                let mut joined = !message.is_empty();
-                for (input, is_text) in [("text", true), ("value", false)] {
-                    if graph.link_into(next, input).is_none() {
-                        continue;
-                    }
-                    let part = if is_text {
-                        self.input(next, input).and_then(|v| as_text(next, v))?
-                    } else {
-                        self.input(next, input).and_then(|v| number_text(next, v))?
-                    };
-                    if joined {
-                        let space = self.literal(" ");
-                        line = format!("(call $join {line} {space})");
-                    }
-                    line = format!("(call $join {line} {part})");
-                    joined = true;
-                }
+                let line = self.log_line(next)?;
                 let _ = writeln!(code, "{indent}(call $log_text {line})");
             }
             "setPosition" | "setRotation" | "setScale" | "moveBy" | "rotateBy" => {
@@ -2916,6 +3853,7 @@ impl Compiler<'_> {
                 let [x, y, z] = vec3(self, "position")?;
                 let _ = writeln!(code, "{indent}(call $set_position_of {handle} {x} {y} {z})");
             }
+            "setComponentField" => self.set_field_node(next, &indent, &mut code)?,
             "setComponent" => {
                 let component = self.component_target(n, next)?;
                 if !component.settable {
@@ -2946,6 +3884,14 @@ impl Compiler<'_> {
                     );
                 }
             }
+            "setTreeValue" => {
+                let set = self.set_tree_value(n)?;
+                let _ = writeln!(code, "{indent}(drop {set})");
+            }
+            "finishTreeTask" => {
+                let succeeded = self.input(next, "succeeded").and_then(|v| as_bool(next, v))?;
+                let _ = writeln!(code, "{indent}(drop (call $tree_finish (call $self_handle) {succeeded}))");
+            }
             "destroyObject" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 let _ = writeln!(code, "{indent}(drop (call $destroy {handle}))");
@@ -2966,6 +3912,15 @@ impl Compiler<'_> {
             }
             "forEachNear" | "forEachInBox" | "forEachRayHit" => self.found_loop(next, &n.kind, depth, &indent, &mut code)?,
             "setLayer" => self.set_layer(next, &indent, &mut code)?,
+            "setSpriteImage" => {
+                let handle = self.target(next, Ok("(call $self_handle)"))?;
+                let fits = |path: &str| {
+                    let lower = path.to_ascii_lowercase();
+                    [".png", ".jpg", ".jpeg"].iter().any(|e| lower.ends_with(e))
+                };
+                let (at, len) = self.file(next, "image", fits, "choose a PNG or JPEG image, or link one into File", &mut code, &indent)?;
+                let _ = writeln!(code, "{indent}(drop (call $sprite_image {handle} {at} {len}))");
+            }
             "setLighting" => self.set_lighting(next, &indent, &mut code)?,
             "spawn" => {
                 let fits = |path: &str| path.ends_with(".bprefab");
@@ -2981,6 +3936,7 @@ impl Compiler<'_> {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 let _ = writeln!(code, "{indent}(drop (call $timeline_{} {handle}))", if n.kind == "playKeyframes" { "play" } else { "stop" });
             }
+            "playCutscene" | "stopCutscene" | "pauseCutscene" | "seekCutscene" => self.cutscene(next, n.kind.as_str(), &indent, &mut code)?,
             "playSoundAt" => {
                 let fits = |path: &str| {
                     let extension = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
@@ -3032,6 +3988,22 @@ impl Compiler<'_> {
                 let language = self.input(next, "language").and_then(|v| as_text(next, v))?;
                 let _ = writeln!(code, "{indent}(call $set_language {language})");
             }
+            "setGroupVolume" => {
+                let group = self.input(next, "group").and_then(|v| as_text(next, v))?;
+                let volume = self.input(next, "volume").and_then(|v| as_float(next, v))?;
+                let _ = writeln!(code, "{indent}(call $set_group_volume {group} {volume})");
+            }
+            "saveGame" => {
+                let slot = self.input(next, "slot").and_then(|v| as_text(next, v))?;
+                let label = self.input(next, "label").and_then(|v| as_text(next, v))?;
+                let picture = self.input(next, "picture").and_then(|v| as_bool(next, v))?;
+                let _ = writeln!(code, "{indent}(call $save_game {slot} {label} {picture})");
+            }
+            "loadGame" | "deleteSave" => {
+                let slot = self.input(next, "slot").and_then(|v| as_text(next, v))?;
+                let delete = i32::from(n.kind == "deleteSave");
+                let _ = writeln!(code, "{indent}(call $slot_ask (i32.const {delete}) {slot})");
+            }
             "playParticles" | "stopParticles" | "burstParticles" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 match n.kind.as_str() {
@@ -3059,6 +4031,7 @@ impl Compiler<'_> {
                     "{indent}(drop (call $morph_set {handle} (i32.const {at}) (i32.const {len}) (f32.min (f32.max {weight} (f32.const -100)) (f32.const 100))))"
                 );
             }
+            "setLimbWeight" | "setLimbTarget" | "setLimp" => code.push_str(&self.limb_call(next, n.kind.as_str(), &indent)?),
             "playClip" | "stopClip" | "setAnimationNumber" | "setAnimationFlag" | "triggerAnimation" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 // The host refuses a fade out of range; held within 0 to 60 here.
@@ -3137,6 +4110,25 @@ impl Compiler<'_> {
                 let locked = self.input(next, "locked").and_then(|v| as_bool(next, v))?;
                 let _ = writeln!(code, "{indent}(drop (call $pointer_lock {locked}))");
             }
+            "vibratePad" => {
+                let strong = self.input(next, "strong").and_then(|v| as_float(next, v))?;
+                let weak = self.input(next, "weak").and_then(|v| as_float(next, v))?;
+                let seconds = self.input(next, "seconds").and_then(|v| as_float(next, v))?;
+                let _ = writeln!(code, "{indent}(call $vibrate {strong} {weak} {seconds})");
+            }
+            "rebindAction" => {
+                let name = self.setting_text(next, "action", "Jump");
+                let (at, len) = self.text(name.as_bytes());
+                let slot = self.input(next, "slot").and_then(|v| as_int(next, v))?;
+                let _ = writeln!(code, "{indent}(drop (call $binding_listen (i32.const {at}) (i32.const {len}) {slot}))");
+            }
+            "cancelRebind" => {
+                let _ = writeln!(code, "{indent}(drop (call $binding_cancel))");
+            }
+            "resetBindings" => {
+                let action = self.input(next, "action").and_then(|v| as_text(next, v))?;
+                let _ = writeln!(code, "{indent}(call $reset_bindings {action})");
+            }
             "moveTo" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 let [x, y, z] = vec3(self, "point")?;
@@ -3146,11 +4138,14 @@ impl Compiler<'_> {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 let _ = writeln!(code, "{indent}(drop (call $nav_stop {handle}))");
             }
-            "walk" | "jump" => {
+            "walk" | "jump" | "dropThrough" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 if n.kind == "walk" {
                     let [x, y, z] = vec3(self, "velocity")?;
                     let _ = writeln!(code, "{indent}(drop (call $character_walk {handle} {x} {y} {z}))");
+                } else if n.kind == "dropThrough" {
+                    let seconds = self.input(next, "seconds").and_then(|v| as_float(next, v))?;
+                    let _ = writeln!(code, "{indent}(drop (call $character_drop_through {handle} {seconds}))");
                 } else {
                     let speed = self.input(next, "speed").and_then(|v| as_float(next, v))?;
                     let _ = writeln!(code, "{indent}(drop (call $character_jump {handle} {speed}))");
@@ -3199,6 +4194,12 @@ impl Compiler<'_> {
                 let value = self.input(next, "value").and_then(|v| as_object(next, v))?;
                 let _ = writeln!(code, "{indent}(global.set $obj_{name} (call $object_ref {value}))");
             }
+            "setComponentVariable" => {
+                let name = self.setting_text(next, "name", "thing");
+                let value = self.input(next, "value").and_then(|v| as_component(next, v))?;
+                let _ = writeln!(code, "{indent}(global.set $cmp_{name} (call $component_keep {value}))");
+            }
+            "setComponentProperty" => return Err(Problem::on(next, NO_COMPONENT_PROPERTIES)),
             "setColorVariable" => {
                 let name = self.setting_text(next, "name", "tint");
                 let [r, g, b] = vec3(self, "value")?;
@@ -3234,6 +4235,7 @@ impl Compiler<'_> {
                         format!("(call $property_set_string {key} {})", as_text(next, value)?)
                     }
                     VariableType::Object => format!("(call $property_set_string {key} (call $name {}))", as_object(next, value)?),
+                    VariableType::Component(_) => return Err(Problem::on(next, NO_COMPONENT_PROPERTIES)),
                     VariableType::Number => format!("(call $property_set {key} {} {zero} {zero})", as_float(next, value)?),
                     VariableType::WholeNumber => format!("(call $property_set {key} (f32.convert_i32_s {}) {zero} {zero})", as_int(next, value)?),
                     VariableType::TrueFalse => format!("(call $property_set {key} (f32.convert_i32_u {}) {zero} {zero})", as_bool(next, value)?),
@@ -3244,7 +4246,11 @@ impl Compiler<'_> {
                 };
                 let _ = writeln!(code, "{indent}(drop {set})");
             }
+            "callFunction" if calls::calls_other(n) => self.call_component_function(next, &indent, &mut code)?,
             "callFunction" => {
+                if self.graph.link_into(next, "component").is_some() {
+                    return Err(Problem::on(next, "choose a function of the linked component's script"));
+                }
                 let function = self.function_of(next)?;
                 let mut args = Vec::new();
                 for param in &function.inputs {
@@ -3280,7 +4286,11 @@ impl Compiler<'_> {
                 }
                 let _ = writeln!(code, "{indent}(return {})", values.join(" "));
             }
-            _ => return Err(Problem::on(next, format!("{} is not an action; link flow only into actions", def.label))),
+            // A kind a module registered, the drawing nodes, or a node that is no action.
+            other => match registered::action(self, next, other, &indent, &mut code) {
+                Some(done) => done?,
+                None => return drawing::chained(self, next, (other, def.label), &indent, code, depth),
+            },
         }
         code.push_str(&self.chain(next, "then", depth)?);
         Ok(code)
@@ -3289,10 +4299,18 @@ impl Compiler<'_> {
     /// The value of an input: its link, its stored value, or its default.
     fn input(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
         let graph = self.graph;
-        let (_, def) = graph.node_def(&CATALOG, node).map_err(|e| Problem::on(node, e.to_string()))?;
+        let (_, def) = graph.node_def(catalog(), node).map_err(|e| Problem::on(node, e.to_string()))?;
         let pin_def = def.input(pin).ok_or_else(|| Problem::on(node, format!("{} has no input {pin}", def.label)))?;
         if let Some(link) = graph.link_into(node, pin) {
-            return self.output(link.from.node, &link.from.pin);
+            let value = self.output(link.from.node, &link.from.pin)?;
+            // What a link turns into the input's type on its own, losing nothing (`PinType::links_to`).
+            let value = match (pin_def.ty, value) {
+                (PinType::Text, value @ (Val::I(_) | Val::B(_))) => Val::T(self.value_text(node, value)?),
+                (PinType::Int, Val::B(b)) => Val::I(b),
+                (Float, Val::B(b)) => Val::F(format!("(f32.convert_i32_u {b})")),
+                (_, value) => value,
+            };
+            return Ok(if self.trace { self.traced(node, pin, value) } else { value });
         }
         if pin_def.ty == PinType::Int {
             let stored = graph.value(node, pin).and_then(serde_json::Value::as_i64).and_then(|n| i32::try_from(n).ok());
@@ -3372,6 +4390,37 @@ impl Compiler<'_> {
         })
     }
 
+    /// The call of Set Limb Weight, Set Limb Target or Set Limp (`kind`) for node `node`.
+    fn limb_call(&mut self, node: u32, kind: &str, indent: &str) -> Result<String, Problem> {
+        let handle = self.target(node, Ok("(call $self_handle)"))?;
+        if kind == "setLimp" {
+            let limp = self.input(node, "limp").and_then(|v| as_bool(node, v))?;
+            return Ok(format!(
+                "{indent}(drop (call $limp_set {handle} {limp}))
+"
+            ));
+        }
+        let (at, len) = self.named(node, "joint", "name the joint the limb ends at")?;
+        if kind == "setLimbWeight" {
+            // The host refuses a weight out of range; held within 0 to 1 here.
+            let weight = self.input(node, "weight").and_then(|v| as_float(node, v))?;
+            return Ok(format!(
+                "{indent}(drop (call $limb_weight {handle} (i32.const {at}) (i32.const {len}) (f32.min (f32.max {weight} (f32.const 0)) (f32.const 1))))
+"
+            ));
+        }
+        // An unlinked Reach For reaches for nothing.
+        let reach = if self.graph.link_into(node, "reach").is_some() {
+            self.input(node, "reach").and_then(|v| as_object(node, v))?
+        } else {
+            "(i32.const 0)".to_owned()
+        };
+        Ok(format!(
+            "{indent}(drop (call $limb_target {handle} (i32.const {at}) (i32.const {len}) {reach}))
+"
+        ))
+    }
+
     /// An output of Animation State or Joint Position: what the last step posed.
     fn animation_output(&mut self, node: u32, kind: &str, pin: &str) -> Result<Val, Problem> {
         let handle = self.target(node, Ok("(call $self_handle)"))?;
@@ -3406,10 +4455,121 @@ impl Compiler<'_> {
         })
     }
 
+    /// The value of an output of the touch, vibration and rebinding nodes.
+    fn touch_output(&mut self, node: u32, kind: &str, pin: &str) -> Result<Val, Problem> {
+        Ok(match kind {
+            "touches" => {
+                if pin == "count" {
+                    Val::I("(call $touch_count)".to_owned())
+                } else {
+                    let index = self.input(node, "index").and_then(|v| as_int(node, v))?;
+                    if pin == "down" {
+                        Val::B(format!("(i32.ne (call $touch_point {index} (i32.const 40)) (i32.const 0))"))
+                    } else {
+                        Val::V([format!("(call $touch_x {index})"), format!("(call $touch_y {index})"), lit(0.0)])
+                    }
+                }
+            }
+            "gestures" => {
+                let read = |kind: u32| format!("(call $gesture (i32.const {kind}))");
+                let flag = |kind: u32| Val::B(format!("(f32.ne {} (f32.const 0))", read(kind)));
+                match pin {
+                    "tapped" => flag(0),
+                    "doubleTapped" => flag(1),
+                    "longPressed" => flag(2),
+                    "swipe" => Val::I(format!("(i32.trunc_sat_f32_s {})", read(3))),
+                    "dragging" => flag(8),
+                    "drag" => Val::V([read(4), read(5), lit(0.0)]),
+                    "pinch" => Val::F(read(6)),
+                    "turn" => Val::F(read(7)),
+                    _ => Val::V(["(call $gesture_x)".to_owned(), "(call $gesture_y)".to_owned(), lit(0.0)]),
+                }
+            }
+            "padCanVibrate" => Val::B("(call $pad_can_vibrate)".to_owned()),
+            _ => {
+                let name = self.setting_text(node, "action", "Jump");
+                let (at, len) = self.text(name.as_bytes());
+                match pin {
+                    "count" => Val::I(format!("(call $binding_count (i32.const {at}) (i32.const {len}))")),
+                    "listening" => Val::B("(call $binding_listening)".to_owned()),
+                    "conflicts" => Val::T(format!("(call $conflict_text (i32.const {at}) (i32.const {len}))")),
+                    _ => {
+                        let index = self.input(node, "index").and_then(|v| as_int(node, v))?;
+                        Val::T(format!("(call $binding_text (i32.const {at}) (i32.const {len}) {index})"))
+                    }
+                }
+            }
+        })
+    }
+
+    /// What a Log node writes: its message, then the linked text, then the linked number, with
+    /// spaces between.
+    fn log_line(&mut self, node: u32) -> Result<String, Problem> {
+        let message = self.setting_text(node, "message", "Hello");
+        let mut line = self.literal(&message);
+        let mut joined = !message.is_empty();
+        for (input, is_text) in [("text", true), ("value", false)] {
+            if self.graph.link_into(node, input).is_none() {
+                continue;
+            }
+            let part = if is_text {
+                self.input(node, input).and_then(|v| as_text(node, v))?
+            } else {
+                let value = self.input(node, input)?;
+                self.value_text(node, value)?
+            };
+            if joined {
+                let space = self.literal(" ");
+                line = format!("(call $join {line} {space})");
+            }
+            line = format!("(call $join {line} {part})");
+            joined = true;
+        }
+        Ok(line)
+    }
+
+    /// The handle and name a Tree Value or Set Tree Value node passes to the host.
+    fn tree_key(&mut self, node: u32, missing: &str) -> Result<String, Problem> {
+        let handle = self.target(node, Ok("(call $self_handle)"))?;
+        let (at, len) = self.named(node, "name", missing)?;
+        Ok(format!("{handle} (i32.const {at}) (i32.const {len})"))
+    }
+
+    /// What a Tree Value node reads, as its Type says.
+    fn tree_value(&mut self, n: &bayleaf_graph::Node) -> Result<Val, Problem> {
+        let key = self.tree_key(n.id, "name the tree value to read")?;
+        Ok(match TREE_VALUE_TYPES.get(tree_value_type(n)).copied().unwrap_or_default() {
+            "Whole Number" => Val::I(format!("(i32.trunc_sat_f64_s (call $tree_number {key}))")),
+            "True/False" => Val::B(format!("(f64.ne (call $tree_number {key}) (f64.const 0))")),
+            "Vector" => Val::V([0, 1, 2].map(|i| format!("(call $tree_vector_part {key} (i32.const {i}))"))),
+            "Object" => Val::O(format!("(call $tree_object {key})")),
+            "Text" => Val::T(format!("(call $tree_text_of {key})")),
+            _ => Val::F(format!("(f32.demote_f64 (call $tree_number {key}))")),
+        })
+    }
+
+    /// The call a Set Tree Value node makes, as its Type says; it gives back whether the value was set.
+    fn set_tree_value(&mut self, n: &bayleaf_graph::Node) -> Result<String, Problem> {
+        let next = n.id;
+        let key = self.tree_key(next, "name the tree value to set")?;
+        let value = self.input(next, "value")?;
+        Ok(match TREE_VALUE_TYPES.get(tree_value_type(n)).copied().unwrap_or_default() {
+            "Whole Number" => format!("(call $tree_set_number {key} (f64.convert_i32_s {}))", as_int(next, value)?),
+            "True/False" => format!("(call $tree_set_number {key} (f64.convert_i32_u {}))", as_bool(next, value)?),
+            "Vector" => {
+                let [x, y, z] = as_vec(next, value)?;
+                format!("(call $tree_set_vector {key} {x} {y} {z})")
+            }
+            "Object" => format!("(call $tree_set_object {key} {})", as_object(next, value)?),
+            "Text" => format!("(call $tree_put_text {key} {})", as_text(next, value)?),
+            _ => format!("(call $tree_set_number {key} (f64.promote_f32 {}))", as_float(next, value)?),
+        })
+    }
+
     /// The value of one output of a data node.
     fn output(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
         let graph = self.graph;
-        let (n, def) = graph.node_def(&CATALOG, node).map_err(|e| Problem::on(node, e.to_string()))?;
+        let (n, def) = graph.node_def(catalog(), node).map_err(|e| Problem::on(node, e.to_string()))?;
         let transform = |base: u32| Val::V([0, 1, 2].map(|i| format!("(call $t (i32.const {}))", base + i)));
         Ok(match n.kind.as_str() {
             "eventStart" => self.event_value(node, pin)?,
@@ -3427,6 +4587,9 @@ impl Compiler<'_> {
                 val_of(param, (0..wasm_types(param).len()).map(|j| format!("(local.get $a{k}_{j})")).collect())
             }
             "callFunction" => {
+                if self.graph.node(node).is_some_and(calls::calls_other) {
+                    return self.component_call_output(node, pin);
+                }
                 let function = self.function_of(node)?;
                 let (k, param) = function
                     .outputs
@@ -3465,6 +4628,12 @@ impl Compiler<'_> {
                 let handle = format!("(call $object_of (global.get $obj_{name}))");
                 if pin == "found" { Val::B(format!("(i32.ne {handle} (i32.const 0))")) } else { Val::O(handle) }
             }
+            "componentVariable" => {
+                let name = self.setting_text(node, "name", "thing");
+                let component = format!("(call $component_kept (global.get $cmp_{name}))");
+                if pin == "found" { Val::B(format!("(i64.ne {component} (i64.const 0))")) } else { Val::C(component) }
+            }
+            "componentProperty" => return Err(Problem::on(node, NO_COMPONENT_PROPERTIES)),
             "colorVariable" => {
                 let name = self.setting_text(node, "name", "tint");
                 Val::V(["r", "g", "b"].map(|part| format!("(global.get $col_{name}_{part})")))
@@ -3524,7 +4693,11 @@ impl Compiler<'_> {
                 let handle = self.target(node, Ok("(call $self_handle)"))?;
                 let (c_at, c_len) = self.text(component.name.as_bytes());
                 if pin == "component" {
-                    return Ok(Val::C(format!("(call $component_of {handle} (i32.const {c_at}) (i32.const {c_len}))")));
+                    // A built-in component is its object and its code; a script its object and place.
+                    return Ok(Val::C(match component_of(n) {
+                        Some(builtin) => format!("(call $builtin_component {handle} (i32.const {c_at}) (i32.const {c_len}) (i32.const {}))", builtin.code()),
+                        None => format!("(call $component_of {handle} (i32.const {c_at}) (i32.const {c_len}))"),
+                    }));
                 }
                 if pin == "found" {
                     // An empty field asks whether the object has the component.
@@ -3550,7 +4723,11 @@ impl Compiler<'_> {
             "wholeNumber" => Val::I(self.input(node, "value").and_then(|v| as_int(node, v))?),
             "enumValue" => Val::I(enum_value(n)?),
             "toWhole" => {
-                let v = self.input(node, "value").and_then(|v| as_float(node, v))?;
+                let v = match self.input(node, "value")? {
+                    Val::I(i) => return Ok(Val::I(i)),
+                    Val::B(b) => return Ok(Val::I(b)),
+                    other => as_float(node, other)?,
+                };
                 let rounded = match self.setting_text(node, "rounding", "Nearest").as_str() {
                     "Down" => format!("(f32.floor {v})"),
                     "Up" => format!("(f32.ceil {v})"),
@@ -3583,6 +4760,19 @@ impl Compiler<'_> {
                 let value = self.input(node, "value")?;
                 Val::T(self.value_text(node, value)?)
             }
+            "toNumber" => Val::F(match self.input(node, "value")? {
+                Val::B(b) => format!("(f32.convert_i32_u {b})"),
+                Val::T(_) => return Err(Problem::on(node, "To Number takes a number, whole number or true/false; for text use Text to Number")),
+                other => as_float(node, other)?,
+            }),
+            "toTrueFalse" => Val::B(match self.input(node, "value")? {
+                Val::F(f) => format!("(f32.ne {f} (f32.const 0))"),
+                Val::I(i) | Val::O(i) => format!("(i32.ne {i} (i32.const 0))"),
+                Val::B(b) => b,
+                Val::T(t) => format!("(i32.ne (i32.wrap_i64 {t}) (i32.const 0))"),
+                Val::V(_) => return Err(Problem::on(node, "To True/False takes one value, not a vector; use Length")),
+                _ => return Err(Problem::on(node, "To True/False takes a number, whole number, true/false, text or object")),
+            }),
             "textToNumber" => {
                 let t = self.input(node, "text").and_then(|v| as_text(node, v))?;
                 if pin == "valid" { Val::B(format!("(call $is_number {t})")) } else { Val::F(format!("(call $number_or_zero {t})")) }
@@ -3605,7 +4795,9 @@ impl Compiler<'_> {
                 Val::T(format!("(call $replace {t} {find} {with})"))
             }
             "nameOf" => Val::T(format!("(call $name {})", self.target(node, Ok("(call $self_handle)"))?)),
+            "treeValue" => self.tree_value(n)?,
             "animationState" | "jointPosition" => self.animation_output(node, n.kind.as_str(), pin)?,
+            "cutscenePlaying" => Val::B(format!("(call $cutscene_playing {})", self.target(node, Ok("(call $self_handle)"))?)),
             "interfaceValue" | "interfaceText" => {
                 let handle = self.target(node, Ok("(call $self_handle)"))?;
                 let (at, len) = self.named(node, "element", "name the element")?;
@@ -3641,6 +4833,8 @@ impl Compiler<'_> {
                 }
             }
             "thisComponent" | "componentObject" | "componentEventStart" => self.component_output(node, pin)?,
+            fields::AS_KIND => self.as_type(node, pin)?,
+            "componentField" => self.field_value(node)?,
             "findNamed" => {
                 let found = if graph.link_into(node, "named").is_some() {
                     format!("(call $find_text {})", self.input(node, "named").and_then(|v| as_text(node, v))?)
@@ -3666,7 +4860,17 @@ impl Compiler<'_> {
                 let key = self.input(node, "key").and_then(|v| as_text(node, v))?;
                 Val::T(format!("(call $game_text {key})"))
             }
+            "gameTextCount" => {
+                let key = self.input(node, "key").and_then(|v| as_text(node, v))?;
+                let count = self.input(node, "count").and_then(|v| as_int(node, v))?;
+                Val::T(format!("(call $game_text_count {key} {count})"))
+            }
             "language" => Val::T("(call $language_text)".to_owned()),
+            "groupVolume" => {
+                let group = self.input(node, "group").and_then(|v| as_text(node, v))?;
+                Val::F(format!("(call $group_volume {group})"))
+            }
+            "saveSlots" => self.slot_value(node, pin)?,
             "getLighting" => self.lighting_value(node, pin)?,
             "forEachWith" if pin == "object" => Val::O(format!("(global.get $each_{node})")),
             "forEachWith" if pin == "index" => Val::I(format!("(global.get $each_index_{node})")),
@@ -3703,11 +4907,16 @@ impl Compiler<'_> {
                     _ => Val::V([0, 4, 8].map(|offset| format!("(call $nav_next {args} (i32.const {offset}))"))),
                 }
             }
-            "onGround" => Val::B("(call $character_grounded (call $self_handle))".to_owned()),
-            "characterVelocity" => Val::V([0, 4, 8].map(|offset| format!("(call $carried_value (i32.const {offset}))"))),
+            "onGround" => Val::B(format!("(call $character_grounded {})", self.target(node, Ok("(call $self_handle)"))?)),
+            "characterVelocity" => {
+                let handle = self.target(node, Ok("(call $self_handle)"))?;
+                Val::V([0, 4, 8].map(|offset| format!("(call $carried_value {handle} (i32.const {offset}))")))
+            }
             "gravity" => Val::V([0, 4, 8].map(|offset| format!("(call $gravity_value (i32.const {offset}))"))),
-            "velocity" => Val::V([0, 4, 8].map(|offset| format!("(call $velocity_value (i32.const {offset}))"))),
-            "splineAt" | "splineLength" => self.spline_value(node, n.kind == "splineAt", pin)?,
+            "velocity" => {
+                let handle = self.target(node, Ok("(call $self_handle)"))?;
+                Val::V([0, 4, 8].map(|offset| format!("(call $velocity_value {handle} (i32.const {offset}))")))
+            }
             "raycast" => {
                 let [ox, oy, oz] = self.input(node, "origin").and_then(|v| as_vec(node, v))?;
                 let [dx, dy, dz] = self.input(node, "direction").and_then(|v| as_vec(node, v))?;
@@ -3752,6 +4961,7 @@ impl Compiler<'_> {
                 let (at, len) = self.text(key.as_bytes());
                 Val::B(format!("(call $key_down (i32.const {at}) (i32.const {len}))"))
             }
+            "touches" | "gestures" | "padCanVibrate" | "actionBindings" => self.touch_output(node, n.kind.as_str(), pin)?,
             "add" | "subtract" | "multiply" | "divide" => {
                 let op = match n.kind.as_str() {
                     "add" => "f32.add",
@@ -3827,7 +5037,11 @@ impl Compiler<'_> {
             "listItem" | "listLength" | "listFind" | "listForEach" | "mapGet" | "mapCount" | "mapForEach" | "getList" | "getMap" => {
                 self.collection_value(node, &n.kind, pin)?
             }
-            _ => return Err(Problem::on(node, format!("{} gives no value here", def.label))),
+            // A kind a module registered, else a node without values.
+            other => match registered::value(self, node, other, pin) {
+                Some(value) => value?,
+                None => return Err(Problem::on(node, format!("{} gives no value here", def.label))),
+            },
         })
     }
 }
@@ -3896,7 +5110,7 @@ fn compile_functions(c: &mut Compiler<'_>, problems: &mut Vec<Problem>) -> Strin
         }
         c.scope = Some(function.name.clone());
         let body = match starts.first() {
-            Some(start) => c.chain(*start, "then", 1),
+            Some(start) => c.chain(*start, "then", 1).map(|body| trace_start(c, *start, body)),
             None => Ok(String::new()),
         };
         c.scope = None;
@@ -3932,7 +5146,7 @@ fn wasm_types(param: &bayleaf_graph::Param) -> &'static [&'static str] {
     match param.ty {
         VariableType::Number => &["f32"],
         VariableType::WholeNumber | VariableType::TrueFalse | VariableType::Object => &["i32"],
-        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => &["i64"],
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Component(_) => &["i64"],
         VariableType::Vector | VariableType::Color => &["f32", "f32", "f32"],
     }
 }
@@ -3951,6 +5165,7 @@ fn val_of(param: &bayleaf_graph::Param, mut parts: Vec<String>) -> Val {
         VariableType::TrueFalse => Val::B(next()),
         VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => Val::T(next()),
         VariableType::Object => Val::O(next()),
+        VariableType::Component(_) => Val::C(next()),
         VariableType::Vector | VariableType::Color => Val::V([next(), next(), next()]),
     }
 }
@@ -3968,6 +5183,7 @@ fn parts_of(node: u32, param: &bayleaf_graph::Param, value: Val) -> Result<Vec<S
         VariableType::TrueFalse => vec![as_bool(node, value)?],
         VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => vec![as_text(node, value)?],
         VariableType::Object => vec![as_object(node, value)?],
+        VariableType::Component(_) => vec![as_component(node, value)?],
         VariableType::Vector | VariableType::Color => as_vec(node, value)?.to_vec(),
     })
 }
@@ -3996,6 +5212,13 @@ fn description(graph: &Graph, properties: &[(String, String, serde_json::Value)]
     if !graph.events.is_empty() {
         description["events"] = graph.events.iter().map(|e| serde_json::json!({ "name": e.name, "params": bayleaf_graph::param_pins(&e.params) })).collect();
     }
+    let functions = calls::described_functions(graph);
+    if !functions.is_empty() {
+        description["functions"] = serde_json::Value::Array(functions);
+    }
+    if !graph.base.is_empty() {
+        description["base"] = serde_json::json!(graph.base);
+    }
     Ok(description.to_string())
 }
 
@@ -4010,7 +5233,7 @@ fn event_chain(c: &mut Compiler<'_>, graph: &Graph, event: &bayleaf_graph::Node)
             return Err(Problem::on(event.id, "choose the event: a script's, from the list"));
         }
         "eventStart" | "componentEventStart" => {}
-        _ => return c.chain(event.id, "then", 1),
+        _ => return c.chain(event.id, "then", 1).map(|chain| trace_start(c, event.id, chain)),
     }
     c.scope = Some(event_scope(event.id));
     let chained = c.chain(event.id, "then", 1);
@@ -4021,13 +5244,59 @@ fn event_chain(c: &mut Compiler<'_>, graph: &Graph, event: &bayleaf_graph::Node)
         let map = i32::from(param.shape == Shape::Map);
         let _ = writeln!(kept, "        (drop (call $event_keep (i32.const {k}) (i32.const {map}) (i32.const {at}) (i32.const {len})))");
     }
-    chained.map(|chain| if chain.is_empty() { chain } else { kept + &chain })
+    chained.map(|chain| if chain.is_empty() { chain } else { trace_start(c, event.id, kept + &chain) })
+}
+
+/// The code of an event or function that begins at `node`, with a trace point for that node first
+/// when the module has them (and there is code at all).
+fn trace_start(c: &Compiler<'_>, node: u32, code: String) -> String {
+    if !c.trace || code.is_empty() {
+        return code;
+    }
+    format!("        (call $dbg_node (i32.const {node}) (i32.const -1))\n{code}")
+}
+
+/// The host functions trace points call, imported first.
+const TRACE_IMPORTS: &str = r#"  (import "bayleaf" "debug_node" (func $debug_node (param i32 i32)))
+  (import "bayleaf" "debug_number" (func $debug_number (param i32 i32 i32 i32 f32)))
+  (import "bayleaf" "debug_whole" (func $debug_whole (param i32 i32 i32 i32 i32)))
+  (import "bayleaf" "debug_text" (func $debug_text (param i32 i32 i32 i64)))
+"#;
+
+/// The trace points: each tells the host only while it has set `bayleaf_debug`, and an input's
+/// passes its value on. A value's kind for `debug_whole`: 0 a whole number, 1 true or false, 2 an
+/// object's handle; a number's part for `debug_number`: -1 one number, 0 to 2 a vector's.
+const TRACE_POINTS: &str = r#"  (global $dbg_on (export "bayleaf_debug") (mut i32) (i32.const 0))
+  (func $dbg_node (param $n i32) (param $from i32)
+    (if (global.get $dbg_on) (then (call $debug_node (local.get $n) (local.get $from)))))
+  (func $dbg_f (param $n i32) (param $a i32) (param $l i32) (param $p i32) (param $v f32) (result f32)
+    (if (global.get $dbg_on) (then (call $debug_number (local.get $n) (local.get $a) (local.get $l) (local.get $p) (local.get $v))))
+    (local.get $v))
+  (func $dbg_i (param $n i32) (param $a i32) (param $l i32) (param $k i32) (param $v i32) (result i32)
+    (if (global.get $dbg_on) (then (call $debug_whole (local.get $n) (local.get $a) (local.get $l) (local.get $k) (local.get $v))))
+    (local.get $v))
+  (func $dbg_t (param $n i32) (param $a i32) (param $l i32) (param $v i64) (result i64)
+    (if (global.get $dbg_on) (then (call $debug_text (local.get $n) (local.get $a) (local.get $l) (local.get $v))))
+    (local.get $v))
+"#;
+
+/// A module with the trace points' imports and functions (before a module that runs many objects
+/// wraps its imports, so the host has the object selected when one tells it).
+fn with_trace_points(module: &str) -> String {
+    let head = "(module\n";
+    let body = module.strip_prefix(head).unwrap_or(module);
+    format!("{head}{TRACE_IMPORTS}{body}{TRACE_POINTS}")
 }
 
 /// The values an On Event or Trigger Event node keeps (`params`, each `name:type`, a list's
 /// `name:list:type`), in order.
 fn event_params_of(graph: &Graph, node: u32) -> Vec<bayleaf_graph::Param> {
-    let listed = graph.value(node, "params").and_then(serde_json::Value::as_array);
+    event_params_in(graph, node, "params")
+}
+
+/// The values a node keeps in its setting `key` (each `name:type`), in order.
+fn event_params_in(graph: &Graph, node: u32, key: &str) -> Vec<bayleaf_graph::Param> {
+    let listed = graph.value(node, key).and_then(serde_json::Value::as_array);
     listed
         .into_iter()
         .flatten()
@@ -4155,6 +5424,8 @@ fn component_script(component: &str) -> String {
 fn as_object(node: u32, value: Val) -> Result<String, Problem> {
     match value {
         Val::O(handle) => Ok(handle),
+        // A component links into an object input as the object it is on (none for none).
+        Val::C(component) => Ok(format!("(call $component_object {component})")),
         _ => Err(Problem::on(node, "this input takes an object; use a Find node or This Object")),
     }
 }
@@ -4189,6 +5460,8 @@ const FOUND_MAX: usize = 256;
 /// Imports, the transform helpers, sine and number formatting shared by every compiled script.
 const PRELUDE: &str = r#"(module
   (import "bayleaf" "log" (func $log (param i32 i32)))
+  (import "bayleaf" "draw" (func $draw (param i32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32) (result i32)))
+  (import "bayleaf" "draw_text" (func $draw_text (param i32 i32 f32 f32 f32 f32 f32 f32 f32) (result i32)))
   (import "bayleaf" "transform_get" (func $transform_get (param i32)))
   (import "bayleaf" "transform_set" (func $transform_set (param i32)))
   (import "bayleaf" "property" (func $property (param i32 i32) (result f32)))
@@ -4221,6 +5494,11 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "sound_stop" (func $sound_stop (param i32) (result i32)))
   (import "bayleaf" "timeline_play" (func $timeline_play (param i32) (result i32)))
   (import "bayleaf" "timeline_stop" (func $timeline_stop (param i32) (result i32)))
+  (import "bayleaf" "cutscene_play" (func $cutscene_play (param i32) (result i32)))
+  (import "bayleaf" "cutscene_stop" (func $cutscene_stop (param i32) (result i32)))
+  (import "bayleaf" "cutscene_pause" (func $cutscene_pause (param i32 i32) (result i32)))
+  (import "bayleaf" "cutscene_seek" (func $cutscene_seek (param i32 f32) (result i32)))
+  (import "bayleaf" "cutscene_playing" (func $cutscene_playing (param i32) (result i32)))
   (import "bayleaf" "sound_play_at" (func $sound_play_at (param i32 i32 f32 f32 f32 f32) (result i32)))
   (import "bayleaf" "scene_unload" (func $scene_unload (param i32 i32) (result i32)))
   (import "bayleaf" "object_ref" (func $object_ref (param i32) (result i32)))
@@ -4239,6 +5517,11 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "tree_set_number" (func $tree_set_number (param i32 i32 i32 f64) (result i32)))
   (import "bayleaf" "tree_set_vector" (func $tree_set_vector (param i32 i32 i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "tree_set_object" (func $tree_set_object (param i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "tree_text" (func $tree_text (param i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "tree_set_text" (func $tree_set_text (param i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "tree_load" (func $tree_load (param i32 i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "tree_store" (func $tree_store (param i32 i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "tree_finish" (func $tree_finish (param i32 i32) (result i32)))
   (import "bayleaf" "event_send" (func $event_send (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "event_number" (func $event_number (param i32) (result f32)))
   (import "bayleaf" "event_whole" (func $event_whole (param i32) (result i32)))
@@ -4247,18 +5530,29 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "event_object" (func $event_object (param i32) (result i32)))
   (import "bayleaf" "event_text" (func $event_text (param i32 i32 i32) (result i32)))
   (import "bayleaf" "script_component" (func $script_component (param i32 i32 i32) (result i32)))
+  (import "bayleaf" "component_is" (func $component_is (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "self_component" (func $self_component (result i32)))
   (import "bayleaf" "event_send_to" (func $event_send_to (param i32 i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "event_subscribe" (func $event_subscribe (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "event_unsubscribe" (func $event_unsubscribe (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "event_source" (func $event_source (result i32)))
   (import "bayleaf" "event_source_component" (func $event_source_component (result i32)))
+  (import "bayleaf" "call_function" (func $call_function (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "call_text" (func $call_text (param i32 i32 i32) (result i32)))
+  (import "bayleaf" "call_return" (func $call_return (param i32 i32) (result i32)))
   (import "bayleaf" "state_get" (func $state_get (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "state_set" (func $state_set (param i32 i32 i32 i32 f64) (result i32)))
   (import "bayleaf" "game_end" (func $game_end (param i32) (result i32)))
   (import "bayleaf" "text_get" (func $text_get (param i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "text_count" (func $text_count (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "language_get" (func $language_get (param i32 i32) (result i32)))
   (import "bayleaf" "language_set" (func $language_set (param i32 i32) (result i32)))
+  (import "bayleaf" "sound_group_volume" (func $sound_group_volume (param i32 i32) (result f32)))
+  (import "bayleaf" "sound_group_set_volume" (func $sound_group_set_volume (param i32 i32 f32) (result i32)))
+  (import "bayleaf" "save_slot" (func $save_slot (param i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "load_slot" (func $load_slot (param i32 i32) (result i32)))
+  (import "bayleaf" "delete_slot" (func $delete_slot (param i32 i32) (result i32)))
+  (import "bayleaf" "list_slots" (func $list_slots (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "action" (func $action (param i32 i32) (result f32)))
   (import "bayleaf" "action_state" (func $action_state (param i32 i32) (result i32)))
   (import "bayleaf" "input_map_set" (func $input_map_set (param i32 i32 i32) (result i32)))
@@ -4292,6 +5586,9 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "animation_flag" (func $animation_flag (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "animation_trigger" (func $animation_trigger (param i32 i32 i32) (result i32)))
   (import "bayleaf" "animation_state" (func $animation_state (param i32 i32 i32) (result i32)))
+  (import "bayleaf" "limb_weight" (func $limb_weight (param i32 i32 i32 f32) (result i32)))
+  (import "bayleaf" "limb_target" (func $limb_target (param i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "limp_set" (func $limp_set (param i32 i32) (result i32)))
   (import "bayleaf" "joint_transform" (func $joint_transform (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "ui_set_text" (func $ui_set_text (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "ui_set_value" (func $ui_set_value (param i32 i32 i32 f64) (result i32)))
@@ -4302,6 +5599,7 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "ui_text" (func $ui_text_get (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "character_walk" (func $character_walk (param i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "character_jump" (func $character_jump (param i32 f32) (result i32)))
+  (import "bayleaf" "character_drop_through" (func $character_drop_through (param i32 f32) (result i32)))
   (import "bayleaf" "character_grounded" (func $character_grounded (param i32) (result i32)))
   (import "bayleaf" "character_velocity" (func $character_velocity (param i32 i32) (result i32)))
   (import "bayleaf" "character_set_velocity" (func $character_set_velocity (param i32 f32 f32 f32) (result i32)))
@@ -4320,6 +5618,7 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "raycast_all" (func $raycast_all (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "layer_of" (func $layer_of (param i32) (result i32)))
   (import "bayleaf" "layer_set" (func $layer_set (param i32 i32) (result i32)))
+  (import "bayleaf" "sprite_image" (func $sprite_image (param i32 i32 i32) (result i32)))
   (import "bayleaf" "layer_name" (func $layer_name (param i32 i32 i32) (result i32)))
   (import "bayleaf" "layer_mask" (func $layer_mask (param i32 i32) (result i32)))
   (import "bayleaf" "lighting_get" (func $lighting_get (param i32 i32 i32) (result i32)))
@@ -4327,6 +5626,18 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "pad_connected" (func $pad_connected (result i32)))
   (import "bayleaf" "pad_axis" (func $pad_axis (param i32) (result f32)))
   (import "bayleaf" "pad_button" (func $pad_button (param i32) (result i32)))
+  (import "bayleaf" "pad_can_vibrate" (func $pad_can_vibrate (result i32)))
+  (import "bayleaf" "pad_vibrate" (func $pad_vibrate (param f32 f32 f32) (result i32)))
+  (import "bayleaf" "touch_count" (func $touch_count (result i32)))
+  (import "bayleaf" "touch_point" (func $touch_point (param i32 i32) (result i32)))
+  (import "bayleaf" "gesture" (func $gesture (param i32) (result f32)))
+  (import "bayleaf" "gesture_at" (func $gesture_at (param i32) (result i32)))
+  (import "bayleaf" "binding_listen" (func $binding_listen (param i32 i32 i32) (result i32)))
+  (import "bayleaf" "binding_cancel" (func $binding_cancel (result i32)))
+  (import "bayleaf" "binding_listening" (func $binding_listening (result i32)))
+  (import "bayleaf" "binding_reset" (func $binding_reset (param i32 i32) (result i32)))
+  (import "bayleaf" "binding_get" (func $binding_get (param i32 i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "binding_conflicts" (func $binding_conflicts (param i32 i32 i32 i32) (result i32)))
   (global $dt (mut f32) (f32.const 0))
   (global $message (mut f32) (f32.const 0))
   (global $heap (mut i32) (i32.const 0))
@@ -4341,22 +5652,34 @@ const PRELUDE: &str = r#"(module
   (func $pointer_y (result f32) (drop (call $pointer (i32.const 40))) (f32.load (i32.const 44)))
   (func $motion_x (result f32) (drop (call $pointer_motion (i32.const 40))) (f32.load (i32.const 40)))
   (func $motion_y (result f32) (drop (call $pointer_motion (i32.const 40))) (f32.load (i32.const 44)))
+  (func $touch_x (param $i i32) (result f32) (drop (call $touch_point (local.get $i) (i32.const 40))) (f32.load (i32.const 40)))
+  (func $touch_y (param $i i32) (result f32) (drop (call $touch_point (local.get $i) (i32.const 40))) (f32.load (i32.const 44)))
+  (func $gesture_x (result f32) (drop (call $gesture_at (i32.const 40))) (f32.load (i32.const 40)))
+  (func $gesture_y (result f32) (drop (call $gesture_at (i32.const 40))) (f32.load (i32.const 44)))
+  ;; Vibrates the gamepad; numbers that are not finite ask nothing (the host would stop the script).
+  (func $vibrate (param $s f32) (param $w f32) (param $t f32)
+    (if (i32.and (i32.and (f32.eq (f32.sub (local.get $s) (local.get $s)) (f32.const 0)) (f32.eq (f32.sub (local.get $w) (local.get $w)) (f32.const 0)))
+          (f32.eq (f32.sub (local.get $t) (local.get $t)) (f32.const 0)))
+      (then (drop (call $pad_vibrate (local.get $s) (local.get $w) (local.get $t))))))
   ;; Transform value i of the object with handle h (0: none, which stops the script with a reason).
   (func $t_of (param $h i32) (param $i i32) (result f32)
     (call $transform_get_of (local.get $h) (i32.const 0))
     (f32.load (i32.shl (local.get $i) (i32.const 2))))
   ;; This object's velocity part at $offset (0, 4 or 8; bytes 64..76).
-  (func $velocity_value (param $offset i32) (result f32)
-    (drop (call $velocity_of (call $self_handle) (i32.const 64)))
+  (func $velocity_value (param $h i32) (param $offset i32) (result f32)
+    (drop (call $velocity_of (local.get $h) (i32.const 64)))
     (f32.load (i32.add (i32.const 64) (local.get $offset))))
   ;; Samples the Spline of the object with handle h at distance d through bytes 576..616 (point,
   ;; direction and up x/y/z, then the length) and returns the value at $offset; 0 without a Spline.
+  ;; Whether the object has a Spline (and the Splines module is on), sampled at $d.
+  (func $spline_found (param $h i32) (param $d f32) (result i32)
+    (call $spline_sample (local.get $h) (local.get $d) (i32.const 576)))
   (func $spline_value (param $h i32) (param $d f32) (param $offset i32) (result f32)
     (drop (call $spline_sample (local.get $h) (local.get $d) (i32.const 576)))
     (f32.load (i32.add (i32.const 576) (local.get $offset))))
   ;; The velocity this object's character carries, part at $offset, through the same bytes.
-  (func $carried_value (param $offset i32) (result f32)
-    (drop (call $character_velocity (call $self_handle) (i32.const 64)))
+  (func $carried_value (param $h i32) (param $offset i32) (result f32)
+    (drop (call $character_velocity (local.get $h) (i32.const 64)))
     (f32.load (i32.add (i32.const 64) (local.get $offset))))
   ;; The physics gravity, part at $offset, through the same bytes.
   (func $gravity_value (param $offset i32) (result f32)
@@ -4424,6 +5747,13 @@ const PRELUDE: &str = r#"(module
     (f32.store (i32.const 184) (local.get $z))
     (call $lighting_set (local.get $f) (local.get $fl) (i32.const 176)))
   ;; Part $offset (0, 4 or 8) of a component field of the object with handle h, read through bytes 160..172.
+  ;; The built-in component named by $p, $l on the object with handle h, as a component value of
+  ;; code $code; 0 (none) when the object does not have it.
+  (func $builtin_component (param $h i32) (param $p i32) (param $l i32) (param $code i32) (result i64)
+    (if (i32.eqz (local.get $h)) (then (return (i64.const 0))))
+    (if (result i64) (call $component_get (local.get $h) (local.get $p) (local.get $l) (i32.const 0) (i32.const 0) (i32.const 160))
+      (then (i64.or (i64.shl (i64.extend_i32_u (local.get $h)) (i64.const 32)) (i64.extend_i32_u (local.get $code))))
+      (else (i64.const 0))))
   (func $field_value (param $h i32) (param $c i32) (param $cl i32) (param $f i32) (param $fl i32) (param $offset i32) (result f32)
     (drop (call $component_get (local.get $h) (local.get $c) (local.get $cl) (local.get $f) (local.get $fl) (i32.const 160)))
     (f32.load (i32.add (i32.const 160) (local.get $offset))))
@@ -4706,6 +6036,29 @@ const PRELUDE: &str = r#"(module
   (func $component_of (param $h i32) (param $p i32) (param $l i32) (result i64)
     (i64.or (i64.shl (i64.extend_i32_u (local.get $h)) (i64.const 32))
       (i64.extend_i32_u (call $script_component (local.get $h) (local.get $p) (local.get $l)))))
+  ;; Component $c as a variable keeps it: its object by reference, and its place.
+  (func $component_keep (param $c i64) (result i64)
+    (if (i32.eqz (i32.wrap_i64 (local.get $c))) (then (return (i64.const 0))))
+    (i64.or (i64.shl (i64.extend_i32_u (call $object_ref (call $component_object (local.get $c)))) (i64.const 32))
+      (i64.extend_i32_u (i32.wrap_i64 (local.get $c)))))
+  ;; The component a variable keeps as $k; 0 (none) before it is set and once its object is gone.
+  (func $component_kept (param $k i64) (result i64) (local $h i32)
+    (if (i32.eqz (i32.wrap_i64 (local.get $k))) (then (return (i64.const 0))))
+    (local.set $h (call $object_of (i32.wrap_i64 (i64.shr_u (local.get $k) (i64.const 32)))))
+    (if (i32.eqz (local.get $h)) (then (return (i64.const 0))))
+    (i64.or (i64.shl (i64.extend_i32_u (local.get $h)) (i64.const 32)) (i64.extend_i32_u (i32.wrap_i64 (local.get $k)))))
+  ;; The object component $c is on; 0 (none) for none.
+  (func $component_object (param $c i64) (result i32)
+    (select (i32.wrap_i64 (i64.shr_u (local.get $c) (i64.const 32))) (i32.const 0) (i32.wrap_i64 (local.get $c))))
+  ;; Component $c when it is the built-in component of code $code, else 0 (none).
+  (func $component_as_builtin (param $c i64) (param $code i32) (result i64)
+    (select (local.get $c) (i64.const 0) (i32.eq (i32.wrap_i64 (local.get $c)) (local.get $code))))
+  ;; Component $c when it is a script named by $p, $l or derived from it, else 0 (none).
+  (func $component_as_script (param $c i64) (param $p i32) (param $l i32) (result i64) (local $s i32)
+    (local.set $s (i32.wrap_i64 (local.get $c)))
+    (if (i32.or (i32.eqz (local.get $s)) (i32.ge_u (local.get $s) (i32.const 0x40000000))) (then (return (i64.const 0))))
+    (select (local.get $c) (i64.const 0)
+      (call $component_is (i32.wrap_i64 (i64.shr_u (local.get $c) (i64.const 32))) (local.get $s) (local.get $p) (local.get $l))))
   ;; Text value $k of the event being delivered.
   (func $event_string (param $k i32) (result i64) (local $n i32) (local $p i32)
     (local.set $n (call $event_text (local.get $k) (i32.const 0) (i32.const 0)))
@@ -4720,6 +6073,13 @@ const PRELUDE: &str = r#"(module
     (local.set $p (call $alloc (local.get $n)))
     (drop (call $text_get (call $tp (local.get $t)) (call $tl (local.get $t)) (local.get $p) (local.get $n)))
     (call $mk (local.get $p) (local.get $n)))
+  ;; Counted game text t's form for count c, {count} filled in; a key too long to be one is itself.
+  (func $game_text_count (param $t i64) (param $c i32) (result i64) (local $n i32) (local $p i32)
+    (if (i32.gt_u (call $tl (local.get $t)) (i32.const 128)) (then (return (local.get $t))))
+    (local.set $n (call $text_count (call $tp (local.get $t)) (call $tl (local.get $t)) (local.get $c) (i32.const 0) (i32.const 0)))
+    (local.set $p (call $alloc (local.get $n)))
+    (drop (call $text_count (call $tp (local.get $t)) (call $tl (local.get $t)) (local.get $c) (local.get $p) (local.get $n)))
+    (call $mk (local.get $p) (local.get $n)))
   ;; The code of the language the game plays in.
   (func $language_text (result i64) (local $n i32) (local $p i32)
     (local.set $n (call $language_get (i32.const 0) (i32.const 0)))
@@ -4730,6 +6090,60 @@ const PRELUDE: &str = r#"(module
   (func $set_language (param $t i64)
     (if (i32.le_u (call $tl (local.get $t)) (i32.const 35))
       (then (drop (call $language_set (call $tp (local.get $t)) (call $tl (local.get $t)))))))
+  ;; The volume of sound group t, 0 to 1; 0 for a group the project does not have.
+  (func $group_volume (param $t i64) (result f32)
+    (if (i32.gt_u (call $tl (local.get $t)) (i32.const 128)) (then (return (f32.const 0))))
+    (f32.max (call $sound_group_volume (call $tp (local.get $t)) (call $tl (local.get $t))) (f32.const 0)))
+  ;; Sets sound group t's volume; a name too long to be one, or a volume that is not a finite
+  ;; number, changes nothing.
+  (func $set_group_volume (param $t i64) (param $v f32)
+    (if (i32.and (i32.le_u (call $tl (local.get $t)) (i32.const 128)) (f32.lt (f32.abs (local.get $v)) (f32.const inf)))
+      (then (drop (call $sound_group_set_volume (call $tp (local.get $t)) (call $tl (local.get $t)) (local.get $v))))))
+  ;; Saves to slot t with label l, with a picture when p; a name or label too long to be one saves
+  ;; nothing.
+  (func $save_game (param $t i64) (param $l i64) (param $p i32)
+    (if (i32.and (i32.le_u (call $tl (local.get $t)) (i32.const 64)) (i32.le_u (call $tl (local.get $l)) (i32.const 256)))
+      (then (drop (call $save_slot (call $tp (local.get $t)) (call $tl (local.get $t)) (call $tp (local.get $l)) (call $tl (local.get $l)) (local.get $p))))))
+  ;; Loads (d 0) or deletes (d 1) slot t; a name too long to be one does nothing.
+  (func $slot_ask (param $d i32) (param $t i64)
+    (if (i32.le_u (call $tl (local.get $t)) (i32.const 64))
+      (then
+        (if (local.get $d)
+          (then (drop (call $delete_slot (call $tp (local.get $t)) (call $tl (local.get $t)))))
+          (else (drop (call $load_slot (call $tp (local.get $t)) (call $tl (local.get $t)))))))))
+  ;; Field f (0 name, 1 label, 2 time) of the slot at index i, newest first; empty past the last.
+  (func $slot_text (param $i i32) (param $f i32) (result i64) (local $n i32) (local $p i32)
+    (if (i32.lt_s (local.get $i) (i32.const 0)) (then (return (call $mk (i32.const 0) (i32.const 0)))))
+    (local.set $n (call $list_slots (local.get $i) (local.get $f) (i32.const 0) (i32.const 0)))
+    (if (i32.lt_s (local.get $n) (i32.const 0)) (then (return (call $mk (i32.const 0) (i32.const 0)))))
+    (local.set $p (call $alloc (local.get $n)))
+    (drop (call $list_slots (local.get $i) (local.get $f) (local.get $p) (local.get $n)))
+    (call $mk (local.get $p) (local.get $n)))
+  ;; Resets the bindings of the action named $t (empty: every action); a name too long for one asks nothing.
+  (func $reset_bindings (param $t i64)
+    (if (i32.le_u (call $tl (local.get $t)) (i32.const 129))
+      (then (drop (call $binding_reset (call $tp (local.get $t)) (call $tl (local.get $t)))))))
+  ;; How many bindings the action has; 0 for an action the Input Map does not have.
+  (func $binding_count (param $np i32) (param $nl i32) (result i32) (local $n i32)
+    (local.set $n (call $binding_get (local.get $np) (local.get $nl) (i32.const -1) (i32.const 0) (i32.const 0) (i32.const 0)))
+    (if (result i32) (i32.lt_s (local.get $n) (i32.const 0)) (then (i32.const 0)) (else (local.get $n))))
+  ;; Binding $i of the action as players read it; empty past the last.
+  (func $binding_text (param $np i32) (param $nl i32) (param $i i32) (result i64) (local $n i32) (local $p i32)
+    (if (i32.lt_s (local.get $i) (i32.const 0)) (then (return (call $mk (i32.const 0) (i32.const 0)))))
+    (local.set $n (call $binding_get (local.get $np) (local.get $nl) (local.get $i) (i32.const 1) (i32.const 0) (i32.const 0)))
+    (if (i32.lt_s (local.get $n) (i32.const 0)) (then (return (call $mk (i32.const 0) (i32.const 0)))))
+    (local.set $p (call $alloc (local.get $n)))
+    (drop (call $binding_get (local.get $np) (local.get $nl) (local.get $i) (i32.const 1) (local.get $p) (local.get $n)))
+    (call $mk (local.get $p) (local.get $n)))
+  ;; The actions sharing a binding with the action, separated by commas.
+  (func $conflict_text (param $np i32) (param $nl i32) (result i64) (local $n i32) (local $p i32)
+    (local.set $n (call $binding_conflicts (local.get $np) (local.get $nl) (i32.const 0) (i32.const 0)))
+    (if (i32.lt_s (local.get $n) (i32.const 0)) (then (return (call $mk (i32.const 0) (i32.const 0)))))
+    (local.set $p (call $alloc (local.get $n)))
+    (drop (call $binding_conflicts (local.get $np) (local.get $nl) (local.get $p) (local.get $n)))
+    (call $mk (local.get $p) (local.get $n)))
+  (func $name_or (param $h i32) (param $none i64) (result i64)
+    (if (result i64) (i32.eqz (local.get $h)) (then (local.get $none)) (else (call $name (local.get $h)))))
   (func $name (param $h i32) (result i64) (local $n i32) (local $p i32)
     (local.set $n (call $name_of (local.get $h) (i32.const 0) (i32.const 0)))
     (local.set $p (call $alloc (local.get $n)))
@@ -4749,6 +6163,23 @@ const PRELUDE: &str = r#"(module
     (local.set $p (call $alloc (local.get $n)))
     (drop (call $animation_state (local.get $h) (local.get $p) (local.get $n)))
     (call $mk (local.get $p) (local.get $n)))
+  ;; The text value named by p, l of the behaviour tree of the object with handle h (empty when it
+  ;; has none), copied into the script's memory.
+  (func $tree_text_of (param $h i32) (param $p i32) (param $l i32) (result i64) (local $n i32) (local $at i32)
+    (local.set $n (call $tree_text (local.get $h) (local.get $p) (local.get $l) (i32.const 0) (i32.const 0)))
+    (if (i32.lt_s (local.get $n) (i32.const 0)) (then (local.set $n (i32.const 0))))
+    (local.set $at (call $alloc (local.get $n)))
+    (drop (call $tree_text (local.get $h) (local.get $p) (local.get $l) (local.get $at) (local.get $n)))
+    (call $mk (local.get $at) (local.get $n)))
+  ;; Part i (0 x, 1 y, 2 z) of the vector value named by p, l of the behaviour tree of the object
+  ;; with handle h (zeros when it has none).
+  (func $tree_vector_part (param $h i32) (param $p i32) (param $l i32) (param $i i32) (result f32)
+    (drop (call $tree_vector (local.get $h) (local.get $p) (local.get $l) (i32.const 0)))
+    (f32.load (i32.shl (local.get $i) (i32.const 2))))
+  ;; Sets the text (or file) value named by p, l of the behaviour tree of the object with handle h
+  ;; to the text t.
+  (func $tree_put_text (param $h i32) (param $p i32) (param $l i32) (param $t i64) (result i32)
+    (call $tree_set_text (local.get $h) (local.get $p) (local.get $l) (call $tp (local.get $t)) (call $tl (local.get $t))))
   ;; Part i (0 x, 1 y, 2 z) of where the joint named by p, n of the object with handle h is.
   (func $joint_part (param $h i32) (param $p i32) (param $n i32) (param $i i32) (result f32)
     (drop (call $joint_transform (local.get $h) (local.get $p) (local.get $n) (i32.const 0)))
@@ -4899,6 +6330,9 @@ pub fn inspector_layout(graph: &Graph) -> Option<serde_json::Value> {
         }
         if o.slider {
             item["slider"] = serde_json::json!(true);
+        }
+        if o.overridable {
+            item["overridable"] = serde_json::json!(true);
         }
         if o.read_only {
             item["readOnly"] = serde_json::json!(true);

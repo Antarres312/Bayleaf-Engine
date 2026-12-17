@@ -16,15 +16,17 @@ use super::rt::{self, Caller, Engine, Linker, Module, Store, TypedFunc};
 use super::{Error, LinkError, error, instantiate, limits, out_of_fuel, trap_message};
 #[cfg(not(target_arch = "wasm32"))]
 use super::{from_val, to_val};
+use crate::drawing::{Drawn, LineStyle, Shape};
 use crate::{
     ABI_VERSION, DeclaredEvent, Description, EVERY_OBJECT, EventArg, FUEL_PER_CALL, GameState, Input, LogLine, MAX_COLLECTION_ITEMS, MAX_DECLARED_EVENTS,
     MAX_DESCRIPTION_BYTES, MAX_EVENT_ARGS, MAX_EVENT_TEXT, MAX_FUEL_PER_CALL, MAX_LOG_BYTES, MAX_LOG_LINES, MAX_MESSAGE_NAME, MAX_MESSAGES_PER_CALL,
     MAX_OBJECT_REFS, MAX_REQUESTS_PER_CALL, MAX_STORED_COLLECTIONS, MAX_SUBSCRIPTIONS, MIN_FUEL_PER_CALL, MapKey, Message, Ordered, Properties, PropertyWrite,
     Request, Scope, ScriptError, ScriptFault, ScriptValues, SharedData, SharedState, Stored, Subscription, Velocities, WorldView, actions, field_numbers,
-    kind_key, lock, menu_path, merged_position, module_bytes, read_position, read_transform, readable_component, script_keys, transform_from, visual,
+    kind_key, lock, menu_path, merged_position, module_bytes_with, read_position, read_transform, readable_component, script_keys, transform_from, visual,
 };
 use crate::{FRAME_CHANGED, FRAME_CURRENT, FRAME_ENTRY, FRAME_HANDLE_SHIFT, FRAME_PROPERTIES, FRAME_RUNNING, StepFrame};
 use bayleaf_script_sdk::native::NativeObject;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(not(target_arch = "wasm32"))]
 use bayleaf_script_sdk::native::{Bridge, Value};
@@ -64,12 +66,69 @@ fn describe_instance(store: &mut Store<HostState>, instance: &rt::Instance, name
         None => Vec::new(),
     };
     let events = described_events(value.get("events")).map_err(invalid)?;
-    let alone = match value.get("alone") {
-        None => false,
-        Some(serde_json::Value::Bool(alone)) => *alone,
-        Some(other) => return Err(invalid(format!("alone must be true or false, not {other}"))),
+    let flag = |key: &str| match value.get(key) {
+        None => Ok(false),
+        Some(serde_json::Value::Bool(on)) => Ok(*on),
+        Some(other) => Err(invalid(format!("{key} must be true or false, not {other}"))),
     };
-    Ok(Description { properties: out, menu, inspector, events, kept, alone })
+    let alone = flag("alone")?;
+    let (draw, draw_selected) = (flag("draw")?, flag("drawSelected")?);
+    let base = match value.get("base") {
+        None => None,
+        Some(serde_json::Value::String(base)) if base.trim().is_empty() => None,
+        Some(serde_json::Value::String(base)) => Some(crate::declared_base(base).map_err(invalid)?),
+        Some(other) => return Err(invalid(format!("base must be a script's name, not {other}"))),
+    };
+    let functions = described_functions(value.get("functions")).map_err(invalid)?;
+    Ok(Description { properties: out, menu, inspector, events, kept, alone, draw, draw_selected, base, functions })
+}
+
+/// The functions a description lists: each `{"name", "inputs", "outputs", "invoke", "tree"}`, the
+/// inputs and outputs `name:type` (none when left out), `invoke` true and `tree` false when left
+/// out.
+fn described_functions(value: Option<&serde_json::Value>) -> Result<Vec<crate::DeclaredFunction>, String> {
+    let Some(list) = value else { return Ok(Vec::new()) };
+    let list = list.as_array().ok_or("functions must be a list")?;
+    if list.len() > crate::MAX_DECLARED_FUNCTIONS {
+        return Err(format!("at most {} functions", crate::MAX_DECLARED_FUNCTIONS));
+    }
+    let mut out: Vec<crate::DeclaredFunction> = Vec::new();
+    for entry in list {
+        let name = entry.get("name").and_then(serde_json::Value::as_str).unwrap_or_default();
+        let fits = !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !fits || out.iter().any(|f| f.name == name) {
+            return Err(format!("function {name:?} needs a name of 1 to 64 letters, digits or _, once"));
+        }
+        let pins = |key: &str| -> Result<Vec<String>, String> {
+            let listed: Vec<String> = match entry.get(key) {
+                None => Vec::new(),
+                Some(serde_json::Value::Array(items)) => items
+                    .iter()
+                    .map(|p| p.as_str().map(str::to_owned).ok_or(()))
+                    .collect::<Result<_, ()>>()
+                    .map_err(|()| format!("function {name}: {key} are name:type"))?,
+                Some(_) => return Err(format!("function {name}: {key} must be a list")),
+            };
+            let typed = |p: &String| p.split_once(':').is_some_and(|(n, t)| !n.is_empty() && bayleaf_graph::VariableType::from_shaped_code(t).is_some());
+            if listed.len() > bayleaf_graph::MAX_PARAMS || !listed.iter().all(typed) {
+                return Err(format!("function {name}: at most {} {key}, each name:type", bayleaf_graph::MAX_PARAMS));
+            }
+            Ok(listed)
+        };
+        let flag = |key: &str, default: bool| match entry.get(key) {
+            None => Ok(default),
+            Some(serde_json::Value::Bool(on)) => Ok(*on),
+            Some(other) => Err(format!("function {name}: {key} must be true or false, not {other}")),
+        };
+        out.push(crate::DeclaredFunction {
+            name: name.to_owned(),
+            inputs: pins("inputs")?,
+            outputs: pins("outputs")?,
+            invoke: flag("invoke", true)?,
+            tree: flag("tree", false)?,
+        });
+    }
+    Ok(out)
 }
 
 /// Properties (or variables) a description lists: each `[name, default]` or `[name, default, type]`,
@@ -187,7 +246,37 @@ struct Instance {
     /// on several threads, the step waits for every update before it and runs it by itself, as with
     /// one thread.
     alone: bool,
+    /// `bayleaf_draw` and `bayleaf_draw_selected` (or their forms for a slot), when its description
+    /// says it draws (see [`crate::drawing`]).
+    draw: Option<Phase>,
+    draw_selected: Option<Phase>,
+    /// `bayleaf_call` (or `bayleaf_call_slot`), when the module answers calls of its functions.
+    call: Option<CallEntry>,
+    /// The functions its description lets others call.
+    functions: Arc<[crate::DeclaredFunction]>,
 }
+
+/// How the host runs a function of a script another script calls (`call_function`): the module's
+/// own `bayleaf_call(function)`, or `bayleaf_call_slot(slot, function)` of a module that runs many.
+#[derive(Clone)]
+enum CallEntry {
+    Own(TypedFunc<i32, i32>),
+    Slot(TypedFunc<(i32, i32), i32>),
+}
+
+/// A script `call_function` can run a function of now: where it runs, and what it declares.
+struct Callee {
+    store: std::sync::Weak<std::sync::Mutex<Store<HostState>>>,
+    slot: usize,
+    call: Option<CallEntry>,
+    script_name: String,
+    functions: Arc<[crate::DeclaredFunction]>,
+}
+
+/// Every running script by its object and its place there, for `call_function`; made again when
+/// scripts come, go or stop (the host's `version`).
+#[derive(Default)]
+struct Callees(HashMap<(StableId, usize), Callee>);
 
 impl Instance {
     /// The store it runs in, its object selected for the host functions.
@@ -250,6 +339,8 @@ pub struct ScriptHost {
     lighting: Arc<serde_json::Value>,
     /// The gravity physics uses; zeros when no physics world runs.
     gravity: [f32; 3],
+    /// The script each loaded script derives from, by their search keys (its description's `base`).
+    bases: Arc<HashMap<String, String>>,
     engine: Engine,
     linker: Linker<HostState>,
     /// Modules by their bytes, so a script on many objects is compiled once.
@@ -271,6 +362,7 @@ pub struct ScriptHost {
     subscriptions: Vec<Subscription>,
     velocities: Arc<Velocities>,
     grounded: Arc<HashSet<StableId>>,
+    cutscenes: Arc<HashSet<StableId>>,
     carried: Arc<Velocities>,
     navigation: Arc<crate::NavigationView>,
     splines: Arc<crate::SplineView>,
@@ -283,6 +375,10 @@ pub struct ScriptHost {
     data: SharedData,
     /// The game's text and its language, set before scripts load.
     text: crate::SharedText,
+    /// The sound groups' volumes, set before scripts load.
+    volumes: crate::SharedVolumes,
+    /// The game's save slots, as scripts list them.
+    slots: crate::SharedSlots,
     /// A loaded script reads or sets component fields, so each step takes their values along.
     reads_fields: bool,
     /// Script properties set during the step, applied when it ends.
@@ -307,6 +403,24 @@ pub struct ScriptHost {
     parallel: bool,
     /// Instructions each call of a script loaded from now may run ([`ScriptHost::set_fuel_per_call`]).
     fuel: u64,
+    /// Scripts' drawings are kept ([`ScriptHost::set_drawing`]); off, drawing calls keep nothing.
+    drawing: bool,
+    /// Set by a store when one of its objects drew, so the host looks through the stores only then.
+    drew: Arc<AtomicBool>,
+    /// What the last step's calls drew, until the next step.
+    step_drawn: Vec<Drawn>,
+    /// The scripts (an object and the script's place) already said to draw past the limit.
+    draw_told: HashSet<(StableId, usize)>,
+    /// Scripts that drew past the limit and were not said to yet: the object and the script's name.
+    draw_notices: Vec<(StableId, String)>,
+    /// The instances with drawing events, as of `version`.
+    drawers: (u64, Vec<usize>),
+    /// Visual scripts loaded from now get trace points ([`ScriptHost::set_debugging`]).
+    debugging: bool,
+    /// The module files watched, with what of each ([`ScriptHost::set_debug`]).
+    debug: Vec<(PathBuf, crate::DebugWatch)>,
+    /// The running scripts `call_function` can call, as of `version` (see [`Callees`]).
+    callees: (u64, Arc<dyn std::any::Any + Send + Sync>),
 }
 
 impl ScriptHost {
@@ -321,6 +435,7 @@ impl ScriptHost {
             layer_names: Arc::from(default_layer_names()),
             lighting: Arc::default(),
             gravity: [0.0; 3],
+            bases: Arc::default(),
             modules: HashMap::new(),
             natives: Vec::new(),
             timings: Vec::new(),
@@ -333,6 +448,7 @@ impl ScriptHost {
             subscriptions: Vec::new(),
             velocities: Arc::new(Velocities::new()),
             grounded: Arc::new(HashSet::new()),
+            cutscenes: Arc::new(HashSet::new()),
             carried: Arc::new(Velocities::new()),
             navigation: Arc::default(),
             splines: Arc::default(),
@@ -343,6 +459,8 @@ impl ScriptHost {
             state: SharedState::default(),
             data: SharedData::default(),
             text: crate::SharedText::default(),
+            volumes: crate::SharedVolumes::default(),
+            slots: crate::SharedSlots::default(),
             reads_fields: false,
             property_writes: Vec::new(),
             view: Arc::default(),
@@ -354,7 +472,104 @@ impl ScriptHost {
             groups: Groups::default(),
             parallel: false,
             fuel: FUEL_PER_CALL,
+            drawing: false,
+            drew: Arc::new(AtomicBool::new(false)),
+            step_drawn: Vec::new(),
+            draw_told: HashSet::new(),
+            draw_notices: Vec::new(),
+            drawers: (u64::MAX, Vec::new()),
+            debugging: false,
+            debug: Vec::new(),
+            callees: (u64::MAX, Arc::new(Callees::default())),
         }
+    }
+
+    /// The running scripts `call_function` can call, listed again when scripts came, went or stopped.
+    fn callees(&mut self) -> Arc<dyn std::any::Any + Send + Sync> {
+        if self.callees.0 != self.version {
+            let mut list = Callees::default();
+            for entry in self.instances.iter().filter(|i| !i.stopped) {
+                let callee = Callee {
+                    store: Arc::downgrade(&entry.store),
+                    slot: entry.slot,
+                    call: entry.call.clone(),
+                    script_name: entry.script_name.clone(),
+                    functions: Arc::clone(&entry.functions),
+                };
+                list.0.insert((entry.object, entry.index), callee);
+            }
+            self.callees = (self.version, Arc::new(list));
+        }
+        Arc::clone(&self.callees.1)
+    }
+
+    /// Whether visual scripts loaded from now get trace points, which [`ScriptHost::set_debug`]
+    /// turns on for the files it watches (see `visual::compile_traced`). Off unless set: the
+    /// editor's play mode sets it, exported games and the player do not.
+    pub fn set_debugging(&mut self, on: bool) {
+        self.debugging = on;
+    }
+
+    /// Watches these module files (as their scripts were loaded) and no others: each module of one
+    /// with trace points tells its store what it does, kept for [`ScriptHost::take_debug`].
+    pub fn set_debug(&mut self, watches: Vec<(PathBuf, crate::DebugWatch)>) {
+        self.debug = watches;
+        for place in 0..self.instances.len() {
+            self.apply_debug(place);
+        }
+    }
+
+    /// Turns the trace points of instance `place` on or off as [`ScriptHost::set_debug`] last said.
+    fn apply_debug(&self, place: usize) {
+        let Some(entry) = self.instances.get(place) else { return };
+        let watch = self.debug.iter().find(|(path, _)| *path == entry.path).map(|(_, watch)| watch.clone());
+        let mut store = entry.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(global) = entry.module.get_global(&mut *store, "bayleaf_debug") {
+            let _ = global.set(&mut *store, rt::Val::I32(i32::from(watch.is_some())));
+        }
+        let state = store.data_mut();
+        match (watch, state.debug.as_deref_mut()) {
+            (Some(watch), Some(record)) => record.watch = watch,
+            (Some(watch), None) => state.debug = Some(Box::new(crate::DebugRecord::new(entry.path.clone(), watch))),
+            (None, _) => state.debug = None,
+        }
+    }
+
+    /// What the watched files' scripts did since this was last asked, each store's in the order
+    /// it happened.
+    pub fn take_debug(&mut self) -> Vec<crate::DebugEvent> {
+        let mut out = Vec::new();
+        if self.debug.is_empty() {
+            return out;
+        }
+        for entry in self.instances.iter().filter(|i| self.debug.iter().any(|(path, _)| *path == i.path)) {
+            let mut store = entry.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(record) = store.data_mut().debug.as_deref_mut() {
+                out.append(&mut record.events);
+                record.hit.clear();
+            }
+        }
+        out
+    }
+
+    /// The objects whose scripts load the module file `path` and still run, in load order.
+    pub fn objects_running(&self, path: &Path) -> Vec<StableId> {
+        let mut objects: Vec<StableId> = Vec::new();
+        for entry in self.instances.iter().filter(|i| !i.stopped && i.path == path) {
+            if !objects.contains(&entry.object) {
+                objects.push(entry.object);
+            }
+        }
+        objects
+    }
+
+    /// Whether the module file `path` was loaded with trace points (a visual script loaded while
+    /// [`ScriptHost::set_debugging`] was on).
+    pub fn traced(&self, path: &Path) -> bool {
+        self.instances.iter().filter(|i| i.path == path).any(|entry| {
+            let mut store = entry.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            entry.module.get_global(&mut *store, "bayleaf_debug").is_some()
+        })
     }
 
     /// Runs the modules at these paths (relative to the game, `scripts/mover.wasm`) as the native
@@ -416,7 +631,7 @@ impl ScriptHost {
         time: f64,
         input: &Arc<Input>,
     ) -> Result<(), ScriptError> {
-        let bytes = module_bytes(path)?;
+        let bytes = module_bytes_with(path, self.debugging)?;
         let modified = bayleaf_core::files::modified(path);
         self.load_bytes(object, index, path, modified, &bytes, script, scene, time, input)
     }
@@ -430,13 +645,13 @@ impl ScriptHost {
         index: usize,
         path: &Path,
         script: &ScriptRef,
-        scene: &mut Scene,
+        scene: &Scene,
         time: f64,
         input: &Arc<Input>,
         ready: &mut HashMap<PathBuf, Ready>,
     ) -> Result<(), ScriptError> {
         if !ready.contains_key(path) {
-            let bytes = module_bytes(path)?;
+            let bytes = module_bytes_with(path, self.debugging)?;
             let made = self.prepare(path, bayleaf_core::files::modified(path), &bytes)?;
             ready.insert(path.to_path_buf(), made);
         }
@@ -500,7 +715,7 @@ impl ScriptHost {
         modified: Option<SystemTime>,
         bytes: &[u8],
         script: &ScriptRef,
-        scene: &mut Scene,
+        scene: &Scene,
         time: f64,
         input: &Arc<Input>,
     ) -> Result<(), ScriptError> {
@@ -529,7 +744,10 @@ impl ScriptHost {
         self.reads_fields |= module.imports().any(|i| matches!(i.name(), "component_get" | "component_set"));
         // A module that runs many objects in one instance: every object of the same file shares it.
         let batched = native.is_none() && module.exports().any(|e| e.name() == "bayleaf_update_all");
-        Ok(Ready { module_name, native, module, key: bytes_key(bytes), batched, modified })
+        // A module that calls other scripts' functions runs alone when a step runs on several threads,
+        // so the scripts it calls are not running at the same time. A native script says so itself.
+        let calls_others = native.is_none() && module.imports().any(|i| i.module() == "bayleaf" && i.name() == "call_function");
+        Ok(Ready { module_name, native, module, key: bytes_key(bytes), batched, calls_others, modified })
     }
 
     /// Loads a module made ready as script `index` of `object`, without running its `bayleaf_start`.
@@ -541,11 +759,11 @@ impl ScriptHost {
         path: &Path,
         ready: &Ready,
         script: &ScriptRef,
-        scene: &mut Scene,
+        scene: &Scene,
         time: f64,
         input: &Arc<Input>,
     ) -> Result<(), ScriptError> {
-        let Ready { module_name, native, module, key, batched, modified } = ready.clone();
+        let Ready { module_name, native, module, key, batched, calls_others, modified } = ready.clone();
         // Replace an earlier instance in the same place (hot reload).
         if self.placed.contains(&(object, index)) {
             for gone in self.instances.iter().filter(|i| i.object == object && i.index == index) {
@@ -555,8 +773,9 @@ impl ScriptHost {
         }
         self.version += 1;
         // With steps in stages, the module's objects are split by their ids across stores of their
-        // own, unless the script runs alone.
-        let files = if batched { self.shared.get(&key) } else { None };
+        // own, unless the script runs alone. A module that calls other scripts' functions gives each
+        // object a store of its own, so its objects can call each other's functions.
+        let files = if batched && !calls_others { self.shared.get(&key) } else { None };
         let alone = files.and_then(|files| files.iter().find(|(file, _, _)| file == path)).map(|(_, _, module)| module.description.alone);
         let shard = if self.parallel && alone != Some(true) { shard_of(object) } else { 0 };
         let shared = files.and_then(|files| files.iter().find(|(file, s, _)| file == path && *s == shard)).map(|(_, _, module)| module);
@@ -572,9 +791,10 @@ impl ScriptHost {
                 (store, slot, handle_copy(&other.module), Arc::clone(&other.description))
             }
             None => {
-                let (store, instance, description) = self.new_store(object, index, &module, &module_name, native, scene, time, input)?;
+                let (store, instance, mut description) = self.new_store(object, index, &module, &module_name, native, scene, time, input)?;
+                description.alone |= calls_others;
                 let (store, description) = (Arc::new(std::sync::Mutex::new(store)), Arc::new(description));
-                if batched {
+                if batched && !calls_others {
                     let module = SharedModule { store: Arc::clone(&store), module: handle_copy(&instance), description: Arc::clone(&description) };
                     let shard = if description.alone { 0 } else { shard };
                     self.shared.entry(key).or_default().push((path.to_path_buf(), shard, module));
@@ -583,6 +803,7 @@ impl ScriptHost {
             }
         };
         let mut locked = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        locked.data_mut().store_key = Arc::as_ptr(&store) as usize;
         locked.data_mut().select(slot);
         // Declared defaults, overridden by the values saved in the scene that fit the declared type.
         // A saved value the script does not declare is still there to read, typed by its shape.
@@ -609,7 +830,7 @@ impl ScriptHost {
         locked.data_mut().properties = properties;
         locked.data_mut().seeds = seeds;
         let trapped = |module: &str, e: Error| ScriptError::Trapped { module: module.to_owned(), message: trap_message(&e) };
-        let (calls, init, start) = if batched {
+        let (calls, init, start, call) = if batched {
             let func = |locked: &mut Store<HostState>, name: &str| {
                 instance
                     .get_typed_func::<i32, ()>(&mut *locked, name)
@@ -626,17 +847,36 @@ impl ScriptHost {
             let fuel = locked.data().fuel;
             locked.set_fuel(fuel).map_err(|e| trapped(&module_name, e))?;
             attach.call(&mut *locked, slot as i32).map_err(|e| trapped(&module_name, e))?;
-            (Calls::Batch { update_all, on_message, detach }, init, start)
+            let call = instance.get_typed_func::<(i32, i32), i32>(&mut *locked, "bayleaf_call_slot").ok().map(CallEntry::Slot);
+            (Calls::Batch { update_all, on_message, detach }, init, start, call)
         } else {
             let update = instance.get_typed_func::<f32, ()>(&mut *locked, "bayleaf_update").ok();
             let on_message = instance.get_typed_func::<f32, ()>(&mut *locked, "bayleaf_message").ok();
             let init = instance.get_typed_func::<(), ()>(&mut *locked, "bayleaf_init").ok().map(Phase::Own);
             let start = instance.get_typed_func::<(), ()>(&mut *locked, "bayleaf_start").ok().map(Phase::Own);
-            (Calls::Own { update, on_message }, init, start)
+            let call = instance.get_typed_func::<i32, i32>(&mut *locked, "bayleaf_call").ok().map(CallEntry::Own);
+            (Calls::Own { update, on_message }, init, start, call)
         };
+        // The drawing events, only when the script says it draws: no call at all for the others.
+        let drawing_call = |locked: &mut Store<HostState>, on: bool, name: &str| -> Option<Phase> {
+            if !on {
+                None
+            } else if batched {
+                instance.get_typed_func::<i32, ()>(&mut *locked, &format!("{name}_slot")).ok().map(Phase::Slot)
+            } else {
+                instance.get_typed_func::<(), ()>(&mut *locked, name).ok().map(Phase::Own)
+            }
+        };
+        let draw = drawing_call(&mut locked, description.draw, "bayleaf_draw");
+        let draw_selected = drawing_call(&mut locked, description.draw_selected, "bayleaf_draw_selected");
         drop(locked);
         let script_name = script.display_name();
+        if let Some(base) = &description.base {
+            Arc::make_mut(&mut self.bases).insert(crate::kind_key(&script_name), crate::kind_key(base));
+        }
         self.instances.push(Instance {
+            call,
+            functions: description.functions.clone().into(),
             object,
             index,
             script_name,
@@ -653,9 +893,14 @@ impl ScriptHost {
             view_index: 0,
             view_structure: u64::MAX,
             alone: description.alone,
+            draw,
+            draw_selected,
         });
         self.placed.insert((object, index));
         self.version += 1;
+        if !self.debug.is_empty() {
+            self.apply_debug(self.instances.len() - 1);
+        }
         Ok(())
     }
 
@@ -680,7 +925,11 @@ impl ScriptHost {
         state.input_maps = Arc::clone(&self.input_maps);
         state.data = Arc::clone(&self.data);
         state.text = Arc::clone(&self.text);
+        state.volumes = Arc::clone(&self.volumes);
+        state.slots = Arc::clone(&self.slots);
         state.fuel = self.fuel;
+        state.draw.on = self.drawing;
+        state.draw.drew = Arc::clone(&self.drew);
         // The world view comes before each call (init, start, every step), so a script just loaded
         // keeps none: loading stays linear in the scene, not objects times scripts.
         state.world = Arc::default();
@@ -722,6 +971,7 @@ impl ScriptHost {
         take: impl Fn(&mut Instance) -> Option<Phase>,
     ) -> Vec<(StableId, usize, ScriptError)> {
         let world = self.world_view(scene);
+        let callees = self.callees();
         let mut failed = Vec::new();
         let mut logs = Vec::new();
         for entry in self.instances.iter_mut().filter(|e| !e.stopped) {
@@ -729,6 +979,7 @@ impl ScriptHost {
             let mut store = entry.store();
             {
                 let state = store.data_mut();
+                state.callees = Some(Arc::clone(&callees));
                 state.world = Arc::clone(&world);
                 state.transform = read_transform(scene, entry.object);
                 state.position = read_position(scene, entry.object);
@@ -760,6 +1011,9 @@ impl ScriptHost {
     /// once per object for a module of its own, `bayleaf_update_all(dt)` once for all the objects of
     /// a module that runs many.
     pub fn update(&mut self, scene: &mut Scene, dt: f32, time: f64, input: &Arc<Input>) {
+        // A step's drawings last until the next step.
+        self.sweep_drawings(false);
+        self.step_drawn.clear();
         // Every script sees the objects as the step began; what scripts set during it goes to the
         // poses, which later scripts of the step read, and reaches the scene once per object.
         let world = self.world_view(scene);
@@ -771,12 +1025,15 @@ impl ScriptHost {
         // Taken out while the scripts run; a script that stops changes `version`, and the next step
         // groups again.
         let groups = std::mem::take(&mut self.groups);
+        let callees = self.callees();
         let shared = Shares {
+            callees: &callees,
             world: &world,
             time,
             input,
             velocities: &self.velocities,
             grounded: &self.grounded,
+            cutscenes: &self.cutscenes,
             carried: &self.carried,
             navigation: &self.navigation,
             splines: &self.splines,
@@ -933,6 +1190,9 @@ impl ScriptHost {
                 self.view = Arc::new(view);
             }
         }
+        if !Arc::ptr_eq(&self.view.bases, &self.bases) {
+            Arc::make_mut(&mut self.view).bases = Arc::clone(&self.bases);
+        }
         self.view_mark = scene.transform_mark();
         Arc::clone(&self.view)
     }
@@ -975,7 +1235,9 @@ impl ScriptHost {
     /// that declares the property.
     fn apply_property_writes(&mut self) {
         for write in std::mem::take(&mut self.property_writes) {
-            for entry in self.instances.iter_mut().filter(|i| i.object == write.object && script_keys(&i.script_name, &i.path).contains(&write.key)) {
+            let bases = Arc::clone(&self.bases);
+            let answers = |i: &Instance| script_keys(&i.script_name, &i.path).iter().any(|k| crate::is_or_derives(&bases, k, &write.key));
+            for entry in self.instances.iter_mut().filter(|i| i.object == write.object && answers(i)) {
                 let mut store = entry.store();
                 let state = store.data_mut();
                 if let Some((ty, slot)) = state.properties.get_mut(&write.name)
@@ -996,12 +1258,15 @@ impl ScriptHost {
             return;
         }
         let world = self.world_view(scene);
+        let callees = self.callees();
         let shared = Shares {
+            callees: &callees,
             world: &world,
             time,
             input,
             velocities: &self.velocities,
             grounded: &self.grounded,
+            cutscenes: &self.cutscenes,
             carried: &self.carried,
             navigation: &self.navigation,
             splines: &self.splines,
@@ -1207,6 +1472,11 @@ impl ScriptHost {
         self.grounded = Arc::new(grounded.into_iter().collect());
     }
 
+    /// The Cutscene Players whose cutscene plays, as scripts see them in the next calls.
+    pub fn set_cutscenes(&mut self, playing: impl IntoIterator<Item = StableId>) {
+        self.cutscenes = Arc::new(playing.into_iter().collect());
+    }
+
     /// The project's data files as scripts read them (`data_*`), by path relative to the project
     /// folder. Scripts loaded after this see them; play sets them once, before any script loads.
     pub fn set_data(&mut self, data: HashMap<String, crate::DataValues>) {
@@ -1222,6 +1492,64 @@ impl ScriptHost {
     /// The game's text and the language it plays in now.
     pub fn game_text(&self) -> crate::SharedText {
         Arc::clone(&self.text)
+    }
+
+    /// The sound groups' volumes, as scripts read and set them (`sound_group_*`). Scripts loaded
+    /// after this share it; play sets it once, before any loads.
+    pub fn set_sound_volumes(&mut self, volumes: crate::SharedVolumes) {
+        self.volumes = volumes;
+    }
+
+    /// The sound groups' volumes now.
+    pub fn sound_volumes(&self) -> crate::SharedVolumes {
+        Arc::clone(&self.volumes)
+    }
+
+    /// The game's save slots as scripts list them; the engine sets the list in it, and every
+    /// script of the session sees it at once.
+    pub fn save_slots(&self) -> crate::SharedSlots {
+        Arc::clone(&self.slots)
+    }
+
+    /// The properties of the running scripts of `object` that hold one value (not lists or maps),
+    /// by each script's place on the object: its module file's name and the values now.
+    pub fn script_properties(&self, object: StableId) -> Vec<(usize, String, BTreeMap<String, PropertyValue>)> {
+        self.instances
+            .iter()
+            .filter(|i| i.object == object && !i.stopped)
+            .map(|entry| {
+                let store = entry.store();
+                let values = store
+                    .data()
+                    .properties
+                    .iter()
+                    .filter(|(_, (_, value))| !matches!(value, PropertyValue::List { .. } | PropertyValue::Map { .. }))
+                    .map(|(name, (_, value))| (name.clone(), value.clone()))
+                    .collect();
+                (entry.index, module_file(&entry.path), values)
+            })
+            .collect()
+    }
+
+    /// Sets properties of the running script at `index` on `object`, when its module file is
+    /// `module`: each it declares with one value of that type. Returns how many were set.
+    pub fn set_script_properties(&mut self, object: StableId, index: usize, module: &str, values: &BTreeMap<String, PropertyValue>) -> usize {
+        let mut set = 0;
+        for entry in self.instances.iter_mut().filter(|i| i.object == object && i.index == index && module_file(&i.path) == module_file(Path::new(module))) {
+            let mut store = entry.store();
+            let state = store.data_mut();
+            for (name, value) in values {
+                if let Some((ty, slot)) = state.properties.get_mut(name)
+                    && !matches!(slot, PropertyValue::List { .. } | PropertyValue::Map { .. })
+                    && value.fits(*ty)
+                {
+                    *slot = value.clone();
+                    set += 1;
+                }
+            }
+            state.mark_properties_changed();
+        }
+        set
     }
 
     /// The tile sets of the scene's Tile Maps, by the path each map gives: their solid tiles are
@@ -1324,16 +1652,183 @@ impl ScriptHost {
             self.logs.drain(..excess);
         }
     }
+
+    /// Keeps what scripts draw (the editor), or not (a game): off, drawing calls answer 0, keep
+    /// nothing and the drawing events never run. Off unless set.
+    pub fn set_drawing(&mut self, on: bool) {
+        self.drawing = on;
+        for entry in &self.instances {
+            entry.store().data_mut().draw.on = on;
+        }
+        if !on {
+            self.sweep_drawings(false);
+            self.step_drawn.clear();
+        }
+    }
+
+    /// Loads scripts only to draw (the editor outside play): each script's module as script `index`
+    /// of its object, without running its init or start. Returns the scripts that could not load.
+    pub fn load_drawing(&mut self, scripts: &[(StableId, usize, PathBuf, ScriptRef)], scene: &Scene) -> Vec<(StableId, usize, ScriptError)> {
+        let mut failed = Vec::new();
+        let mut ready = HashMap::new();
+        let input = Arc::new(Input::default());
+        for (object, index, path, script) in scripts {
+            if let Err(error) = self.instantiate_file(*object, *index, path, script, scene, 0.0, &input, &mut ready) {
+                failed.push((*object, *index, error));
+            }
+        }
+        failed
+    }
+
+    /// Takes out every script, keeping the modules compiled (to load them again).
+    pub fn unload(&mut self) {
+        for entry in &self.instances {
+            entry.release();
+        }
+        self.instances.clear();
+        self.placed.clear();
+        self.shared.clear();
+        self.subscriptions.clear();
+        self.step_drawn.clear();
+        self.version += 1;
+    }
+
+    /// What scripts drew for this frame: the last step's drawings, then what the drawing events
+    /// draw now. Every script that draws runs `bayleaf_draw`, and those of `selected` objects
+    /// `bayleaf_draw_selected` too. The events see the scene as it is and change nothing: their
+    /// transforms, requests, messages, property writes and writes to the game's state are dropped.
+    pub fn draw(&mut self, scene: &Scene, selected: &[StableId], time: f64, input: &Arc<Input>) -> Vec<Drawn> {
+        if !self.drawing {
+            return Vec::new();
+        }
+        let step = self.sweep_drawings(true);
+        self.step_drawn.extend(step);
+        let mut out = self.step_drawn.clone();
+        if self.drawers.0 != self.version {
+            let places = self.instances.iter().enumerate().filter(|(_, i)| i.draw.is_some() || i.draw_selected.is_some()).map(|(place, _)| place).collect();
+            self.drawers = (self.version, places);
+        }
+        if self.drawers.1.is_empty() {
+            return out;
+        }
+        let world = self.world_view(scene);
+        let mut logs = Vec::new();
+        let mut stopped = Vec::new();
+        let mut faults = Vec::new();
+        for &place in &self.drawers.1 {
+            let Some(entry) = self.instances.get(place).filter(|e| !e.stopped) else { continue };
+            let chosen = selected.contains(&entry.object);
+            let calls: Vec<&Phase> = entry.draw.iter().chain(entry.draw_selected.iter().filter(|_| chosen)).collect();
+            for phase in calls {
+                let mut store = entry.store();
+                let kept = {
+                    let state = store.data_mut();
+                    state.world = Arc::clone(&world);
+                    state.transform = read_transform(scene, entry.object);
+                    state.position = read_position(scene, entry.object);
+                    state.transform_changed = false;
+                    state.time = time;
+                    state.input = Arc::clone(input);
+                    state.draw.event = true;
+                    state.defer = true;
+                    (state.requests.len(), state.outbox.len(), state.property_writes.len(), state.writes.len(), state.subscribing.len(), state.deferred.len())
+                };
+                let result = call(&mut store, &entry.module_name, 1, |store| match phase {
+                    Phase::Own(draw) => draw.call(store, ()),
+                    Phase::Slot(draw) => draw.call(store, entry.slot as i32),
+                });
+                drain_logs(&mut store, &entry.script_name, &mut logs);
+                let state = store.data_mut();
+                // Nothing a drawing event asked for happens.
+                state.requests.truncate(kept.0);
+                state.outbox.truncate(kept.1);
+                state.property_writes.truncate(kept.2);
+                state.writes.truncate(kept.3);
+                state.subscribing.truncate(kept.4);
+                state.deferred.truncate(kept.5);
+                state.transform_changed = false;
+                state.draw.event = false;
+                state.defer = false;
+                release_view(state);
+                if let Err(error) = result {
+                    state.running = false;
+                    stopped.push(place);
+                    faults.push(ScriptFault { object: entry.object, script: entry.script_name.clone(), error });
+                    break;
+                }
+            }
+        }
+        for place in stopped {
+            if let Some(entry) = self.instances.get_mut(place) {
+                entry.stopped = true;
+            }
+            self.version += 1;
+        }
+        self.faults.extend(faults);
+        self.push_logs(logs);
+        out.extend(self.sweep_drawings(true));
+        out
+    }
+
+    /// Scripts that drew past the limit since the last call, once each: the object and the script.
+    pub fn take_draw_notices(&mut self) -> Vec<(StableId, String)> {
+        std::mem::take(&mut self.draw_notices)
+    }
+
+    /// The module file of each script loaded, and whether it draws (has a drawing event).
+    pub fn modules_drawing(&self) -> Vec<(PathBuf, bool)> {
+        self.instances.iter().map(|i| (i.path.clone(), i.draw.is_some() || i.draw_selected.is_some())).collect()
+    }
+
+    /// The name of the script at `index` of `object`, as the console says it.
+    pub fn script_name(&self, object: StableId, index: usize) -> Option<&str> {
+        self.instances.iter().find(|i| i.object == object && i.index == index).map(|i| i.script_name.as_str())
+    }
+
+    /// Takes what every store drew since the last sweep (keeping the shapes, or dropping them), and
+    /// starts counting each script's shapes again. Looks through the stores only when one drew.
+    fn sweep_drawings(&mut self, keep: bool) -> Vec<Drawn> {
+        let mut shapes = Vec::new();
+        if !self.drew.swap(false, Ordering::Relaxed) {
+            return shapes;
+        }
+        let mut seen = HashSet::new();
+        let mut over = Vec::new();
+        for entry in &self.instances {
+            if !seen.insert(Arc::as_ptr(&entry.store) as usize) {
+                continue;
+            }
+            let mut store = entry.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let pad = &mut store.data_mut().draw;
+            if keep {
+                shapes.append(&mut pad.shapes);
+            } else {
+                pad.shapes.clear();
+            }
+            pad.recount();
+            over.append(&mut pad.over);
+        }
+        for (object, index) in over {
+            if self.draw_told.insert((object, index)) {
+                let name = self.script_name(object, index).unwrap_or_default().to_owned();
+                self.draw_notices.push((object, name));
+            }
+        }
+        shapes
+    }
 }
 
 /// What every call of one step shares: the world view, the time and input, and what physics and
 /// the interface said.
 struct Shares<'a> {
+    /// The scripts `call_function` can call.
+    callees: &'a Arc<dyn std::any::Any + Send + Sync>,
     world: &'a Arc<WorldView>,
     time: f64,
     input: &'a Arc<Input>,
     velocities: &'a Arc<Velocities>,
     grounded: &'a Arc<HashSet<StableId>>,
+    cutscenes: &'a Arc<HashSet<StableId>>,
     carried: &'a Arc<Velocities>,
     navigation: &'a Arc<crate::NavigationView>,
     splines: &'a Arc<crate::SplineView>,
@@ -1366,6 +1861,7 @@ impl Shares<'_> {
         share(&mut state.world, self.world);
         share(&mut state.velocities, self.velocities);
         share(&mut state.grounded, self.grounded);
+        share(&mut state.cutscenes, self.cutscenes);
         share(&mut state.carried, self.carried);
         share(&mut state.navigation, self.navigation);
         share(&mut state.splines, self.splines);
@@ -1374,6 +1870,9 @@ impl Shares<'_> {
         share(&mut state.interface, self.interface);
         share(&mut state.input_maps, self.input_maps);
         share(&mut state.state, self.state);
+        if !state.callees.as_ref().is_some_and(|c| Arc::ptr_eq(c, self.callees)) {
+            state.callees = Some(Arc::clone(self.callees));
+        }
     }
 }
 
@@ -1436,6 +1935,8 @@ fn with_others(error: ScriptError, others: usize) -> ScriptError {
 /// The selected object's log lines, as lines of `script`.
 fn drain_logs(store: &mut Store<HostState>, script: &str, out: &mut Vec<LogLine>) {
     let state = store.data_mut();
+    // Lines of the scripts its calls called, with its own written before them.
+    out.append(&mut state.nested_logs);
     if state.logs.is_empty() {
         return;
     }
@@ -1460,6 +1961,7 @@ fn call(store: &mut Store<HostState>, module_name: &str, calls: u64, run: impl F
     let per_call = store.data().fuel;
     store.set_fuel(per_call.saturating_mul(calls.max(1))).map_err(|e| trapped(e.to_string()))?;
     store.data_mut().fault = None;
+    store.data_mut().calls_left = crate::MAX_CALLS_PER_CALL.saturating_mul(u32::try_from(calls.max(1)).unwrap_or(u32::MAX));
     match run(store) {
         Ok(()) => Ok(()),
         Err(error) => {
@@ -1495,6 +1997,8 @@ struct Ready {
     key: u64,
     /// It runs every object of its file in one instance.
     batched: bool,
+    /// It imports `call_function`: it runs alone (see `ScriptHost::prepare`).
+    calls_others: bool,
     modified: Option<SystemTime>,
 }
 
@@ -1573,6 +2077,12 @@ impl Poses {
         self.values[index] = values;
         self.positions[index] = position;
     }
+}
+
+/// Keeps a shape the selected object's script drew, its colour kept between 0 and 1.
+fn drawn(state: &mut HostState, shape: Shape, color: [f32; 4], style: LineStyle) -> bool {
+    let (slot, object, index) = (state.current, state.object, state.index);
+    state.draw.add(slot, object, index, shape, (color.map(|c| c.clamp(0.0, 1.0)), style))
 }
 
 /// A view with nothing in it, which a store holds between calls so the host can change the kept one
@@ -1685,6 +2195,10 @@ fn link_components(linker: &mut Linker<HostState>) -> Result<(), LinkError> {
         let name = read_text(&mut caller, ptr, len, MAX_MESSAGE_NAME).map_err(|m| fault(&mut caller, format!("script_component: {m}")))?;
         Ok(caller.data().world.script_on(handle, &name))
     })?;
+    linker.func_wrap("bayleaf", "component_is", |mut caller: Caller<'_, HostState>, handle: i32, script: i32, ptr: i32, len: i32| -> Result<i32, Error> {
+        let name = read_text(&mut caller, ptr, len, MAX_MESSAGE_NAME).map_err(|m| fault(&mut caller, format!("component_is: {m}")))?;
+        Ok(i32::from(caller.data().world.script_is(handle, script, &name)))
+    })?;
     linker.func_wrap("bayleaf", "self_component", |caller: Caller<'_, HostState>| -> i32 { i32::try_from(caller.data().index + 1).unwrap_or(0) })?;
     linker.func_wrap(
         "bayleaf",
@@ -1722,6 +2236,281 @@ fn link_components(linker: &mut Linker<HostState>) -> Result<(), LinkError> {
     })?;
     linker.func_wrap("bayleaf", "event_source_component", |caller: Caller<'_, HostState>| -> i32 {
         caller.data().message_from.map_or(0, |(_, script)| i32::try_from(script + 1).unwrap_or(0))
+    })?;
+    Ok(())
+}
+
+/// What a caller asks `call_function` for in an output's place to get the value as the function
+/// gives it; also the kind written where the function gave no value.
+const AS_GIVEN: u32 = u32::MAX;
+
+/// How the console names a script in a chain of calls: its object's name and its script's.
+fn call_label(state: &HostState, callees: &Callees, object: StableId, index: usize) -> String {
+    let world = &state.world;
+    let name = world.get(world.handle_of(object)).map_or_else(|| "?".to_owned(), |(_, name)| name.to_string());
+    let script = callees.0.get(&(object, index)).map_or("?", |c| c.script_name.as_str());
+    format!("{name}/{script}")
+}
+
+/// Readies a store to answer a call from `from`'s script: what `from`'s call sees of the step, and
+/// its object's transform as the step began.
+fn share_from(to: &mut HostState, from: &HostState, object: StableId) {
+    to.time = from.time;
+    share(&mut to.input, &from.input);
+    share(&mut to.world, &from.world);
+    share(&mut to.velocities, &from.velocities);
+    share(&mut to.grounded, &from.grounded);
+    share(&mut to.cutscenes, &from.cutscenes);
+    share(&mut to.carried, &from.carried);
+    share(&mut to.navigation, &from.navigation);
+    share(&mut to.splines, &from.splines);
+    share(&mut to.animation, &from.animation);
+    share(&mut to.behaviour, &from.behaviour);
+    share(&mut to.interface, &from.interface);
+    share(&mut to.input_maps, &from.input_maps);
+    share(&mut to.state, &from.state);
+    to.callees.clone_from(&from.callees);
+    if let Some(index) = to.world.layout().and_then(|l| l.index.get(&object)).copied() {
+        to.transform = to.world.transforms.get(index).copied().unwrap_or(to.transform);
+        to.position = to.world.positions.get(index).copied().unwrap_or(to.position);
+    }
+    to.transform_changed = false;
+}
+
+/// The value a caller asked for in an output's place (`wanted`, a kind of `event_send`'s list, or
+/// [`AS_GIVEN`]) from what the function gave there: converted as `event_number` and the like
+/// convert, else the kind's zero. `None` where the caller takes it as given and nothing was given.
+fn output_as(given: Option<&EventArg>, wanted: u32) -> Option<EventArg> {
+    let number = |v: Option<&EventArg>| match v {
+        Some(EventArg::Number(n)) => *n,
+        Some(EventArg::Whole(n)) => *n as f32,
+        Some(EventArg::Flag(b)) => f32::from(u8::from(*b)),
+        _ => 0.0,
+    };
+    Some(match wanted {
+        0 => EventArg::Number(number(given)),
+        1 => EventArg::Whole(match given {
+            Some(EventArg::Whole(n)) => *n,
+            other => number(other) as i32,
+        }),
+        2 => EventArg::Flag(match given {
+            Some(EventArg::Flag(b)) => *b,
+            other => number(other) != 0.0,
+        }),
+        3 => EventArg::Vector(match given {
+            Some(EventArg::Vector(v)) => *v,
+            _ => [0.0; 3],
+        }),
+        4 => EventArg::Text(match given {
+            Some(EventArg::Text(t)) => t.clone(),
+            _ => String::new(),
+        }),
+        5 => EventArg::Object(match given {
+            Some(EventArg::Object(o)) => *o,
+            _ => None,
+        }),
+        _ => match given? {
+            EventArg::List(_) | EventArg::Map(_) => return None,
+            other => other.clone(),
+        },
+    })
+}
+
+/// One output as `call_function` writes it: a kind and its words, a text's length (its bytes come
+/// from `call_text`), an object's handle in this step.
+fn output_slot(world: &WorldView, value: Option<&EventArg>) -> [u8; EVENT_SLOT] {
+    let words: [u32; 4] = match value {
+        Some(EventArg::Number(v)) => [0, v.to_bits(), 0, 0],
+        Some(EventArg::Whole(v)) => [1, *v as u32, 0, 0],
+        Some(EventArg::Flag(b)) => [2, u32::from(*b), 0, 0],
+        Some(EventArg::Vector([x, y, z])) => [3, x.to_bits(), y.to_bits(), z.to_bits()],
+        Some(EventArg::Text(t)) => [4, u32::try_from(t.len()).unwrap_or(0), 0, 0],
+        Some(EventArg::Object(o)) => [5, o.map_or(0, |id| world.handle_of(id)) as u32, 0, 0],
+        Some(EventArg::List(_) | EventArg::Map(_)) | None => [AS_GIVEN, 0, 0, 0],
+    };
+    let mut out = [0u8; EVENT_SLOT];
+    for (i, word) in words.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    out
+}
+
+/// Runs function `name` of the script of the component `handle`, `script` names, with `inputs`, at
+/// once, nested in the caller's call: its answer (`CALL_*`) and the outputs it gave. A fault of the
+/// call (too deep, re-entering a script that runs, past the budget, or the function's own) is a
+/// fault of the caller too, named with the chain of calls.
+fn run_call(caller: &mut Caller<'_, HostState>, handle: i32, script: i32, name: &str, inputs: Vec<EventArg>) -> Result<(i32, Vec<EventArg>), Error> {
+    let nothing = |code: i32| Ok((code, Vec::new()));
+    if caller.data().draw.event {
+        return nothing(crate::CALL_NOT_HERE);
+    }
+    let Some((object, index)) = component_at(caller, handle, script) else { return nothing(crate::CALL_NO_COMPONENT) };
+    let Some(callees) = caller.data().callees.clone().and_then(|c| c.downcast::<Callees>().ok()) else { return nothing(crate::CALL_NO_COMPONENT) };
+    let Some(callee) = callees.0.get(&(object, index)) else { return nothing(crate::CALL_NO_COMPONENT) };
+    let Some(function) = callee.functions.iter().position(|f| f.name == name && f.invoke) else { return nothing(crate::CALL_NO_FUNCTION) };
+    let Some(entry) = callee.call.clone() else { return nothing(crate::CALL_NOT_CALLABLE) };
+    let Some(target) = callee.store.upgrade() else { return nothing(crate::CALL_NO_COMPONENT) };
+    // The calls running, this one's caller last, and the chain as the console says it.
+    let (mut chain, own) = {
+        let state = caller.data();
+        let mut chain = state.chain.clone();
+        chain.push(crate::CallLink { store: state.store_key, label: call_label(state, &callees, state.object, state.index) });
+        let own = callees.0.get(&(state.object, state.index)).map_or_else(String::new, |c| c.script_name.clone());
+        (chain, own)
+    };
+    let called = format!("{}.{name}", call_label(caller.data(), &callees, object, index));
+    let named = |chain: &[crate::CallLink]| chain.iter().map(|l| l.label.as_str()).chain([called.as_str()]).collect::<Vec<_>>().join(" -> ");
+    if caller.data().defer {
+        let chain = named(&chain);
+        return Err(fault(
+            caller,
+            format!("call_function: {chain}: a script that calls other scripts' functions runs alone when a step runs on several threads; declare it alone"),
+        ));
+    }
+    if chain.len() > crate::MAX_CALL_DEPTH {
+        let chain = named(&chain);
+        return Err(fault(caller, format!("call_function: calls nest deeper than {}: {chain}", crate::MAX_CALL_DEPTH)));
+    }
+    let key = Arc::as_ptr(&target) as usize;
+    if chain.iter().any(|l| l.store == key) {
+        let chain = named(&chain);
+        return Err(fault(caller, format!("call_function: {called} is already running, and a script's functions are not called while it runs: {chain}")));
+    }
+    if caller.data().calls_left == 0 {
+        let chain = named(&chain);
+        return Err(fault(caller, format!("call_function: more than {} calls of other scripts' functions in one call: {chain}", crate::MAX_CALLS_PER_CALL)));
+    }
+    let mut guard = match target.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let chain = named(&chain);
+            return Err(fault(caller, format!("call_function: {called} is running on another thread: {chain}")));
+        }
+    };
+    let store = &mut *guard;
+    let slot = callee.slot;
+    let callee_name = callee.script_name.clone();
+    let named_chain = named(&chain);
+    {
+        let state = store.data_mut();
+        if !state.select(slot) || !state.running {
+            return nothing(crate::CALL_NO_COMPONENT);
+        }
+    }
+    // The caller's lines so far come before the called script's.
+    {
+        let state = caller.data_mut();
+        let object = state.object;
+        let lines: Vec<LogLine> = state.logs.drain(..).map(|text| LogLine { object, script: own.clone(), text }).collect();
+        state.nested_logs.extend(lines);
+    }
+    {
+        let from = caller.data();
+        let state = store.data_mut();
+        share_from(state, from, object);
+        state.message = None;
+        state.message_args = Arc::from(inputs);
+        state.message_from = None;
+        state.chain = std::mem::take(&mut chain);
+        state.calls_left = from.calls_left - 1;
+        state.call_outputs = None;
+        state.fault = None;
+        state.defer = false;
+    }
+    // The call runs on what is left of the caller's instructions, and uses them up.
+    let fuel = caller.get_fuel().unwrap_or(0);
+    let result = store.set_fuel(fuel).and_then(|()| match &entry {
+        CallEntry::Own(f) => f.call(&mut *store, function as i32),
+        CallEntry::Slot(f) => f.call(&mut *store, (slot as i32, function as i32)),
+    });
+    let left = store.get_fuel().unwrap_or(0);
+    // What it did goes with the caller's call, to happen when that ends.
+    let state = store.data_mut();
+    let mut logs = std::mem::take(&mut state.nested_logs);
+    logs.extend(state.logs.drain(..).map(|text| LogLine { object, script: callee_name.clone(), text }));
+    let mut writes = std::mem::take(&mut state.writes);
+    if std::mem::take(&mut state.transform_changed) {
+        writes.push((object, state.transform, state.position));
+    }
+    let requests = std::mem::take(&mut state.requests);
+    let outbox = std::mem::take(&mut state.outbox);
+    let property_writes = std::mem::take(&mut state.property_writes);
+    let calls_left = state.calls_left;
+    let outputs = state.call_outputs.take();
+    let reason = state.fault.take();
+    state.chain.clear();
+    state.message_args = Arc::from([]);
+    release_view(state);
+    drop(guard);
+    let _ = caller.set_fuel(left);
+    {
+        let state = caller.data_mut();
+        state.nested_logs.extend(logs);
+        state.writes.extend(writes);
+        state.requests.extend(requests);
+        state.outbox.extend(outbox);
+        state.property_writes.extend(property_writes);
+        state.calls_left = calls_left;
+    }
+    match result {
+        Ok(0) => nothing(crate::CALL_NO_FUNCTION),
+        Ok(_) => Ok((crate::CALL_DONE, outputs.unwrap_or_default())),
+        Err(error) => {
+            let reason = reason.unwrap_or_else(|| {
+                if out_of_fuel(&error) { "ran longer than the limit of instructions of the call it is part of".to_owned() } else { trap_message(&error) }
+            });
+            // A fault deeper down already names its chain.
+            let message = if reason.starts_with("call_function: ") { reason } else { format!("call_function: {named_chain}: {reason}") };
+            Err(fault(caller, message))
+        }
+    }
+}
+
+/// Calling a function of another script at once (`call_function`), reading a text it gave back
+/// (`call_text`), and giving back what a function this script answers gives (`call_return`).
+fn link_calls(linker: &mut Linker<HostState>) -> Result<(), LinkError> {
+    linker.func_wrap(
+        "bayleaf",
+        "call_function",
+        |mut caller: Caller<'_, HostState>, handle: i32, script: i32, ptr: i32, len: i32, args: i32, count: i32, out: i32, wanted: i32| -> Result<i32, Error> {
+            let name = read_text(&mut caller, ptr, len, MAX_MESSAGE_NAME).map_err(|m| fault(&mut caller, format!("call_function: {m}")))?;
+            let inputs = read_event_args(&mut caller, args, count).map_err(|m| fault(&mut caller, format!("call_function: {m}")))?;
+            let Some(places) = usize::try_from(wanted).ok().filter(|n| *n <= MAX_EVENT_ARGS) else {
+                return Err(fault(&mut caller, format!("call_function: 0 to {MAX_EVENT_ARGS} outputs, not {wanted}")));
+            };
+            let asked = read_guest(&mut caller, out, (places * EVENT_SLOT) as i32, MAX_EVENT_ARGS * EVENT_SLOT)
+                .map_err(|m| fault(&mut caller, format!("call_function: {m}")))?;
+            let kinds: Vec<u32> = asked.as_chunks::<EVENT_SLOT>().0.iter().map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]])).collect();
+            if let Some(kind) = kinds.iter().find(|k| **k > 5 && **k != AS_GIVEN) {
+                return Err(fault(&mut caller, format!("call_function: {kind} is not a kind of value")));
+            }
+            let (code, given) = run_call(&mut caller, handle, script, &name, inputs)?;
+            let values: Vec<Option<EventArg>> = kinds.iter().enumerate().map(|(i, kind)| output_as(given.get(i), *kind)).collect();
+            let bytes: Vec<u8> = values.iter().flat_map(|v| output_slot(&caller.data().world, v.as_ref())).collect();
+            write_guest(&mut caller, out, &bytes, "call_function")?;
+            caller.data_mut().call_results = values.into_iter().map(|v| v.unwrap_or(EventArg::Number(0.0))).collect();
+            Ok(code)
+        },
+    )?;
+    linker.func_wrap("bayleaf", "call_text", |mut caller: Caller<'_, HostState>, index: i32, out: i32, cap: i32| -> Result<i32, Error> {
+        let text = match usize::try_from(index).ok().and_then(|i| caller.data().call_results.get(i)) {
+            Some(EventArg::Text(text)) => text.clone(),
+            _ => return Ok(0),
+        };
+        let room = usize::try_from(cap).map_err(|_| fault(&mut caller, "call_text: negative length".to_owned()))?;
+        if room > 0 {
+            write_guest(&mut caller, out, &text.as_bytes()[..text.len().min(room)], "call_text")?;
+        }
+        Ok(text.len() as i32)
+    })?;
+    linker.func_wrap("bayleaf", "call_return", |mut caller: Caller<'_, HostState>, ptr: i32, count: i32| -> Result<i32, Error> {
+        if caller.data().chain.is_empty() {
+            return Ok(0);
+        }
+        let values = read_event_args(&mut caller, ptr, count).map_err(|m| fault(&mut caller, format!("call_return: {m}")))?;
+        caller.data_mut().call_outputs = Some(values);
+        Ok(1)
     })?;
     Ok(())
 }
@@ -1815,6 +2604,73 @@ fn link_events(linker: &mut Linker<HostState>) -> Result<(), LinkError> {
 }
 
 /// Reads `len` bytes at `ptr` from the guest's memory.
+/// The trace points of a visual script compiled with them (`visual::compile_traced`). They call
+/// only while the host watches the file; what they say goes to the store's record, for the
+/// object followed (or one that ran a breakpoint). A trace point never stops a script: what
+/// cannot be read is left out.
+fn link_debug(linker: &mut Linker<HostState>) -> Result<(), LinkError> {
+    linker.func_wrap("bayleaf", "debug_node", |mut caller: Caller<'_, HostState>, node: i32, from: i32| {
+        let state = caller.data_mut();
+        let object = state.object;
+        if let Some(debug) = state.debug.as_deref_mut() {
+            debug.ran(object, node, from);
+        }
+    })?;
+    linker.func_wrap("bayleaf", "debug_number", |mut caller: Caller<'_, HostState>, node: i32, at: i32, len: i32, part: i32, value: f32| {
+        let value = match usize::try_from(part) {
+            Ok(part) if part < 3 => crate::DebugValue::Part(part, value),
+            _ => crate::DebugValue::Number(value),
+        };
+        debug_value(&mut caller, node, (at, len), value);
+    })?;
+    linker.func_wrap("bayleaf", "debug_whole", |mut caller: Caller<'_, HostState>, node: i32, at: i32, len: i32, kind: i32, value: i32| {
+        let value = match kind {
+            1 => crate::DebugValue::Bool(value != 0),
+            2 => crate::DebugValue::Object(caller.data().world.object(value).map(|(id, _)| id)),
+            _ => crate::DebugValue::Whole(value),
+        };
+        debug_value(&mut caller, node, (at, len), value);
+    })?;
+    linker.func_wrap("bayleaf", "debug_text", |mut caller: Caller<'_, HostState>, node: i32, at: i32, len: i32, text: i64| {
+        if !debug_follows(&caller) {
+            return;
+        }
+        let (ptr, bytes) = ((text >> 32) as i32, (text & 0xffff_ffff) as i32);
+        let shown = bytes.clamp(0, crate::MAX_DEBUG_TEXT as i32);
+        let Ok(mut read) = read_guest(&mut caller, ptr, shown, crate::MAX_DEBUG_TEXT) else { return };
+        // Cut at a whole character.
+        while std::str::from_utf8(&read).is_err() && !read.is_empty() {
+            read.pop();
+        }
+        let mut value = String::from_utf8(read).unwrap_or_default();
+        if bytes > shown {
+            value.push('…');
+        }
+        debug_value(&mut caller, node, (at, len), crate::DebugValue::Text(value));
+    })?;
+    Ok(())
+}
+
+/// Whether the store records what the selected object's script does.
+fn debug_follows(caller: &Caller<'_, HostState>) -> bool {
+    let state = caller.data();
+    state.debug.as_ref().is_some_and(|d| d.follows(state.object))
+}
+
+/// Records that an input of `node` (its name at `pin` in the module's memory) read `value`.
+fn debug_value(caller: &mut Caller<'_, HostState>, node: i32, (at, len): (i32, i32), value: crate::DebugValue) {
+    let Ok(node) = u32::try_from(node) else { return };
+    if !debug_follows(caller) {
+        return;
+    }
+    let Ok(pin) = read_text(caller, at, len, 64) else { return };
+    let state = caller.data_mut();
+    let object = state.object;
+    if let Some(debug) = state.debug.as_deref_mut() {
+        debug.push(object, crate::DebugKind::Value { node, pin, value });
+    }
+}
+
 fn read_guest(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32, limit: usize) -> Result<Vec<u8>, String> {
     let memory = caller.get_export("memory").and_then(rt::Extern::into_memory).ok_or("the script exports no memory")?;
     let (Ok(ptr), Ok(len)) = (usize::try_from(ptr), usize::try_from(len)) else {
@@ -1831,6 +2687,31 @@ fn read_guest(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32, limit: usi
 fn read_text(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32, limit: usize) -> Result<String, String> {
     let bytes = read_guest(caller, ptr, len, limit)?;
     String::from_utf8(bytes).map_err(|_| "text is not valid UTF-8".to_owned())
+}
+
+/// A module's file name (`mover.wasm`), which a save keeps to know a script again: the same file
+/// moved to another folder is still the same script.
+fn module_file(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Asks for a save slot request after the step: 1 when asked, 0 for a slot that cannot be (a name
+/// that is no slot's, a slot not listed when `listed` is asked) or after 64 asks in one call.
+fn slot_request(
+    caller: &mut Caller<'_, HostState>,
+    what: &str,
+    (ptr, len): (i32, i32),
+    listed: bool,
+    make: impl FnOnce(StableId, String) -> Request,
+) -> Result<i32, Error> {
+    let name = read_text(caller, ptr, len, bayleaf_scene::save_game::MAX_SLOT_NAME).map_err(|m| fault(caller, format!("{what}: {m}")))?;
+    let state = caller.data_mut();
+    if !bayleaf_scene::save_game::valid_slot_name(&name) || (listed && !state.slots.has(&name)) || state.requests.len() >= MAX_REQUESTS_PER_CALL {
+        return Ok(0);
+    }
+    let by = state.object;
+    state.requests.push(make(by, name));
+    Ok(1)
 }
 
 /// Records a guest error so the trap message explains it, and returns the trap.
@@ -1909,6 +2790,33 @@ fn tree_target(caller: &mut Caller<'_, HostState>, what: &str, handle: i32, ptr:
     Ok((object, name))
 }
 
+/// Longest text a script sets on a tree value, as trees hold it.
+const MAX_TREE_TEXT: usize = 1024;
+
+/// The item at `index` of the list tree value named by `(handle, ptr, len)`, if it has one.
+fn tree_item(caller: &mut Caller<'_, HostState>, what: &str, (handle, ptr, len): (i32, i32, i32), index: i32) -> Result<Option<EventArg>, Error> {
+    let (object, name) = tree_target(caller, what, handle, ptr, len)?;
+    Ok(match (caller.data().behaviour.value(object, &name), usize::try_from(index)) {
+        (Some(crate::TreeValue::List(items)), Ok(i)) => items.get(i).cloned(),
+        _ => None,
+    })
+}
+
+/// The key and value at `index` (in the keys' order) of the map tree value named by `(handle,
+/// ptr, len)`, if it has one.
+fn tree_entry(caller: &mut Caller<'_, HostState>, what: &str, (handle, ptr, len): (i32, i32, i32), index: i32) -> Result<Option<(String, EventArg)>, Error> {
+    let (object, name) = tree_target(caller, what, handle, ptr, len)?;
+    Ok(match (caller.data().behaviour.value(object, &name), usize::try_from(index)) {
+        (Some(crate::TreeValue::Map(entries)), Ok(i)) => entries.get(i).cloned(),
+        _ => None,
+    })
+}
+
+/// The key at `(ptr, len)` of a map tree value, as trees hold their maps' keys.
+fn tree_map_key(caller: &mut Caller<'_, HostState>, what: &str, ptr: i32, len: i32) -> Result<String, Error> {
+    read_text(caller, ptr, len, MAX_TREE_TEXT).map_err(|m| fault(caller, format!("{what}: {m}")))
+}
+
 /// Records a behaviour tree change for `object`, done after the step.
 fn behaviour_request(caller: &mut Caller<'_, HostState>, object: StableId, request: crate::BehaviourRequest) -> i32 {
     let state = caller.data_mut();
@@ -1935,6 +2843,20 @@ fn interface_request(caller: &mut Caller<'_, HostState>, what: &str, handle: i32
     }
     let by = state.object;
     state.requests.push(Request::Interface { by, object, element, change });
+    Ok(1)
+}
+
+/// Records what a script asks of the Cutscene Player of the object with `handle`, done after the step.
+fn cutscene_request(caller: &mut Caller<'_, HostState>, what: &str, handle: i32, action: crate::CutsceneAction) -> Result<i32, Error> {
+    let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {
+        return Err(fault(caller, format!("{what}: there is no object with handle {handle}")));
+    };
+    let state = caller.data_mut();
+    if state.requests.len() >= MAX_REQUESTS_PER_CALL {
+        return Ok(0);
+    }
+    let by = state.object;
+    state.requests.push(Request::Cutscene { by, object, action });
     Ok(1)
 }
 
@@ -2074,6 +2996,15 @@ fn link_native(linker: &mut Linker<HostState>) -> Result<(), LinkError> {
     linker.func_wrap("native", "update", |mut caller: Caller<'_, HostState>, dt: f32| -> Result<(), Error> { run_native(&mut caller, |o| o.update(dt)) })?;
     linker.func_wrap("native", "message", |mut caller: Caller<'_, HostState>, value: f32| -> Result<(), Error> {
         run_native(&mut caller, |o| o.message(value))
+    })?;
+    linker.func_wrap("native", "draw", |mut caller: Caller<'_, HostState>| -> Result<(), Error> { run_native(&mut caller, |o| o.draw()) })?;
+    linker.func_wrap("native", "draw_selected", |mut caller: Caller<'_, HostState>| -> Result<(), Error> { run_native(&mut caller, |o| o.draw_selected()) })?;
+    // Another script calls function `function` (its place in the description's list): 1 when the
+    // script answered it.
+    linker.func_wrap("native", "call", |mut caller: Caller<'_, HostState>, function: i32| -> Result<i32, Error> {
+        let mut answered = false;
+        run_native(&mut caller, |o| answered = o.call(function))?;
+        Ok(i32::from(answered))
     })?;
     // The description is written at the start of the exchange memory: `(0 << 32) | len`.
     linker.func_wrap("native", "describe", |mut caller: Caller<'_, HostState>| -> Result<i64, Error> {
@@ -2223,6 +3154,57 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             caller.data_mut().logs.push(text);
             Ok(())
         })?;
+        // A shape for this frame (see `crate::drawing`): its kind (with its line style above the
+        // low 8 bits), two points (or a point and a direction or size), a size and a colour.
+        // 1 kept, 0 not (past the limit, or drawings off).
+        linker.func_wrap(
+            "bayleaf",
+            "draw",
+            |mut caller: Caller<'_, HostState>,
+             kind: i32,
+             ax: f32,
+             ay: f32,
+             az: f32,
+             bx: f32,
+             by: f32,
+             bz: f32,
+             size: f32,
+             red: f32,
+             green: f32,
+             blue: f32,
+             alpha: f32|
+             -> Result<i32, Error> {
+                if ![ax, ay, az, bx, by, bz, size, red, green, blue, alpha].iter().all(|v| v.is_finite()) {
+                    return Err(fault(&mut caller, "draw: give finite numbers".to_owned()));
+                }
+                let (shape_kind, style) = LineStyle::of(kind);
+                let Some(shape) = Shape::of(shape_kind, [ax, ay, az], [bx, by, bz], size) else {
+                    return Err(fault(&mut caller, format!("draw: {kind} is not a shape (0 to 6, its line style above the low 8 bits)")));
+                };
+                Ok(i32::from(drawn(caller.data_mut(), shape, [red, green, blue, alpha], style)))
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "draw_text",
+            |mut caller: Caller<'_, HostState>,
+             ptr: i32,
+             len: i32,
+             x: f32,
+             y: f32,
+             z: f32,
+             red: f32,
+             green: f32,
+             blue: f32,
+             alpha: f32|
+             -> Result<i32, Error> {
+                let text = read_text(&mut caller, ptr, len, crate::drawing::MAX_TEXT).map_err(|m| fault(&mut caller, format!("draw_text: {m}")))?;
+                if ![x, y, z, red, green, blue, alpha].iter().all(|v| v.is_finite()) {
+                    return Err(fault(&mut caller, "draw_text: give finite numbers".to_owned()));
+                }
+                Ok(i32::from(drawn(caller.data_mut(), Shape::Text { at: [x, y, z], text }, [red, green, blue, alpha], LineStyle::default())))
+            },
+        )?;
         linker.func_wrap("bayleaf", "transform_get", |mut caller: Caller<'_, HostState>, out: i32| -> Result<(), Error> {
             let memory = caller.get_export("memory").and_then(rt::Extern::into_memory).ok_or_else(|| error("no memory"))?;
             let bytes: Vec<u8> = caller.data().transform.iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -2299,6 +3281,10 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             if ![x, y, z].iter().all(|v| v.is_finite()) {
                 return Err(fault(&mut caller, "property_set: give finite numbers".to_owned()));
             }
+            // A drawing event changes no property.
+            if caller.data().draw.event {
+                return Ok(0);
+            }
             let Some((ty, slot)) = caller.data_mut().properties.get_mut(&key) else { return Ok(0) };
             match PropertyValue::from_numbers(*ty, [x, y, z]) {
                 Some(value) => {
@@ -2315,6 +3301,9 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 let key = read_text(&mut caller, ptr, len, 256).map_err(|m| fault(&mut caller, format!("property_set_text: {m}")))?;
                 let text = read_text(&mut caller, t_ptr, t_len, bayleaf_scene::components::MAX_PROPERTY_TEXT)
                     .map_err(|m| fault(&mut caller, format!("property_set_text: {m}")))?;
+                if caller.data().draw.event {
+                    return Ok(0);
+                }
                 let Some((ty, slot)) = caller.data_mut().properties.get_mut(&key) else { return Ok(0) };
                 let value = PropertyValue::Text(text);
                 if !value.fits(*ty) {
@@ -2348,6 +3337,23 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             Ok(inside)
         })?;
         linker.func_wrap("bayleaf", "wheel", |caller: Caller<'_, HostState>| -> f32 { caller.data().input.wheel })?;
+        linker.func_wrap("bayleaf", "touch_count", |caller: Caller<'_, HostState>| -> i32 { i32::try_from(caller.data().input.touches.len()).unwrap_or(0) })?;
+        linker.func_wrap("bayleaf", "touch_point", |mut caller: Caller<'_, HostState>, index: i32, out: i32| -> Result<i32, Error> {
+            let found = usize::try_from(index).ok().and_then(|i| caller.data().input.touches.get(i).copied());
+            let (xy, id) = found.map_or(([0.0; 2], 0), |t| (t.position, i32::try_from(t.id).unwrap_or(i32::MAX)));
+            let bytes: Vec<u8> = xy.iter().flat_map(|v| v.to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "touch_point")?;
+            Ok(id)
+        })?;
+        linker.func_wrap("bayleaf", "gesture", |caller: Caller<'_, HostState>, kind: i32| -> f32 {
+            crate::touch::gesture_value(&caller.data().input.gestures, kind)
+        })?;
+        linker.func_wrap("bayleaf", "gesture_at", |mut caller: Caller<'_, HostState>, out: i32| -> Result<i32, Error> {
+            let at = caller.data().input.gestures.at;
+            let bytes: Vec<u8> = at.unwrap_or([0.0; 2]).iter().flat_map(|v| v.to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "gesture_at")?;
+            Ok(i32::from(at.is_some()))
+        })?;
         linker.func_wrap("bayleaf", "gravity", |mut caller: Caller<'_, HostState>, out: i32| -> Result<i32, Error> {
             let gravity = caller.data().world.gravity;
             let bytes: Vec<u8> = gravity.iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -2429,11 +3435,71 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             };
             Ok(i32::from(caller.data_mut().switch_input_map(object, &name)))
         })?;
+        linker.func_wrap("bayleaf", "binding_listen", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32, slot: i32| -> Result<i32, Error> {
+            let name = read_text(&mut caller, ptr, len, 129).map_err(|m| fault(&mut caller, format!("binding_listen: {m}")))?;
+            let Ok(slot) = usize::try_from(slot) else { return Ok(0) };
+            Ok(i32::from(caller.data_mut().rebind(actions::RebindAsk::Listen(name, slot))))
+        })?;
+        linker.func_wrap("bayleaf", "binding_cancel", |mut caller: Caller<'_, HostState>| -> i32 {
+            i32::from(caller.data_mut().rebind(actions::RebindAsk::Cancel))
+        })?;
+        linker.func_wrap("bayleaf", "binding_listening", |caller: Caller<'_, HostState>| -> i32 {
+            let state = caller.data();
+            i32::from(actions::lock(&state.input_maps).of(state.object).is_some_and(|s| s.listening().is_some()))
+        })?;
+        linker.func_wrap("bayleaf", "binding_reset", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
+            let name = read_text(&mut caller, ptr, len, 129).map_err(|m| fault(&mut caller, format!("binding_reset: {m}")))?;
+            let ask = actions::RebindAsk::Reset((!name.is_empty()).then_some(name));
+            Ok(i32::from(caller.data_mut().rebind(ask)))
+        })?;
+        linker.func_wrap(
+            "bayleaf",
+            "binding_get",
+            |mut caller: Caller<'_, HostState>, ptr: i32, len: i32, index: i32, readable: i32, out: i32, cap: i32| -> Result<i32, Error> {
+                let name = read_text(&mut caller, ptr, len, 129).map_err(|m| fault(&mut caller, format!("binding_get: {m}")))?;
+                let found = {
+                    let data = caller.data();
+                    let maps = actions::lock(&data.input_maps);
+                    maps.of(data.object)
+                        .and_then(|s| s.resolve(&name).and_then(|full| s.maps().actions().iter().find(|a| a.full_name() == full).map(|a| a.bindings.clone())))
+                };
+                let Some(bindings) = found else { return Ok(-1) };
+                if index < 0 {
+                    return Ok(i32::try_from(bindings.len()).unwrap_or(i32::MAX));
+                }
+                let Some(binding) = usize::try_from(index).ok().and_then(|i| bindings.get(i)) else { return Ok(-1) };
+                let text = if readable != 0 { binding.label() } else { binding.text() };
+                write_text_out(&mut caller, out, cap, &text, "binding_get")
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "binding_conflicts",
+            |mut caller: Caller<'_, HostState>, ptr: i32, len: i32, out: i32, cap: i32| -> Result<i32, Error> {
+                let name = read_text(&mut caller, ptr, len, 129).map_err(|m| fault(&mut caller, format!("binding_conflicts: {m}")))?;
+                let found = {
+                    let data = caller.data();
+                    let maps = actions::lock(&data.input_maps);
+                    maps.of(data.object).and_then(|s| s.resolve(&name).map(|full| s.maps().conflicts(&full)))
+                };
+                let Some(conflicts) = found else { return Ok(-1) };
+                let mut names: Vec<String> = conflicts.into_iter().map(|(action, _)| action).collect();
+                names.dedup();
+                write_text_out(&mut caller, out, cap, &names.join(", "), "binding_conflicts")
+            },
+        )?;
         linker.func_wrap("bayleaf", "character_walk", |mut caller: Caller<'_, HostState>, handle: i32, x: f32, y: f32, z: f32| -> Result<i32, Error> {
             physics_request(&mut caller, "character_walk", handle, [x, y, z], |by, object, velocity| Request::Walk { by, object, velocity })
         })?;
         linker.func_wrap("bayleaf", "character_jump", |mut caller: Caller<'_, HostState>, handle: i32, speed: f32| -> Result<i32, Error> {
             physics_request(&mut caller, "character_jump", handle, [speed, 0.0, 0.0], |by, object, v| Request::Jump { by, object, speed: v[0] })
+        })?;
+        linker.func_wrap("bayleaf", "character_drop_through", |mut caller: Caller<'_, HostState>, handle: i32, seconds: f32| -> Result<i32, Error> {
+            physics_request(&mut caller, "character_drop_through", handle, [seconds, 0.0, 0.0], |by, object, v| Request::DropThrough {
+                by,
+                object,
+                seconds: v[0],
+            })
         })?;
         linker.func_wrap("bayleaf", "character_velocity", |mut caller: Caller<'_, HostState>, handle: i32, out: i32| -> Result<i32, Error> {
             let Some((object, _)) = caller.data().world.object(handle) else {
@@ -2648,6 +3714,23 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             state.requests.push(Request::SetLayer { by, object, layer });
             Ok(1)
         })?;
+        linker.func_wrap("bayleaf", "sprite_image", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32| -> Result<i32, Error> {
+            let image = read_text(&mut caller, ptr, len, 512).map_err(|m| fault(&mut caller, format!("sprite_image: {m}")))?.replace('\\', "/");
+            let lower = image.to_ascii_lowercase();
+            if !(image.is_empty() || [".png", ".jpg", ".jpeg"].iter().any(|e| lower.ends_with(e))) {
+                return Err(fault(&mut caller, format!("sprite_image: {image:?} is not a PNG or JPEG image (or empty, for none)")));
+            }
+            let Some((object, _)) = caller.data().world.object(handle) else {
+                return Err(fault(&mut caller, format!("sprite_image: there is no object with handle {handle}")));
+            };
+            let state = caller.data_mut();
+            if state.requests.len() >= MAX_REQUESTS_PER_CALL {
+                return Ok(0);
+            }
+            let by = state.object;
+            state.requests.push(Request::SpriteImage { by, object, image });
+            Ok(1)
+        })?;
         linker.func_wrap("bayleaf", "layer_named", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
             let name = read_text(&mut caller, ptr, len, 256).map_err(|m| fault(&mut caller, format!("layer_named: {m}")))?;
             Ok(caller.data().world.layer_named(&name).map_or(-1, i32::from))
@@ -2693,6 +3776,26 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             Ok(1)
         })?;
         linker.func_wrap("bayleaf", "pad_connected", |caller: Caller<'_, HostState>| -> i32 { i32::from(caller.data().input.pad.is_some()) })?;
+        linker.func_wrap("bayleaf", "pad_can_vibrate", |caller: Caller<'_, HostState>| -> i32 {
+            let input = &caller.data().input;
+            i32::from(input.pad.is_some() && input.pad_vibrates)
+        })?;
+        linker.func_wrap("bayleaf", "pad_vibrate", |mut caller: Caller<'_, HostState>, strong: f32, weak: f32, seconds: f32| -> Result<i32, Error> {
+            if !(strong.is_finite() && weak.is_finite() && seconds.is_finite()) {
+                return Err(fault(&mut caller, "pad_vibrate: give finite numbers".to_owned()));
+            }
+            let state = caller.data_mut();
+            if state.input.pad.is_none() || !state.input.pad_vibrates {
+                return Ok(-1);
+            }
+            if state.requests.len() >= MAX_REQUESTS_PER_CALL {
+                return Ok(0);
+            }
+            let by = state.object;
+            let (strong, weak, seconds) = (strong.clamp(0.0, 1.0), weak.clamp(0.0, 1.0), seconds.clamp(0.0, crate::MAX_VIBRATION_SECONDS));
+            state.requests.push(Request::Vibrate { by, strong, weak, seconds });
+            Ok(1)
+        })?;
         linker.func_wrap("bayleaf", "pad_axis", |caller: Caller<'_, HostState>, index: i32| -> f32 {
             let pad = caller.data().input.pad.unwrap_or_default();
             usize::try_from(index).ok().and_then(|i| pad.axes.get(i).copied()).unwrap_or(0.0)
@@ -2737,7 +3840,7 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                     // A script on the object, by its name: its properties are numbers.
                     None => {
                         let key = kind_key(&component);
-                        let script = world.object(handle).and_then(|(id, _)| world.scripts.get(&id)?.iter().find(|s| s.keys.contains(&key)));
+                        let script = world.object(handle).and_then(|(id, _)| world.scripts.get(&id)?.iter().find(|s| s.answers(&world.bases, &key)));
                         match script {
                             Some(_) if field.is_empty() => Some([0.0; 3]),
                             Some(s) => s.properties.get(&field).and_then(|(_, v)| v.numbers()),
@@ -2774,7 +3877,8 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                     // Text and objects are not set through numbers.
                     let declares = world.scripts.get(&object).is_some_and(|scripts| {
                         scripts.iter().any(|s| {
-                            s.keys.contains(&key) && s.properties.get(&field).is_some_and(|(ty, _)| PropertyValue::from_numbers(*ty, [0.0; 3]).is_some())
+                            s.answers(&world.bases, &key)
+                                && s.properties.get(&field).is_some_and(|(ty, _)| PropertyValue::from_numbers(*ty, [0.0; 3]).is_some())
                         })
                     });
                     let state = caller.data_mut();
@@ -2933,6 +4037,35 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             let name = read_text(&mut caller, ptr, len, MAX_ANIMATION_NAME).map_err(|m| fault(&mut caller, format!("animation_trigger: {m}")))?;
             animation_request(&mut caller, "animation_trigger", handle, crate::AnimationAction::Trigger { name })
         })?;
+        linker.func_wrap(
+            "bayleaf",
+            "limb_weight",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, weight: f32| -> Result<i32, Error> {
+                let joint = read_text(&mut caller, ptr, len, MAX_ANIMATION_NAME).map_err(|m| fault(&mut caller, format!("limb_weight: {m}")))?;
+                if !(weight.is_finite() && (0.0..=1.0).contains(&weight)) {
+                    return Err(fault(&mut caller, "limb_weight: the weight must be a number from 0 to 1".to_owned()));
+                }
+                animation_request(&mut caller, "limb_weight", handle, crate::AnimationAction::LimbWeight { joint, weight })
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "limb_target",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, target: i32| -> Result<i32, Error> {
+                let joint = read_text(&mut caller, ptr, len, MAX_ANIMATION_NAME).map_err(|m| fault(&mut caller, format!("limb_target: {m}")))?;
+                let target = match target {
+                    0 => None,
+                    handle => match caller.data().world.get(handle).map(|(id, _)| id) {
+                        Some(id) => Some(id),
+                        None => return Err(fault(&mut caller, format!("limb_target: there is no object with handle {handle}"))),
+                    },
+                };
+                animation_request(&mut caller, "limb_target", handle, crate::AnimationAction::LimbTarget { joint, target })
+            },
+        )?;
+        linker.func_wrap("bayleaf", "limp_set", |mut caller: Caller<'_, HostState>, handle: i32, limp: i32| -> Result<i32, Error> {
+            animation_request(&mut caller, "limp_set", handle, crate::AnimationAction::Limp { limp: limp != 0 })
+        })?;
         linker.func_wrap("bayleaf", "animation_state", |mut caller: Caller<'_, HostState>, handle: i32, out: i32, cap: i32| -> Result<i32, Error> {
             let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {
                 return Err(fault(&mut caller, format!("animation_state: there is no object with handle {handle}")));
@@ -2965,14 +4098,14 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
         linker.func_wrap("bayleaf", "tree_number", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32| -> Result<f64, Error> {
             let (object, name) = tree_target(&mut caller, "tree_number", handle, ptr, len)?;
             Ok(match caller.data().behaviour.value(object, &name) {
-                Some(crate::TreeValue::Number(n)) => n,
+                Some(crate::TreeValue::Number(n)) => *n,
                 _ => 0.0,
             })
         })?;
         linker.func_wrap("bayleaf", "tree_vector", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, out: i32| -> Result<i32, Error> {
             let (object, name) = tree_target(&mut caller, "tree_vector", handle, ptr, len)?;
             let (values, found) = match caller.data().behaviour.value(object, &name) {
-                Some(crate::TreeValue::Vector(v)) => (v, 1),
+                Some(crate::TreeValue::Vector(v)) => (*v, 1),
                 _ => ([0.0; 3], 0),
             };
             let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -2983,10 +4116,47 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             let (object, name) = tree_target(&mut caller, "tree_object", handle, ptr, len)?;
             let state = caller.data();
             Ok(match state.behaviour.value(object, &name) {
-                Some(crate::TreeValue::Object(Some(id))) => state.world.handle_of(id),
+                Some(crate::TreeValue::Object(Some(id))) => state.world.handle_of(*id),
                 _ => 0,
             })
         })?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_text",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, out: i32, cap: i32| -> Result<i32, Error> {
+                let (object, name) = tree_target(&mut caller, "tree_text", handle, ptr, len)?;
+                let room = usize::try_from(cap).map_err(|_| fault(&mut caller, "tree_text: negative length".to_owned()))?;
+                let Some(crate::TreeValue::Text(text)) = caller.data().behaviour.value(object, &name).cloned() else { return Ok(-1) };
+                let bytes = text.as_bytes();
+                write_guest(&mut caller, out, bytes.get(..room.min(bytes.len())).unwrap_or_default(), "tree_text")?;
+                Ok(i32::try_from(bytes.len()).unwrap_or(i32::MAX))
+            },
+        )?;
+        linker.func_wrap("bayleaf", "tree_list_len", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32| -> Result<i32, Error> {
+            let (object, name) = tree_target(&mut caller, "tree_list_len", handle, ptr, len)?;
+            Ok(match caller.data().behaviour.value(object, &name) {
+                Some(crate::TreeValue::List(items)) => i32::try_from(items.len()).unwrap_or(i32::MAX),
+                _ => -1,
+            })
+        })?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_list_get",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, index: i32, out: i32| -> Result<i32, Error> {
+                match tree_item(&mut caller, "tree_list_get", (handle, ptr, len), index)? {
+                    Some(item) => write_value(&mut caller, out, &item, "tree_list_get").map(|()| 1),
+                    None => Ok(0),
+                }
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_list_text",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, index: i32, out: i32, cap: i32| -> Result<i32, Error> {
+                let item = tree_item(&mut caller, "tree_list_text", (handle, ptr, len), index)?;
+                write_text(&mut caller, item, out, cap, "tree_list_text")
+            },
+        )?;
         linker.func_wrap(
             "bayleaf",
             "tree_set_number",
@@ -3025,6 +4195,138 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::Set { name, value: crate::TreeValue::Object(value) }))
             },
         )?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_set_text",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, text_ptr: i32, text_len: i32| -> Result<i32, Error> {
+                let (object, name) = tree_target(&mut caller, "tree_set_text", handle, ptr, len)?;
+                let text = read_text(&mut caller, text_ptr, text_len, MAX_TREE_TEXT).map_err(|m| fault(&mut caller, format!("tree_set_text: {m}")))?;
+                Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::Set { name, value: crate::TreeValue::Text(text.into()) }))
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_list_put",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, op: i32, index: i32, value: i32| -> Result<i32, Error> {
+                let (object, name) = tree_target(&mut caller, "tree_list_put", handle, ptr, len)?;
+                let value = read_value(&mut caller, value, "tree_list_put")?;
+                let Ok(at) = usize::try_from(index) else { return Ok(0) };
+                let change = match op {
+                    0 => crate::TreeListChange::Add(value),
+                    1 => crate::TreeListChange::Insert(at, value),
+                    2 => crate::TreeListChange::Replace(at, value),
+                    _ => return Err(fault(&mut caller, format!("tree_list_put: op {op} is not 0, 1 or 2"))),
+                };
+                Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::List { name, change }))
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_list_remove",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, index: i32| -> Result<i32, Error> {
+                let (object, name) = tree_target(&mut caller, "tree_list_remove", handle, ptr, len)?;
+                let Ok(at) = usize::try_from(index) else { return Ok(0) };
+                Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::List { name, change: crate::TreeListChange::Remove(at) }))
+            },
+        )?;
+        linker.func_wrap("bayleaf", "tree_list_clear", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32| -> Result<i32, Error> {
+            let (object, name) = tree_target(&mut caller, "tree_list_clear", handle, ptr, len)?;
+            Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::List { name, change: crate::TreeListChange::Clear }))
+        })?;
+        linker.func_wrap("bayleaf", "tree_map_count", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32| -> Result<i32, Error> {
+            let (object, name) = tree_target(&mut caller, "tree_map_count", handle, ptr, len)?;
+            Ok(match caller.data().behaviour.value(object, &name) {
+                Some(crate::TreeValue::Map(entries)) => i32::try_from(entries.len()).unwrap_or(i32::MAX),
+                _ => -1,
+            })
+        })?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_map_key",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, index: i32, out: i32, cap: i32| -> Result<i32, Error> {
+                let Some((key, _)) = tree_entry(&mut caller, "tree_map_key", (handle, ptr, len), index)? else { return Ok(-1) };
+                write_text_out(&mut caller, out, cap, &key, "tree_map_key")
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_map_get",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, index: i32, out: i32| -> Result<i32, Error> {
+                match tree_entry(&mut caller, "tree_map_get", (handle, ptr, len), index)? {
+                    Some((_, value)) => write_value(&mut caller, out, &value, "tree_map_get").map(|()| 1),
+                    None => Ok(0),
+                }
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_map_text",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, index: i32, out: i32, cap: i32| -> Result<i32, Error> {
+                let value = tree_entry(&mut caller, "tree_map_text", (handle, ptr, len), index)?.map(|(_, v)| v);
+                write_text(&mut caller, value, out, cap, "tree_map_text")
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_map_put",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, key_ptr: i32, key_len: i32, value: i32| -> Result<i32, Error> {
+                let (object, name) = tree_target(&mut caller, "tree_map_put", handle, ptr, len)?;
+                let key = tree_map_key(&mut caller, "tree_map_put", key_ptr, key_len)?;
+                let value = read_value(&mut caller, value, "tree_map_put")?;
+                Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::Map { name, change: crate::TreeMapChange::Set(key, value) }))
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_map_remove",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, key_ptr: i32, key_len: i32| -> Result<i32, Error> {
+                let (object, name) = tree_target(&mut caller, "tree_map_remove", handle, ptr, len)?;
+                let key = tree_map_key(&mut caller, "tree_map_remove", key_ptr, key_len)?;
+                Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::Map { name, change: crate::TreeMapChange::Remove(key) }))
+            },
+        )?;
+        linker.func_wrap("bayleaf", "tree_map_clear", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32| -> Result<i32, Error> {
+            let (object, name) = tree_target(&mut caller, "tree_map_clear", handle, ptr, len)?;
+            Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::Map { name, change: crate::TreeMapChange::Clear }))
+        })?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_load",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, into_ptr: i32, into_len: i32, map: i32| -> Result<i32, Error> {
+                let (object, name) = tree_target(&mut caller, "tree_load", handle, ptr, len)?;
+                let held = caller.data().behaviour.value(object, &name).cloned();
+                let (loaded, count) = match held {
+                    Some(crate::TreeValue::List(items)) if map == 0 => (Stored::List(items.to_vec()), items.len()),
+                    Some(crate::TreeValue::Map(entries)) if map != 0 => {
+                        (Stored::Map(entries.iter().map(|(k, v)| (MapKey::Text(k.clone()), v.clone())).collect()), entries.len())
+                    }
+                    // No such list (or map): the script's starts empty.
+                    _ => (if map == 0 { Stored::List(Vec::new()) } else { Stored::Map(Default::default()) }, usize::MAX),
+                };
+                with_stored(&mut caller, into_ptr, into_len, map == 0, "tree_load", |stored| *stored = loaded)?;
+                Ok(i32::try_from(count).unwrap_or(-1))
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_store",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, from_ptr: i32, from_len: i32, map: i32| -> Result<i32, Error> {
+                let (object, name) = tree_target(&mut caller, "tree_store", handle, ptr, len)?;
+                let value = with_stored(&mut caller, from_ptr, from_len, map == 0, "tree_store", |stored| match stored {
+                    Stored::List(items) => Ok(crate::TreeValue::List(items.as_slice().into())),
+                    Stored::Map(entries) => entries
+                        .iter()
+                        .map(|(k, v)| match k {
+                            MapKey::Text(k) => Ok((k.clone(), v.clone())),
+                            _ => Err(()),
+                        })
+                        .collect::<Result<Vec<_>, ()>>()
+                        .map(|entries| crate::TreeValue::Map(entries.into())),
+                })?;
+                let Ok(value) = value else { return Err(fault(&mut caller, "tree_store: a tree's maps have text keys".to_owned())) };
+                Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::Set { name, value }))
+            },
+        )?;
         linker.func_wrap("bayleaf", "tree_finish", |mut caller: Caller<'_, HostState>, handle: i32, succeeded: i32| -> Result<i32, Error> {
             let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {
                 return Err(fault(&mut caller, format!("tree_finish: there is no object with handle {handle}")));
@@ -3054,6 +4356,15 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             let text = caller.data().text.text(&key);
             write_text_out(&mut caller, out, cap, &text, "text_get")
         })?;
+        linker.func_wrap(
+            "bayleaf",
+            "text_count",
+            |mut caller: Caller<'_, HostState>, key_ptr: i32, key_len: i32, count: i32, out: i32, cap: i32| -> Result<i32, Error> {
+                let key = read_text(&mut caller, key_ptr, key_len, bayleaf_scene::text::MAX_KEY).map_err(|m| fault(&mut caller, format!("text_count: {m}")))?;
+                let text = caller.data().text.text_count(&key, i64::from(count));
+                write_text_out(&mut caller, out, cap, &text, "text_count")
+            },
+        )?;
         linker.func_wrap("bayleaf", "language_get", |mut caller: Caller<'_, HostState>, out: i32, cap: i32| -> Result<i32, Error> {
             let language = caller.data().text.language();
             write_text_out(&mut caller, out, cap, &language, "language_get")
@@ -3065,7 +4376,57 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
         })?;
         linker.func_wrap("bayleaf", "language_set", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
             let code = read_text(&mut caller, ptr, len, bayleaf_scene::text::MAX_LANGUAGE).map_err(|m| fault(&mut caller, format!("language_set: {m}")))?;
+            if caller.data().draw.event {
+                return Ok(0);
+            }
             Ok(i32::from(caller.data().text.set_language(&code)))
+        })?;
+        linker.func_wrap("bayleaf", "sound_group_volume", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<f32, Error> {
+            let group = read_text(&mut caller, ptr, len, crate::MAX_GROUP_NAME_BYTES).map_err(|m| fault(&mut caller, format!("sound_group_volume: {m}")))?;
+            Ok(caller.data().volumes.volume(&group).unwrap_or(-1.0))
+        })?;
+        linker.func_wrap("bayleaf", "sound_group_set_volume", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32, volume: f32| -> Result<i32, Error> {
+            let group =
+                read_text(&mut caller, ptr, len, crate::MAX_GROUP_NAME_BYTES).map_err(|m| fault(&mut caller, format!("sound_group_set_volume: {m}")))?;
+            if !volume.is_finite() {
+                return Err(fault(&mut caller, "sound_group_set_volume: give a finite volume".to_owned()));
+            }
+            if caller.data().draw.event {
+                return Ok(0);
+            }
+            Ok(i32::from(caller.data().volumes.set(&group, volume)))
+        })?;
+        linker.func_wrap(
+            "bayleaf",
+            "save_slot",
+            |mut caller: Caller<'_, HostState>, ptr: i32, len: i32, label_ptr: i32, label_len: i32, flags: i32| -> Result<i32, Error> {
+                let label = read_text(&mut caller, label_ptr, label_len, bayleaf_scene::save_game::MAX_LABEL)
+                    .map_err(|m| fault(&mut caller, format!("save_slot: {m}")))?;
+                if !bayleaf_scene::save_game::valid_label(&label) {
+                    return Ok(0);
+                }
+                slot_request(&mut caller, "save_slot", (ptr, len), false, |by, name| Request::SaveSlot { by, name, label, picture: flags & 1 != 0 })
+            },
+        )?;
+        linker.func_wrap("bayleaf", "load_slot", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
+            slot_request(&mut caller, "load_slot", (ptr, len), true, |by, name| Request::LoadSlot { by, name })
+        })?;
+        linker.func_wrap("bayleaf", "delete_slot", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
+            slot_request(&mut caller, "delete_slot", (ptr, len), true, |by, name| Request::DeleteSlot { by, name })
+        })?;
+        linker.func_wrap("bayleaf", "list_slots", |mut caller: Caller<'_, HostState>, index: i32, field: i32, out: i32, cap: i32| -> Result<i32, Error> {
+            let slots = Arc::clone(&caller.data().slots);
+            if index < 0 {
+                return Ok(i32::try_from(slots.list().len()).unwrap_or(i32::MAX));
+            }
+            let Some(slot) = usize::try_from(index).ok().and_then(|i| slots.get(i)) else { return Ok(-1) };
+            let text = match field {
+                0 => slot.name,
+                1 => slot.label,
+                2 => slot.saved_at,
+                _ => return Err(fault(&mut caller, format!("list_slots: field {field} is not 0 (name), 1 (label) or 2 (time)"))),
+            };
+            write_text_out(&mut caller, out, cap, &text, "list_slots")
         })?;
         linker.func_wrap("bayleaf", "ui_value", |mut caller: Caller<'_, HostState>, handle: i32, name_ptr: i32, name_len: i32| -> Result<f64, Error> {
             let name = read_text(&mut caller, name_ptr, name_len, 64).map_err(|m| fault(&mut caller, format!("ui_value: {m}")))?;
@@ -3130,6 +4491,27 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 Ok(1)
             })?;
         }
+        for name in ["cutscene_play", "cutscene_stop"] {
+            linker.func_wrap("bayleaf", name, move |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
+                let action = if name == "cutscene_play" { crate::CutsceneAction::Play } else { crate::CutsceneAction::Stop };
+                cutscene_request(&mut caller, name, handle, action)
+            })?;
+        }
+        linker.func_wrap("bayleaf", "cutscene_pause", |mut caller: Caller<'_, HostState>, handle: i32, paused: i32| -> Result<i32, Error> {
+            cutscene_request(&mut caller, "cutscene_pause", handle, crate::CutsceneAction::Pause(paused != 0))
+        })?;
+        linker.func_wrap("bayleaf", "cutscene_seek", |mut caller: Caller<'_, HostState>, handle: i32, seconds: f32| -> Result<i32, Error> {
+            if !seconds.is_finite() {
+                return Err(fault(&mut caller, "cutscene_seek: give a finite number of seconds".to_owned()));
+            }
+            cutscene_request(&mut caller, "cutscene_seek", handle, crate::CutsceneAction::Seek(seconds.max(0.0)))
+        })?;
+        linker.func_wrap("bayleaf", "cutscene_playing", |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
+            let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {
+                return Err(fault(&mut caller, format!("cutscene_playing: there is no object with handle {handle}")));
+            };
+            Ok(i32::from(caller.data().cutscenes.contains(&object)))
+        })?;
         for (name, play) in [("timeline_play", true), ("timeline_stop", false)] {
             linker.func_wrap("bayleaf", name, move |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
                 let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {
@@ -3227,6 +4609,8 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             Ok(name.len() as i32)
         })?;
         link_events(&mut linker)?;
+        link_calls(&mut linker)?;
+        link_debug(&mut linker)?;
         link_collections(&mut linker)?;
         link_frames(&mut linker)?;
         link_native(&mut linker)?;
@@ -3789,8 +5173,10 @@ mod step {
             let state = store.data_mut();
             state.step.active = false;
             state.defer = false;
-            // Only the objects the call selected can have logs, or a transform set through the host; in
-            // the order of their slots, which is the order they loaded in.
+            // Lines of the scripts its calls called come first; then only the objects the call selected
+            // can have logs, or a transform set through the host, in the order of their slots, which is
+            // the order they loaded in.
+            out.logs.append(&mut state.nested_logs);
             let mut touched = std::mem::take(&mut state.step.touched);
             touched.sort_unstable();
             for &slot in &touched {

@@ -25,7 +25,7 @@
             ]
           }
         ],
-        "version": 12
+        "version": 17
       },
       "id": 1,
       "outputTypes": [],
@@ -50,49 +50,222 @@
     {},
     {},
     {
-      "node": 6
+      "choices": [
+        {
+          "index": 0,
+          "kinds": [
+            "getList"
+          ],
+          "label": "Get List: count",
+          "note": null
+        },
+        {
+          "index": 1,
+          "kinds": [
+            "listAdd",
+            "getList"
+          ],
+          "label": "Add to List: count",
+          "note": null
+        },
+        {
+          "index": 2,
+          "kinds": [
+            "listInsert",
+            "getList"
+          ],
+          "label": "Insert into List: count",
+          "note": null
+        },
+        {
+          "index": 3,
+          "kinds": [
+            "listSet",
+            "getList"
+          ],
+          "label": "Set List Item: count",
+          "note": null
+        },
+        {
+          "index": 4,
+          "kinds": [
+            "listRemove",
+            "getList"
+          ],
+          "label": "Remove from List: count",
+          "note": null
+        },
+        {
+          "index": 5,
+          "kinds": [
+            "listClear",
+            "getList"
+          ],
+          "label": "Clear List: count",
+          "note": null
+        },
+        {
+          "index": 6,
+          "kinds": [
+            "listItem",
+            "getList"
+          ],
+          "label": "List Item: count",
+          "note": null
+        },
+        {
+          "index": 7,
+          "kinds": [
+            "listLength",
+            "getList"
+          ],
+          "label": "List Length: count",
+          "note": null
+        },
+        {
+          "index": 8,
+          "kinds": [
+            "listFind",
+            "getList"
+          ],
+          "label": "Find in List: count",
+          "note": null
+        },
+        {
+          "index": 9,
+          "kinds": [
+            "listForEach",
+            "getList"
+          ],
+          "label": "For Each in List: count",
+          "note": null
+        }
+      ]
     },
-    {},
+    {
+      "label": "Add to List: count",
+      "node": 6,
+      "nodes": [
+        6,
+        7
+      ]
+    },
     {},
     {},
     {},
     {
-      "node": 7
+      "choices": [
+        {
+          "index": 0,
+          "kinds": [
+            "getMap"
+          ],
+          "label": "Get Map: waves",
+          "note": null
+        },
+        {
+          "index": 1,
+          "kinds": [
+            "mapSet",
+            "getMap"
+          ],
+          "label": "Set Map Value: waves",
+          "note": null
+        },
+        {
+          "index": 2,
+          "kinds": [
+            "mapRemove",
+            "getMap"
+          ],
+          "label": "Remove from Map: waves",
+          "note": null
+        },
+        {
+          "index": 3,
+          "kinds": [
+            "mapClear",
+            "getMap"
+          ],
+          "label": "Clear Map: waves",
+          "note": null
+        },
+        {
+          "index": 4,
+          "kinds": [
+            "mapGet",
+            "getMap"
+          ],
+          "label": "Map Value: waves",
+          "note": null
+        },
+        {
+          "index": 5,
+          "kinds": [
+            "mapCount",
+            "getMap"
+          ],
+          "label": "Map Count: waves",
+          "note": null
+        },
+        {
+          "index": 6,
+          "kinds": [
+            "mapForEach",
+            "getMap"
+          ],
+          "label": "For Each in Map: waves",
+          "note": null
+        }
+      ]
     },
-    {},
-    {},
-    {},
-    {},
     {
-      "node": 8
+      "label": "Set Map Value: waves",
+      "node": 8,
+      "nodes": [
+        8,
+        9
+      ]
     },
-    {},
-    {},
     {
-      "node": 9
+      "label": "Get Map: waves",
+      "node": 10,
+      "nodes": [
+        10
+      ]
     },
-    {},
-    {},
-    {},
-    {},
-    {},
-    {},
-    {},
-    {},
-    {},
-    {
-      "node": 10
-    },
-    {},
-    {},
-    {},
     {},
     {},
     {
       "node": 11
     },
+    {},
+    {},
     {
       "node": 12
+    },
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {
+      "node": 13
+    },
+    {},
+    {},
+    {},
+    {},
+    {},
+    {
+      "node": 14
+    },
+    {
+      "node": 15
     },
     {},
     {},
@@ -143,11 +316,41 @@
         "links": [
           {
             "from": {
-              "node": 8,
+              "node": 4,
+              "pin": "value"
+            },
+            "to": {
+              "node": 5,
+              "pin": "value"
+            }
+          },
+          {
+            "from": {
+              "node": 7,
               "pin": "list"
             },
             "to": {
+              "node": 6,
+              "pin": "list"
+            }
+          },
+          {
+            "from": {
               "node": 9,
+              "pin": "map"
+            },
+            "to": {
+              "node": 8,
+              "pin": "map"
+            }
+          },
+          {
+            "from": {
+              "node": 11,
+              "pin": "list"
+            },
+            "to": {
+              "node": 12,
               "pin": "list"
             }
           }
@@ -214,15 +417,43 @@
               "item": [
                 "number",
                 "text"
+              ]
+            }
+          },
+          {
+            "id": 7,
+            "kind": "getList",
+            "position": [
+              -260.0,
+              400.0
+            ],
+            "values": {
+              "item": [
+                "number",
+                "text"
               ],
               "name": "scores"
             }
           },
           {
-            "id": 7,
+            "id": 8,
             "kind": "mapSet",
             "position": [
               400.0,
+              0.0
+            ],
+            "values": {
+              "item": [
+                "whole",
+                "text"
+              ]
+            }
+          },
+          {
+            "id": 9,
+            "kind": "getMap",
+            "position": [
+              140.0,
               0.0
             ],
             "values": {
@@ -234,7 +465,22 @@
             }
           },
           {
-            "id": 8,
+            "id": 10,
+            "kind": "getMap",
+            "position": [
+              400.0,
+              100.0
+            ],
+            "values": {
+              "item": [
+                "whole",
+                "text"
+              ],
+              "name": "waves"
+            }
+          },
+          {
+            "id": 11,
             "kind": "getList",
             "position": [
               400.0,
@@ -248,7 +494,7 @@
             }
           },
           {
-            "id": 9,
+            "id": 12,
             "kind": "listForEach",
             "position": [
               600.0,
@@ -262,7 +508,7 @@
             }
           },
           {
-            "id": 10,
+            "id": 13,
             "kind": "callFunction",
             "position": [
               0.0,
@@ -279,7 +525,7 @@
             }
           },
           {
-            "id": 11,
+            "id": 14,
             "kind": "eventStart",
             "position": [
               0.0,
@@ -293,7 +539,7 @@
             }
           },
           {
-            "id": 12,
+            "id": 15,
             "kind": "triggerEvent",
             "position": [
               0.0,
@@ -350,7 +596,7 @@
             "type": "text"
           }
         ],
-        "version": 12
+        "version": 17
       },
       "id": 1,
       "outputTypes": [],
@@ -405,11 +651,41 @@
         "links": [
           {
             "from": {
-              "node": 8,
+              "node": 4,
+              "pin": "value"
+            },
+            "to": {
+              "node": 5,
+              "pin": "value"
+            }
+          },
+          {
+            "from": {
+              "node": 7,
               "pin": "list"
             },
             "to": {
+              "node": 6,
+              "pin": "list"
+            }
+          },
+          {
+            "from": {
               "node": 9,
+              "pin": "map"
+            },
+            "to": {
+              "node": 8,
+              "pin": "map"
+            }
+          },
+          {
+            "from": {
+              "node": 11,
+              "pin": "list"
+            },
+            "to": {
+              "node": 12,
               "pin": "list"
             }
           }
@@ -476,15 +752,43 @@
               "item": [
                 "number",
                 "text"
+              ]
+            }
+          },
+          {
+            "id": 7,
+            "kind": "getList",
+            "position": [
+              -260.0,
+              400.0
+            ],
+            "values": {
+              "item": [
+                "number",
+                "text"
               ],
               "name": "scores"
             }
           },
           {
-            "id": 7,
+            "id": 8,
             "kind": "mapSet",
             "position": [
               400.0,
+              0.0
+            ],
+            "values": {
+              "item": [
+                "whole",
+                "text"
+              ]
+            }
+          },
+          {
+            "id": 9,
+            "kind": "getMap",
+            "position": [
+              140.0,
               0.0
             ],
             "values": {
@@ -496,7 +800,22 @@
             }
           },
           {
-            "id": 8,
+            "id": 10,
+            "kind": "getMap",
+            "position": [
+              400.0,
+              100.0
+            ],
+            "values": {
+              "item": [
+                "whole",
+                "text"
+              ],
+              "name": "waves"
+            }
+          },
+          {
+            "id": 11,
             "kind": "getList",
             "position": [
               400.0,
@@ -510,7 +829,7 @@
             }
           },
           {
-            "id": 9,
+            "id": 12,
             "kind": "listForEach",
             "position": [
               600.0,
@@ -524,7 +843,7 @@
             }
           },
           {
-            "id": 10,
+            "id": 13,
             "kind": "callFunction",
             "position": [
               0.0,
@@ -541,7 +860,7 @@
             }
           },
           {
-            "id": 11,
+            "id": 14,
             "kind": "eventStart",
             "position": [
               0.0,
@@ -555,7 +874,7 @@
             }
           },
           {
-            "id": 12,
+            "id": 15,
             "kind": "triggerEvent",
             "position": [
               0.0,
@@ -612,7 +931,7 @@
             "type": "text"
           }
         ],
-        "version": 12
+        "version": 17
       },
       "id": 2,
       "outputTypes": [],
@@ -1077,7 +1396,7 @@
             "type": "number"
           }
         ],
-        "version": 12
+        "version": 17
       },
       "id": 3,
       "outputTypes": [],

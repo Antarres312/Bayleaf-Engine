@@ -42,10 +42,92 @@ impl Rect {
     }
 }
 
+/// Turns placed elements for a language read from right to left: each box mirrored across a
+/// screen `width` points wide, so a row starts on the right and a box's left padding is on its
+/// right. Pictures are not flipped; text's start and end, and which way bars fill, are the
+/// drawing's to follow.
+pub fn mirror(placed: &mut [Placed<'_>], width: f32) {
+    for item in placed {
+        item.rect.x = width - item.rect.right();
+        item.clip.x = width - item.clip.right();
+        item.style.padding.swap(1, 3);
+    }
+}
+
+/// The parts [`nine_slices`] gives for `rect`, drawn as in a mirror: each part on the other side
+/// of `rect`, its picture read from its right edge to its left (its `shows` width below 0).
+pub fn mirror_slices(parts: &mut [(Rect, Rect)], rect: Rect) {
+    for (place, shows) in parts {
+        place.x = rect.x + rect.right() - place.right();
+        shows.x += shows.w;
+        shows.w = -shows.w;
+    }
+}
+
+/// How far from a stick's middle, over its reach, a finger must be before it leans the stick.
+pub const STICK_DEAD_ZONE: f32 = 0.15;
+
+/// How a virtual stick placed at `rect` leans with a finger (or the pointer) at `point`: -1 to 1
+/// each way (x right, y up), at most 1 long, reaching its full lean at the box's edge (the smaller
+/// side's half); zeros inside the dead zone near the middle, and rescaled past it so the lean
+/// starts at 0.
+pub fn stick_value(rect: Rect, point: [f32; 2]) -> [f32; 2] {
+    let reach = rect.w.min(rect.h) / 2.0;
+    if reach.is_nan() || reach <= 0.0 || !point.iter().all(|v| v.is_finite()) {
+        return [0.0, 0.0];
+    }
+    let (x, y) = ((point[0] - (rect.x + rect.w / 2.0)) / reach, ((rect.y + rect.h / 2.0) - point[1]) / reach);
+    let length = x.hypot(y);
+    if length <= STICK_DEAD_ZONE {
+        return [0.0, 0.0];
+    }
+    let lean = ((length - STICK_DEAD_ZONE) / (1.0 - STICK_DEAD_ZONE)).min(1.0);
+    [x / length * lean, y / length * lean]
+}
+
+/// An image `image` pixels big drawn into `rect` cut in nine: `slices` are its borders in its own
+/// pixels (top, right, bottom, left) and `size` how wide they are drawn. The corners keep that
+/// size and the edges and middle stretch between them. Borders wider than the image, or drawn
+/// wider than `rect`, shrink alike on both sides. Returns each part's box and the part of the image
+/// it shows (0 to 1 across and down), leaving out parts with no room; one part, the whole image,
+/// when there are no slices.
+pub fn nine_slices(rect: Rect, image: [f32; 2], slices: [f32; 4], size: [f32; 4]) -> Vec<(Rect, Rect)> {
+    let whole = Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
+    let [iw, ih] = image;
+    if !(iw > 0.0 && ih > 0.0) || slices.iter().all(|s| *s <= 0.0) || !slices.iter().chain(&size).all(|s| s.is_finite()) {
+        return vec![(rect, whole)];
+    }
+    // A pair of borders no wider together than `room`.
+    let fit = |a: f32, b: f32, room: f32| {
+        let (a, b) = (a.max(0.0), b.max(0.0));
+        if a + b > room && a + b > 0.0 { (a * room / (a + b), b * room / (a + b)) } else { (a, b) }
+    };
+    let (st, sb) = fit(slices[0], slices[2], ih);
+    let (sl, sr) = fit(slices[3], slices[1], iw);
+    let (dt, db) = fit(size[0], size[2], rect.h.max(0.0));
+    let (dl, dr) = fit(size[3], size[1], rect.w.max(0.0));
+    let xs = [rect.x, rect.x + dl, rect.right() - dr, rect.right()];
+    let ys = [rect.y, rect.y + dt, rect.bottom() - db, rect.bottom()];
+    let us = [0.0, sl / iw, 1.0 - sr / iw, 1.0];
+    let vs = [0.0, st / ih, 1.0 - sb / ih, 1.0];
+    let mut parts = Vec::with_capacity(9);
+    for row in 0..3 {
+        for column in 0..3 {
+            let place = Rect { x: xs[column], y: ys[row], w: xs[column + 1] - xs[column], h: ys[row + 1] - ys[row] };
+            let shows = Rect { x: us[column], y: vs[row], w: us[column + 1] - us[column], h: vs[row + 1] - vs[row] };
+            if place.w > 0.0 && place.h > 0.0 && shows.w > 0.0 && shows.h > 0.0 {
+                parts.push((place, shows));
+            }
+        }
+    }
+    parts
+}
+
 /// How big text and images are, from whoever draws them (the fonts live there).
 pub trait TextMeasure {
-    /// Width and height of `text` at `font_size` points, wrapped at `wrap` points when given.
-    fn text(&self, text: &str, font_size: f32, wrap: Option<f32>) -> [f32; 2];
+    /// Width and height of `text` in `style`'s font at its font size (points, already scaled),
+    /// wrapped at `wrap` points when given.
+    fn text(&self, text: &str, style: &crate::Style, wrap: Option<f32>) -> [f32; 2];
     /// An image's size in points, when it can be read.
     fn image(&self, path: &str) -> Option<[f32; 2]>;
 }
@@ -109,6 +191,9 @@ fn scale_style(style: &mut Style, scale: f32) {
     style.border_width *= scale;
     style.radius *= scale;
     style.font_size *= scale;
+    for s in &mut style.slice_size {
+        *s *= scale;
+    }
 }
 
 /// A length against its parent's size along the same axis; `None` for `auto` (or a share of an
@@ -149,18 +234,18 @@ fn content_size(node: &Node<'_>, width: Option<f32>, measure: &dyn TextMeasure) 
     let inner_width = width.map(|w| (w - pad_w(style)).max(0.0));
     let line = style.font_size * 1.25;
     let inner = match e.kind {
-        Kind::Text => measure.text(&e.text, style.font_size, inner_width),
+        Kind::Text => measure.text(&e.text, style, inner_width),
         Kind::Button | Kind::TextField => {
-            let [w, h] = measure.text(&e.text, style.font_size, inner_width);
+            let [w, h] = measure.text(&e.text, style, inner_width);
             [w, h.max(line)]
         }
         Kind::Toggle => {
-            let [w, h] = measure.text(&e.text, style.font_size, inner_width.map(|w| (w - line - style.gap).max(0.0)));
+            let [w, h] = measure.text(&e.text, style, inner_width.map(|w| (w - line - style.gap).max(0.0)));
             [line + style.gap + w, h.max(line)]
         }
         Kind::Image => measure.image(&e.image).unwrap_or([0.0, 0.0]),
         // A part left in place (one that could not be read) takes no room.
-        Kind::Slider | Kind::Progress | Kind::Part => [0.0, 0.0],
+        Kind::Slider | Kind::Progress | Kind::Part | Kind::Stick | Kind::ScreenButton => [0.0, 0.0],
         Kind::Panel | Kind::Row | Kind::Column | Kind::List => {
             let row = style.direction == Direction::Row;
             let (mut main, mut cross) = (0.0f32, 0.0f32);
