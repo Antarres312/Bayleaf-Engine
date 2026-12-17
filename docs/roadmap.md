@@ -1104,8 +1104,10 @@ What a larger 3D scene needs to stay fast and look finished.
   (`project.plugins.editorStatus`, `rebuild`, `rebuildCancel`, `restart`), kept per set and source,
   with progress, Cancel, a failure that names the plugin, a restart that asks about unsaved changes,
   and a safe start after a broken one; an exported game's `NOTICE.txt` of its plugins' licences.
-  Left: web games with plugins, the network grant, an upgrade step for plugin node kinds, and Terrain
-  on the API.)
+  The API pieces Terrain needs: plugins make and take away objects, give meshes the render extract
+  draws and height-field or triangle colliders, read and write binary files, and tools get where the
+  pointer meets the surface (`plugins/ground`, tested both ways). Left: web games with plugins, the
+  network grant, an upgrade step for plugin node kinds, and moving Terrain onto the API.)
 - **Undo for very large scenes.** Steps that store each command's inverse instead of a snapshot of the
   whole scene (an open question in `docs/vision.md`). (Done: the scene records how each object,
   component, hierarchy place and its settings were the first time an edit touches them
