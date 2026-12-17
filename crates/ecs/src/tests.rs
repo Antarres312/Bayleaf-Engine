@@ -102,7 +102,7 @@ fn schedule_runs_systems_in_order() {
 }
 
 #[test]
-fn pairs_are_changed_in_place_across_archetypes_and_a_type_never_pairs_with_itself() {
+fn pairs_and_triples_are_changed_in_place_across_archetypes_and_a_type_never_pairs_with_itself() {
     let mut world = World::new();
     let both = world.spawn().unwrap();
     world.insert(both, Position(1.0)).unwrap();
@@ -123,5 +123,15 @@ fn pairs_are_changed_in_place_across_archetypes_and_a_type_never_pairs_with_itse
     assert_eq!(world.get::<Position>(alone), Some(&Position(5.0)), "an entity without the pair is left alone");
     let mut called = false;
     world.each_pair_mut::<Position, Position>(|_, _, _| called = true);
+    assert!(!called);
+    world.each_triple_mut::<Position, Velocity, Label>(|_, p, v, l| {
+        p.0 += 100.0;
+        v.0 = 7.0;
+        l.0 = "y";
+    });
+    assert_eq!(world.get::<Position>(labelled), Some(&Position(111.0)), "only the entity with all three");
+    assert_eq!(world.get::<Position>(both), Some(&Position(3.0)));
+    assert_eq!(world.get::<Label>(labelled), Some(&Label("y")));
+    world.each_triple_mut::<Position, Velocity, Position>(|_, _, _, _| called = true);
     assert!(!called);
 }

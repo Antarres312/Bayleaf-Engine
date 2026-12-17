@@ -87,6 +87,13 @@ impl ComponentKind {
         (self.get)(world, entity)
     }
 
+    /// Writes `value` (checked as a value from a file is) as this component of `entity`, adding it
+    /// when the entity has none; for a plugin built into the program, which changes components in
+    /// place ([`crate::Scene::world_mut`]).
+    pub fn write(&self, world: &mut World, entity: Entity, value: Value) -> Result<(), String> {
+        (self.set)(world, entity, value)
+    }
+
     /// Allowed values of a text field, empty when any text is allowed.
     pub fn options(&self, field: &str) -> &'static [&'static str] {
         (self.options)(field)

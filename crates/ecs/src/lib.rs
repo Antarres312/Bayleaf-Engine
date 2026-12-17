@@ -262,13 +262,35 @@ impl World {
         for archetype in &mut self.archetypes {
             let entities = &archetype.entities;
             let [Some(first), Some(second)] = archetype.columns.get_disjoint_mut([&a, &b]) else { continue };
-            let (Some(first), Some(second)) =
-                (first.as_any_mut().downcast_mut::<TypedColumn<A>>(), second.as_any_mut().downcast_mut::<TypedColumn<B>>())
+            let (Some(first), Some(second)) = (first.as_any_mut().downcast_mut::<TypedColumn<A>>(), second.as_any_mut().downcast_mut::<TypedColumn<B>>())
             else {
                 continue;
             };
             for ((entity, x), y) in entities.iter().zip(first.0.iter_mut()).zip(second.0.iter_mut()) {
                 f(*entity, x, y);
+            }
+        }
+    }
+
+    /// Calls `f` for every entity that has an `A`, a `B` and a `C`, with mutable access to all
+    /// three, in place. Nothing is called when two of them are the same type.
+    pub fn each_triple_mut<A: Component, B: Component, C: Component>(&mut self, mut f: impl FnMut(Entity, &mut A, &mut B, &mut C)) {
+        let (a, b, c) = (TypeId::of::<A>(), TypeId::of::<B>(), TypeId::of::<C>());
+        if a == b || b == c || a == c {
+            return;
+        }
+        for archetype in &mut self.archetypes {
+            let entities = &archetype.entities;
+            let [Some(first), Some(second), Some(third)] = archetype.columns.get_disjoint_mut([&a, &b, &c]) else { continue };
+            let (Some(first), Some(second), Some(third)) = (
+                first.as_any_mut().downcast_mut::<TypedColumn<A>>(),
+                second.as_any_mut().downcast_mut::<TypedColumn<B>>(),
+                third.as_any_mut().downcast_mut::<TypedColumn<C>>(),
+            ) else {
+                continue;
+            };
+            for (((entity, x), y), z) in entities.iter().zip(first.0.iter_mut()).zip(second.0.iter_mut()).zip(third.0.iter_mut()) {
+                f(*entity, x, y, z);
             }
         }
     }

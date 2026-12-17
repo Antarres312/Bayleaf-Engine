@@ -1,0 +1,19 @@
+[package]
+name = "bayleaf-plugin-api"
+description = "L3: the API third-party plugins are written against (docs/plugins.md): components, systems and commands, run built in or isolated as WebAssembly."
+# The API has a version of its own (Semantic Versioning), which plugins' manifests name.
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+bayleaf-core = { workspace = true }
+bayleaf-ecs = { workspace = true }
+bayleaf-scene = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

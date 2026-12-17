@@ -477,7 +477,8 @@ impl Scene {
     /// The components `id` carries, as `(name, label)` in inspector order, without reading their values.
     pub fn component_kinds(&self, id: StableId) -> Vec<(&'static str, &'static str)> {
         let Ok(entity) = self.entity(id) else { return Vec::new() };
-        let mut kinds: Vec<(&'static str, &'static str)> = self.registry.kinds().iter().filter(|k| k.has(&self.world, entity)).map(|k| (k.name, k.label)).collect();
+        let mut kinds: Vec<(&'static str, &'static str)> =
+            self.registry.kinds().iter().filter(|k| k.has(&self.world, entity)).map(|k| (k.name, k.label)).collect();
         // A plugin's component kept as written is named by its key until the plugin says more.
         kinds.extend(self.plugin_components(entity).map(|kept| kept.0.keys().map(|key| (intern(key), intern(key))).collect::<Vec<_>>()).unwrap_or_default());
         kinds

@@ -985,7 +985,10 @@ fn a_plugin_component_of_a_registered_type_is_stored_as_that_type() {
     }
     let key = "test.typed.spin";
     crate::registry::register_native(crate::registry::ComponentKind::of_value::<Spin>(key, "Spin", "Test/Spin")).unwrap();
-    assert!(crate::registry::register_native(crate::registry::ComponentKind::of_value::<Spin>("spin", "Spin", "")).is_err(), "a plugin's key has the plugin's id");
+    assert!(
+        crate::registry::register_native(crate::registry::ComponentKind::of_value::<Spin>("spin", "Spin", "")).is_err(),
+        "a plugin's key has the plugin's id"
+    );
     let mut scene = Scene::new();
     let a = scene.create_object(None, "A").unwrap();
     scene.add_component(a, key).unwrap();
