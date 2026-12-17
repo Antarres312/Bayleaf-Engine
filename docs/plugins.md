@@ -182,14 +182,66 @@ project's `.build/plugins`; needs Rust and `rustup target add wasm32-unknown-unk
 when built again. `project.plugins` lists them, whether each runs and why not. Its commands are
 listed and run like the engine's, so the command line and agents (MCP) reach them as they are.
 
+**Editor parts** (`"ui"` in the manifest; types in `bayleaf_plugin_api::ui`). A plugin describes
+Inspector cards, panels and Scene view tools as rows; the editor draws them with its own controls,
+theme and keyboard use, and shows the plugin's words as it gives them. A row is a `heading`, `help`,
+a `field` (a component field's or a panel field's editor, by the field's description), a `value` or
+a `list` read from the part's refresh command by a dotted path (`from: "objects"`, `"a.b.0"`), a
+`button` that runs one of the plugin's commands with fixed `params`, or a `section` of rows (three
+deep at most).
+
+```json
+"ui": {
+  "cards": [{ "component": "spin", "refresh": "describe", "rows": [
+    { "row": "field", "field": "speed", "label": "Speed" },
+    { "row": "value", "label": "Turns", "from": "turns" },
+    { "row": "button", "label": "Reverse", "command": "reverse" } ] }],
+  "panels": [{ "name": "spinners", "title": "Spinners", "refresh": "list",
+    "fields": [{ "name": "speed", "type": "number", "default": 90 }],
+    "rows": [{ "row": "list", "label": "Objects", "from": "objects", "empty": "No spinners" },
+             { "row": "button", "label": "Set Every Speed", "command": "setAll" }] }],
+  "tools": [{ "name": "give", "label": "Give Spin", "icon": "spin", "command": "give", "hover": true,
+    "options": [{ "name": "speed", "type": "number", "default": 90 }],
+    "rows": [{ "row": "field", "field": "speed" }] }]
+}
+```
+
+- A **card** takes the place of its component's field list in the Inspector. Its refresh command
+  gets `{id}`; a button's command gets `{id}` and its `params`.
+- A **panel** is listed in the Window menu by its title and docks beside the Inspector. Its own
+  `fields` (kept by the editor) are sent to its refresh command and, merged into each button's
+  `params`, to its buttons. A list's items are `{text, object?, detail?}`; one that names an object
+  selects it.
+- A **tool** is on the Scene view's palette (outside play, and only while the selected object has
+  its `component`, when it names one), with an `icon` from the editor's set (`ui::ICONS`: `move`,
+  `rotate`, `scale`, `bounds`, `collider`, `paint`, `erase`, `pick`, `sculpt`, `paintGround`,
+  `spline`, `scatter`, `brush`, `place`, `spin`) and its `options` beside the palette. Its command
+  gets a `ui::ToolEvent` (`ToolEvent::of(params)`): `phase` (`press`, `drag`, `release`, and `hover`
+  for a tool that asks), the `ray` under the pointer, the `hit` (the point and object it meets
+  first, by the boxes and spheres objects are picked by), the `options` and the `selected` objects.
+  It changes the scene through `Ctx` as any command does; in the editor a press, its drags and its
+  release are one undo step, and Enter on the focused view uses the tool in the view's middle. It
+  may answer `{"draw": [...]}` with the shapes scripts draw (`ui::Draw` builds them), shown while the
+  tool is in use. A hover must change nothing.
+- A refresh command must say it changes nothing (`changes: false`); every command a part names must
+  be the plugin's. Both are checked when the plugin loads, as the rows are.
+
+The commands are the parts, so agents and the command line do everything a part does:
+`plugin.parts {plugin?}` lists them, `plugin.card.show {id, component}` and
+`plugin.panel.show {plugin, panel, fields?}` give their rows filled in (a button's command id and
+its full params, each field's value and description), and `plugin.tool.apply {plugin, tool, phase,
+ray, hit?, options?, selected?}` and `plugin.tool.hover` send a tool's pointer events (without a
+`hit`, the engine finds it from the ray).
+
 **Built in, today.** `project.plugins.buildEditor` writes the Cargo workspace of an editor with the
 project's built-in plugins compiled in, kept per set of plugins in `~/.bayleaf/editors/<set>`, and
 builds it with `build: true`. The editor does not yet build itself and restart in it: start the
 program it builds (`bayleaf --safe-start` leaves its built-in plugins out). Exporting a game with
 plugins needs native mode, which builds them into its player; web games cannot have plugins yet.
 
-**Not yet** (later parts of M17): graph nodes, importers, editor parts, the network, writing project
+**Not yet** (later parts of M17): graph nodes, importers, the network, writing project
 files, an exported game's notice of its plugins' licences, and the editor rebuilding and restarting
-itself. What Terrain needs before it can move onto the API: its brushes and Scene view tools (editor
-parts), its height maps as files a plugin writes, drawing (the render extract has no hook for a
-plugin's meshes), colliders for physics, and its graph nodes.
+itself. What Terrain needs before it can move onto the API: its height maps as files a plugin
+writes, drawing (the render extract has no hook for a plugin's meshes), colliders for physics, its
+graph nodes, and for its brushes a ground hit (a tool's hit is the box or sphere an object is picked
+by, with no surface normal) and a way to make objects (`Ctx` has no spawn).

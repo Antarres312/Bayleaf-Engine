@@ -1098,7 +1098,9 @@ What a larger 3D scene needs to stay fast and look finished.
   built-in plugins and restarting in that build (the build is written and run by
   `project.plugins.buildEditor`, not yet from opening a project, with progress), web games with
   plugins, an exported game's notice of their licences, the network grant, graph nodes, importers,
-  editor parts, and Terrain on the API.)
+  and Terrain on the API. Editor parts done: cards, panels and Scene view tools as data in the
+  manifest, drawn by the editor and reached by the `plugin.parts`, `plugin.card.show`,
+  `plugin.panel.show` and `plugin.tool.*` commands.)
 - **Undo for very large scenes.** Steps that store each command's inverse instead of a snapshot of the
   whole scene (an open question in `docs/vision.md`). (Done: the scene records how each object,
   component, hierarchy place and its settings were the first time an edit touches them
