@@ -1,5 +1,6 @@
 //! The editor rebuilding itself with a project's built-in plugins: the question it asks first, the
-//! progress with Cancel, the restart, and a failure that names the plugin. Cargo is a stand-in.
+//! progress with Cancel, the restart, and a failure that names the plugin; and the question a web
+//! export asks before it builds the game's web player with them. Cargo is a stand-in.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -45,6 +46,29 @@ impl Cargo for FakeCargo {
                 Ok(())
             }
             Ends::Fails => Err("the editor did not build".to_owned()),
+            Ends::Waits => {
+                let since = std::time::Instant::now();
+                while !stop.load(Ordering::Relaxed) && since.elapsed().as_secs() < 30 {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err("cancelled".to_owned())
+            }
+        }
+    }
+
+    fn build_web(&self, _folder: &Path, out: &Path, _jobs: usize, said: &mut dyn FnMut(&str), stop: &AtomicBool) -> Result<(), String> {
+        self.builds.fetch_add(1, Ordering::SeqCst);
+        for line in &self.lines {
+            said(line);
+        }
+        match self.ends {
+            Ends::Built => {
+                std::fs::create_dir_all(out).unwrap();
+                std::fs::write(out.join(bayleaf_engine::web_export::PLAYER_SCRIPT), "// loader").unwrap();
+                std::fs::write(out.join(bayleaf_engine::web_export::PLAYER_MODULE), b"\0asm\x01\0\0\0").unwrap();
+                Ok(())
+            }
+            Ends::Fails => Err("the web player did not build".to_owned()),
             Ends::Waits => {
                 let since = std::time::Instant::now();
                 while !stop.load(Ordering::Relaxed) && since.elapsed().as_secs() < 30 {
@@ -202,5 +226,48 @@ fn a_failed_rebuild_names_the_plugin_and_offers_to_run_it_isolated() {
     let listed = harness.state_mut().dispatch("project.plugins", &json!({}), None).unwrap();
     assert_eq!(listed["plugins"][0]["mode"], "isolated", "{listed}");
     assert!(harness.query_by_label("Rebuild the editor with this project's plugins?").is_none(), "isolated, nothing needs a rebuild");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_web_export_asks_before_it_builds_the_games_web_player_with_its_plugins() {
+    let cargo = Arc::new(FakeCargo { lines: vec!["    Building [=====>    ] 3/10: spinner"], ends: Ends::Waits, builds: AtomicUsize::new(0) });
+    let (mut harness, base) = editor_with_plugin("web", Arc::clone(&cargo));
+    harness.get_by_label("Later").click();
+    harness.run_steps(2);
+    harness.get_by_label("File").click();
+    harness.run();
+    harness.query_all_by_label_contains("Export Game…").next().expect("File > Export Game").click();
+    harness.run_steps(3);
+    harness.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Web").click();
+    harness.run_steps(3);
+    harness.get_by_label("Folder").type_text(&base.join("out").display().to_string());
+    harness.run_steps(3);
+
+    // Export asks first, saying why; nothing builds before the person says yes.
+    let title = "Build the game's web player with its plugins?";
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Export").click();
+    harness.run_steps(3);
+    assert!(harness.query_by_label(title).is_some(), "Export asks before a long build");
+    assert!(harness.query_by_label_contains("No web player is built with Spinner yet").is_some(), "and says why");
+    assert!(harness.get_by_label("Build Now").is_focused(), "the keyboard is in the question");
+    harness.check_accessibility();
+    harness.get_by_label("Later").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label(title).is_none() && harness.state().exports.running.is_none(), "Later exports nothing");
+    assert_eq!(cargo.builds.load(Ordering::SeqCst), 0);
+
+    // Build Now builds it, showing how far, and Cancel stops it.
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Export").click();
+    harness.run_steps(3);
+    harness.get_by_label("Build Now").click();
+    harness.run_steps(2);
+    run_until(&mut harness, |h| h.query_by_label_contains("3 of 10 parts").is_some());
+    assert!(harness.query_by_label_contains("Building the game's player: 3 of 10 parts").is_some(), "how far it is, from cargo's output");
+    assert!(harness.query_by_label_contains("web player builds with its plugins").is_some(), "what it builds");
+    assert_eq!(cargo.builds.load(Ordering::SeqCst), 1);
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
+    run_until(&mut harness, |h| h.state().exports.running.is_none());
+    assert!(!base.join("out").join("Game").exists(), "a stopped export writes nothing");
     std::fs::remove_dir_all(&base).ok();
 }

@@ -1,4 +1,4 @@
-//! An exported game's notice of the plugins built into it (`docs/plugins.md`, decision 10): each
+//! An exported game's notice of the plugins in it (`docs/plugins.md`, decision 10): each
 //! plugin with its licence, then the crates it is built from with theirs, as cargo reads them. The
 //! engine's own crates are left out; the engine's NOTICE names them.
 
@@ -59,7 +59,7 @@ fn from_metadata(metadata: &serde_json::Value, own: &str) -> Vec<Crate> {
 /// The notice's text for `plugins`, with what [`crates`] found of each (or why it could not).
 pub fn text(plugins: &[(Source, Result<Vec<Crate>, String>)]) -> String {
     let mut out = String::from(
-        "Plugins built into this game\n============================\n\nThis game has these plugins compiled into its program. Each is listed with its licence, then the\ncrates it is built from with theirs. The Bayleaf Engine's own crates are not listed here.\n",
+        "Plugins in this game\n====================\n\nThis game has these plugins, compiled into its program or run in its sandbox. Each is listed with\nits licence, then the crates it is built from with theirs. The Bayleaf Engine's own crates are not\nlisted here.\n",
     );
     for (source, built_from) in plugins {
         let manifest = std::fs::read_to_string(source.folder.join("plugin.json")).ok().and_then(|text| Manifest::parse(&text).ok());

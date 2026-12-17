@@ -7377,6 +7377,7 @@ fn running_export(harness: &mut Harness<'static, Editor>, step: bayleaf_engine::
         progress: std::sync::Arc::clone(&progress),
         stop: std::sync::Arc::clone(&stop),
         answer,
+        web: false,
     });
     (progress, stop, sender)
 }

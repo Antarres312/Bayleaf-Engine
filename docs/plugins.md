@@ -23,10 +23,14 @@ like any of the engine's own modules.
    - *Built in*: the editor builds a version of itself with the plugin compiled in (cargo) and
      restarts with it. The plugin then has direct access to the ECS, with no boundary, at full
      speed.
-   - *An exported game always builds the plugin in*: export builds the player from source with every
-     plugin the project turns on compiled into it, natively (also for the web, where the whole
-     player is WebAssembly). A game never pays for the sandbox. Games with plugins do not use the
-     prebuilt players.
+   - *An exported desktop game always builds the plugin in*: export builds the player from source
+     with every plugin the project turns on compiled into it, natively. A desktop game never pays
+     for the sandbox, and games with plugins do not use the prebuilt desktop players.
+   - *A web game runs each plugin as the editor does* (changed 2026-12-17): an isolated plugin's
+     WebAssembly goes in the game's pack and runs in the same sandbox in the browser, with the
+     prebuilt web player and no build; built-in plugins are compiled into a web player of the
+     game's own (the whole player is WebAssembly there). A project that wants full speed on the web
+     runs its plugins built in.
 
 3. **The plugin suggests, the project chooses.** A plugin's manifest says which way it should run in
    the editor (`"editor": "wasm"` or `"builtin"`; systems that update many objects each frame
@@ -306,14 +310,39 @@ the command line), `project.plugins.rebuildCancel` and `project.plugins.restart`
 without that last command, and only the editor restarts itself. `project.plugins.buildEditor`
 still writes (and with `build: true` builds) the workspace without the rest.
 
-**Exported games.** Exporting a game with plugins needs native mode, which builds them into its
-player, and writes `NOTICE.txt` beside the program: each plugin with its licence, then the crates it
-is built from with theirs. Web games cannot have plugins yet: the web player is prebuilt, and
-building it with plugins compiled in (for WebAssembly, then wasm-bindgen) is not done.
+**Exported games.** Exporting a desktop game with plugins needs native mode, which builds them into
+its player, and writes `NOTICE.txt` beside the program: each plugin with its licence, then the crates
+it is built from with theirs.
+
+**Web games** run each plugin as the project runs it in the editor, and write the same `NOTICE.txt`
+beside `index.html`:
+
+- *Isolated*: its manifest and WebAssembly go in `game.pack` (in `.build/plugins`), and the web
+  player loads it in the same sandbox (wasmi) as the editor, with what the person granted it; its
+  file reads and writes go to the game's files, which the browser keeps as it keeps saved values.
+  The prebuilt web player does this, so nothing is built; the plugin must be built (Build) and
+  running in the editor, else the export says why it cannot take it.
+- *Built in*: the game takes a web player of its own. The export writes a small crate around the
+  web player's start (`bayleaf-player`'s `wrapped` feature) that registers the plugins first,
+  with `bayleaf-plugin-api`'s `builtin` feature, so `export!` gives `bayleaf_plugin()` for
+  WebAssembly too, and the player features of the modules the game uses; it builds it for
+  `wasm32-unknown-unknown` (release) and has wasm-bindgen (the version in the engine's
+  `Cargo.lock`) write `bayleaf_player.js` and `bayleaf_player_bg.wasm`. Each set of built-in
+  plugins with those modules gets its own, kept in `~/.bayleaf/editors/web/<set>` (or under
+  `BAYLEAF_EDITORS_DIR`) and used again while their source is unchanged. The first build takes
+  many minutes, so it never starts unasked: `project.export.check` says in `webPlayer` whether one
+  is needed and why (`needed`, `reasons`, `cannotBuild`), the Export window asks (Build Now or
+  Later) and shows cargo's progress with Cancel, and `project.export` refuses until `build: true`
+  asks for the build. A failure says which plugin did not compile, with cargo's last lines. It needs
+  Rust, `rustup target add wasm32-unknown-unknown` and `wasm-bindgen-cli` at the engine's version;
+  without them the check says so, and the plugins can run isolated instead.
+- A plugin that asks for the network is refused for the web, saying why: no part of the engine can
+  give it the network yet. A built-in plugin whose crate does not build for WebAssembly fails the
+  build with cargo's reason.
 
 **Not yet** (later parts of M17): the network, an upgrade step for plugin node kinds, the
-Inspector's editor for a plugin import's settings (the commands set them), and web games with
-plugins. What Terrain
+Inspector's editor for a plugin import's settings (the commands set them), and a licence check of
+isolated plugins that go into a game (built-in ones are checked when they are turned on). What Terrain
 needs before it can move onto the API: its height maps as files a plugin writes, drawing (the
 render extract has no hook for a plugin's meshes), colliders for physics, and for its brushes a
 ground hit (a tool's hit is the box or sphere an object is picked by, with no surface normal) and

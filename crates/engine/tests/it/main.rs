@@ -3,6 +3,7 @@
 //! what other tests see.
 
 mod editor_build;
+mod web_export;
 
 use std::path::{Path, PathBuf};
 

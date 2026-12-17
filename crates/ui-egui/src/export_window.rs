@@ -4,7 +4,9 @@
 //! Check, what `project.export.check` says about these choices. The scenes and the script mode are
 //! kept in the project's settings (`game.scenes`, `game.startScene`, `game.scriptModes`). On the
 //! right, what the chosen tab's item is, then the verdict, the folder and Export. It opens as a
-//! window of its own, or inside the editor where a second window cannot open.
+//! window of its own, or inside the editor where a second window cannot open. A web game whose
+//! plugins run built in takes a web player of its own, built with them: when that is not built yet,
+//! Export first asks (Build Now or Later), as the editor asks before it rebuilds itself.
 
 use bayleaf_engine::export::{Platform, ScriptMode};
 use serde_json::{Value, json};
@@ -40,6 +42,8 @@ pub(crate) struct ExportWindow {
     start_chosen: bool,
     /// The scene the details show on the Scenes tab: the one last ticked, chosen or reached.
     scene: Option<String>,
+    /// Export asked to build the game's web player with its plugins first: the question is open.
+    ask_build: bool,
 }
 
 impl ExportWindow {
@@ -57,6 +61,7 @@ impl ExportWindow {
             every_scene: true,
             start_chosen: false,
             scene: None,
+            ask_build: false,
         }
     }
 }
@@ -136,7 +141,8 @@ pub(crate) fn show(editor: &mut Editor, ctx: &egui::Context) {
     let mut keep = true;
     let builder = egui::ViewportBuilder::default().with_title(tl("Export Game")).with_inner_size([900.0, 600.0]).with_min_inner_size([680.0, 460.0]);
     ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("export game"), builder, |ui, _| {
-        if ui.ctx().input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
+        // Escape closes the question first, when it is open.
+        if ui.ctx().input(|i| i.viewport().close_requested() || (!window.ask_build && i.key_pressed(egui::Key::Escape))) {
             keep = false;
         }
         let t = theme::tokens(ui);
@@ -182,6 +188,7 @@ pub(crate) fn show(editor: &mut Editor, ctx: &egui::Context) {
                 }
             });
         });
+        build_question(editor, ui.ctx(), &mut window);
     });
     if keep {
         editor.export_window = Some(window);
@@ -508,7 +515,12 @@ fn export_and_close(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, window: 
             )
             .on_disabled_hover_text(tl("Choose a folder, and fix the errors the check lists"));
         if export.clicked() {
-            start_export(editor, window);
+            if report(window).is_some_and(|r| r["webPlayer"]["needed"] == true) {
+                // Never a long build unasked.
+                window.ask_build = true;
+            } else {
+                start_export(editor, window, false);
+            }
         }
         if ui.add(egui::Button::new(tl("Close")).min_size(egui::vec2(0.0, ROW_HEIGHT + 4.0))).clicked() {
             *keep = false;
@@ -518,13 +530,64 @@ fn export_and_close(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, window: 
 }
 
 /// Exports with the window's choices, in the background: the window and the status bar show how
-/// far it is, and a notice how it went.
-fn start_export(editor: &mut Editor, window: &mut ExportWindow) {
+/// far it is, and a notice how it went. `build`: build the game's web player with its plugins
+/// first, when it is not built yet.
+fn start_export(editor: &mut Editor, window: &mut ExportWindow, build: bool) {
     let mut params = check_params(window);
     params["folder"] = json!(window.folder.trim());
+    if build {
+        params["build"] = json!(true);
+    }
     crate::export_progress::start(editor, &params);
     // The project may have changed meanwhile; check it again.
     window.report = None;
+}
+
+/// The question before a web export builds the game's web player with its built-in plugins (the
+/// check's `webPlayer`): why it is needed, how long it takes, Build Now (export with `build: true`)
+/// or Later (nothing is exported; Export asks again).
+fn build_question(editor: &mut Editor, ctx: &egui::Context, window: &mut ExportWindow) {
+    if !window.ask_build {
+        return;
+    }
+    let need = report(window).map(|r| r["webPlayer"].clone()).unwrap_or_default();
+    let list = |key: &str| -> Vec<String> { need[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect() };
+    let (names, reasons) = (list("names"), list("reasons"));
+    let title = tl("Build the game's web player with its plugins?");
+    let key = format!("web player {}", need["set"]);
+    let (asked, closed) = crate::rebuild_view::dialog(ctx, &key, title, |ui, t, opened| {
+        use crate::rebuild_view::{main_button, para, plain_button};
+        for reason in &reasons {
+            para(ui, t.text, reason);
+        }
+        ui.add_space(theme::GAP);
+        let said = crate::i18n::tn(
+            names.len() as u64,
+            "{plugins} runs built in, so the game takes a web player of its own with it compiled in. It is built with Rust: the first build takes many minutes, and later exports use it as it is kept. You can keep working meanwhile; Cancel in this window stops it.",
+            "{plugins} run built in, so the game takes a web player of its own with them compiled in. It is built with Rust: the first build takes many minutes, and later exports use it as it is kept. You can keep working meanwhile; Cancel in this window stops it.",
+        );
+        para(ui, t.text_muted, &craft_i18n::fmt(&said, &[("plugins", &names.join(", "))]));
+        ui.add_space(theme::GAP * 2.0);
+        let mut asked = None;
+        ui.horizontal(|ui| {
+            if main_button(ui, t, tl("Build Now"), opened).on_hover_text(tl("Build the game's web player with its plugins, then export the game")).clicked() {
+                asked = Some(true);
+            }
+            if plain_button(ui, tl("Later")).on_hover_text(tl("Export nothing now; Export asks again")).clicked() {
+                asked = Some(false);
+            }
+        });
+        asked
+    });
+    match asked {
+        Some(true) => {
+            window.ask_build = false;
+            start_export(editor, window, true);
+        }
+        Some(false) => window.ask_build = false,
+        None if closed => window.ask_build = false,
+        None => {}
+    }
 }
 
 /// The check's verdict, its findings (each says what it is in words, not only in colour) and how

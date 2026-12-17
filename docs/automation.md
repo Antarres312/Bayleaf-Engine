@@ -281,7 +281,7 @@ and a component is linked into its `component` input.
 `scene.script.setProperty` takes a value of the property's type: a number, `true`/`false`, three numbers or text
 (an object property's object name); `null` goes back to the script's default.
 
-`project.export` (`{folder, platform?, mode?, player?}`) writes the open project as a game into a new
+`project.export` (`{folder, platform?, mode?, player?, build?}`) writes the open project as a game into a new
 folder inside `folder`, named after the game: the player program under the game's name, and `game.pack`,
 its scenes, assets and scripts in one file (visual scripts compiled, and sprites' images packed into
 sheets in `sheets/`, each sprite showing its part of a sheet by `sprite.region`), which the player reads into
@@ -305,7 +305,7 @@ error. For another desktop system, `player` must be a player built there (the ch
 bytes to tell which system a program is for), since this computer cannot build one. A desktop player program carries the newest project and scene versions it reads, and the check refuses one that reads older versions than the editor writes, or that carries none (built before players said so): such a player would close as the game starts. A player that cannot open its game shows why in its window. For `web` the folder holds `index.html`, the web player
 (`bayleaf_player.js` and `bayleaf_player_bg.wasm`, copied from `player`, a folder, by default the
 one `cargo xtask web-player` built) and `game.pack`, the game's files in one file, which the web
-player reads into memory when the page loads; saved values are kept in the browser's storage. The page keeps a hidden copy of the game's interface beside the canvas, so screen readers read its text and controls and the one with focus. A Windows game's program file shows the game's icon (`settings.game.icon`): the export writes it over the player's own, which needs a player built with the Microsoft linker. A Linux game also gets `<game>.desktop`, its icon as `icon.png`, and `install.sh`, which
+player reads into memory when the page loads; saved values are kept in the browser's storage. A web game's plugins run as in the editor (`docs/plugins.md`, "Web games"): isolated ones from `game.pack`, built-in ones compiled into a web player of the game's own, kept per set of plugins. The check's `webPlayer` says whether that player must be built first and why (`needed`, `reasons`, `cannotBuild`); `project.export` refuses until `build: true` asks for the build (many minutes the first time: ask the person first), and its result's `plugins` says which plugins went and whether the player was built or `kept`. The page keeps a hidden copy of the game's interface beside the canvas, so screen readers read its text and controls and the one with focus. A Windows game's program file shows the game's icon (`settings.game.icon`): the export writes it over the player's own, which needs a player built with the Microsoft linker. A Linux game also gets `<game>.desktop`, its icon as `icon.png`, and `install.sh`, which
 makes the program runnable (a copy made on Windows loses that) and adds the game to the applications
 menu. `compiled` needs a desktop system and `native` the engine's source and cargo (and this
 computer's system), and the check says when they are missing. In native mode

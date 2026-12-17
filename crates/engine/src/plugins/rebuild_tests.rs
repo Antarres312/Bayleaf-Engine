@@ -63,6 +63,10 @@ impl Cargo for FakeCargo {
             }
         }
     }
+
+    fn build_web(&self, _folder: &Path, _out: &Path, _jobs: usize, _said: &mut dyn FnMut(&str), _stop: &AtomicBool) -> Result<(), String> {
+        Err("the editor's rebuild does not build web players".to_owned())
+    }
 }
 
 /// A project with the example plugin's manifest and a crate beside it, turned on to run built

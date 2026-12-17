@@ -23,6 +23,7 @@ pub mod nodes;
 pub mod notice;
 pub mod rebuild;
 pub(crate) mod wasm;
+pub mod web;
 
 #[cfg(test)]
 mod tests;
@@ -349,7 +350,8 @@ fn load_one(session: &Session, entry: Entry) -> Loaded {
         },
         Mode::Isolated => {
             let path = wasm_path(&project, &manifest.id);
-            if !path.is_file() {
+            // Through the game's files: a web game's player reads it from the game's pack.
+            if !bayleaf_core::files::is_file(&path) {
                 Run::Failed("it is not built yet: build it (Build in Project Settings > Modules, or project.plugin.build)".to_owned())
             } else {
                 let checked = session
@@ -373,7 +375,7 @@ fn load_one(session: &Session, entry: Entry) -> Loaded {
 /// Reads and checks the manifest in a plugin's folder.
 pub(crate) fn read_manifest(session: &Session, folder: &Path) -> Result<Manifest, String> {
     let path = session.allowed(&folder.join("plugin.json"), crate::confine::Access::Read).map_err(|e| e.to_string())?;
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let text = bayleaf_core::files::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let manifest = Manifest::parse(&text)?;
     if !manifest.takes_api(bayleaf_plugin_api::API_VERSION) {
         return Err(format!("it is for bayleaf-plugin-api {}; this engine has {}", manifest.api.join(", "), bayleaf_plugin_api::API_VERSION));
@@ -422,7 +424,7 @@ pub fn reload_changed(session: &mut Session) {
             continue;
         }
         let path = wasm_path(&project, &plugin.entry.id);
-        let now = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let now = bayleaf_core::files::modified(&path);
         let before = match &plugin.run {
             Run::Isolated(instance) => instance.modified,
             _ => None,
@@ -550,9 +552,10 @@ pub fn problems(session: &Session) -> Vec<crate::Message> {
         .collect()
 }
 
-/// What exporting the game finds of its plugins: each on is built into the game's player, which
-/// native mode builds; the web cannot have them yet.
-pub fn export_findings(session: &Session, web: bool, native: bool) -> Vec<(crate::export::Severity, String)> {
+/// What exporting the game finds of its plugins: for a desktop system each on is built into the
+/// game's player, which native mode builds; for the web (`web`, what it needs) each runs as in the
+/// editor (`web::findings`).
+pub fn export_findings(session: &Session, web: Option<&web::WebNeed>, native: bool) -> Vec<(crate::export::Severity, String)> {
     use crate::export::Severity;
     let on: Vec<&Loaded> = session.plugins.list().iter().filter(|p| p.entry.on).collect();
     let mut found = Vec::new();
@@ -560,14 +563,8 @@ pub fn export_findings(session: &Session, web: bool, native: bool) -> Vec<(crate
         return found;
     }
     let names: Vec<&str> = on.iter().map(|p| p.name()).collect();
-    if web {
-        found.push((
-            Severity::Error,
-            format!(
-                "The project uses the plugins {}; web games cannot have plugins yet (the web player is prebuilt, and building it with plugins compiled in is not done yet). Turn them off to export for the web.",
-                names.join(", ")
-            ),
-        ));
+    if let Some(need) = web {
+        found.extend(web::findings(session, need));
     } else if !native {
         found.push((
             Severity::Error,
@@ -580,9 +577,11 @@ pub fn export_findings(session: &Session, web: bool, native: bool) -> Vec<(crate
         found.push((Severity::Note, format!("The plugins {} are built into the game's player; NOTICE.txt beside it lists their licences.", names.join(", "))));
     }
     for plugin in on {
+        // A web game takes an isolated plugin's WebAssembly, not its crate.
+        let crate_needed = web.is_none() || plugin.entry.mode == Mode::Builtin;
         if let Err(why) = &plugin.manifest {
             found.push((Severity::Error, format!("The plugin {} does not read: {why}", plugin.entry.id)));
-        } else if !plugin.folder.join("Cargo.toml").is_file() {
+        } else if crate_needed && !plugin.folder.join("Cargo.toml").is_file() {
             found.push((Severity::Error, format!("The plugin {}'s crate is not in {}.", plugin.name(), plugin.folder.display())));
         }
     }
