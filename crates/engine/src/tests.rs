@@ -7142,6 +7142,39 @@ fn a_visual_script_draws_on_its_drawing_events_through_the_command() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Each drawing node's Line Style reaches what `scene.drawings` reports; a node left alone draws
+/// Dashed When Hidden, as nodes made before the setting did, and text has no style.
+#[test]
+fn a_visual_script_s_line_styles_show_in_scene_drawings() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    registry.execute(&mut session, "graph.new", &json!({"domain": "script"})).unwrap();
+    let mut previous = (node(&registry, &mut session, "draw"), "then");
+    for (kind, style) in [("drawLine", None), ("drawWireBox", Some("Solid")), ("drawPoint", Some("Dashed")), ("drawText", None)] {
+        let shape = node(&registry, &mut session, kind);
+        if let Some(style) = style {
+            registry.execute(&mut session, "graph.node.set", &json!({"node": shape, "name": "style", "value": style})).unwrap();
+        }
+        registry.execute(&mut session, "graph.link.add", &pins(previous.0, previous.1, shape, "run")).unwrap();
+        previous = (shape, "then");
+    }
+    let text = previous.0;
+    assert!(
+        registry.execute(&mut session, "graph.node.set", &json!({"node": text, "name": "style", "value": "Solid"})).is_err(),
+        "Draw Text has no line style"
+    );
+    let dir = std::env::temp_dir().join(format!("bayleaf-graph-draw-styles-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    registry.execute(&mut session, "graph.save", &json!({"path": dir.join("styles.bscript")})).unwrap();
+    create(&registry, &mut session, json!({"name": "Marker", "components": {"scripts": [{"module": "styles.bscript"}]}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("styles.bscene")})).unwrap();
+    let drawings = registry.execute(&mut session, "scene.drawings", &json!({})).unwrap();
+    assert_eq!(drawn_kinds(&drawings), ["line", "wireBox", "point", "text"], "{drawings}");
+    let styles: Vec<&Value> = drawings["drawings"].as_array().unwrap().iter().map(|d| &d["style"]).collect();
+    assert_eq!(styles, [&json!("dashedWhenHidden"), &json!("solid"), &json!("dashed"), &Value::Null]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn a_game_keeps_no_drawings_and_says_so_when_asked() {
     let (registry, mut session, _, dir) = scripted_scene("drawing-game", &drawing_wasm(0));

@@ -183,7 +183,8 @@ pub(crate) fn edit(
 }
 
 /// The border lines where the sprite is now, dashed so they read apart from the Bounds outline;
-/// `lit` is the one held or under the pointer.
+/// `lit` is the one held or under the pointer. They are the tool's controls, so they show whole
+/// whatever covers them.
 fn paint(ui: &egui::Ui, clip: egui::Rect, projector: &Projector, editor: &Editor, id: StableId, lit: Option<Side>) {
     let scene = editor.session.scene();
     let (Some(world), Some(sprite)) = (scene.world_matrix(id), scene.get::<Sprite>(id)) else { return };
@@ -194,13 +195,8 @@ fn paint(ui: &egui::Ui, clip: egui::Rect, projector: &Projector, editor: &Editor
         let [a, b] = ends(sprite, side).map(|p| m.transform_point3(p));
         let on = lit == Some(side);
         let stroke = Stroke::new(if on { 2.5 } else { 1.5 }, if on { t.accent } else { t.axis_x });
-        if on {
-            // The line held or under the pointer shows whole.
-            if let (Some(a), Some(b)) = (projector.project(a), projector.project(b)) {
-                painter.extend(egui::Shape::dashed_line(&[a, b], stroke, 6.0, 4.0));
-            }
-        } else {
-            crate::overlay::dashed(&painter, projector, (a, b), stroke, (6.0, 4.0));
+        if let (Some(a), Some(b)) = (projector.project(a), projector.project(b)) {
+            painter.extend(egui::Shape::dashed_line(&[a, b], stroke, 6.0, 4.0));
         }
     }
 }

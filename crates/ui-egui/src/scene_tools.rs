@@ -875,13 +875,11 @@ pub(crate) fn edit_collider(
     let held = view.collider_drag.as_ref().map(|d| d.grip);
     let now = Shape::of(editor, id);
     let shown = now.as_ref().unwrap_or(&shape);
-    let m = projector.relative(world);
+    // The grips are the tool's controls: they show whole whatever covers them.
     for (grip, at) in shown_grips(projector, shown, world) {
         let lit = held.is_some_and(|h| h.axis == grip.axis && h.sign == grip.sign && h.corner == grip.corner) || (held.is_none() && near == Some(grip));
         let size = if lit { 10.0 } else { 8.0 };
-        // A grip behind a surface is hollow and fainter, unless it is held or under the pointer.
-        let hidden = crate::overlay::hidden_mark(projector, m.transform_point3(grip.at), lit);
-        let (fill, edge) = crate::overlay::mark(if lit { t.accent } else { t.axis_y }, Stroke::new(1.0, t.backdrop), hidden);
+        let (fill, edge) = (if lit { t.accent } else { t.axis_y }, Stroke::new(1.0, t.backdrop));
         painter.rect(Rect::from_center_size(at, vec2(size, size)), 1.0, fill, edge, egui::StrokeKind::Outside);
     }
     view.collider_drag.is_some() || near.is_some()

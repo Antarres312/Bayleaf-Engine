@@ -629,8 +629,8 @@ pub(crate) const LIST_ROW: f32 = 20.0;
 pub(crate) const LABEL_WIDTH: f32 = 88.0;
 /// Space between related controls.
 pub(crate) const GAP: f32 = 4.0;
-/// How strongly the parts of the Scene view's overlay lines, icons and handles that a surface
-/// covers show: a share of their colour's opacity. They are also dashed ([`HIDDEN_DASH`]) or
+/// How strongly the parts of the Scene view's overlay lines and icons that a surface covers show:
+/// a share of their colour's opacity (the tools' handles always show whole). They are also dashed ([`HIDDEN_DASH`]) or
 /// hollow, so the fainter colour is not the only sign. The same look as pictures made without the
 /// editor (`scene.render` with overlays).
 pub(crate) const HIDDEN_OPACITY: f32 = bayleaf_render::overlay::HIDDEN_OPACITY;

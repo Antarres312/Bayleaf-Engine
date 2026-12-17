@@ -397,7 +397,12 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   **Draw Point** and **Draw Text** draw for the frame, in world space and their Color, over the Scene
   view and, while playing, the Game view where its Script Drawings toggle is on (`docs/script-abi.md`,
   Drawing). Used in other events (On Update), they show until the next step. A script with a drawing
-  event runs each object in its own instance. No graph format change.
+  event runs each object in its own instance. Each Draw node but Draw Text has a **Line Style**
+  setting (`style`), how its lines show where a surface covers them in the Scene view: **Dashed
+  When Hidden** (the default: fainter and dashed there), **Solid** (fainter there, never dashed) or
+  **Dashed** (always); a point is hollow where its style would dash a line, and text always shows
+  whole. No graph format change: a node without the setting, as every node made before it, draws
+  Dashed When Hidden.
 - **Send Message** sends a message name and a number to the scripts of the first object with the
   given name, or of every object when no name is given. **On Message** runs when a message with its
   name arrives; its Value output is the number. Messages arrive after the step. A message sent

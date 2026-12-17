@@ -112,11 +112,13 @@ surface counts as seen.
 
 What scripts draw (`docs/script-abi.md`, Drawing) is not in `scene.render`'s picture, as it is not
 in the game's; `scene.drawings` (`{id?, selected?}`) gives it as numbers, as the Scene view draws it
-now: `{drawings: [{object, name, script, kind, ..., color}]}`, each shape with its object's id and
+now: `{drawings: [{object, name, script, kind, ..., color, style}]}`, each shape with its object's id and
 name, the script's name, its `kind` and that kind's points and sizes in world space (`line` {from,
 to}, `ray` {from, direction}, `arrow` {from, to}, `wireBox` {center, size}, `wireSphere` {center,
-radius}, `wireCircle` {center, normal, radius}, `point` {at, size}, `text` {at, text}) and its colour
-(red, green, blue, opacity, 0 to 1). It runs the drawing events, as the Scene view does each frame:
+radius}, `wireCircle` {center, normal, radius}, `point` {at, size}, `text` {at, text}), its colour
+(red, green, blue, opacity, 0 to 1) and, for every kind but `text`, which always shows whole, its line
+`style`: `dashedWhenHidden`, `solid` or `dashed` (how the Scene view draws it where a surface covers
+it, `docs/script-abi.md`, Drawing). It runs the drawing events, as the Scene view does each frame:
 outside play the scripts with drawing events run them without starting (the headless server too,
 so an agent sees them without the editor), and while playing it gives what the last step drew as
 well. `id` keeps one object's shapes; `selected` lists the objects that count as selected, whose

@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use bayleaf_core::math::{DVec3, Vec3};
-use bayleaf_engine::drawings::{Drawn, Shape};
+use bayleaf_engine::drawings::{Drawn, LineStyle, Shape};
 use egui::{Color32, Pos2, Stroke, vec2};
 
 use crate::Editor;
@@ -37,9 +37,20 @@ pub(crate) fn this_frame(editor: &mut Editor, ctx: &egui::Context) -> Arc<Vec<Dr
     Arc::clone(&editor.script_drawings.drawn)
 }
 
+/// Who drew the shapes [`paint`] paints, which says how they show where a surface covers them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Drawer {
+    /// Scripts: each shape in its own line style ([`crate::overlay::styled_path`]).
+    Scripts,
+    /// A plugin's Scene view tool: its shapes are the tool's handles and cursors, which always show
+    /// whole, as the editor's own tools' do.
+    Tool,
+}
+
 /// Paints `drawn` as `projector` sees the world, inside `clip`: lines and points a surface covers
-/// in the covered look ([`crate::overlay`]); text always as drawn, so it stays readable.
-pub(crate) fn paint(ui: &egui::Ui, drawn: &[Drawn], projector: &Projector, clip: egui::Rect) {
+/// in the look of their line style ([`crate::overlay`]), or whole for a tool's; text always as
+/// drawn, so it stays readable.
+pub(crate) fn paint(ui: &egui::Ui, drawn: &[Drawn], projector: &Projector, clip: egui::Rect, drawer: Drawer) {
     let painter = ui.painter().with_clip_rect(clip);
     let t = theme::tokens(ui);
     let font = egui::TextStyle::Small.resolve(ui.style());
@@ -48,7 +59,11 @@ pub(crate) fn paint(ui: &egui::Ui, drawn: &[Drawn], projector: &Projector, clip:
         let [r, g, b, a] = d.color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
         let color = Color32::from_rgba_unmultiplied(r, g, b, a);
         let stroke = Stroke::new(LINE, color);
-        let line = |from: Vec3, to: Vec3| crate::overlay::line(&painter, projector, (from, to), stroke);
+        let style = d.style;
+        let line = |from: Vec3, to: Vec3| match drawer {
+            Drawer::Scripts => crate::overlay::styled_path(&painter, projector, &[from, to], stroke, style),
+            Drawer::Tool => crate::overlay::whole_path(&painter, projector, &[from, to], stroke),
+        };
         match &d.shape {
             Shape::Line { from, to } => line(at(*from), at(*to)),
             Shape::Ray { from, direction } => line(at(*from), at(*from) + Vec3::from(*direction)),
@@ -59,9 +74,12 @@ pub(crate) fn paint(ui: &egui::Ui, drawn: &[Drawn], projector: &Projector, clip:
                     let back = (a - b).normalized() * HEAD;
                     if back.is_finite() {
                         let side = vec2(-back.y, back.x) * 0.5;
-                        let hidden = projector.covered(to);
-                        crate::overlay::screen_line(&painter, [b, b + back + side], stroke, hidden);
-                        crate::overlay::screen_line(&painter, [b, b + back - side], stroke, hidden);
+                        let (covered, style) = match drawer {
+                            Drawer::Scripts => (projector.covered(to), style),
+                            Drawer::Tool => (false, LineStyle::Solid),
+                        };
+                        crate::overlay::screen_line(&painter, [b, b + back + side], stroke, covered, style);
+                        crate::overlay::screen_line(&painter, [b, b + back - side], stroke, covered, style);
                     }
                 }
             }
@@ -88,7 +106,10 @@ pub(crate) fn paint(ui: &egui::Ui, drawn: &[Drawn], projector: &Projector, clip:
                 let u = n.any_orthonormal_vector();
                 circle(&line, at(*center), u * *radius, n.cross(u) * *radius);
             }
-            Shape::Point { at: p, size } => crate::overlay::dot(&painter, projector, at(*p), size * 0.5, (color, Stroke::NONE)),
+            Shape::Point { at: p, size } => match drawer {
+                Drawer::Scripts => crate::overlay::styled_dot(&painter, projector, at(*p), size * 0.5, (color, Stroke::NONE), style),
+                Drawer::Tool => crate::overlay::whole_dot(&painter, projector, at(*p), size * 0.5, (color, Stroke::NONE)),
+            },
             Shape::Text { at: p, text } => {
                 if let Some(p) = projector.project(at(*p)) {
                     label(&painter, p, (text, font.clone()), color, t);

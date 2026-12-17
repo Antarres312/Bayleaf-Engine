@@ -562,7 +562,7 @@ fn tool_pointer(
 /// What the plugin tool in use drew with its last event, painted over the view.
 fn paint(ui: &egui::Ui, editor: &Editor, tool: &OfferedTool, projector: &crate::gizmo::Projector, clip: egui::Rect) {
     if let Some(drawing) = editor_parts::tool_drawing(&editor.session).filter(|d| d.plugin == tool.plugin && d.tool == tool.name) {
-        crate::script_drawings::paint(ui, &drawing.shapes, projector, clip);
+        crate::script_drawings::paint(ui, &drawing.shapes, projector, clip, crate::script_drawings::Drawer::Tool);
     }
 }
 

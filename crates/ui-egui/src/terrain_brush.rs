@@ -295,12 +295,12 @@ fn paint_outline(ui: &egui::Ui, rect: egui::Rect, projector: &Projector, lines: 
     let relative = |p: DVec3| (p - projector.origin).as_vec3();
     for line in lines {
         let points: Vec<Vec3> = line.iter().map(|p| relative(*p)).collect();
-        // A dark line under the light one, so the outline shows over light and dark ground alike;
-        // where a hill hides it, in the covered look.
-        crate::overlay::path(&painter, projector, &points, egui::Stroke::new(3.5, t.backdrop));
-        crate::overlay::path(&painter, projector, &points, egui::Stroke::new(1.5, t.accent));
+        // A dark line under the light one, so the outline shows over light and dark ground alike.
+        // It is the tool's cursor: it shows whole where a hill hides it too.
+        crate::overlay::whole_path(&painter, projector, &points, egui::Stroke::new(3.5, t.backdrop));
+        crate::overlay::whole_path(&painter, projector, &points, egui::Stroke::new(1.5, t.accent));
     }
-    crate::overlay::dot(&painter, projector, relative(hit), 2.5, (t.accent, egui::Stroke::new(1.0, t.backdrop)));
+    crate::overlay::whole_dot(&painter, projector, relative(hit), 2.5, (t.accent, egui::Stroke::new(1.0, t.backdrop)));
 }
 
 /// What the Terrain card shows of the brush, and asks for.

@@ -15,7 +15,7 @@ use bayleaf_script::{ScriptError, ScriptHost};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub use bayleaf_script::drawing::{Drawn, MAX_SHAPES, MAX_TEXT, POINT_SIZE, Shape};
+pub use bayleaf_script::drawing::{Drawn, LineStyle, MAX_SHAPES, MAX_TEXT, POINT_SIZE, Shape};
 
 use crate::{CommandError, CommandSpec, Level, Mutates, Prompt, Session, always, confine::Access, parse};
 
@@ -211,13 +211,15 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         label: "List Script Drawings",
         menu: "",
         shortcut: "",
-        params: "{id?, selected?}; returns {drawings: [{object, name, script, kind, ..., color}]}: the shapes scripts draw for \
+        params: "{id?, selected?}; returns {drawings: [{object, name, script, kind, ..., color, style}]}: the shapes scripts draw for \
                  a frame now, as the Scene view draws them, in world space (in play, what the last step drew and the \
                  drawing events draw; outside play, what the drawing events draw, without starting the scripts). \
                  id: only that object's; selected: objects that count as selected, whose On Draw Selected events run too. \
                  kind is line {from, to}, ray {from, direction}, arrow {from, to}, wireBox {center, size}, wireSphere \
                  {center, radius}, wireCircle {center, normal, radius}, point {at, size} or text {at, text}; color is red, \
-                 green, blue and opacity from 0 to 1",
+                 green, blue and opacity from 0 to 1; style, for every kind but text (which always shows whole), is how its \
+                 lines show where a surface covers them: dashedWhenHidden (fainter and dashed there), solid (fainter there, \
+                 never dashed) or dashed (always)",
         prompt: Prompt::None,
         mutates: Mutates::No,
         enabled: always,
@@ -258,6 +260,9 @@ fn scene_drawings(session: &mut Session, params: &Value) -> Result<Value, Comman
                 fields.insert("name".to_owned(), json!(session.scene.name(d.object).unwrap_or_default()));
                 fields.insert("script".to_owned(), json!(script_name(session, d.object, d.index)));
                 fields.insert("color".to_owned(), json!(d.color));
+                if !matches!(d.shape, Shape::Text { .. }) {
+                    fields.insert("style".to_owned(), json!(d.style));
+                }
             }
             shape
         })
