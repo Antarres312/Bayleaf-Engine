@@ -64,11 +64,77 @@ pub fn safe_start() -> bool {
     SAFE_START.load(Ordering::Relaxed)
 }
 
+/// One plugin compiled into this editor, as it was when the editor was built: what
+/// `crate::plugins::rebuild` compares with what the project uses now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub id: String,
+    pub version: String,
+    /// The fingerprint of its source when the editor was built (`rebuild::fingerprint`).
+    pub fingerprint: String,
+}
+
+static COMPILED: RwLock<Vec<Stamp>> = RwLock::new(Vec::new());
+static CRASHED: AtomicBool = AtomicBool::new(false);
+/// The file that says this editor is starting, while it is (beside its program).
+static MARKER: RwLock<Option<std::path::PathBuf>> = RwLock::new(None);
+
+/// What an editor built with plugins does first, before its plugins' code runs: notes which
+/// plugins it has compiled in (each `(id, version, fingerprint)`), and that it is starting. When
+/// its last start did not get as far as [`started`] (a built-in plugin broke it), this start is
+/// a safe one, and the editor offers to start as usual. `--safe-start` asks for a safe start too.
+pub fn starting(compiled: &[(&str, &str, &str)]) {
+    let stamps = compiled.iter().map(|(id, version, fingerprint)| Stamp {
+        id: (*id).to_owned(),
+        version: (*version).to_owned(),
+        fingerprint: (*fingerprint).to_owned(),
+    });
+    *COMPILED.write().unwrap_or_else(std::sync::PoisonError::into_inner) = stamps.collect();
+    if std::env::args().any(|a| a == "--safe-start") {
+        start_safely();
+    }
+    let Some(marker) = std::env::current_exe().ok().map(|exe| marker_of(&exe)) else { return };
+    if marker.is_file() && !safe_start() {
+        CRASHED.store(true, Ordering::Relaxed);
+        start_safely();
+        eprintln!("bayleaf: the last start of this editor did not finish; this one starts safely, without its built-in plugins");
+    }
+    // Not written, the editor only cannot tell a broken start next time.
+    let _ = std::fs::write(&marker, b"starting");
+    *MARKER.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(marker);
+}
+
+/// Says the editor started well (its window has run a while) or is ending cleanly: its next
+/// start is not taken for a broken one.
+pub fn started() {
+    if let Some(marker) = MARKER.write().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+        let _ = std::fs::remove_file(marker);
+    }
+}
+
+/// The file that says the editor `program` is starting, while it is.
+pub fn marker_of(program: &std::path::Path) -> std::path::PathBuf {
+    let mut name = program.as_os_str().to_owned();
+    name.push(".starting");
+    std::path::PathBuf::from(name)
+}
+
+/// The plugins compiled into this editor, also when it started safely; none in the editor
+/// without plugins and in a game's player.
+pub fn compiled() -> Vec<Stamp> {
+    COMPILED.read().map(|all| all.clone()).unwrap_or_default()
+}
+
+/// Whether this editor started safely because its last start did not finish.
+pub fn crashed_last_start() -> bool {
+    CRASHED.load(Ordering::Relaxed)
+}
+
 /// What a program built with plugins does before anything else: registers each, unless it was
 /// started with `--safe-start`, and says on the console which could not be. The generated `main`
 /// of an editor or player with plugins calls it.
 pub fn start(plugins: Vec<(Plugin, &'static str)>) {
-    if std::env::args().any(|a| a == "--safe-start") {
+    if safe_start() || std::env::args().any(|a| a == "--safe-start") {
         start_safely();
         eprintln!("bayleaf: safe start; the built-in plugins are left out");
         return;

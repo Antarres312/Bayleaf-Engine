@@ -3,7 +3,9 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+use std::ffi::OsString;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use bayleaf_automation::control::{self, ControlServer};
@@ -57,15 +59,30 @@ struct Control {
     confinement: Confinement,
 }
 
+/// How long the editor runs before its start counts as a good one (`builtin::started`).
+const STARTED_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+
 struct App {
     editor: Editor,
     control: Option<Control>,
+    /// When the window opened, and whether the start was said to be a good one.
+    opened: std::time::Instant,
+    started: bool,
+    /// The editor build to start once this one has closed (`project.plugins.restart`).
+    restart: Arc<Mutex<Option<bayleaf_engine::plugins::rebuild::Restart>>>,
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, scene: Option<PathBuf>, setup: Option<ControlSetup>) -> anyhow::Result<Self> {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        scene: Option<PathBuf>,
+        setup: Option<ControlSetup>,
+        restart: Arc<Mutex<Option<bayleaf_engine::plugins::rebuild::Restart>>>,
+    ) -> anyhow::Result<Self> {
         bayleaf_ui_egui::install_fonts(&cc.egui_ctx);
         let mut editor = Editor::default();
+        // The editor ends and starts another build of itself when the project needs one (asked first).
+        editor.allow_restart();
         // The editor plays sounds out loud in play mode.
         editor.hear_sounds();
         if let Some(text) = cc.storage.and_then(|s| s.get_string(LAYOUT_KEY)) {
@@ -94,7 +111,7 @@ impl App {
             }
             None => None,
         };
-        Ok(Self { editor, control })
+        Ok(Self { editor, control, opened: std::time::Instant::now(), started: false, restart })
     }
 
     /// Answers the agents' requests on the UI thread, before the frame is drawn.
@@ -123,6 +140,23 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut eframe::egui::Ui, frame: &mut eframe::Frame) {
         self.serve_agents();
         self.editor.ui(ui, frame.wgpu_render_state());
+        if !self.started && self.opened.elapsed() >= STARTED_AFTER {
+            // Its built-in plugins did not break this start.
+            bayleaf_engine::plugins::builtin::started();
+            self.started = true;
+        } else if !self.started {
+            // A frame comes then even while nothing else asks for one.
+            ui.ctx().request_repaint_after(STARTED_AFTER.saturating_sub(self.opened.elapsed()));
+        }
+    }
+
+    fn on_exit(&mut self) {
+        bayleaf_engine::plugins::builtin::started();
+        if let Some(restart) = self.editor.restart_pending()
+            && let Ok(mut slot) = self.restart.lock()
+        {
+            *slot = Some(restart.clone());
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -147,7 +181,11 @@ pub fn main() -> std::process::ExitCode {
 }
 
 fn run() -> anyhow::Result<()> {
-    let args = Args::parse();
+    let args = Args::try_parse().unwrap_or_else(|error| {
+        // Help, the version or wrong arguments: not a start a plugin broke.
+        bayleaf_engine::plugins::builtin::started();
+        error.exit()
+    });
     if args.safe_start {
         bayleaf_engine::plugins::builtin::start_safely();
     }
@@ -162,7 +200,10 @@ fn run() -> anyhow::Result<()> {
         }
         None => None,
     };
+    let passed = passed_on(&args);
     let scene = args.scene;
+    let restart = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&restart);
 
     let mut viewport =
         eframe::egui::ViewportBuilder::default().with_title("Bayleaf Engine").with_inner_size([1440.0, 900.0]).with_min_inner_size([960.0, 600.0]);
@@ -173,10 +214,58 @@ fn run() -> anyhow::Result<()> {
     eframe::run_native(
         "Bayleaf Engine",
         options,
-        Box::new(move |cc| match App::new(cc, scene, setup) {
+        Box::new(move |cc| match App::new(cc, scene, setup, slot) {
             Ok(app) => Ok(Box::new(app) as Box<dyn eframe::App>),
             Err(e) => Err(format!("{e:#}").into()),
         }),
     )
-    .map_err(|e| anyhow::anyhow!("could not start the editor window: {e}"))
+    .map_err(|e| anyhow::anyhow!("could not start the editor window: {e}"))?;
+    let asked = restart.lock().ok().and_then(|mut slot| slot.take());
+    match asked {
+        Some(restart) => restart_in(&restart, &passed),
+        None => Ok(()),
+    }
+}
+
+/// The arguments the next build of the editor gets as this one had them: the control channel
+/// and the folders agents may use, so agents keep their channel across a restart.
+fn passed_on(args: &Args) -> Vec<OsString> {
+    let mut out: Vec<OsString> = Vec::new();
+    if let Some(port) = args.control {
+        out.extend(["--control".into(), port.to_string().into()]);
+    }
+    if let Some(file) = &args.token_file {
+        out.extend(["--control-token-file".into(), file.clone().into_os_string()]);
+    }
+    for root in &args.read_roots {
+        out.extend(["--automation-read-root".into(), root.clone().into_os_string()]);
+    }
+    for root in &args.write_roots {
+        out.extend(["--automation-write-root".into(), root.clone().into_os_string()]);
+    }
+    out
+}
+
+/// Starts the editor build `restart` names, with the same scene or project open, once this one
+/// has closed (so the control channel's port is free).
+fn restart_in(restart: &bayleaf_engine::plugins::rebuild::Restart, passed: &[OsString]) -> anyhow::Result<()> {
+    use bayleaf_engine::plugins::rebuild::PLAIN_EDITOR_VAR;
+    let mut command = std::process::Command::new(&restart.program);
+    if let Some(open) = &restart.open {
+        command.arg(open);
+    }
+    if restart.safe {
+        command.arg("--safe-start");
+    }
+    command.args(passed);
+    // The editor without plugins names itself, so a build can go back to it.
+    if bayleaf_engine::plugins::builtin::compiled().is_empty()
+        && std::env::var_os(PLAIN_EDITOR_VAR).is_none()
+        && let Ok(here) = std::env::current_exe()
+    {
+        command.env(PLAIN_EDITOR_VAR, here);
+    }
+    command.spawn().with_context(|| format!("cannot start {}", restart.program.display()))?;
+    eprintln!("bayleaf: restarting in {}", restart.program.display());
+    Ok(())
 }

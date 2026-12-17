@@ -23,9 +23,6 @@ pub(crate) fn section(editor: &mut Editor, ui: &mut egui::Ui, t: &theme::Tokens)
         .about(tl("Plugins add components, systems that run while the game plays, and commands. Isolated, a plugin runs in a sandbox and reaches only what you grant it; built in, it is compiled into the editor and can do anything the editor can."))
         .show(ui, |ui| {
             ui.add_space(theme::GAP);
-            if bayleaf_engine::plugins::builtin::safe_start() {
-                muted(ui, t.warning, tl("The editor started safely: plugins chosen to run built in do not run until it starts as usual."));
-            }
             if !project {
                 muted(ui, t.text_muted, tl("Open a project to use plugins."));
                 return;
@@ -36,12 +33,13 @@ pub(crate) fn section(editor: &mut Editor, ui: &mut egui::Ui, t: &theme::Tokens)
             }
             for plugin in plugins {
                 ui.add_space(theme::GAP);
-                card(ui, t, plugin, &mut asked);
+                let unavailable = bayleaf_engine::plugins::rebuild::builtin_unavailable(&editor.session, &plugin.entry.id);
+                card(ui, t, plugin, unavailable.as_deref(), &mut asked);
             }
             ui.add_space(theme::GAP * 2.0);
             add_row(ui, &mut asked);
             ui.add_space(theme::GAP);
-            muted(ui, t.text_muted, tl(bayleaf_engine::plugins::RESTART_MISSING));
+            crate::rebuild_view::section(editor, ui, t);
         });
     for one in asked {
         match one {
@@ -58,7 +56,8 @@ fn muted(ui: &mut egui::Ui, color: egui::Color32, text: &str) {
 
 /// One plugin: its name, version and state, then its switch, how it runs, what it may reach, and
 /// its buttons.
-fn card(ui: &mut egui::Ui, t: &theme::Tokens, plugin: &Loaded, asked: &mut Vec<Asked>) {
+/// `unavailable` says why built in cannot be chosen here (no Rust), when it cannot.
+fn card(ui: &mut egui::Ui, t: &theme::Tokens, plugin: &Loaded, unavailable: Option<&str>, asked: &mut Vec<Asked>) {
     let id = plugin.entry.id.clone();
     let name = plugin.name().to_owned();
     let manifest = plugin.manifest.as_ref().ok();
@@ -92,7 +91,11 @@ fn card(ui: &mut egui::Ui, t: &theme::Tokens, plugin: &Loaded, asked: &mut Vec<A
                 (Mode::Isolated, "Isolated", "In a sandbox: it reaches only what you grant, and reloads when it is built again"),
                 (Mode::Builtin, "Built in", "Compiled into the editor: faster, with every right the editor has"),
             ] {
-                let button = ui.add(egui::Button::selectable(plugin.entry.mode == mode, tl(label)).min_size(egui::vec2(0.0, ROW_HEIGHT))).on_hover_text(tl(hint));
+                let offered = mode == Mode::Isolated || plugin.entry.mode == Mode::Builtin || unavailable.is_none();
+                let button = ui
+                    .add_enabled(offered, egui::Button::selectable(plugin.entry.mode == mode, tl(label)).min_size(egui::vec2(0.0, ROW_HEIGHT)))
+                    .on_hover_text(tl(hint))
+                    .on_disabled_hover_text(tf("Not offered here: {why}", &[("why", unavailable.unwrap_or_default())]));
                 ui.ctx().accesskit_node_builder(button.id, |node| node.set_label(tf("{label}: how {name} runs in the editor", &[("label", tl(label)), ("name", &name)])));
                 if button.clicked() && plugin.entry.mode != mode {
                     if mode == Mode::Builtin && !plugin.entry.trusted {
@@ -104,6 +107,9 @@ fn card(ui: &mut egui::Ui, t: &theme::Tokens, plugin: &Loaded, asked: &mut Vec<A
                 }
             }
         });
+        if let Some(why) = unavailable {
+            muted(ui, t.text_muted, &tf("Built in is not offered here: {why}", &[("why", why)]));
+        }
         let asking = ui.data(|d| d.get_temp::<bool>(asking_key(&id))).unwrap_or(false);
         if (asking || plugin.entry.mode == Mode::Builtin) && !plugin.entry.trusted {
             muted(

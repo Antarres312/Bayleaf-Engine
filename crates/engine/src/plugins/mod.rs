@@ -20,6 +20,8 @@ mod cmds;
 pub mod editor_parts;
 pub mod importers;
 pub mod nodes;
+pub mod notice;
+pub mod rebuild;
 pub(crate) mod wasm;
 
 #[cfg(test)]
@@ -37,13 +39,15 @@ use serde_json::{Value, json};
 
 use crate::{CommandError, CommandSpec, Level, Mutates, Prompt, Session};
 
-pub use cmds::RESTART_MISSING;
+pub use cmds::REBUILD_NOTE;
 pub(crate) use cmds::builtin_sources;
 
-/// The plugin commands: the project's plugins, and their editor parts.
+/// The plugin commands: the project's plugins, their editor parts, and the editor rebuilding
+/// itself with them.
 pub(crate) fn commands() -> Vec<CommandSpec> {
     let mut all = cmds::commands();
     all.extend(editor_parts::commands());
+    all.extend(rebuild::commands());
     all
 }
 
@@ -181,6 +185,8 @@ pub struct Plugins {
     pub(crate) licences: std::collections::BTreeMap<String, build::Licence>,
     /// What a plugin's Scene view tool drew with its last event.
     pub(crate) tool_drawing: Option<editor_parts::ToolDrawing>,
+    /// The editor building itself with the project's built-in plugins.
+    pub(crate) rebuild: rebuild::Rebuild,
 }
 
 impl Plugins {
@@ -333,11 +339,11 @@ fn load_one(session: &Session, entry: Entry) -> Loaded {
                 Run::Builtin(found)
             }
             Some(found) => Run::Failed(format!(
-                "this editor has version {} built in, the plugin's folder holds {}: build the editor again (Build Editor) or run it isolated",
+                "this editor has version {} built in, the plugin's folder holds {}: rebuild the editor (Project Settings > Modules > Plugins) or run it isolated",
                 found.manifest.version, manifest.version
             )),
             None => Run::Failed(
-                "it is not built into this editor: build an editor with it (Build Editor in Project Settings > Modules) and restart in it, or run it isolated"
+                "it is not built into this editor: until the editor is rebuilt with it and restarted (Project Settings > Modules > Plugins), it does not run; or run it isolated"
                     .to_owned(),
             ),
         },
@@ -557,7 +563,10 @@ pub fn export_findings(session: &Session, web: bool, native: bool) -> Vec<(crate
     if web {
         found.push((
             Severity::Error,
-            format!("The project uses the plugins {}; web games cannot have plugins yet. Turn them off to export for the web.", names.join(", ")),
+            format!(
+                "The project uses the plugins {}; web games cannot have plugins yet (the web player is prebuilt, and building it with plugins compiled in is not done yet). Turn them off to export for the web.",
+                names.join(", ")
+            ),
         ));
     } else if !native {
         found.push((
@@ -568,7 +577,7 @@ pub fn export_findings(session: &Session, web: bool, native: bool) -> Vec<(crate
             ),
         ));
     } else {
-        found.push((Severity::Note, format!("The plugins {} are built into the game's player.", names.join(", "))));
+        found.push((Severity::Note, format!("The plugins {} are built into the game's player; NOTICE.txt beside it lists their licences.", names.join(", "))));
     }
     for plugin in on {
         if let Err(why) = &plugin.manifest {

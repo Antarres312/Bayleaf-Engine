@@ -2,6 +2,8 @@
 //! registers its component types for every scene the process makes after it, which would change
 //! what other tests see.
 
+mod editor_build;
+
 use std::path::{Path, PathBuf};
 
 use bayleaf_engine::scene::registry::is_plugin_key;

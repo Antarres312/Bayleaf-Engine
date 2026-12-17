@@ -551,6 +551,10 @@ pub fn run(job: &Job, report: &mut dyn FnMut(&Progress), stop: &AtomicBool) -> R
             };
             steps.at(Step::Writing, 0, 0, "");
             write_folder(out, &named_bytes)?;
+            if !plugins.is_empty() {
+                // The plugins built in, with their licences and their crates'.
+                crate::plugins::notice::write(out, plugins).map_err(CommandError::Failed)?;
+            }
             match built {
                 Some(built) => {
                     std::fs::copy(&built, &program).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", program.display())))?;

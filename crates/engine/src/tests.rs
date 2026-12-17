@@ -47,6 +47,7 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"id": real, "index": -1}),
         json!({"id": real, "component": "transform", "script": 0}),
         json!({"unexpected": true}),
+        json!({"wait": "yes", "safe": 7, "program": "C:/Windows/notepad.exe"}),
         json!({"id": real, "from": [i32::MIN, i32::MIN], "to": [i32::MAX, i32::MAX], "tile": 0}),
         json!({"id": real, "cells": [[i32::MAX, 0]], "tile": 4_000_000_000_u32}),
         json!({"id": real, "from": [1e300, -1e300, 0], "to": [0, 0], "point": "here"}),
