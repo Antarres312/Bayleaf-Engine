@@ -10309,3 +10309,116 @@ fn with_a_gpu_a_plugins_tool_is_on_the_palette_and_gives_spin_where_it_is_presse
     assert!(harness.query_by_label_contains("Give Spin used in the middle of the view").is_some(), "the use is announced");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A new project in `dir`, with an image beside it (outside it); the material its main scene uses
+/// and the image's full path.
+fn project_with_outside_image(harness: &mut Harness<'static, Editor>, dir: &std::path::Path) -> (String, String) {
+    std::fs::remove_dir_all(dir).ok();
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("logo.png"), include_bytes!("../../../assets/brand/bayleaf-logo.png")).unwrap();
+    let image = elsewhere.join("logo.png").to_string_lossy().replace('\\', "/");
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir.join("Game") }), None).unwrap();
+    let used = harness.state_mut().dispatch("asset.uses", &json!({ "path": "scenes/main.bscene" }), None).unwrap();
+    let material = used["uses"].as_array().unwrap().iter().filter_map(serde_json::Value::as_str).find(|u| u.ends_with(".bmaterial")).unwrap().to_owned();
+    harness.run();
+    (material, image)
+}
+
+/// The image a material's first texture node names.
+fn material_image(dir: &std::path::Path, material: &str) -> Option<String> {
+    let graph: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("Game").join(material)).ok()?).ok()?;
+    graph["nodes"].as_array()?.iter().find(|n| n["kind"] == "texture")?["values"]["image"].as_str().map(str::to_owned)
+}
+
+/// The Export window warns of a file the project names outside its folder, and its button copies
+/// the file in through the command, saying so in a live region.
+#[test]
+fn the_export_window_warns_of_an_outside_file_and_copies_it_in() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-export-outside-{}", std::process::id()));
+    let mut harness = harness();
+    let (material, image) = project_with_outside_image(&mut harness, &dir);
+    // Written as an older editor left it, a texture node naming the image where it is.
+    let path = dir.join("Game").join(&material);
+    let mut graph: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    graph["nodes"].as_array_mut().unwrap().push(json!({ "id": 999, "kind": "texture", "position": [0.0, 0.0], "values": { "image": image } }));
+    std::fs::write(&path, graph.to_string()).unwrap();
+
+    harness.get_by_label("File").click();
+    harness.run();
+    harness.query_all_by_label_contains("Export Game…").next().expect("File > Export Game").click();
+    harness.run_steps(3);
+    // The tab says how many errors the check found, when it found any.
+    let tab = harness
+        .query_all_by_role(egui::accesskit::Role::Tab)
+        .find(|t| egui_kittest::kittest::NodeT::accesskit_node(t).label().is_some_and(|l| l.starts_with("Check")));
+    tab.expect("the Check tab").click();
+    harness.run_steps(2);
+    let warned = |harness: &Harness<'static, Editor>| {
+        harness.query_all_by_label_contains("outside the project").any(|n| {
+            // A label's text is its value.
+            let node = egui_kittest::kittest::NodeT::accesskit_node(&n);
+            node.value().or(node.label()).is_some_and(|l| l.starts_with("Warning") && l.contains("logo.png"))
+        })
+    };
+    assert!(warned(&harness), "the outside image is a warning, named as one");
+    harness.check_accessibility();
+    let button = harness
+        .query_all_by_role(egui::accesskit::Role::Button)
+        .find(|b| egui_kittest::kittest::NodeT::accesskit_node(b).label().is_some_and(|l| l.starts_with("Copy Into Project") && l.contains("logo.png")));
+    button.expect("a button that copies it in, named for the file").click();
+    harness.run_steps(3);
+    let named = material_image(&dir, &material).unwrap();
+    assert!(dir.join("Game").join(&named).is_file(), "the image is in the project and the material names it there: {named}");
+    assert!(!warned(&harness), "the check looked again and the warning is gone");
+    let said = harness
+        .query_all_by_label_contains("into the project")
+        .find(|n| egui_kittest::kittest::NodeT::accesskit_node(n).live() == egui::accesskit::Live::Polite);
+    assert!(said.is_some(), "what it did is read out");
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A file from outside the project named in a graph edit: the editor asks first. Copy, which has
+/// the keyboard, copies it in and names the copy; Link Anyway names the file where it is.
+#[test]
+fn a_file_picked_from_outside_the_project_is_offered_to_copy_in_first() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-outside-offer-{}", std::process::id()));
+    let mut harness = harness();
+    let (material, image) = project_with_outside_image(&mut harness, &dir);
+    harness.state_mut().dispatch("graph.open", &json!({ "path": dir.join("Game").join(&material) }), None).unwrap();
+    let node = harness.state_mut().dispatch("graph.node.add", &json!({ "kind": "texture", "position": [0, 0] }), None).unwrap()["node"].as_u64().unwrap();
+    harness.run();
+    let set = json!({ "node": node, "name": "image", "value": image });
+    let value = |harness: &Harness<'static, Editor>| {
+        let graph = harness.state().session.graph().unwrap();
+        graph.graph.nodes.iter().find(|n| u64::from(n.id) == node).and_then(|n| n.values.get("image").and_then(serde_json::Value::as_str).map(str::to_owned))
+    };
+
+    assert!(harness.state_mut().dispatch("graph.node.set", &set, None).is_none(), "the edit waits for the answer");
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Copy the file into the project?").is_some(), "the editor asks");
+    assert_eq!(value(&harness), None, "nothing changed yet");
+    harness.check_accessibility();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    let named = value(&harness).expect("Copy, the default, named the copy");
+    assert!(dir.join("Game").join(&named).is_file() && !named.contains(":/"), "the copy is in the project: {named}");
+
+    // Link Anyway names the file where it is.
+    harness.state_mut().dispatch("graph.node.set", &set, None);
+    harness.run_steps(3);
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Link Anyway").click();
+    harness.run_steps(3);
+    assert_eq!(value(&harness).as_deref(), Some(image.as_str()));
+
+    // Esc drops the edit.
+    harness.state_mut().dispatch("graph.node.set", &json!({ "node": node, "name": "image", "value": named }), None).unwrap();
+    harness.state_mut().dispatch("graph.node.set", &set, None);
+    harness.run_steps(3);
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Copy the file into the project?").is_none());
+    assert_eq!(value(&harness), Some(named));
+    std::fs::remove_dir_all(&dir).ok();
+}

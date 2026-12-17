@@ -44,6 +44,8 @@ pub(crate) struct ExportWindow {
     scene: Option<String>,
     /// Export asked to build the game's web player with its plugins first: the question is open.
     ask_build: bool,
+    /// What the last mend a finding offered did, read out when it changes.
+    said: String,
 }
 
 impl ExportWindow {
@@ -62,6 +64,7 @@ impl ExportWindow {
             start_chosen: false,
             scene: None,
             ask_build: false,
+            said: String::new(),
         }
     }
 }
@@ -386,8 +389,13 @@ fn scripts(editor: &mut Editor, ui: &mut egui::Ui, window: &mut ExportWindow) {
 
 /// What the check says about these choices, and a way to look again after changing the project.
 fn check(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, window: &mut ExportWindow) {
+    let mut fix = None;
+    if !window.said.is_empty() {
+        let said = ui.add(egui::Label::new(egui::RichText::new(&window.said).color(t.text)).wrap());
+        ui.ctx().accesskit_node_builder(said.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    }
     match &window.report {
-        Some((_, Ok(report))) => report_ui(ui, t, report),
+        Some((_, Ok(report))) => fix = report_ui(ui, t, report),
         Some((_, Err(why))) => {
             ui.add(egui::Label::new(egui::RichText::new(tf("The check could not run: {problem}", &[("problem", why)])).color(t.error)).wrap());
         }
@@ -395,6 +403,22 @@ fn check(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, window: &mut Export
     }
     ui.add_space(theme::GAP);
     if ui.button(tl("Check Again")).on_hover_text(tl("Look at the project again, after changing it")).clicked() {
+        window.report = None;
+        refresh(editor, window);
+    }
+    // A finding's mend runs as its command; then the project is looked at again.
+    if let Some((command, params)) = fix {
+        if let Some(result) = editor.dispatch(&command, &params, None) {
+            let copied = result["copied"].as_array().map_or(0, |c| c.iter().filter(|c| c["new"] == true).count()) as u64;
+            // A full path into the project is only named afresh, with nothing copied.
+            let said = if copied == 0 {
+                tl("The project names the files from its own folder now").to_owned()
+            } else {
+                tn(copied, "Copied 1 file into the project", "Copied {n} files into the project")
+            };
+            editor.status.clone_from(&said);
+            window.said = said;
+        }
         window.report = None;
         refresh(editor, window);
     }
@@ -590,9 +614,11 @@ fn build_question(editor: &mut Editor, ctx: &egui::Context, window: &mut ExportW
     }
 }
 
-/// The check's verdict, its findings (each says what it is in words, not only in colour) and how
-/// each script would run.
-fn report_ui(ui: &mut egui::Ui, t: &theme::Tokens, report: &Value) {
+/// The check's verdict, its findings (each says what it is in words, not only in colour, and a
+/// finding a command mends has a button that runs it) and how each script would run. Gives the
+/// command a button asked for, with its params.
+fn report_ui(ui: &mut egui::Ui, t: &theme::Tokens, report: &Value) -> Option<(String, Value)> {
+    let mut fix = None;
     let findings = report["findings"].as_array().cloned().unwrap_or_default();
     let errors = findings.iter().filter(|f| f["severity"] == "error").count() as u64;
     let verdict = if report["ready"] == true {
@@ -609,6 +635,21 @@ fn report_ui(ui: &mut egui::Ui, t: &theme::Tokens, report: &Value) {
         };
         let message = finding["message"].as_str().unwrap_or_default();
         ui.add(egui::Label::new(egui::RichText::new(format!("{word}: {message}")).color(color)).wrap());
+        if let Some(command) = finding["fix"]["command"].as_str() {
+            let label = crate::i18n::tid(command, "Copy Into Project");
+            let what = finding["fix"]["params"]["path"].as_str().unwrap_or_default();
+            let button = ui.button(label).on_hover_text(tl("Copy the file into the project and name the copy instead"));
+            // Its name starts with what it shows, then says which file, as several may show.
+            button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label}: {what}")));
+            if button.clicked() {
+                fix = Some((command.to_owned(), finding["fix"]["params"].clone()));
+            }
+        }
+    }
+    // Every file named from outside at once.
+    let outside = findings.iter().filter(|f| f["fix"]["command"] == bayleaf_engine::outside_files::BRING_IN).count();
+    if outside > 1 && ui.button(tl("Copy All Into Project")).on_hover_text(tl("Copy every file the project names outside its folder into it")).clicked() {
+        fix = Some((bayleaf_engine::outside_files::BRING_IN.to_owned(), json!({})));
     }
     let scripts = report["scripts"].as_array().cloned().unwrap_or_default();
     if !scripts.is_empty() {
@@ -625,6 +666,7 @@ fn report_ui(ui: &mut egui::Ui, t: &theme::Tokens, report: &Value) {
         }
     }
     ui.label(egui::RichText::new(tf("{files} files go with the game.", &[("files", &report["files"].to_string())])).small().color(t.text_muted));
+    fix
 }
 
 /// Keeps the mode for the platform in the project's settings, so the next export starts with it.

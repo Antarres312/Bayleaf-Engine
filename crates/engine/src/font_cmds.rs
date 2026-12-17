@@ -208,11 +208,16 @@ pub(crate) fn export_findings(session: &Session) -> Vec<crate::export::Finding> 
                         "The maker of {relative} does not let a game carry it (its embedding permissions say {}); ship it only with the maker's leave, or pick another font.",
                         serde_json::to_value(info.embedding).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
                     );
-                    out.push(Finding { severity: Severity::Warning, message, file: Some(relative.clone()) });
+                    out.push(Finding { severity: Severity::Warning, message, file: Some(relative.clone()), fix: None });
                 }
                 readable.push((relative, bytes));
             }
-            Err(why) => out.push(Finding { severity: Severity::Warning, message: format!("{relative} does not read as a font: {why}"), file: Some(relative) }),
+            Err(why) => out.push(Finding {
+                severity: Severity::Warning,
+                message: format!("{relative} does not read as a font: {why}"),
+                file: Some(relative),
+                fix: None,
+            }),
         }
     }
     let settings = crate::project_cmds::settings_of(session).text;
@@ -222,7 +227,7 @@ pub(crate) fn export_findings(session: &Session) -> Vec<crate::export::Finding> 
             let message = format!(
                 "Project Settings > Game Text names {path} as a font ({field}), but the project has no such font; text draws in the built-in face instead."
             );
-            out.push(Finding { severity: Severity::Warning, message, file: None });
+            out.push(Finding { severity: Severity::Warning, message, file: None, fix: None });
         }
     }
     if readable.is_empty() {
@@ -249,7 +254,7 @@ pub(crate) fn export_findings(session: &Session) -> Vec<crate::export::Finding> 
             let message = format!(
                 "No font that draws {language} has all its letters: {shown}{more} would not show. Choose a font for {language} in Project Settings > Game Text."
             );
-            out.push(Finding { severity: Severity::Warning, message, file: None });
+            out.push(Finding { severity: Severity::Warning, message, file: None, fix: None });
         }
     }
     out

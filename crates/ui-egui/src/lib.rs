@@ -48,6 +48,7 @@ mod modules_window;
 mod new_project_window;
 mod node_inspector;
 mod number;
+mod outside_offer;
 mod overlay;
 mod packs_view;
 pub mod personalization;
@@ -205,6 +206,10 @@ pub struct Editor {
     pub(crate) scene_selected: bool,
     /// The Export Game window, while it is open.
     export_window: Option<export_window::ExportWindow>,
+    /// An edit naming a file outside the project, held while the editor asks whether to copy it in.
+    outside_offer: Option<outside_offer::Offer>,
+    /// The held edit runs as asked, outside file and all.
+    outside_allowed: bool,
     /// The New Project window, while it is open.
     pub(crate) new_project_window: Option<new_project_window::NewProjectWindow>,
     /// The Modules window, while it is open.
@@ -317,6 +322,8 @@ impl Default for Editor {
             form: None,
             scene_selected: false,
             export_window: None,
+            outside_offer: None,
+            outside_allowed: false,
             new_project_window: None,
             modules_window: None,
             mend_window: None,
@@ -468,6 +475,7 @@ impl Editor {
         modules_window::show(self, ui.ctx());
         merge_window::show(self, ui.ctx());
         rebuild_view::show(self, ui.ctx());
+        outside_offer::show(self, ui.ctx());
         self.guard_close(ui.ctx());
         // Before objects that left with a level are pruned from the selection, it waits for that level.
         self.follow_prefab_levels();
@@ -1515,6 +1523,10 @@ impl Editor {
         // Light bakes on a thread of its own while the editor stays in use; it answers when done.
         if id == "light.bake" && self.registry.get(id).is_some_and(|c| (c.enabled)(&self.session).is_ok()) {
             bake_progress::start(self, params);
+            return None;
+        }
+        // A file picked from outside the project: the editor asks first whether to copy it in.
+        if outside_offer::hold(self, id, params, merge_key) {
             return None;
         }
         let label = self.registry.get(id).map_or(id, |c| crate::i18n::tid(c.id, c.label)).trim_end_matches(['…', '.']);

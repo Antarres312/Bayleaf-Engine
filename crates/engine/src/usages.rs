@@ -83,13 +83,13 @@ fn extension_of(file: &str) -> String {
 }
 
 /// Whether a file of this name is read for the files it names.
-fn reads_names(file: &str) -> bool {
+pub(crate) fn reads_names(file: &str) -> bool {
     let extension = extension_of(file);
     names_beside(file) || crate::uses::JSON_EXTENSIONS.contains(&extension.as_str())
 }
 
 /// Whether a file names others relative to its own folder (a model and its materials file).
-fn names_beside(file: &str) -> bool {
+pub(crate) fn names_beside(file: &str) -> bool {
     matches!(extension_of(file).as_str(), "gltf" | "obj" | "mtl")
 }
 
@@ -105,7 +105,7 @@ fn beside(folder: &str, name: &str) -> Option<String> {
 
 /// `target` as a file in `folder` names it: relative, beside it or below it; `None` when it would
 /// have to leave the folder, as a model's files may not.
-fn below(folder: &str, target: &str) -> Option<String> {
+pub(crate) fn below(folder: &str, target: &str) -> Option<String> {
     if folder.is_empty() {
         return Some(target.to_owned());
     }
@@ -440,7 +440,7 @@ pub fn unused_in(index: &UsageIndex, project: &Path) -> Vec<String> {
 
 /// The session's index of the project in `project`, looked at again (files the read roots refuse
 /// are not read).
-fn refreshed<'a>(session: &'a mut Session, project: &Path) -> &'a UsageIndex {
+pub(crate) fn refreshed<'a>(session: &'a mut Session, project: &Path) -> &'a UsageIndex {
     let mut index = std::mem::take(&mut session.usages);
     let whole = session.allowed(project, Access::Read).is_ok();
     index.refresh(project, &|path| whole || session.allowed(path, Access::Read).is_ok());
@@ -786,20 +786,26 @@ pub fn rewrite_json(text: &str, mut change: impl FnMut(&str, Option<&str>) -> Op
 /// A JSON value with every string naming a moved file written anew (an object's `name` excepted);
 /// whether anything changed.
 fn mend_value(value: &mut Value, moves: &Moves, under: Option<&str>) -> bool {
+    rewrite_value(value, under, &mut |text| moves.renamed(text))
+}
+
+/// A JSON value with each string (and object key) `change` gives a new text for written anew, an
+/// object's `name` excepted; whether anything changed. `under` is the key the value stands under.
+pub(crate) fn rewrite_value(value: &mut Value, under: Option<&str>, change: &mut dyn FnMut(&str) -> Option<String>) -> bool {
     match value {
-        Value::String(text) if under != Some("name") => match moves.renamed(text) {
+        Value::String(text) if under != Some("name") => match change(text) {
             Some(new) => {
                 *text = new;
                 true
             }
             None => false,
         },
-        Value::Array(items) => items.iter_mut().fold(false, |changed, item| mend_value(item, moves, None) | changed),
+        Value::Array(items) => items.iter_mut().fold(false, |changed, item| rewrite_value(item, None, change) | changed),
         Value::Object(map) => {
             let mut changed = false;
             for (key, mut item) in std::mem::take(map) {
-                changed |= mend_value(&mut item, moves, Some(&key));
-                let new_key = moves.renamed(&key);
+                changed |= rewrite_value(&mut item, Some(&key), change);
+                let new_key = change(&key);
                 changed |= new_key.is_some();
                 map.insert(new_key.unwrap_or(key), item);
             }

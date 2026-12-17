@@ -3110,6 +3110,11 @@ fn engine_root() -> Option<PathBuf> {
 
 fn relative_path(root: &Path, path: &Path) -> String {
     let relative = path.strip_prefix(root).unwrap_or(path);
+    // A path outside the root stays whole, with `/`: its drive and root are not parts to join
+    // (joined, `C:\Folder` would read `C:/\/Folder`).
+    if relative.has_root() || relative.is_absolute() {
+        return relative.to_string_lossy().replace('\\', "/");
+    }
     relative.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
 
@@ -3263,5 +3268,15 @@ mod tests {
     fn relative_paths_use_forward_slashes() {
         let root = Path::new("project");
         assert_eq!(relative_path(root, &root.join("scripts").join("spin.wasm")), "scripts/spin.wasm");
+    }
+
+    /// A file outside the project (the engine's) is named by its whole path, which reads as the
+    /// same path again, with no stray separator after the drive.
+    #[test]
+    fn a_path_outside_the_root_is_named_whole() {
+        let outside = std::env::temp_dir().join("art").join("logo.png");
+        let named = relative_path(Path::new("project"), &outside);
+        assert_eq!(Path::new(&named), outside.as_path(), "{named}");
+        assert!(!named.contains('\\') && !named.contains("//"), "{named}");
     }
 }
