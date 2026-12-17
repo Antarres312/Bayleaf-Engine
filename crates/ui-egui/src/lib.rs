@@ -58,6 +58,7 @@ pub mod pointer_lock;
 mod profiler_view;
 mod project;
 mod project_settings;
+mod rebuild_view;
 mod saves_section;
 mod scene_settings;
 mod scene_tools;
@@ -223,6 +224,10 @@ pub struct Editor {
     fonts_language: &'static str,
     /// Closing was confirmed; the next close request is let through.
     close_confirmed: bool,
+    /// The editor rebuilding itself with the project's built-in plugins: what it asked and knows.
+    pub(crate) rebuild: rebuild_view::RebuildView,
+    /// The editor build to start once this editor has closed (`project.plugins.restart`).
+    pub(crate) restarting: Option<bayleaf_engine::plugins::rebuild::Restart>,
     /// Script builds running in the background: the script's name and where the result arrives.
     builds: Vec<(String, std::sync::mpsc::Receiver<Result<bayleaf_engine::code_scripts::Built, String>>)>,
     /// The file clicked in the Project panel, shown in the Inspector while no object is selected.
@@ -319,6 +324,8 @@ impl Default for Editor {
             personalization: personalization::Personalization::default(),
             fonts_language: "en",
             close_confirmed: false,
+            rebuild: rebuild_view::RebuildView::default(),
+            restarting: None,
             builds: Vec::new(),
             inspected_file: None,
             inspected_nodes: None,
@@ -389,6 +396,7 @@ impl Editor {
                 }
                 export_progress::status_indicator(self, ui);
                 bake_progress::status_indicator(self, ui);
+                rebuild_view::status_indicator(self, ui);
                 let status = ui.label(egui::RichText::new(&self.status).color(t.text_muted));
                 // How a bake went is read out, as it ends away from where the person works.
                 if self.bakes.said.as_ref() == Some(&self.status) {
@@ -455,6 +463,7 @@ impl Editor {
         new_project_window::show(self, ui.ctx());
         modules_window::show(self, ui.ctx());
         merge_window::show(self, ui.ctx());
+        rebuild_view::show(self, ui.ctx());
         self.guard_close(ui.ctx());
         // Before objects that left with a level are pruned from the selection, it waits for that level.
         self.follow_prefab_levels();
@@ -936,6 +945,29 @@ impl Editor {
         }
     }
 
+    /// Lets `project.plugins.restart` end this editor and start another build of it: the editor
+    /// program calls it, and starts [`Self::restart_pending`] once the window has closed.
+    pub fn allow_restart(&mut self) {
+        bayleaf_engine::plugins::rebuild::allow_restart(&mut self.session);
+    }
+
+    /// The editor build to start now that this editor closed for it, if it did.
+    pub fn restart_pending(&self) -> Option<&bayleaf_engine::plugins::rebuild::Restart> {
+        self.restarting.as_ref().filter(|_| self.close_confirmed)
+    }
+
+    /// Starts closing the editor for a restart `project.plugins.restart` asked for, asking about
+    /// unsaved changes first.
+    pub(crate) fn take_restart(&mut self, ctx: &egui::Context) {
+        let Some(restart) = bayleaf_engine::plugins::rebuild::take_restart(&mut self.session) else { return };
+        self.restarting = Some(restart);
+        if self.has_unsaved_changes() {
+            self.close_asked = true;
+        } else {
+            self.close_now(ctx);
+        }
+    }
+
     /// True when the scene or the open graph has changes that are not saved.
     pub fn has_unsaved_changes(&self) -> bool {
         self.session.is_dirty() || self.session.graphs().iter().any(|g| g.dirty)
@@ -1199,7 +1231,8 @@ impl Editor {
         let mut choice = None;
         let modal = egui::Modal::new(egui::Id::unique("unsaved changes")).show(ctx, |ui| {
             ui.set_max_width(420.0);
-            ui.heading(tl("Save changes before closing?"));
+            let restarting = self.restarting.is_some();
+            ui.heading(if restarting { tl("Save changes before restarting?") } else { tl("Save changes before closing?") });
             ui.add_space(theme::GAP);
             if self.session.is_dirty() {
                 let name =
@@ -1212,11 +1245,13 @@ impl Editor {
             }
             ui.add_space(theme::GAP * 2.0);
             ui.horizontal(|ui| {
-                let save = ui.add(egui::Button::new(egui::RichText::new(tl("Save and Close")).color(t.on_accent)).fill(t.accent));
+                let (save_label, discard_label) =
+                    if restarting { (tl("Save and Restart"), tl("Restart Without Saving")) } else { (tl("Save and Close"), tl("Close Without Saving")) };
+                let save = ui.add(egui::Button::new(egui::RichText::new(save_label).color(t.on_accent)).fill(t.accent));
                 if save.clicked() {
                     choice = Some(true);
                 }
-                if ui.button(tl("Close Without Saving")).clicked() {
+                if ui.button(discard_label).clicked() {
                     choice = Some(false);
                 }
                 if ui.button(tl("Cancel")).clicked() {
@@ -1232,6 +1267,9 @@ impl Editor {
             Some(true) => self.close_asked = false,
             Some(false) => self.close_now(ctx),
             None => {}
+        }
+        if !self.close_asked && !self.close_confirmed && self.restarting.take().is_some() {
+            self.status = tl("Restart cancelled").to_owned();
         }
     }
 

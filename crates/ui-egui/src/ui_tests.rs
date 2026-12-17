@@ -8,6 +8,7 @@ use crate::Editor;
 
 mod keyframes;
 mod merge;
+mod rebuild;
 
 fn harness() -> Harness<'static, Editor> {
     // The size of a typical editor window, so panels have their real widths.
@@ -10075,7 +10076,7 @@ fn a_plugin_is_turned_on_in_project_settings_and_its_component_is_added_and_edit
     harness.get_by_label("Built in: how Spinner runs in the editor").click();
     harness.run_steps(2);
     assert!(harness.query_by_label_contains("Trust it only if you trust who made it").is_some(), "built in asks for trust first");
-    assert!(harness.query_by_label_contains("cannot build itself with plugins").is_some(), "what is missing is said, not hidden");
+    assert!(harness.query_by_label("Rebuild the editor with this project's plugins?").is_none(), "nothing asks to rebuild before it is trusted");
 
     // Its component, from its description: offered in Add Component, then edited in its card.
     create_named(&mut harness, "Top");
