@@ -18,6 +18,7 @@ pub mod build;
 pub mod builtin;
 mod cmds;
 pub mod editor_parts;
+pub mod geometry;
 pub mod importers;
 pub mod nodes;
 pub mod notice;
@@ -48,6 +49,17 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
     let mut all = cmds::commands();
     all.extend(editor_parts::commands());
     all.extend(rebuild::commands());
+    all.push(CommandSpec {
+        id: "plugin.geometry",
+        label: "List Plugin Geometry",
+        menu: "",
+        shortcut: "",
+        params: "{id?}; returns {objects: [{object, name, plugin, component, mesh: {vertices, triangles, min, max, material, color}, collider: {kind: heights|triangles, ...}, problem}]}: the meshes the views draw and the colliders physics uses that plugins made for the scene's objects (or object id's) from their components and files (docs/plugins.md, Geometry), made again first where a component changed; problem says why one was not made",
+        prompt: Prompt::None,
+        mutates: Mutates::No,
+        enabled: crate::always,
+        run: geometry::list,
+    });
     all
 }
 
@@ -107,6 +119,8 @@ pub struct Parts {
     /// Its node kinds' names, each with how it compiles (`Compile::to_json`).
     pub nodes: Vec<(String, Value)>,
     pub importers: Vec<String>,
+    /// The names of its components it makes geometry for (`Plugin::geometry`).
+    pub geometry: Vec<String>,
 }
 
 /// One of a plugin's commands.
@@ -187,6 +201,8 @@ pub struct Plugins {
     pub(crate) tool_drawing: Option<editor_parts::ToolDrawing>,
     /// The editor building itself with the project's built-in plugins.
     pub(crate) rebuild: rebuild::Rebuild,
+    /// The meshes and colliders plugins made for the scene's objects.
+    pub(crate) geometry: geometry::Kept,
 }
 
 impl Plugins {
@@ -203,6 +219,11 @@ impl Plugins {
     /// The plugin that adds the component `key` (by its id, the key's start).
     pub fn of_component(&self, key: &str) -> Option<&Loaded> {
         self.loaded.iter().find(|p| key.strip_prefix(p.entry.id.as_str()).is_some_and(|rest| rest.starts_with('.')))
+    }
+
+    /// The meshes and colliders the plugins made for the scene's objects.
+    pub fn geometry(&self) -> &geometry::Kept {
+        &self.geometry
     }
 }
 
@@ -251,6 +272,15 @@ pub fn matches(manifest: &Manifest, described: &Value) -> Result<(), String> {
     if names(&described["importers"]) != importers {
         return Err(format!("its code imports with {:?}, its manifest describes the importers {:?}", names(&described["importers"]), importers));
     }
+    let geometry = names(&described["geometry"]);
+    for (i, name) in geometry.iter().enumerate() {
+        if !manifest.components.iter().any(|c| c.name == *name) {
+            return Err(format!("its code makes geometry for a component {name:?} its manifest does not describe"));
+        }
+        if geometry[..i].contains(name) {
+            return Err(format!("its code makes geometry for {name:?} twice"));
+        }
+    }
     nodes::matches(manifest, described)?;
     editor_parts::check_commands(manifest, described)
 }
@@ -274,6 +304,7 @@ fn parts(id: &str, described: &Value) -> Parts {
             .collect(),
         nodes: described["nodes"].as_array().into_iter().flatten().map(|n| (text(&n["name"]), n["compile"].clone())).collect(),
         importers: described["importers"].as_array().into_iter().flatten().map(text).collect(),
+        geometry: described["geometry"].as_array().into_iter().flatten().map(text).collect(),
     }
 }
 
@@ -397,6 +428,7 @@ pub(crate) fn load(session: &mut Session) {
     session.plugins.loaded = loaded;
     session.plugins.read_for = Some(project);
     session.plugins.checked = Some(bayleaf_core::time::Instant::now());
+    session.plugins.geometry.clear();
     nodes::register(session);
 }
 
@@ -440,6 +472,7 @@ pub fn reload_changed(session: &mut Session) {
             Some(why) => crate::msg!("The plugin {name} changed but does not run: {why}", name = reloaded.name(), why = why),
         };
         let level = if reloaded.failure().is_some() { Level::Error } else { Level::Info };
+        session.plugins.geometry.forget(&reloaded.entry.id);
         session.plugins.loaded[i] = reloaded;
         session.say(level, said);
     }
@@ -625,27 +658,37 @@ impl Host for NativeHost<'_> {
 /// components and the other components it was granted; only those with one of the plugin's
 /// components when `all` is false (a system), every object for a command.
 fn sent(session: &Session, plugin: &Loaded, all: bool) -> Vec<Value> {
-    let scene = session.scene();
     let keys = plugin.keys();
-    let mut ids: Vec<StableId> = scene.world().query::<StableId>().map(|(_, id)| *id).collect();
+    let mut ids: Vec<StableId> = session.scene().world().query::<StableId>().map(|(_, id)| *id).collect();
     ids.sort_unstable();
-    ids.into_iter()
-        .filter_map(|id| {
-            let mut components = serde_json::Map::new();
-            for key in keys.iter().chain(&plugin.entry.granted.components) {
-                if let Ok(value) = scene.component(id, key) {
-                    components.insert(key.clone(), value);
-                }
-            }
-            if !all && !keys.iter().any(|k| components.contains_key(k)) {
-                return None;
-            }
-            if let Ok(transform) = scene.component(id, guest::TRANSFORM) {
-                components.insert(guest::TRANSFORM.to_owned(), transform);
-            }
-            Some(json!({"id": id.to_hex(), "components": components}))
-        })
-        .collect()
+    ids.into_iter().filter_map(|id| sent_one(session, plugin, &keys, id, all)).collect()
+}
+
+/// Object `id` as a call of `plugin` sends it (see [`sent`]), whatever it has.
+fn object_value(session: &Session, plugin: &Loaded, id: StableId) -> Option<Value> {
+    sent_one(session, plugin, &plugin.keys(), id, true)
+}
+
+fn sent_one(session: &Session, plugin: &Loaded, keys: &[String], id: StableId, all: bool) -> Option<Value> {
+    let scene = session.scene();
+    let mut components = serde_json::Map::new();
+    for key in keys.iter().chain(&plugin.entry.granted.components) {
+        if let Ok(value) = scene.component(id, key) {
+            components.insert(key.clone(), value);
+        }
+    }
+    if !all && !keys.iter().any(|k| components.contains_key(k)) {
+        return None;
+    }
+    if let Ok(transform) = scene.component(id, guest::TRANSFORM) {
+        components.insert(guest::TRANSFORM.to_owned(), transform);
+    }
+    Some(json!({"id": id.to_hex(), "components": components}))
+}
+
+/// A new id from which the objects a call makes take theirs.
+fn fresh_id() -> Result<StableId, String> {
+    StableId::random().map_err(|e| e.to_string())
 }
 
 /// Applies what a call of the plugin at `index` changed to the scene, through its edits (so they
@@ -686,6 +729,107 @@ fn apply(session: &mut Session, index: usize, changes: &[Value]) -> Result<(), S
     Ok(())
 }
 
+/// Applies all a call of the plugin at `index` answered: what it changed, the objects it made and
+/// took away, and whose geometry it asked to be made again.
+fn apply_answer(session: &mut Session, index: usize, answer: &Value) -> Result<(), String> {
+    let list = |key: &str| answer[key].as_array().map_or(&[][..], Vec::as_slice);
+    apply(session, index, list("changes"))?;
+    make_objects(session, index, list("made"))?;
+    remove_objects(session, index, list("removed"))?;
+    let rebuild: Vec<StableId> = list("rebuild").iter().filter_map(|v| v.as_str().and_then(|h| StableId::parse_hex(h).ok())).collect();
+    if !rebuild.is_empty() {
+        let id = session.plugins.loaded[index].entry.id.clone();
+        session.plugins.geometry.stale(&id, &rebuild);
+    }
+    Ok(())
+}
+
+/// Longest name of an object a plugin makes.
+const MAX_MADE_NAME: usize = 200;
+
+/// Adds the objects a call of the plugin at `index` made to the scene, through its edits: each with
+/// the id the engine gave the call, under a parent the scene has (or one made before it), with the
+/// plugin's own components checked against their descriptions and others' only when granted.
+fn make_objects(session: &mut Session, index: usize, made: &[Value]) -> Result<(), String> {
+    if made.len() > bayleaf_plugin_api::MAX_MADE {
+        return Err(format!("it made {} objects; a call makes at most {}", made.len(), bayleaf_plugin_api::MAX_MADE));
+    }
+    for value in made {
+        let id = value["id"].as_str().and_then(|h| StableId::parse_hex(h).ok()).ok_or("an object it made has no id")?;
+        let mut plain = value.clone();
+        if let Value::Object(map) = &mut plain {
+            map.remove("id");
+        }
+        let new: bayleaf_plugin_api::NewObject = serde_json::from_value(plain).map_err(|e| format!("an object it made does not read: {e}"))?;
+        if session.scene.contains(id) {
+            return Err(format!("it made an object with the id {id}, which the scene has already"));
+        }
+        if let Some(parent) = new.parent.filter(|p| !session.scene.contains(*p)) {
+            return Err(format!("it made an object under {parent}, which the scene does not have"));
+        }
+        if new.name.chars().count() > MAX_MADE_NAME || new.name.chars().any(char::is_control) {
+            return Err(format!("an object it made has a name of more than {MAX_MADE_NAME} characters or with control characters"));
+        }
+        if !new.transform.is_finite() {
+            return Err("an object it made has a transform that is not finite".to_owned());
+        }
+        let plugin = &session.plugins.loaded[index];
+        let own: Vec<(String, Value)> = new
+            .components
+            .iter()
+            .map(|(name, value)| {
+                let key = format!("{}.{name}", plugin.entry.id);
+                let desc = plugin.component(&key).ok_or_else(|| format!("it made an object with a component {name:?} it does not add"))?;
+                desc.check(value).map(|v| (key.clone(), v)).map_err(|e| format!("{key}: {e}"))
+            })
+            .collect::<Result<_, String>>()?;
+        if let Some(key) = new.others.keys().find(|k| !plugin.entry.granted.components.contains(*k)) {
+            return Err(format!("it made an object with {key}, which it was not granted"));
+        }
+        let name = if new.name.trim().is_empty() { "Object" } else { new.name.as_str() };
+        session.scene.create_object_as(id, new.parent, name).map_err(|e| e.to_string())?;
+        session.scene.set(id, new.transform.clone()).map_err(|e| e.to_string())?;
+        for (key, value) in own {
+            if session.scene.registry().find(&key).is_some() {
+                session.scene.add_component(id, &key).map_err(|e| e.to_string())?;
+                session.scene.set_component(id, &key, value).map_err(|e| e.to_string())?;
+            } else {
+                session.scene.add_plugin_component(id, &key, value).map_err(|e| e.to_string())?;
+            }
+        }
+        for (key, value) in &new.others {
+            if is_plugin_key(key) {
+                add_component(session, id, key, value).map_err(|e| e.to_string())?;
+                continue;
+            }
+            if !session.scene.has_component(id, key) {
+                session.scene.add_component(id, key).map_err(|e| e.to_string())?;
+            }
+            if !value.is_null() {
+                session.scene.set_component(id, key, value.clone()).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Takes away the objects a call of the plugin at `index` asked to (with their children): only
+/// those with one of its components. One gone already (a child of one taken before) is passed by.
+fn remove_objects(session: &mut Session, index: usize, removed: &[Value]) -> Result<(), String> {
+    let keys = session.plugins.loaded[index].keys();
+    for value in removed {
+        let id = value.as_str().and_then(|h| StableId::parse_hex(h).ok()).ok_or("an object it took away has no id")?;
+        if !session.scene.contains(id) {
+            continue;
+        }
+        if !keys.iter().any(|k| session.scene.has_component(id, k)) {
+            return Err(format!("it took away {id}, which has none of its components; a plugin takes away only its own objects"));
+        }
+        session.scene.delete_object(id).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Says a plugin's lines in the console, under its name.
 fn tell(session: &mut Session, name: &str, answer: &Value) {
     for line in answer["log"].as_array().into_iter().flatten().filter_map(Value::as_str) {
@@ -716,22 +860,45 @@ pub(crate) fn step(session: &mut Session, dt: f32) {
                     let granted = session.plugins.loaded[index].entry.granted.clone();
                     let mut host = NativeHost { granted: &granted, registry: &registry, files: &files };
                     let mut ctx = Ctx::new(session.scene.world_mut(), &mut host, f64::from(dt), time);
+                    if let Ok(fresh) = fresh_id() {
+                        ctx = ctx.with_ids(fresh);
+                    }
                     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut ctx)));
                     let done = ctx.finish();
-                    session.scene.transforms_moved(done.moved);
+                    session.scene.transforms_moved(done.moved.clone());
                     if done.changed {
                         session.scene.note_changed();
                     }
                     let name = session.plugins.loaded[index].name().to_owned();
-                    tell(session, &name, &json!({"log": done.log}));
+                    let ids = |list: &[bayleaf_core::StableId]| list.iter().map(|o| json!(o.to_hex())).collect::<Vec<_>>();
+                    let made: Vec<Value> = done
+                        .made
+                        .iter()
+                        .map(|(id, new)| {
+                            let mut value = serde_json::to_value(new).unwrap_or_else(|_| json!({}));
+                            value["id"] = json!(id.to_hex());
+                            value
+                        })
+                        .collect();
+                    let answer = json!({"log": done.log, "made": made, "removed": ids(&done.removed), "rebuild": ids(&done.rebuild)});
+                    tell(session, &name, &answer);
+                    // As `call` does for the other calls.
+                    for path in &done.written {
+                        session.log(Level::Info, format!("[{name}] wrote {path}"));
+                    }
                     if ran.is_err() {
                         stop(session, index, format!("its system {system} failed (it panicked)"));
+                        break;
+                    }
+                    if let Err(why) = apply_answer(session, index, &answer) {
+                        stop(session, index, format!("its system {system} failed: {why}"));
                         break;
                     }
                 }
                 Run::Isolated(_) => {
                     let input = json!({
                         "call": "system", "name": system, "delta": f64::from(dt), "time": time,
+                        "fresh": fresh_id().ok().map(StableId::to_hex),
                         "granted": session.plugins.loaded[index].entry.granted.components,
                         "objects": sent(session, &session.plugins.loaded[index], false),
                     });
@@ -742,7 +909,7 @@ pub(crate) fn step(session: &mut Session, dt: f32) {
                         tell(session, &name, &answer);
                         match guest::failure(&answer) {
                             Some(why) => Err(why),
-                            None => apply(session, index, answer["changes"].as_array().map_or(&[][..], Vec::as_slice)),
+                            None => apply_answer(session, index, &answer),
                         }
                     });
                     if let Err(why) = outcome {
@@ -754,6 +921,7 @@ pub(crate) fn step(session: &mut Session, dt: f32) {
             }
         }
     }
+    geometry::follow(session);
 }
 
 /// The command `name` of the open project's running plugin `plugin`, with the plugin's place.
@@ -874,7 +1042,7 @@ fn run_current(session: &mut Session, params: &Value) -> Result<Value, CommandEr
 pub(crate) fn call_command(session: &mut Session, index: usize, command: &CommandPart, params: &Value, may_change: bool) -> Result<Value, CommandError> {
     let input = json!({
         "call": "command", "name": command.name, "params": if params.is_null() { json!({}) } else { params.clone() },
-        "delta": 0.0, "time": session.play_time(),
+        "delta": 0.0, "time": session.play_time(), "fresh": fresh_id().ok().map(StableId::to_hex),
         "granted": session.plugins.loaded[index].entry.granted.components,
         "objects": sent(session, &session.plugins.loaded[index], true),
     });
@@ -891,7 +1059,7 @@ pub(crate) fn call_command(session: &mut Session, index: usize, command: &Comman
     if let Some(why) = guest::failure(&answer) {
         return Err(CommandError::Failed(why));
     }
-    if !may_change && answer["changes"].as_array().is_some_and(|c| !c.is_empty()) {
+    if !may_change && ["changes", "made", "removed"].iter().any(|k| answer[*k].as_array().is_some_and(|c| !c.is_empty())) {
         let why = if command.changes {
             "it may change nothing here (a refresh, or a tool's pointer moving without a button down)"
         } else {
@@ -899,7 +1067,6 @@ pub(crate) fn call_command(session: &mut Session, index: usize, command: &Comman
         };
         return Err(CommandError::Failed(format!("{} changed the scene, but {why}", command.label)));
     }
-    apply(session, index, answer["changes"].as_array().map_or(&[][..], Vec::as_slice))
-        .map_err(|why| CommandError::Failed(format!("{}: {why}", command.label)))?;
+    apply_answer(session, index, &answer).map_err(|why| CommandError::Failed(format!("{}: {why}", command.label)))?;
     Ok(answer["result"].clone())
 }

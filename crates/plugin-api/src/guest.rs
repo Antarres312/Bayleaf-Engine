@@ -6,8 +6,10 @@
 //! on a copy the same way in both modes and their changes go through the engine's own edits.
 //!
 //! What a call is, as a value:
-//! `{call: "system" | "command" | "import", name, params, import: {source, folder, settings}, delta, time, granted: [key], objects: [{id, components: {key: value}}]}`.
-//! What it answers: `{ok, result, error, changes: [{id, component, value (null when taken away)}], log: [text], written: [path]}`.
+//! `{call: "system" | "command" | "import" | "geometry", name, params, import: {source, folder, settings}, object, delta, time, fresh, granted: [key], objects: [{id, components: {key: value}}]}`.
+//! A geometry call names the component in `name` and the object in `object`; `fresh` is the id the
+//! first object the call makes gets (it makes none without one).
+//! What it answers: `{ok, result, error, changes: [{id, component, value (null when taken away)}], log: [text], written: [path], made: [{id, name, parent, transform, components, others}], removed: [id], rebuild: [id]}`.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -79,8 +81,13 @@ pub fn call(plugin: &Plugin, input: &Value, read: ReadFn<'_>) -> Value {
 pub fn call_with(plugin: &Plugin, input: &Value, read: ReadFn<'_>, write: WriteFn<'_>) -> Value {
     match run(plugin, input, read, write) {
         Ok(answer) => answer,
-        Err(error) => json!({"ok": false, "error": error, "changes": [], "log": [], "written": []}),
+        Err(error) => failed(&error),
     }
+}
+
+/// The answer of a call that failed before it ran.
+fn failed(error: &str) -> Value {
+    json!({"ok": false, "error": error, "changes": [], "log": [], "written": [], "made": [], "removed": [], "rebuild": []})
 }
 
 fn run(plugin: &Plugin, input: &Value, read: ReadFn<'_>, write: WriteFn<'_>) -> Result<Value, String> {
@@ -112,6 +119,9 @@ fn run(plugin: &Plugin, input: &Value, read: ReadFn<'_>, write: WriteFn<'_>) -> 
     let (delta, time) = (input["delta"].as_f64().unwrap_or(0.0), input["time"].as_f64().unwrap_or(0.0));
     let mut host = GuestHost { granted: &granted, read, write };
     let mut ctx = Ctx::new(&mut world, &mut host, delta, time);
+    if let Some(fresh) = input["fresh"].as_str().and_then(|hex| Object::parse_hex(hex).ok()) {
+        ctx = ctx.with_ids(fresh);
+    }
     let result = match input["call"].as_str() {
         Some("system") => {
             let system = plugin.systems().iter().find(|s| s.name == name).ok_or_else(|| format!("the plugin has no system {name:?}"))?;
@@ -127,13 +137,35 @@ fn run(plugin: &Plugin, input: &Value, read: ReadFn<'_>, write: WriteFn<'_>) -> 
             let import: Import = serde_json::from_value(input["import"].clone()).map_err(|e| format!("the import does not read: {e}"))?;
             (importer.run)(&mut ctx, &import)
         }
-        _ => return Err("the call names no system, command or import".to_owned()),
+        Some("geometry") => {
+            let maker = plugin.geometry_makers().iter().find(|g| g.component == name).ok_or_else(|| format!("the plugin makes no geometry for {name:?}"))?;
+            let object = input["object"].as_str().and_then(|hex| Object::parse_hex(hex).ok()).ok_or("the call names no object")?;
+            (maker.run)(&mut ctx, object).map(|geometry| geometry.to_json())
+        }
+        _ => return Err("the call names no system, command, import or geometry".to_owned()),
     };
     let done = ctx.finish();
     let changes = changes(plugin, &world, &sent);
+    let ids = |list: &[Object]| list.iter().map(|o| o.to_hex()).collect::<Vec<_>>();
     Ok(match result {
-        Ok(result) => json!({"ok": true, "result": result, "changes": changes, "log": done.log, "written": done.written}),
-        Err(error) => json!({"ok": false, "error": error, "changes": [], "log": done.log, "written": done.written}),
+        Ok(result) => {
+            let made: Vec<Value> = done
+                .made
+                .iter()
+                .map(|(id, new)| {
+                    let mut value = serde_json::to_value(new).unwrap_or_else(|_| json!({}));
+                    value["id"] = json!(id.to_hex());
+                    value
+                })
+                .collect();
+            json!({
+                "ok": true, "result": result, "changes": changes, "log": done.log, "written": done.written,
+                "made": made, "removed": ids(&done.removed), "rebuild": ids(&done.rebuild),
+            })
+        }
+        Err(error) => {
+            json!({"ok": false, "error": error, "changes": [], "log": done.log, "written": done.written, "made": [], "removed": [], "rebuild": []})
+        }
     })
 }
 
@@ -211,7 +243,7 @@ pub fn call_buffer_with(plugin: &Plugin, len: i32, read: fn(&str) -> Result<Vec<
     };
     let out = match wire::decode(&bytes) {
         Ok(input) => call_with(plugin, &input, &mut |path| read(path), &mut |path, bytes| write(path, bytes)),
-        Err(error) => json!({"ok": false, "error": format!("the call does not read: {error}"), "changes": [], "log": [], "written": []}),
+        Err(error) => failed(&format!("the call does not read: {error}")),
     };
     answer(wire::encode(&out))
 }

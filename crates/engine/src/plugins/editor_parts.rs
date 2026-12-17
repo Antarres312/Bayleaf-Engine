@@ -15,7 +15,7 @@
 use bayleaf_core::StableId;
 use bayleaf_core::math::{DVec3, Vec3};
 use bayleaf_plugin_api::manifest::{ComponentDesc, FieldDesc, Manifest};
-use bayleaf_plugin_api::ui::{CardDesc, Hit, PanelDesc, Phase, Ray, Row, ToolEvent, Use, read_path};
+use bayleaf_plugin_api::ui::{CardDesc, Hit, PanelDesc, Phase, Ray, Row, Surface, ToolEvent, Use, read_path};
 use bayleaf_script::drawing::{Drawn, MAX_SHAPES, MAX_TEXT, Shape};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -116,6 +116,37 @@ pub fn hit(session: &Session, origin: DVec3, direction: DVec3) -> Option<Hit> {
     Some(Hit { point: point.to_array(), object: Some(object) })
 }
 
+/// Where the ray from `origin` along `direction` (in the world) first meets a surface of the scene
+/// as the views draw it: the triangles of models and basic shapes, terrains and the meshes plugins
+/// give, with the way the surface faces there and the object it belongs to.
+pub fn surface(session: &Session, origin: DVec3, direction: DVec3) -> Option<Surface> {
+    if !origin.is_finite() || !direction.is_finite() || direction.length_squared() < 1e-18 {
+        return None;
+    }
+    let mut materials = session.material_library();
+    let mut cache = bayleaf_render::assets::AssetCache::new();
+    let allow = |path: &std::path::Path| session.allowed(path, crate::confine::Access::Read).map_err(|e| e.to_string());
+    let mut assets =
+        bayleaf_render::FileAssets { base: session.script_dir(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+    let unit = direction.normalize();
+    let camera = bayleaf_render::CameraView::look_at_world(origin, origin + unit, 60.0, 1.0);
+    let options = bayleaf_render::FrameOptions {
+        show_grid: false,
+        selected: None,
+        time: 0.0,
+        shadows: bayleaf_render::ShadowSettings::DEFAULT,
+        effects: bayleaf_render::Effects::DEFAULT,
+    };
+    let frame = {
+        let mut posed = crate::animation::Posed::new(&mut assets, session);
+        bayleaf_render::extract_with(&session.scene, camera, options, &mut posed)
+    };
+    let ray = bayleaf_render::Ray { origin: (origin - frame.camera.origin).as_vec3(), direction: unit.as_vec3() };
+    let hit = bayleaf_render::surface::surface_hit(&frame.items, ray, &|_| false)?;
+    let point = frame.camera.origin + hit.point.as_dvec3();
+    Some(Surface { point: point.to_array(), normal: hit.normal.as_dvec3().normalize_or(DVec3::Y).to_array(), object: Some(hit.object) })
+}
+
 pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
@@ -123,7 +154,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "List Plugin Editor Parts",
             menu: "",
             shortcut: "",
-            params: "{plugin?}; returns {cards: [{plugin, component, label, refresh, rows}], panels: [{plugin, name, title, refresh, fields, rows}], tools: [{plugin, name, label, icon, hint, command, component, hover, options, rows}], running: {plugin: bool}}: the editor parts the project's plugins that are on add (docs/plugins.md), as their manifests describe them. A card shows a component of the plugin on the selected object; a panel opens from the Window menu (plugin.panel.show gives what it shows); a tool is on the Scene view's tool palette (plugin.tool.apply does what it does). Commands are the plugin's own (plugin id, a dot, the name)",
+            params: "{plugin?}; returns {cards: [{plugin, component, label, refresh, rows}], panels: [{plugin, name, title, refresh, fields, rows}], tools: [{plugin, name, label, icon, hint, command, component, hover, surface, options, rows}], running: {plugin: bool}}: the editor parts the project's plugins that are on add (docs/plugins.md), as their manifests describe them. A card shows a component of the plugin on the selected object; a panel opens from the Window menu (plugin.panel.show gives what it shows); a tool is on the Scene view's tool palette (plugin.tool.apply does what it does). Commands are the plugin's own (plugin id, a dot, the name)",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: crate::always,
@@ -156,7 +187,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Use Plugin Tool",
             menu: "",
             shortcut: "",
-            params: "{plugin, tool, phase: press|drag|release, ray: {origin: [x, y, z], direction: [x, y, z]}, hit?: {point, object?}, options?: {name: value}, selected?: [object id]}; returns {result, hit, draw}: what the tool does with one event of the pointer in the Scene view: its command gets the phase, the ray, what the ray meets (worked out from the ray when hit is not given), its options (checked, the missing at their defaults) and the selection, and changes the scene through the usual edits (an undo step; the editor merges a press, its drag and release into one). draw lists the shapes the tool draws in the Scene view until its next event. Not in play mode",
+            params: "{plugin, tool, phase: press|drag|release, ray: {origin: [x, y, z], direction: [x, y, z]}, hit?: {point, object?}, surface?: {point, normal, object?}, options?: {name: value}, selected?: [object id]}; returns {result, hit, surface, draw}: what the tool does with one event of the pointer in the Scene view: its command gets the phase, the ray, what the ray meets (worked out from the ray when hit is not given), for a tool that asks (surface) where it meets the triangles of models, terrains and plugins' meshes with the way they face there (worked out when not given), its options (checked, the missing at their defaults) and the selection, and changes the scene through the usual edits (an undo step; the editor merges a press, its drag and release into one). draw lists the shapes the tool draws in the Scene view until its next event. Not in play mode",
             prompt: Prompt::None,
             mutates: Mutates::Scene,
             enabled: not_playing,
@@ -167,7 +198,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Hover Plugin Tool",
             menu: "",
             shortcut: "",
-            params: "{plugin, tool, ray: {origin, direction}, hit?: {point, object?}, options?, selected?}; returns {result, hit, draw}: the pointer moving over the Scene view with no button down, for a tool that asks for it (hover): its command may change nothing, and answers what to draw where it would act",
+            params: "{plugin, tool, ray: {origin, direction}, hit?: {point, object?}, surface?: {point, normal, object?}, options?, selected?}; returns {result, hit, surface, draw}: the pointer moving over the Scene view with no button down, for a tool that asks for it (hover): its command may change nothing, and answers what to draw where it would act",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: not_playing,
@@ -219,7 +250,7 @@ fn list(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
             tools.push(json!({
                 "plugin": id, "name": tool.name, "label": tool.label, "icon": tool.icon, "hint": tool.hint,
                 "command": command_id(id, &tool.command), "component": (!tool.component.is_empty()).then(|| manifest.key(&tool.component)),
-                "hover": tool.hover, "options": tool.options, "rows": rows_json(id, &tool_rows(tool)),
+                "hover": tool.hover, "surface": tool.surface, "options": tool.options, "rows": rows_json(id, &tool_rows(tool)),
             }));
         }
     }
@@ -412,6 +443,8 @@ struct ToolParams {
     #[serde(default)]
     hit: Option<Hit>,
     #[serde(default)]
+    surface: Option<Surface>,
+    #[serde(default)]
     options: Value,
     #[serde(default)]
     selected: Vec<StableId>,
@@ -474,8 +507,25 @@ fn tool_event(session: &mut Session, p: ToolParams, phase: Phase) -> Result<Valu
         }
         None => hit(session, DVec3::from(p.ray.origin), DVec3::from(p.ray.direction)),
     };
+    let surface = match p.surface {
+        Some(given) => {
+            let normal = DVec3::from(given.normal);
+            if !finite(given.point) || !finite(given.normal) || (normal.length() - 1.0).abs() > 1e-3 {
+                return Err(CommandError::BadParams("surface takes a point of three finite numbers and a normal of unit length".to_owned()));
+            }
+            if let Some(object) = given.object.filter(|id| !session.scene.contains(*id)) {
+                return Err(CommandError::Failed(format!("no object {object} under the pointer")));
+            }
+            tool.surface.then_some(given)
+        }
+        None if tool.surface => {
+            super::geometry::follow(session);
+            surface(session, DVec3::from(p.ray.origin), DVec3::from(p.ray.direction))
+        }
+        None => None,
+    };
     let options = checked_fields(&tool.label, &tool.options, &p.options).map_err(CommandError::BadParams)?;
-    let event = ToolEvent { phase, ray: p.ray, hit, options, selected: p.selected };
+    let event = ToolEvent { phase, ray: p.ray, hit, surface, options, selected: p.selected };
     let params = serde_json::to_value(&event).map_err(|e| CommandError::Failed(e.to_string()))?;
     let (index, command) = super::command_named(session, &p.plugin, &tool.command)
         .ok_or_else(|| CommandError::Failed(format!("the plugin {} has no command {} running", p.plugin, tool.command)))?;
@@ -484,7 +534,7 @@ fn tool_event(session: &mut Session, p: ToolParams, phase: Phase) -> Result<Valu
     let shapes = shapes(&result).map_err(|why| CommandError::Failed(format!("{}: {why}", tool.label)))?;
     let draw: Vec<Value> = shapes.iter().map(shape_json).collect();
     session.plugins.tool_drawing = Some(ToolDrawing { plugin: p.plugin, tool: p.tool, shapes });
-    Ok(json!({"result": result, "hit": hit, "draw": draw}))
+    Ok(json!({"result": result, "hit": hit, "surface": surface, "draw": draw}))
 }
 
 /// The shapes a tool's answer asks to draw (`draw`), checked.

@@ -94,6 +94,11 @@ pub trait AssetSource {
     /// placed by `world` (the object in the frame's coordinates) and seen by `camera`. Without the
     /// terrain or splines module (the engine's features of those names), nothing.
     fn module_items(&mut self, _scene: &Scene, _object: StableId, _world: Mat4, _camera: &CameraView, _items: &mut Vec<DrawItem>) {}
+    /// Meshes made for `object` from data elsewhere than its components (a plugin's, made from its
+    /// component and files), in the object's own space; drawn like a model's. None by default.
+    fn given_meshes(&mut self, _object: StableId) -> Vec<Arc<GivenMesh>> {
+        Vec::new()
+    }
     /// The face of the font file at `path` (`.ttf`, `.otf`), with its atlas.
     fn font(&mut self, _path: &str) -> Option<bayleaf_assets::SharedFace> {
         None
@@ -120,6 +125,19 @@ pub trait AssetSource {
     }
     /// Something the frame could not draw as asked. A source that keeps warnings keeps it.
     fn warn(&mut self, _message: String) {}
+}
+
+/// A mesh made for an object from data elsewhere ([`AssetSource::given_meshes`]): its vertices in the
+/// object's own space, and how it looks.
+#[derive(Clone, Debug)]
+pub struct GivenMesh {
+    pub mesh: Arc<MeshData>,
+    /// A material asset (`.bmaterial`, from the project folder); `color`, `metallic` and
+    /// `roughness` when `None`.
+    pub material: Option<String>,
+    pub color: Vec4,
+    pub metallic: f32,
+    pub roughness: f32,
 }
 
 /// Reads materials, images and models from files, relative to `base`, through caches that
@@ -1485,6 +1503,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 push_parts(&mut items, item, model.as_ref());
             }
         }
+        given_items(id, world, assets, &mut items);
         if let Some(sprite) = scene.get::<Sprite>(id) {
             let model = world * Mat4::from_scale(Vec3::new(sprite.size[0], sprite.size[1], 1.0));
             // A Sprite Animation shows a frame of its sheet in place of the sprite's image.
@@ -1881,6 +1900,35 @@ pub fn item_bounds<'a>(items: impl Iterator<Item = &'a DrawItem>) -> Option<(Vec
 
 fn unit_box_corners() -> impl Iterator<Item = Vec3> {
     (0..8).map(|i| Vec3::new(if i & 1 == 0 { -0.5 } else { 0.5 }, if i & 2 == 0 { -0.5 } else { 0.5 }, if i & 4 == 0 { -0.5 } else { 0.5 }))
+}
+
+/// The items of the meshes made for `object` elsewhere ([`AssetSource::given_meshes`]), placed by
+/// `world`: drawn as models are.
+fn given_items(object: StableId, world: Mat4, assets: &mut dyn AssetSource, items: &mut Vec<DrawItem>) {
+    for given in assets.given_meshes(object) {
+        let material = given.material.as_deref().and_then(|path| assets.material(path));
+        let textures: Vec<_> = material.as_ref().map(|m| m.textures.iter().map(|path| assets.image(path)).collect()).unwrap_or_default();
+        items.push(DrawItem {
+            object,
+            shape: Shape::Cube,
+            model: world,
+            color: given.color,
+            metallic: given.metallic,
+            roughness: given.roughness,
+            unlit: false,
+            textures,
+            material,
+            mesh: Some(Arc::clone(&given.mesh)),
+            part: None,
+            additive: false,
+            look: Look::PLAIN,
+            uv_rect: WHOLE_IMAGE,
+            skin: None,
+            sprite: None,
+            fade: None,
+            text: None,
+        });
+    }
 }
 
 /// The nearest drawn object under a point in normalized device coordinates.

@@ -924,3 +924,53 @@ fn a_material_s_normal_bends_the_surface_only_when_given() {
     let compiled = compile(&linked).unwrap();
     assert!(compiled.surface.contains("bl_normal_map") && compiled.textures == ["bumps.png"], "{}", compiled.surface);
 }
+
+/// Gives one object a mesh of its own: a slope rising along X, made elsewhere than its components.
+struct Given(StableId, std::sync::Arc<crate::GivenMesh>);
+
+impl crate::AssetSource for Given {
+    fn material(&mut self, _: &str) -> Option<std::sync::Arc<crate::CompiledMaterial>> {
+        None
+    }
+    fn image(&mut self, _: &str) -> Option<std::sync::Arc<bayleaf_assets::Image>> {
+        None
+    }
+    fn model(&mut self, _: &str) -> Option<std::sync::Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn model_node(&mut self, _: &str, _: &str) -> Option<std::sync::Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn given_meshes(&mut self, object: StableId) -> Vec<std::sync::Arc<crate::GivenMesh>> {
+        if object == self.0 { vec![self.1.clone()] } else { Vec::new() }
+    }
+}
+
+#[test]
+fn a_given_mesh_is_drawn_and_met_like_a_model() {
+    let mut scene = Scene::new();
+    let ground = scene.create_object(None, "Ground").unwrap();
+    scene.set_component(ground, "transform", json!({"position": [10, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]})).unwrap();
+    let plain = scene.create_object(None, "Plain").unwrap();
+    let slope = bayleaf_assets::MeshData {
+        positions: vec![[-1.0, 0.0, -1.0], [1.0, 2.0, -1.0], [1.0, 2.0, 1.0], [-1.0, 0.0, 1.0]],
+        normals: vec![[0.0, 1.0, 0.0]; 4],
+        uvs: vec![[0.0; 2]; 4],
+        indices: vec![0, 2, 1, 0, 3, 2],
+        min: [-1.0, 0.0, -1.0],
+        max: [1.0, 2.0, 1.0],
+        ..(*crate::mesh::shape_mesh(bayleaf_scene::components::Shape::Cube)).clone()
+    };
+    let given = crate::GivenMesh { mesh: std::sync::Arc::new(slope), material: None, color: bayleaf_core::math::Vec4::ONE, metallic: 0.0, roughness: 0.5 };
+    let camera = CameraView::look_at(Vec3::new(10.0, 10.0, 0.0), Vec3::new(10.0, 0.0, 0.0), 60.0, 1.0);
+    let frame = crate::extract_with(&scene, camera, OPTIONS, &mut Given(ground, std::sync::Arc::new(given)));
+    let drawn: Vec<_> = frame.items.iter().filter(|i| i.mesh.is_some()).map(|i| i.object).collect();
+    assert_eq!(drawn, [ground], "only the object given a mesh draws one");
+    assert!(!frame.items.iter().any(|i| i.object == plain));
+    // Straight down onto the slope's middle: it meets the triangles, tilted toward -X.
+    let ray = crate::Ray { origin: Vec3::new(10.0, 10.0, 0.0) - frame.camera.origin.as_vec3(), direction: Vec3::NEG_Y };
+    let hit = crate::surface::surface_hit(&frame.items, ray, &|_| false).expect("the ray meets the given mesh");
+    assert_eq!(hit.object, ground);
+    assert!((hit.point.y + frame.camera.origin.y as f32 - 1.0).abs() < 1e-3, "a height of 1 in the slope's middle: {:?}", hit.point);
+    assert!(hit.normal.x < -0.1 && hit.normal.y > 0.1, "it faces up the slope's way: {:?}", hit.normal);
+}

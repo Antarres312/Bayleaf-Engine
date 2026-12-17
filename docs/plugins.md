@@ -154,8 +154,8 @@ The crate is a plain library depending on `bayleaf-plugin-api`, by path to the e
 - `reach` is what it asks to reach when isolated beyond its own components: `projectFiles`
   (reading the project's files), `writeProjectFiles` (writing them), `components` (other modules'
   components by key, read and changed). `network` is accepted but cannot be granted yet.
-- Manifest version 2 added `nodes`, `importers` and `writeProjectFiles`; version 1 manifests still
-  read.
+- Manifest version 2 added `nodes`, `importers` and `writeProjectFiles`, version 3 a tool's
+  `surface`; older manifests still read.
 - Each component's `fields` describe its values: `type` is `number`, `whole`, `bool`, `text`,
   `choice` (with `choices`), `vector` (three numbers), `color` (four, 0 to 1), `object` (an
   object's id) or `file` (a path in the project); `min` and `max` clamp numbers. The editor shows,
@@ -209,7 +209,9 @@ checked against the importer's fields; setting them imports the file again.
 folder, making its folders, for importers, commands and systems alike. Every write is checked as a
 command's are (inside the project, and inside the write roots of an agent's request), never into a
 hidden file or folder or over the project file, and is logged. Written files are not undone with
-the scene's edits. The network cannot be granted yet: no part of the engine passes plugins a way to
+the scene's edits. Files are bytes both ways, so binary data (a height map, say) is read with
+`read_file` and written with `write_file` as text is, up to 64 MB a file; `plugins/ground` keeps its
+heights as 16-bit numbers in a file of its own. The network cannot be granted yet: no part of the engine passes plugins a way to
 it, and `project.plugin.set` refuses it, saying so.
 
 **The code.** Each component is a `serde` type with `Default` that implements
@@ -217,7 +219,8 @@ it, and `project.plugin.set` refuses it, saying so.
 step of play; a command is a `fn(&mut Ctx, &Value) -> Result<Value, String>`. `Ctx` gives the
 step's `delta()` and `time()`, `each::<C>` and `each_moving::<C>` (each component in place, with
 its object's transform), `get`, `get_mut`, `add`, `remove`, `transform`, `set_transform`, `other`
-and `set_other` (granted components), `read_file` (granted project files) and `log`. The crate
+and `set_other` (granted components), `read_file` (granted project files), `spawn`, `despawn` and
+`rebuild` (below) and `log`. The crate
 ends with `bayleaf_plugin_api::export!(plugin);`, where `plugin()` returns
 `Plugin::new("example.spinner").component::<Spin>().system("spin", spin).command(...)`.
 
@@ -225,7 +228,38 @@ The same code runs both ways. Built in, `Ctx` reaches the ECS world directly. Is
 sends the objects with the plugin's components (and their transforms and the granted components)
 into the sandbox, and applies what changed. A command runs on a copy either way and its changes go
 through the scene's edits, so it is one undo step; a system's changes in play mode are not recorded.
-Test a plugin both ways, as `crates/engine/tests/it` does for the example.
+Test a plugin both ways, as `crates/engine/tests/it` does for the examples.
+
+**Making and taking away objects.** `ctx.spawn(NewObject::named("Rock").under(parent).at(transform)
+.with(rock).with_other("light", value))` makes an object with a name, a parent (or none, at the top),
+a transform, the plugin's own components (checked against their fields) and granted others'
+components. It answers the object's id at once, from ids the engine gives each call, so the call can
+place children under it; the object is made when the call ends. `ctx.despawn(object)` takes an
+object (and its children) away when the call ends; a plugin takes away only objects with one of its
+components. A command's objects, made and taken away, are one undo step with the rest of its
+changes; a command that says it changes nothing may do neither. At most 10,000 objects a call; names
+of 200 characters at most, without control characters.
+
+**Geometry.** `.geometry::<Patch>(patch_geometry)` makes geometry for each object with the
+component: a `fn(&mut Ctx, Object) -> Result<Geometry, String>` giving a `geometry::Mesh`
+(`positions`, `normals` and `uvs`, which may be left empty, `indices`, a `material` path in the
+project, `color`, `metallic`, `roughness`), which the Scene view, the Game view, `scene.render` and
+games draw as they draw models (the render extract takes it through its asset source, so it stays
+apart from the GPU), and a `geometry::Collider`, which physics (the 3D Physics module) uses in place
+of the object's own Collider as a fixed body: `Heights` (a grid of `samples` by `samples` heights,
+0 to 1, rows along Z, centred on the object, `size` across, tall and deep, with `holes` by cell) or
+`Triangles`. The engine checks what it gives (counts, indices in range, finite numbers; at most
+524,288 vertices and 1,025 samples a side) and asks again only when the component's value changes,
+the plugin is loaded again, or a call asks with `ctx.rebuild(object)` (after writing the files the
+geometry is made from). It asks after each command and step of play, the same way isolated and built
+in; making geometry may change nothing. A collider made during play is used from the next play.
+`plugin.geometry {id?}` lists what was made for each object and why not, where it was not.
+
+**Where the pointer meets the surface.** A tool with `"surface": true` gets a `surface` in its
+events: the `point` where the ray meets the triangles of what is drawn (models, basic shapes,
+terrains and plugins' meshes), the `normal` there and the `object`, so a brush can follow ground
+and face the way it does. The editor finds it from the frame it drew; `plugin.tool.apply` and
+`plugin.tool.hover` take one as `surface` or find it from the ray.
 
 **In a project.** Project Settings > Modules > Plugins (or the commands): add the folder
 (`project.plugin.add {path}`), turn it on (`project.plugin.set {id, on: true}`), grant what it asks
@@ -313,8 +347,10 @@ building it with plugins compiled in (for WebAssembly, then wasm-bindgen) is not
 
 **Not yet** (later parts of M17): the network, an upgrade step for plugin node kinds, the
 Inspector's editor for a plugin import's settings (the commands set them), and web games with
-plugins. What Terrain
-needs before it can move onto the API: its height maps as files a plugin writes, drawing (the
-render extract has no hook for a plugin's meshes), colliders for physics, and for its brushes a
-ground hit (a tool's hit is the box or sphere an object is picked by, with no surface normal) and
-a way to make objects (`Ctx` has no spawn).
+plugins. Terrain has what it needs to move onto the API (the example `plugins/ground` uses each
+piece: binary height maps it writes, meshes drawn, height-field and triangle colliders, a tool told
+where the pointer meets the surface, objects made and taken away); moving it is the next step. What
+the API still leaves out for it: written files are not undone with the scene's edits (Terrain's
+own brushes undo their strokes), a collider made during play is not given to the running physics
+world, and geometry goes through the call's encoded answer whole, so a mesh is made again whole
+when its data changes (no chunks or levels of detail).

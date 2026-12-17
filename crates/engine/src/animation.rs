@@ -290,6 +290,9 @@ impl bayleaf_render::AssetSource for Posed<'_> {
         #[cfg(not(any(feature = "terrain", feature = "splines")))]
         let _ = (scene, object, world, camera, items);
     }
+    fn given_meshes(&mut self, object: StableId) -> Vec<Arc<bayleaf_render::GivenMesh>> {
+        crate::plugins::geometry::meshes(self.session, object)
+    }
 }
 
 /// Object `id`'s skeleton and the pose its player gives it now; `None` without a model's player.
