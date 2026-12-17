@@ -1,0 +1,25 @@
+{
+  "format": "bayleaf.plugin",
+  "manifest": 1,
+  "id": "example.spinner",
+  "name": "Spinner",
+  "version": "0.1.0",
+  "description": "Turns objects about an axis at a speed, and counts how far they turned.",
+  "author": "Bayleaf Engine contributors",
+  "api": ["0.1"],
+  "editor": "wasm",
+  "reach": { "projectFiles": true },
+  "components": [
+    {
+      "name": "spin",
+      "label": "Spin",
+      "menu": "Motion/Spin",
+      "description": "Turns its object about an axis while the game plays.",
+      "fields": [
+        { "name": "speed", "type": "number", "default": 90, "min": -1440, "max": 1440, "hint": "Degrees a second; below 0 turns the other way" },
+        { "name": "axis", "type": "choice", "choices": ["x", "y", "z"], "default": "y", "hint": "The axis it turns about" },
+        { "name": "turned", "type": "number", "default": 0, "min": 0, "hint": "Degrees turned since play started" }
+      ]
+    }
+  ]
+}

@@ -284,6 +284,10 @@ impl Scene {
                             }
                         }
                     }
+                    // What is left are plugins' components kept as written.
+                    components.retain(|key, _| crate::registry::is_plugin_key(key));
+                    let kept = crate::registry::PluginComponents(components);
+                    self.world.insert(entity, kept).map_err(|e| SceneError::Internal(e.to_string()))?;
                     self.parents.insert(*id, before.parent);
                     self.transform_written(*id);
                 }

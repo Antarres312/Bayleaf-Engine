@@ -173,6 +173,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"path": "../../outside.bscene", "pick": "both"}),
         json!({"cli": "../../etc", "attributes": 1}),
         json!({"undo": -1, "redo": "all", "steps": u64::MAX}),
+        json!({"id": "../../etc", "path": "../../outside", "on": "yes", "mode": "root", "grant": {"components": ["../../etc"], "network": true}, "trust": 5}),
+        json!({"id": "example.spinner", "path": "C:/Windows", "on": true, "mode": "builtin", "trust": true, "build": true, "folder": "C:/Windows"}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {

@@ -1,9 +1,10 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask", "bench", "bench/physics"]
-# Example game scripts build for WebAssembly in their own workspace (`cargo xtask scripts`), as do
+# Example game scripts and plugins build for WebAssembly in their own workspaces (`cargo xtask
+# scripts`, `cargo xtask plugins`), as do
 # the benchmark's scripts and its small runtimes (bench/README.md).
-exclude = ["scripts", "bench/scripts", "bench/runtime/rust", "bench/runtime/wasm-host"]
+exclude = ["scripts", "plugins", "bench/scripts", "bench/runtime/rust", "bench/runtime/wasm-host"]
 
 [workspace.package]
 version = "0.5.0"
@@ -34,6 +35,7 @@ bayleaf-particles = { path = "crates/particles" }
 bayleaf-streaming = { path = "crates/streaming" }
 bayleaf-navigation = { path = "crates/navigation" }
 bayleaf-terrain = { path = "crates/terrain" }
+bayleaf-plugin-api = { path = "crates/plugin-api" }
 bayleaf-engine = { path = "crates/engine" }
 bayleaf-ui-egui = { path = "crates/ui-egui" }
 bayleaf-automation = { path = "crates/automation" }

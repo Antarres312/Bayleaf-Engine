@@ -53,6 +53,7 @@ mod packs_view;
 pub mod personalization;
 mod placing;
 mod plane_panel;
+mod plugins_view;
 pub mod pointer_lock;
 mod profiler_view;
 mod project;

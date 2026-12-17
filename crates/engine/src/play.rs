@@ -1240,6 +1240,8 @@ fn step_parts(session: &mut Session, dt: f32) {
         apply_requests(session);
         // Behaviour trees decide after the scripts, and steer their objects before physics moves them.
         timed(session, Part::Scripts, |session| crate::behaviour::step(session, dt));
+        // The project's plugins' systems, after the scripts and behaviour trees decided.
+        timed(session, Part::Scripts, |session| crate::plugins::step(session, dt));
         crate::navigation::step(session, dt);
         crate::spline_play::follow(session, dt);
         // Keyframe Animations pose their parts after the scripts asked to play or stop them.

@@ -631,12 +631,14 @@ dependencies = [
  "bayleaf-audio",
  "bayleaf-behaviour",
  "bayleaf-core",
+ "bayleaf-ecs",
  "bayleaf-gameplay",
  "bayleaf-graph",
  "bayleaf-interface",
  "bayleaf-navigation",
  "bayleaf-particles",
  "bayleaf-physics",
+ "bayleaf-plugin-api",
  "bayleaf-render",
  "bayleaf-render2d",
  "bayleaf-render3d",
@@ -646,6 +648,7 @@ dependencies = [
  "bayleaf-streaming",
  "bayleaf-terrain",
  "craft-fonts-build",
+ "example-spinner",
  "miniz_oxide 0.8.9",
  "png",
  "serde",
@@ -654,6 +657,7 @@ dependencies = [
  "thiserror 2.0.21",
  "toml_edit",
  "trash",
+ "wasmi",
  "wat",
 ]
 
@@ -737,6 +741,17 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "wgpu",
+]
+
+[[package]]
+name = "bayleaf-plugin-api"
+version = "0.1.0"
+dependencies = [
+ "bayleaf-core",
+ "bayleaf-ecs",
+ "bayleaf-scene",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2060,6 +2075,14 @@ checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
  "event-listener",
  "pin-project-lite",
+]
+
+[[package]]
+name = "example-spinner"
+version = "0.1.0"
+dependencies = [
+ "bayleaf-plugin-api",
+ "serde",
 ]
 
 [[package]]
@@ -6714,6 +6737,7 @@ name = "xtask"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "bayleaf-core",
  "serde_json",
  "toml 0.9.12+spec-1.1.0",
 ]

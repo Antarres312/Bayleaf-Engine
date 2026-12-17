@@ -35,9 +35,10 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// with Music, Effects and Voices in it); version 23 the pictures and sounds read in place of others
 /// per language (`settings.text.files`, see `crate::language_files`); version 24 the game's fonts:
 /// the one its text draws in and one for each language that needs its own (`settings.text.font`,
-/// `settings.text.fonts`).
+/// `settings.text.fonts`); version 25 the project's plugins, each with its folder, whether it is on,
+/// how it runs in the editor and what it was granted (`plugins`, see `crate::plugins`).
 /// Older files still open; opening one moves its actions and writes the shapes' files it lacks.
-pub(crate) const PROJECT_VERSION: u32 = 24;
+pub(crate) const PROJECT_VERSION: u32 = 25;
 /// The first project version whose projects hold the basic shapes' files.
 const SHAPES_SINCE: u32 = 20;
 /// The modules a list written before they existed gains, as what they hold was always on then:
@@ -66,6 +67,9 @@ pub struct ProjectFile {
     /// path relative to the project folder (`crate::folder_styles`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub folders: crate::folder_styles::FolderStyles,
+    /// The project's plugins (`crate::plugins`), in the order they were added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<crate::plugins::Entry>,
 }
 
 /// Settings for the whole project. Play mode reads them when it starts.
@@ -761,6 +765,7 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         modules: Some(modules),
         packs: crate::packs::Packs::default(),
         folders: Default::default(),
+        plugins: Vec::new(),
     };
     write(&format!("{file_stem}.{PROJECT_EXTENSION}"), &serde_json::to_string_pretty(&project).unwrap_or_default())?;
     let scene_text = match start.map_or(crate::modules::StartScene::Lit, |s| s.scene) {

@@ -28,6 +28,7 @@ fn main() -> anyhow::Result<()> {
     match std::env::args().nth(1).as_deref() {
         Some("layers") => check_layers(&workspace_root()?),
         Some("scripts") => build_scripts(&workspace_root()?),
+        Some("plugins") => build_plugins(&workspace_root()?),
         Some("licences") => licences::check(&workspace_root()?, std::env::args().any(|a| a == "--write")),
         Some("players") => build_players(&workspace_root()?, std::env::args().any(|a| a == "--release")),
         Some("web-player") => web::build_player(&workspace_root()?, std::env::args().any(|a| a == "--dev")),
@@ -36,7 +37,7 @@ fn main() -> anyhow::Result<()> {
             let port = std::env::args().nth(3).map(|p| p.parse()).transpose().context("the port is a number")?.unwrap_or(8000);
             web::serve(Path::new(&folder), port)
         }
-        _ => bail!("usage: cargo xtask layers | scripts | licences [--write] | web-player | players [--release] | serve <folder> [port]"),
+        _ => bail!("usage: cargo xtask layers | scripts | plugins | licences [--write] | web-player | players [--release] | serve <folder> [port]"),
     }
 }
 
@@ -99,6 +100,32 @@ fn build_scripts(root: &Path) -> anyhow::Result<()> {
     if copied == 0 {
         bail!("no .wasm files were built in {}", built.display());
     }
+    Ok(())
+}
+
+/// Builds each example plugin in `plugins/` (a folder with `plugin.json`) to WebAssembly, as a
+/// project's Build Plugin does (`project.plugin.build`), into `plugins/target`.
+fn build_plugins(root: &Path) -> anyhow::Result<()> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut built = 0;
+    for entry in std::fs::read_dir(root.join("plugins")).context("reading plugins/")? {
+        let folder = entry?.path();
+        if !folder.join("plugin.json").is_file() {
+            continue;
+        }
+        let status = std::process::Command::new(&cargo)
+            .args(["rustc", "--release", "--lib", "--crate-type", "cdylib", "--target", SCRIPT_TARGET, "--manifest-path"])
+            .arg(folder.join("Cargo.toml"))
+            .env("CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS", "--cfg getrandom_backend=\"wasm_js\"")
+            .status()
+            .context("could not run cargo")?;
+        if !status.success() {
+            bail!("building {} failed; if the target is missing, run: rustup target add {SCRIPT_TARGET}", folder.display());
+        }
+        println!("plugins: {}", folder.display());
+        built += 1;
+    }
+    println!("plugins: {built} built in {}", root.join("plugins").join("target").join(SCRIPT_TARGET).join("release").display());
     Ok(())
 }
 

@@ -1091,7 +1091,14 @@ What a larger 3D scene needs to stay fast and look finished.
   versions, needs and what it asks to reach; a warning before code runs built in; a safe start
   without built-in plugins; licences checked when a plugin is turned on. In order: components,
   systems and commands; graph nodes (the framework above); importers; editor parts described as
-  data the editor draws.
+  data the editor draws. (Done for part 1: `bayleaf-plugin-api` 0.1, the manifest, components described by
+  their fields, systems and commands, isolated with grants and reloading, built in through the native
+  API, Project Settings > Modules > Plugins, the `project.plugin*` commands, export into the native
+  player, the example `plugins/spinner` tested both ways. Left: the editor building itself with its
+  built-in plugins and restarting in that build (the build is written and run by
+  `project.plugins.buildEditor`, not yet from opening a project, with progress), web games with
+  plugins, an exported game's notice of their licences, the network grant, graph nodes, importers,
+  editor parts, and Terrain on the API.)
 - **Undo for very large scenes.** Steps that store each command's inverse instead of a snapshot of the
   whole scene (an open question in `docs/vision.md`). (Done: the scene records how each object,
   component, hierarchy place and its settings were the first time an edit touches them

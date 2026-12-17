@@ -303,7 +303,7 @@ enum Target {
     Player { program: PathBuf, icon: Option<PathBuf> },
     /// A player built with the game's Rust scripts in, in the workspace `folder`, from the engine's
     /// source in `engine`, with the `modules` the project uses and the game's icon (an image).
-    Native { engine: PathBuf, folder: PathBuf, icon: Option<PathBuf>, modules: Vec<&'static str> },
+    Native { engine: PathBuf, folder: PathBuf, icon: Option<PathBuf>, modules: Vec<&'static str>, plugins: Vec<crate::plugins::build::Source> },
     /// The web player, from its folder.
     Web { player: PathBuf },
 }
@@ -350,7 +350,12 @@ pub fn prepare(session: &Session, params: &Value) -> Result<Job, CommandError> {
         None => {
             let engine = crate::native_export::engine_source().ok_or_else(|| CommandError::Said(crate::msg!("the engine's source is not found")))?;
             let folder = session.allowed(&project.join(".build").join("native").join(platform.code()), Access::Write)?;
-            Target::Native { engine, folder, icon: game_icon_path(session, &project), modules: crate::modules::used(session) }
+            // The project's plugins that are on, built into the game whatever runs them in the editor.
+            let plugins = crate::plugins::builtin_sources(session, true);
+            for plugin in &plugins {
+                session.allowed(&plugin.folder, Access::Read)?;
+            }
+            Target::Native { engine, folder, icon: game_icon_path(session, &project), modules: crate::modules::used(session), plugins }
         }
     };
     Ok(Job { name, project, out, platform, mode, target, wait: p.wait })
@@ -524,12 +529,14 @@ pub fn run(job: &Job, report: &mut dyn FnMut(&Progress), stop: &AtomicBool) -> R
             std::fs::write(&pack, &game).map_err(|e| CommandError::Said(crate::msg!("cannot write {pack}: {e}", pack = pack.display(), e = e)))?;
             program
         }
-        Target::Native { engine, folder, icon, modules } => {
+        Target::Native { engine, folder, icon, modules, plugins } => {
             // The workspace that builds the player with the game's Rust scripts in.
             steps.at(Step::Writing, 0, 0, "");
             // The program's icon: the game's, else the engine's logo.
             let icon = icon.as_deref().and_then(image_icon_data).or_else(|| image_icon_data(&engine.join("assets").join("brand").join("bayleaf-logo.png")));
-            let plan = crate::native_export::prepare(engine, project, &natives, modules, folder, &program, &game).map_err(CommandError::Failed)?;
+            let plan =
+                crate::native_export::prepare(engine, project, crate::native_export::BuiltIn { scripts: &natives, plugins }, modules, folder, &program, &game)
+                    .map_err(CommandError::Failed)?;
             crate::native_export::set_icon(folder, icon.as_deref()).map_err(CommandError::Failed)?;
             let built = if job.wait {
                 let stop = steps.stop;
@@ -896,6 +903,11 @@ pub fn chosen_mode(session: &Session, platform: Platform) -> ScriptMode {
 fn for_game(text: &str, platform: Platform, mode: ScriptMode, start: &str) -> Result<String, String> {
     let mut project: crate::project_cmds::ProjectFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
     project.settings.game.script_modes.insert(platform, mode);
+    // A game has its plugins built in: it runs them so, and asks no one to trust them.
+    for plugin in project.plugins.iter_mut().filter(|p| p.on) {
+        plugin.mode = crate::plugins::Mode::Builtin;
+        plugin.trusted = true;
+    }
     if !start.is_empty() {
         project.main_scene = start.to_owned();
     }
@@ -1308,7 +1320,9 @@ pub fn check(session: &Session, platform: Platform, mode: ScriptMode, player: Op
     for (severity, message) in system_findings(session, platform, player) {
         found(severity, message, None);
     }
-    for (severity, message) in player_findings(session, &project, platform, mode, player) {
+    // What the player needs, and the plugins built into it.
+    let plugins = crate::plugins::export_findings(session, platform == Platform::Web, mode == ScriptMode::Native);
+    for (severity, message) in player_findings(session, &project, platform, mode, player).into_iter().chain(plugins) {
         found(severity, message, None);
     }
     // The scene the game starts with, and the scenes it takes along.
@@ -1379,7 +1393,8 @@ pub fn check(session: &Session, platform: Platform, mode: ScriptMode, player: Op
     while let Some(folder) = pending.pop() {
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
             let path = entry.path();
-            if !path.is_dir() {
+            // A plugin's folder (`crate::plugins`) holds a crate too, but it is no script.
+            if !path.is_dir() || path.join("plugin.json").is_file() {
                 continue;
             }
             if path.join("Cargo.toml").is_file() {

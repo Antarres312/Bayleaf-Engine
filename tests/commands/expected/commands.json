@@ -3095,5 +3095,64 @@
     "params": "{id?, selected?}; returns {drawings: [{object, name, script, kind, ..., color}]}: the shapes scripts draw for a frame now, as the Scene view draws them, in world space (in play, what the last step drew and the drawing events draw; outside play, what the drawing events draw, without starting the scripts). id: only that object's; selected: objects that count as selected, whose On Draw Selected events run too. kind is line {from, to}, ray {from, direction}, arrow {from, to}, wireBox {center, size}, wireSphere {center, radius}, wireCircle {center, normal, radius}, point {at, size} or text {at, text}; color is red, green, blue and opacity from 0 to 1",
     "prompt": "none",
     "enabled": true
+  },
+  {
+    "id": "project.plugins",
+    "label": "Project Plugins",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; returns {api, safeStart, plugins: [{id, name, version, description, author, path, on, mode (isolated or builtin), suggested, running, failure, needs, asks (what it asks to reach: projectFiles, network, components), granted, trusted, built (its WebAssembly is built), builtIn (this program has it compiled in), components: [{key, label, menu, description, fields}], systems, commands}], problems, editor: {available, note}}: the open project's plugins (docs/plugins.md), whether each runs and why not, and what the scene keeps of plugins that do not run",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "project.plugin.add",
+    "label": "Add Plugin",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, on?: bool, mode?: isolated|builtin, grant?: {projectFiles?, components?}, trust?: bool}: adds the plugin whose folder (with plugin.json and its crate) is path to the project, off unless on is given; the other params are project.plugin.set's",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; plugins are added to a project"
+  },
+  {
+    "id": "project.plugin.remove",
+    "label": "Remove Plugin",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id}: takes the plugin off the project's list; what scenes hold of its components is kept as written and reported",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; plugins are added to a project"
+  },
+  {
+    "id": "project.plugin.set",
+    "label": "Change Plugin",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, on?: bool, mode?: isolated|builtin, grant?: {projectFiles?: bool, components?: [key]}, trust?: bool}: turns the plugin on or off for the project, chooses how it runs in the editor (isolated: WebAssembly in a sandbox; builtin: compiled into the editor, with every right the editor has, which needs trust: true and licences on the list games may ship), and grants what it asks to reach (never more than its manifest asks). Returns the plugin as project.plugins lists it",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; plugins are added to a project"
+  },
+  {
+    "id": "project.plugin.build",
+    "label": "Build Plugin",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id}: builds the plugin to WebAssembly (needs Rust and its wasm32-unknown-unknown target) into the project's .build/plugins, then loads it again. Takes a while the first time",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; plugins are added to a project"
+  },
+  {
+    "id": "project.plugins.buildEditor",
+    "label": "Build Editor with Plugins",
+    "menu": "",
+    "shortcut": "",
+    "params": "{folder?, build?: bool}: writes the Cargo workspace of an editor with the project's built-in plugins compiled in, kept per set of plugins (in folder, else ~/.bayleaf/editors/<set>), and with build: true builds it (many minutes the first time). Returns {folder, program, set, plugins, built, note}. Restarting in it from the editor is not available yet: start the program it builds yourself",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; plugins are added to a project"
   }
 ]
