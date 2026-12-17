@@ -566,7 +566,8 @@ fn shapes(answer: &Value) -> Result<Vec<Drawn>, String> {
             {
                 return Err(format!("a text it drew is longer than {MAX_TEXT} bytes or holds control characters"));
             }
-            Ok(Drawn { object: StableId::from_u128(0), index: 0, shape, color: color.map(|c| c.clamp(0.0, 1.0)) })
+            // A tool's shapes always show whole, as the tools' own handles do: no line style.
+            Ok(Drawn { object: StableId::from_u128(0), index: 0, shape, color: color.map(|c| c.clamp(0.0, 1.0)), style: Default::default() })
         })
         .collect()
 }

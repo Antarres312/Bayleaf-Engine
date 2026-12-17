@@ -72,6 +72,54 @@ pub const KIND_BOX: i32 = 3;
 pub const KIND_SPHERE: i32 = 4;
 pub const KIND_CIRCLE: i32 = 5;
 pub const KIND_POINT: i32 = 6;
+/// `draw`'s kind keeps the shape in its low 8 bits and the line style above them
+/// ([`LineStyle::of`]): `kind | style << STYLE_SHIFT`. Modules built before styles give 0 there.
+pub const STYLE_SHIFT: u32 = 8;
+
+/// How a drawn shape's lines show where a surface covers them in the Scene view. Text always
+/// shows whole, so it stays readable, and has no style.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LineStyle {
+    /// Solid where seen; fainter and dashed where a surface covers it (a point: hollow).
+    #[default]
+    DashedWhenHidden,
+    /// Never dashed; fainter where a surface covers it, so covered and seen still differ.
+    Solid,
+    /// Always dashed (a point: hollow); fainter where a surface covers it.
+    Dashed,
+}
+
+impl LineStyle {
+    /// The ABI's styles, in order of their numbers.
+    pub const ALL: [LineStyle; 3] = [LineStyle::DashedWhenHidden, LineStyle::Solid, LineStyle::Dashed];
+
+    /// The shape kind and the style a `draw` kind holds ([`STYLE_SHIFT`]); a style number the host
+    /// does not know draws in the default style.
+    pub fn of(kind: i32) -> (i32, LineStyle) {
+        let style = kind >> STYLE_SHIFT;
+        let shape = kind & ((1 << STYLE_SHIFT) - 1);
+        (shape, usize::try_from(style).ok().and_then(|s| Self::ALL.get(s).copied()).unwrap_or_default())
+    }
+
+    /// Its number in the ABI.
+    pub const fn number(self) -> i32 {
+        match self {
+            LineStyle::DashedWhenHidden => 0,
+            LineStyle::Solid => 1,
+            LineStyle::Dashed => 2,
+        }
+    }
+
+    /// Its English name, as visual scripts' Line Style setting and the docs say it.
+    pub const fn label(self) -> &'static str {
+        match self {
+            LineStyle::DashedWhenHidden => "Dashed When Hidden",
+            LineStyle::Solid => "Solid",
+            LineStyle::Dashed => "Dashed",
+        }
+    }
+}
 
 impl Shape {
     /// The shape `draw` describes: its kind, two points (or a point and a direction or size) and a
@@ -91,7 +139,7 @@ impl Shape {
     }
 }
 
-/// A shape one script drew, with its colour (red, green, blue, opacity, each 0 to 1).
+/// A shape one script drew, with its colour (red, green, blue, opacity, each 0 to 1) and line style.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Drawn {
     pub object: StableId,
@@ -99,6 +147,8 @@ pub struct Drawn {
     pub index: usize,
     pub shape: Shape,
     pub color: [f32; 4],
+    /// Unused for text, which always shows whole.
+    pub style: LineStyle,
 }
 
 /// What a store keeps of the drawing of the objects it runs, between the host's sweeps.
@@ -125,7 +175,7 @@ impl Default for Pad {
 impl Pad {
     /// Keeps a shape of `object`'s script at `index` (slot `slot` of its store), unless that one
     /// already drew its fill since counting started. Whether it was kept.
-    pub(crate) fn add(&mut self, slot: usize, object: StableId, index: usize, shape: Shape, color: [f32; 4]) -> bool {
+    pub(crate) fn add(&mut self, slot: usize, object: StableId, index: usize, shape: Shape, (color, style): ([f32; 4], LineStyle)) -> bool {
         if !self.on {
             return false;
         }
@@ -142,7 +192,7 @@ impl Pad {
             return false;
         }
         *count += 1;
-        self.shapes.push(Drawn { object, index, shape, color });
+        self.shapes.push(Drawn { object, index, shape, color, style });
         self.drew.store(true, Ordering::Relaxed);
         true
     }

@@ -309,7 +309,8 @@ deep at most).
   It changes the scene through `Ctx` as any command does; in the editor a press, its drags and its
   release are one undo step, and Enter on the focused view uses the tool in the view's middle. It
   may answer `{"draw": [...]}` with the shapes scripts draw (`ui::Draw` builds them), shown while the
-  tool is in use. A hover must change nothing.
+  tool is in use. They are the tool's handles and cursors, so like the editor's own tools' they show
+  whole where a surface covers them, never fainter or dashed. A hover must change nothing.
 - A refresh command must say it changes nothing (`changes: false`); every command a part names must
   be the plugin's. Both are checked when the plugin loads, as the rows are.
 

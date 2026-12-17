@@ -430,6 +430,11 @@ const fn action(kind: &'static str, label: &'static str, description: &'static s
     NodeDef { kind, label, category: "Actions", description, inputs, outputs: &[THEN], settings: &[], unique: false, ..NodeDef::BASE }
 }
 
+/// A drawing node that draws lines or a dot: an action with a Line Style ([`drawing::LINE_STYLE`]).
+const fn draw_action(kind: &'static str, label: &'static str, description: &'static str, inputs: &'static [PinDef]) -> NodeDef {
+    NodeDef { settings: &[drawing::LINE_STYLE], ..action(kind, label, description, inputs) }
+}
+
 /// The node kinds of visual scripts: [`CATALOG`]'s and those the engine's modules registered
 /// (`bayleaf_graph::register`), as editors, commands and the compiler use them.
 pub fn catalog() -> &'static Catalog {
@@ -468,7 +473,7 @@ pub const CATALOG: Catalog = Catalog {
             &[THEN],
         ),
         node("drawSelected", "On Draw Selected", "Events", "As On Draw, only while the object is selected.", &[], &[THEN]),
-        action(
+        draw_action(
             "drawLine",
             "Draw Line",
             "Draws a line for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
@@ -479,7 +484,7 @@ pub const CATALOG: Catalog = Catalog {
                 PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2])),
             ],
         ),
-        action(
+        draw_action(
             "drawRay",
             "Draw Ray",
             "Draws a line from a point, as long as Direction, for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
@@ -490,7 +495,7 @@ pub const CATALOG: Catalog = Catalog {
                 PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2])),
             ],
         ),
-        action(
+        draw_action(
             "drawArrow",
             "Draw Arrow",
             "Draws a line with a head at To, for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
@@ -501,7 +506,7 @@ pub const CATALOG: Catalog = Catalog {
                 PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2])),
             ],
         ),
-        action(
+        draw_action(
             "drawWireBox",
             "Draw Wire Box",
             "Draws the edges of a box lined up with the world's axes (its centre and full size) for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
@@ -512,7 +517,7 @@ pub const CATALOG: Catalog = Catalog {
                 PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2])),
             ],
         ),
-        action(
+        draw_action(
             "drawWireSphere",
             "Draw Wire Sphere",
             "Draws a sphere's outline (three circles across the axes) for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
@@ -523,7 +528,7 @@ pub const CATALOG: Catalog = Catalog {
                 PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2])),
             ],
         ),
-        action(
+        draw_action(
             "drawWireCircle",
             "Draw Wire Circle",
             "Draws a circle around Normal (a direction; up lays it on the ground) for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",
@@ -535,7 +540,7 @@ pub const CATALOG: Catalog = Catalog {
                 PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2])),
             ],
         ),
-        action(
+        draw_action(
             "drawPoint",
             "Draw Point",
             "Draws a dot Size pixels across at any distance (0 for the usual size) for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).",

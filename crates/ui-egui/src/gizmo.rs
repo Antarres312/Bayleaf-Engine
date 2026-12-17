@@ -200,16 +200,6 @@ pub(crate) fn plane_points(projector: &Projector, world: Mat4, axis: usize) -> O
     [u * a + v * a, u * b + v * a, u * b + v * b, u * a + v * b].iter().map(|c| projector.project(origin + *c)).collect()
 }
 
-/// The middle of the square [`plane_points`] gives, in the world (measured from the origin).
-pub(crate) fn plane_middle(projector: &Projector, world: Mat4, axis: usize) -> Vec3 {
-    let origin = world.w_axis.truncate();
-    let len = handle_length(projector, origin);
-    let to_eye = (projector.eye - origin).normalize_or_zero();
-    let toward = |a: Vec3| if a.dot(to_eye) < 0.0 { -a } else { a };
-    let (u, v) = (toward(Vec3::AXES[(axis + 1) % 3]), toward(Vec3::AXES[(axis + 2) % 3]));
-    origin + (u + v) * (PLANE_FROM + PLANE_TO) * 0.5 * len
-}
-
 /// Whether `p` is inside the convex polygon `corners`.
 fn inside(corners: &[Pos2], p: Pos2) -> bool {
     let sides = corners.iter().zip(corners.iter().cycle().skip(1)).map(|(a, b)| (*b - *a).x * (p - *a).y - (*b - *a).y * (p - *a).x);

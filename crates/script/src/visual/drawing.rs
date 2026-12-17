@@ -4,12 +4,23 @@
 
 use std::fmt::Write as _;
 
-use bayleaf_graph::Problem;
+use bayleaf_graph::{Problem, SettingDef, SettingKind};
 
 use super::{Compiler, as_float, as_text, as_vec, event_chain, lit};
+use crate::drawing::{LineStyle, STYLE_SHIFT};
 
 /// The drawing events: every time the Scene view draws, and while the object is selected.
 pub(super) const EVENTS: [&str; 2] = ["draw", "drawSelected"];
+
+/// How a drawing node's lines show where a surface covers them (`crate::drawing::LineStyle`):
+/// every drawing node has it but Draw Text, whose text always shows whole. A node without it draws
+/// Dashed When Hidden, as nodes made before it did.
+pub(super) const LINE_STYLE: SettingDef = SettingDef {
+    name: "style",
+    label: "Line Style",
+    kind: SettingKind::Choice(&[LineStyle::DashedWhenHidden.label(), LineStyle::Solid.label(), LineStyle::Dashed.label()]),
+    ..SettingDef::BASE
+};
 
 /// The drawing nodes.
 pub(super) const KINDS: [&str; 8] = ["drawLine", "drawRay", "drawArrow", "drawWireBox", "drawWireSphere", "drawWireCircle", "drawPoint", "drawText"];
@@ -112,7 +123,10 @@ fn action(c: &mut Compiler<'_>, node: u32, kind: &str, label: &str, indent: &str
         "drawPoint" => (6, vector(c, "position")?, none(), number(c, "size")?),
         _ => return Err(Problem::on(node, format!("{kind} is not a drawing node"))),
     };
+    let style = c.setting_text(node, LINE_STYLE.name, LineStyle::default().label());
+    let style = LineStyle::ALL.into_iter().find(|s| s.label() == style).unwrap_or_default();
+    let kind = shape | style.number() << STYLE_SHIFT;
     let ([ax, ay, az], [bx, by, bz]) = (a, b);
-    let _ = writeln!(code, "{indent}(drop (call $draw (i32.const {shape}) {ax} {ay} {az} {bx} {by} {bz} {size} {red} {green} {blue} {opaque}))");
+    let _ = writeln!(code, "{indent}(drop (call $draw (i32.const {kind}) {ax} {ay} {az} {bx} {by} {bz} {size} {red} {green} {blue} {opaque}))");
     Ok(())
 }

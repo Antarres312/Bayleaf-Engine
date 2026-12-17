@@ -1645,6 +1645,39 @@ fn scripts_draw_on_each_drawing_and_while_selected_and_change_nothing() {
     assert!(host.draw(&scene, &[id], 0.0, &input).is_empty(), "drawings off draw nothing");
 }
 
+/// `draw`'s kind keeps the line style above its low 8 bits: a module built before styles (style 0)
+/// draws as it did, and a style this host does not know draws in the default style, not a fault.
+#[test]
+fn a_draw_kind_s_upper_bits_choose_its_line_style_and_an_unknown_one_draws_as_before() {
+    use crate::drawing::LineStyle;
+    let json = r#"{\"draw\": true}"#;
+    let len = json.replace("\\\"", "\"").len();
+    let line = |kind: i32| {
+        format!(
+            "(drop (call $draw (i32.const {kind}) (f32.const 0) (f32.const 0) (f32.const 0) (f32.const 1) (f32.const 0) (f32.const 0) (f32.const 0) (f32.const 1) (f32.const 1) (f32.const 1) (f32.const 1)))"
+        )
+    };
+    let calls: String = [0, 0x100, 0x200, 0x900 | 6].map(line).concat();
+    let text = format!(
+        r#"(module
+            (import "bayleaf" "draw" (func $draw (param i32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 400) "{json}")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_describe") (result i64) (i64.or (i64.shl (i64.const 400) (i64.const 32)) (i64.const {len})))
+            (func (export "bayleaf_draw") {calls}))"#
+    );
+    let (mut scene, id, script) = setup(&[]);
+    let mut host = super::test_host();
+    host.set_drawing(true);
+    load(&mut host, &mut scene, id, &script, &wat::parse_str(text).unwrap()).unwrap();
+    let drawn = host.draw(&scene, &[], 0.0, &Arc::new(Input::default()));
+    assert!(host.take_faults().is_empty());
+    let styles: Vec<LineStyle> = drawn.iter().map(|d| d.style).collect();
+    assert_eq!(styles, [LineStyle::DashedWhenHidden, LineStyle::Solid, LineStyle::Dashed, LineStyle::DashedWhenHidden]);
+    assert_eq!(kinds(&drawn), ["line", "line", "line", "point"], "the low bits still pick the shape");
+}
+
 #[test]
 fn a_script_that_draws_past_the_limit_keeps_the_first_shapes_and_is_told_once() {
     let (mut scene, id, script) = setup(&[]);

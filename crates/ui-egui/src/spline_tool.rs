@@ -299,7 +299,9 @@ pub(crate) fn keys(view: &mut SceneView, editor: &mut Editor, ui: &egui::Ui) {
 }
 
 /// Draws the selected spline: its line and points, and with Edit Spline in use the chosen
-/// point's handles; the grip under the pointer or held is drawn larger.
+/// point's handles; the grip under the pointer or held is drawn larger. The line shows in the
+/// covered look where a surface covers it; the points and handles are the tool's controls and
+/// show whole.
 pub(crate) fn paint(ui: &egui::Ui, view: &SceneView, editor: &Editor, projector: &Projector, clip: Rect) {
     let Some((id, spline, world)) = selected(editor) else { return };
     let t = theme::tokens(ui);
@@ -317,14 +319,12 @@ pub(crate) fn paint(ui: &egui::Ui, view: &SceneView, editor: &Editor, projector:
         let relative = |p: DVec3| (p - projector.origin).as_vec3();
         for part in [Part::In, Part::Out] {
             if let Some(end) = place(&spline, world, index, part) {
-                crate::overlay::line(&painter, projector, (relative(at), relative(end)), Stroke::new(1.0, t.text_muted));
+                crate::overlay::whole_path(&painter, projector, &[relative(at), relative(end)], Stroke::new(1.0, t.text_muted));
             }
         }
     }
     for (index, part, at) in grips(projector, &spline, world, chosen) {
         let big = lit == Some((index, part));
-        // A grip behind a surface is hollow and fainter, unless it is held or under the pointer.
-        let hidden = place(&spline, world, index, part).is_some_and(|p| crate::overlay::hidden_mark(projector, (p - projector.origin).as_vec3(), big));
         let fill = if part != Part::Point {
             t.text
         } else if Some(index) == chosen {
@@ -339,12 +339,9 @@ pub(crate) fn paint(ui: &egui::Ui, view: &SceneView, editor: &Editor, projector:
         } else {
             7.0
         };
-        let (fill, edge) = crate::overlay::mark(fill, Stroke::new(1.0, t.backdrop), hidden);
+        let edge = Stroke::new(1.0, t.backdrop);
         match (part, spline.points.get(index).map(|p| p.mode)) {
             // A handle: a ring, so it is not taken for a point.
-            (Part::In | Part::Out, _) if hidden => {
-                painter.circle_stroke(at, size / 2.0, edge);
-            }
             (Part::In | Part::Out, _) => {
                 painter.circle_stroke(at, size / 2.0, Stroke::new(3.0, t.backdrop));
                 painter.circle_stroke(at, size / 2.0, Stroke::new(1.5, fill));

@@ -888,7 +888,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     }
     if view.overlays.scripts {
         let drawn = crate::script_drawings::this_frame(editor, ui.ctx());
-        crate::script_drawings::paint(ui, &drawn, &projector, response.rect);
+        crate::script_drawings::paint(ui, &drawn, &projector, response.rect, crate::script_drawings::Drawer::Scripts);
     }
     let game =
         editor.game_view.size.map_or(bayleaf_render::Viewport::new(width as f32, height as f32), |(w, h)| bayleaf_render::Viewport::new(w as f32, h as f32));
@@ -1535,7 +1535,7 @@ fn paint_icons(ui: &egui::Ui, icons: &[Icon], selected: Option<bayleaf_core::Sta
             crate::overlay::line(&painter, projector, (icon.at, toward), egui::Stroke::new(3.0, t.backdrop));
             crate::overlay::line(&painter, projector, (icon.at, toward), egui::Stroke::new(1.5, color));
         }
-        let hidden = crate::overlay::hidden_mark(projector, icon.at, false);
+        let hidden = projector.covered(icon.at);
         let (fill, edge) = crate::overlay::mark(color, egui::Stroke::new(1.5, t.backdrop), hidden);
         match icon.kind {
             IconKind::Camera => {
@@ -1567,9 +1567,8 @@ fn paint_icons(ui: &egui::Ui, icons: &[Icon], selected: Option<bayleaf_core::Sta
     }
 }
 
-/// Draws the handles of `tool` for an object at `world`; `active` is drawn thicker. The parts a
-/// surface covers show in the covered look, except the handle held or under the pointer and the
-/// middle dot, which lies inside the object itself.
+/// Draws the handles of `tool` for an object at `world`; `active` is drawn thicker. They are
+/// controls drawn on top, so they show whole whatever covers them, unlike the overlays.
 fn paint_handles(
     ui: &egui::Ui,
     projector: &gizmo::Projector,
@@ -1585,17 +1584,11 @@ fn paint_handles(
         for (axis, color) in [t.axis_x, t.axis_y, t.axis_z].into_iter().enumerate() {
             let Some(corners) = gizmo::plane_points(projector, world, axis) else { continue };
             let hot = active == Some(gizmo::Handle::plane(axis));
-            let hidden = crate::overlay::hidden_mark(projector, gizmo::plane_middle(projector, world, axis), hot);
             let fill = color.gamma_multiply(if hot { 0.8 } else { 0.35 });
-            painter.add(egui::Shape::convex_polygon(corners.clone(), if hidden { crate::overlay::faint(fill) } else { fill }, egui::Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(corners.clone(), fill, egui::Stroke::NONE));
             let mut outline = corners;
             if let Some(&first) = outline.first() {
                 outline.push(first);
-            }
-            if hidden {
-                let stroke = egui::Stroke::new(1.0, crate::overlay::faint(color));
-                painter.extend(egui::Shape::dashed_line(&outline, stroke, crate::theme::HIDDEN_DASH, crate::theme::HIDDEN_GAP));
-                continue;
             }
             painter.add(egui::Shape::line(outline.clone(), egui::Stroke::new(if hot { 3.5 } else { 2.5 }, t.backdrop.gamma_multiply(0.7))));
             painter.add(egui::Shape::line(outline, egui::Stroke::new(if hot { 2.0 } else { 1.0 }, color)));
@@ -1612,19 +1605,13 @@ fn paint_handles(
         let stroke = egui::Stroke::new(if hot { 4.5 } else { 2.5 }, color);
         // A dark edge under each handle keeps it visible on light and dark surfaces alike.
         let under = egui::Stroke::new(stroke.width + 2.0, t.backdrop.gamma_multiply(0.7));
-        if hot {
-            painter.add(egui::Shape::line(points.clone(), under));
-            painter.add(egui::Shape::line(points.clone(), stroke));
-        } else {
-            crate::overlay::path(&painter, projector, &along, under);
-            crate::overlay::path(&painter, projector, &along, stroke);
-        }
+        painter.add(egui::Shape::line(points.clone(), under));
+        painter.add(egui::Shape::line(points.clone(), stroke));
         let (Some(&end), Some(&before)) = (points.last(), points.get(points.len().saturating_sub(2))) else { continue };
         let dir = (end - before).normalized();
         let side = egui::vec2(-dir.y, dir.x);
         let size = if hot { 9.0 } else { 7.0 };
-        let tip_hidden = along.last().is_some_and(|p| crate::overlay::hidden_mark(projector, *p, hot));
-        let (fill, edge) = crate::overlay::mark(color, egui::Stroke::new(1.0, t.backdrop), tip_hidden);
+        let (fill, edge) = (color, egui::Stroke::new(1.0, t.backdrop));
         match tool {
             gizmo::Tool::Move => {
                 let tip = end + dir * size * 1.6;

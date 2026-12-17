@@ -95,50 +95,136 @@ pub fn log(text: &str) {
 /// that step. Each call answers whether the shape was kept: not past the limit of
 /// [`draw::MAX_SHAPES`] for one object in a step or a drawing, nor in a game, where nothing draws.
 /// Numbers that are not finite are not drawn.
+///
+/// Where a surface covers a shape, its lines show fainter and dashed; [`draw::styled`] chooses
+/// another [`draw::LineStyle`] for the shapes drawn through it:
+///
+/// ```no_run
+/// use bayleaf_script_sdk::draw::{self, LineStyle};
+/// draw::styled(LineStyle::Solid).wire_sphere([0.0, 1.0, 0.0], 2.0, [1.0, 0.5, 0.0]);
+/// ```
 pub mod draw {
     /// Most shapes one script of one object keeps in a step, and again in each drawing.
     pub const MAX_SHAPES: u32 = 1024;
 
-    fn shape(kind: i32, a: [f32; 3], b: [f32; 3], size: f32, color: [f32; 3]) -> bool {
-        crate::abi::draw(kind, a, b, size, [color[0], color[1], color[2], 1.0])
+    /// How a shape's lines show where a surface covers them in the Scene view.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum LineStyle {
+        /// Solid where seen; fainter and dashed where a surface covers it (a point: hollow).
+        #[default]
+        DashedWhenHidden,
+        /// Never dashed; fainter where a surface covers it, so covered and seen still differ.
+        Solid,
+        /// Always dashed (a point: hollow); fainter where a surface covers it.
+        Dashed,
+    }
+
+    impl LineStyle {
+        /// Its number in the ABI, which `draw`'s kind holds above its low 8 bits.
+        const fn number(self) -> i32 {
+            match self {
+                LineStyle::DashedWhenHidden => 0,
+                LineStyle::Solid => 1,
+                LineStyle::Dashed => 2,
+            }
+        }
+    }
+
+    /// Draws shapes in a line style: `draw::styled(LineStyle::Dashed).line(from, to, color)`.
+    /// The functions of this module draw as [`Pen::default`], in [`LineStyle::DashedWhenHidden`].
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Pen {
+        style: LineStyle,
+    }
+
+    /// A [`Pen`] that draws in `style`.
+    pub const fn styled(style: LineStyle) -> Pen {
+        Pen { style }
+    }
+
+    impl Pen {
+        /// The same pen, drawing in `style`.
+        pub const fn style(self, style: LineStyle) -> Pen {
+            Pen { style }
+        }
+
+        fn shape(self, kind: i32, a: [f32; 3], b: [f32; 3], size: f32, color: [f32; 3]) -> bool {
+            crate::abi::draw(kind | self.style.number() << 8, a, b, size, [color[0], color[1], color[2], 1.0])
+        }
+
+        /// A line from one point to another.
+        pub fn line(self, from: [f32; 3], to: [f32; 3], color: [f32; 3]) -> bool {
+            self.shape(0, from, to, 0.0, color)
+        }
+
+        /// A line from a point, as long as `direction`.
+        pub fn ray(self, from: [f32; 3], direction: [f32; 3], color: [f32; 3]) -> bool {
+            self.shape(1, from, direction, 0.0, color)
+        }
+
+        /// A line with a head at `to`.
+        pub fn arrow(self, from: [f32; 3], to: [f32; 3], color: [f32; 3]) -> bool {
+            self.shape(2, from, to, 0.0, color)
+        }
+
+        /// The edges of a box lined up with the world's axes: its centre and full size.
+        pub fn wire_box(self, center: [f32; 3], size: [f32; 3], color: [f32; 3]) -> bool {
+            self.shape(3, center, size, 0.0, color)
+        }
+
+        /// A sphere's outline: three circles across the axes.
+        pub fn wire_sphere(self, center: [f32; 3], radius: f32, color: [f32; 3]) -> bool {
+            self.shape(4, center, [0.0; 3], radius, color)
+        }
+
+        /// A circle around `normal` (a direction), such as a range on the ground around up.
+        pub fn wire_circle(self, center: [f32; 3], normal: [f32; 3], radius: f32, color: [f32; 3]) -> bool {
+            self.shape(5, center, normal, radius, color)
+        }
+
+        /// A dot `size` pixels across at any distance (0 for the usual size).
+        pub fn point(self, at: [f32; 3], size: f32, color: [f32; 3]) -> bool {
+            self.shape(6, at, [0.0; 3], size, color)
+        }
     }
 
     /// A line from one point to another.
     pub fn line(from: [f32; 3], to: [f32; 3], color: [f32; 3]) -> bool {
-        shape(0, from, to, 0.0, color)
+        Pen::default().line(from, to, color)
     }
 
     /// A line from a point, as long as `direction`.
     pub fn ray(from: [f32; 3], direction: [f32; 3], color: [f32; 3]) -> bool {
-        shape(1, from, direction, 0.0, color)
+        Pen::default().ray(from, direction, color)
     }
 
     /// A line with a head at `to`.
     pub fn arrow(from: [f32; 3], to: [f32; 3], color: [f32; 3]) -> bool {
-        shape(2, from, to, 0.0, color)
+        Pen::default().arrow(from, to, color)
     }
 
     /// The edges of a box lined up with the world's axes: its centre and full size.
     pub fn wire_box(center: [f32; 3], size: [f32; 3], color: [f32; 3]) -> bool {
-        shape(3, center, size, 0.0, color)
+        Pen::default().wire_box(center, size, color)
     }
 
     /// A sphere's outline: three circles across the axes.
     pub fn wire_sphere(center: [f32; 3], radius: f32, color: [f32; 3]) -> bool {
-        shape(4, center, [0.0; 3], radius, color)
+        Pen::default().wire_sphere(center, radius, color)
     }
 
     /// A circle around `normal` (a direction), such as a range on the ground around up.
     pub fn wire_circle(center: [f32; 3], normal: [f32; 3], radius: f32, color: [f32; 3]) -> bool {
-        shape(5, center, normal, radius, color)
+        Pen::default().wire_circle(center, normal, radius, color)
     }
 
     /// A dot `size` pixels across at any distance (0 for the usual size).
     pub fn point(at: [f32; 3], size: f32, color: [f32; 3]) -> bool {
-        shape(6, at, [0.0; 3], size, color)
+        Pen::default().point(at, size, color)
     }
 
-    /// Text at a point in the world, facing the view (up to 256 bytes).
+    /// Text at a point in the world, facing the view (up to 256 bytes). Text always shows whole,
+    /// so it stays readable, and has no line style.
     pub fn text(at: [f32; 3], text: &str, color: [f32; 3]) -> bool {
         crate::abi::draw_text(text, at, [color[0], color[1], color[2], 1.0])
     }

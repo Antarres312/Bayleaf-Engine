@@ -229,7 +229,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
             depth: None,
         };
         let drawn = crate::script_drawings::this_frame(editor, ui.ctx());
-        crate::script_drawings::paint(ui, &drawn, &projector, response.rect);
+        crate::script_drawings::paint(ui, &drawn, &projector, response.rect, crate::script_drawings::Drawer::Scripts);
     }
     // The world panels' elements, for assistive technology, where they show.
     editor.world_game.expose(ui);

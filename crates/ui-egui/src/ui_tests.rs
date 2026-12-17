@@ -9998,6 +9998,83 @@ fn with_a_gpu_a_collider_behind_a_wall_shows_fainter_in_the_scene_view_than_one_
     harness.check_accessibility();
 }
 
+/// The tools' handles are controls drawn on top: the move tool's arrow behind a wall shows whole,
+/// without dashes, while a collider behind the same wall still shows in the covered look, dashed.
+#[test]
+fn with_a_gpu_a_move_handle_behind_a_wall_shows_solid_while_a_collider_there_shows_dashed() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let editor = harness.state_mut();
+    let transform = |position: [f32; 3], scale: [f32; 3]| json!({ "position": position, "rotation": [0, 0, 0], "scale": scale });
+    let wall = json!({ "model": "shapes/Cube.glb", "color": [0.5, 0.5, 0.5, 1], "metallic": 0, "roughness": 0.8 });
+    editor
+        .dispatch("scene.object.create", &json!({ "name": "Wall", "components": { "mesh": wall, "transform": transform([0.0; 3], [12.0, 12.0, 0.2]) } }), None)
+        .unwrap();
+    // Behind the wall: the selected object, up and right, and a collider, down and left.
+    let marker = editor
+        .dispatch("scene.object.create", &json!({ "name": "Marker", "components": { "transform": transform([0.8, 0.6, -2.0], [1.0; 3]) } }), None)
+        .unwrap()["id"]
+        .clone();
+    let collider = json!({ "shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false });
+    let box_at = [-1.6, -1.2, -2.0];
+    editor
+        .dispatch("scene.object.create", &json!({ "name": "Crate", "components": { "collider": collider, "transform": transform(box_at, [1.0; 3]) } }), None)
+        .unwrap();
+    let marker = bayleaf_core::StableId::parse_hex(marker.as_str().unwrap()).unwrap();
+    editor.select_only(Some(marker));
+    // The view frames the scene the first time it draws one: the view below comes after.
+    harness.run_steps(1);
+    let editor = harness.state_mut();
+    editor.scene_view.tool = crate::gizmo::Tool::Move;
+    editor.scene_view.overlays.colliders = true;
+    editor.scene_view.overlays.grid = false;
+    editor.scene_view.orbit = crate::scene_view::Orbit { target: bayleaf_core::math::DVec3::ZERO, yaw: 0.0, pitch: 0.0, distance: 6.0, flat: false };
+    let mut waited = 0;
+    while waited < 12 || !harness.state().scene_view.covering_settled() {
+        assert!(waited < 400, "the picture of what covers what never came back");
+        harness.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        waited += 1;
+    }
+    harness.run_steps(1);
+    let shot = picture(&mut harness);
+    keep_for_review(&shot, "solid-handles");
+    let view = harness.get_by_label("Scene view").rect();
+    let camera = harness.state().scene_view.orbit.view(view.width() / view.height());
+    let projector = crate::gizmo::Projector { view_proj: camera.view_proj(), rect: view, eye: camera.position, origin: camera.origin, depth: None };
+    let world = harness.state().session.scene().world_matrix(marker).unwrap();
+    let arrow = crate::gizmo::handle_world_points(&projector, projector.relative(world), crate::gizmo::Handle::new(crate::gizmo::Tool::Move, 0));
+    let on_screen = |p: bayleaf_core::math::Vec3| projector.project(p).unwrap();
+    let (arrow_from, arrow_to) = (on_screen(arrow[0]), on_screen(*arrow.last().unwrap()));
+    // The crate's front top edge, toward the camera.
+    let edge = |x: f32| on_screen(camera.relative_point(bayleaf_core::math::DVec3::new(f64::from(box_at[0] + x), -0.7, -1.5)));
+    let (edge_from, edge_to) = (edge(-0.5), edge(0.5));
+    // Along the middle of a horizontal screen line, the share of pixels where its colour (how much
+    // `strength` finds in a pixel) is under half its strongest: the gaps between dashes.
+    let gaps = |from: egui::Pos2, to: egui::Pos2, strength: &dyn Fn([i32; 3]) -> i32| {
+        let along: Vec<i32> = ((from.x + (to.x - from.x) * 0.2) as u32..(from.x + (to.x - from.x) * 0.8) as u32)
+            .map(|x| {
+                let y = from.y + (to.y - from.y) * ((x as f32 - from.x) / (to.x - from.x));
+                (y as u32 - 3..=y as u32 + 3)
+                    .map(|y| {
+                        let at = ((y * shot.width + x) * 4) as usize;
+                        strength([shot.rgba[at], shot.rgba[at + 1], shot.rgba[at + 2]].map(i32::from))
+                    })
+                    .max()
+                    .unwrap_or(0)
+            })
+            .collect();
+        let strongest = along.iter().copied().max().unwrap_or(0);
+        assert!(strongest > 20, "the line shows at all: {strongest}");
+        along.iter().filter(|s| **s * 2 < strongest).count() as f32 / along.len().max(1) as f32
+    };
+    let red = |[r, g, b]: [i32; 3]| r - (g + b) / 2;
+    let green = |[r, g, b]: [i32; 3]| g - (r + b) / 2;
+    let (handle, crate_edge) = (gaps(arrow_from, arrow_to, &red), gaps(edge_from, edge_to, &green));
+    assert!(crate_edge > 0.15, "the collider behind the wall is dashed: {crate_edge}");
+    assert!(handle < crate_edge / 4.0, "the handle behind the wall is not: {handle} against {crate_edge}");
+    harness.check_accessibility();
+}
+
 /// Call Function with a Health linked in lists Health's functions; choosing one names the script
 /// and the node takes the function's inputs. A behaviour tree's Run Function lists them too.
 #[test]

@@ -1,10 +1,12 @@
 //! The Scene view's overlays in two looks: as seen, and where a surface covers them, in the same
 //! colour fainter ([`theme::HIDDEN_OPACITY`]) and dashed, or hollow for marks and icons, so colour
 //! is not the only sign. What covers what comes from the projector's depth picture
-//! ([`Projector::depth`]); without one (no GPU, the Game view) everything shows as seen. Grips and
-//! handles the pointer holds or is over always show whole.
+//! ([`Projector::depth`]); without one (no GPU, the Game view) everything shows as seen. What a
+//! script draws may choose another look ([`LineStyle`]). The tools' own handles, grips and
+//! cursors are controls drawn on top and always show whole ([`whole_path`], [`whole_dot`]).
 
 use bayleaf_core::math::Vec3;
+use bayleaf_engine::drawings::LineStyle;
 use bayleaf_render::depth_picture::Run;
 use egui::{Color32, Painter, Pos2, Shape, Stroke};
 
@@ -69,11 +71,53 @@ pub(crate) fn line(painter: &Painter, projector: &Projector, (a, b): (Vec3, Vec3
 
 /// Lines through `points` in turn, in two looks: covered parts faint and dashed.
 pub(crate) fn path(painter: &Painter, projector: &Projector, points: &[Vec3], stroke: Stroke) {
-    let [seen, hidden] = split(projector, points);
-    for line in hidden {
-        painter.extend(Shape::dashed_line(&line, faint_stroke(stroke), theme::HIDDEN_DASH, theme::HIDDEN_GAP));
+    styled_path(painter, projector, points, stroke, LineStyle::DashedWhenHidden);
+}
+
+/// Whether a line in `style` is dashed where it is `covered` or not.
+fn dashes(style: LineStyle, covered: bool) -> bool {
+    match style {
+        LineStyle::DashedWhenHidden => covered,
+        LineStyle::Solid => false,
+        LineStyle::Dashed => true,
     }
-    for line in seen {
+}
+
+/// Lines through `points` in turn in a script's `style`: covered parts always faint, and dashed
+/// as the style says.
+pub(crate) fn styled_path(painter: &Painter, projector: &Projector, points: &[Vec3], stroke: Stroke, style: LineStyle) {
+    let [seen, hidden] = split(projector, points);
+    for (lines, covered) in [(hidden, true), (seen, false)] {
+        let stroke = if covered { faint_stroke(stroke) } else { stroke };
+        for line in lines {
+            if dashes(style, covered) {
+                painter.extend(Shape::dashed_line(&line, stroke, theme::HIDDEN_DASH, theme::HIDDEN_GAP));
+            } else {
+                painter.add(Shape::line(line, stroke));
+            }
+        }
+    }
+}
+
+/// Lines through `points` in turn as seen, whatever covers them: a tool's handles and cursors,
+/// controls drawn on top. A segment with an end behind the camera is left out.
+pub(crate) fn whole_path(painter: &Painter, projector: &Projector, points: &[Vec3], stroke: Stroke) {
+    let mut line: Vec<Pos2> = Vec::new();
+    for pair in points.windows(2) {
+        match (projector.project(pair[0]), projector.project(pair[1])) {
+            (Some(a), Some(b)) => {
+                if line.is_empty() {
+                    line.push(a);
+                }
+                line.push(b);
+            }
+            _ if line.len() >= 2 => {
+                painter.add(Shape::line(std::mem::take(&mut line), stroke));
+            }
+            _ => line.clear(),
+        }
+    }
+    if line.len() >= 2 {
         painter.add(Shape::line(line, stroke));
     }
 }
@@ -90,19 +134,15 @@ pub(crate) fn dashed(painter: &Painter, projector: &Projector, (a, b): (Vec3, Ve
     }
 }
 
-/// A short line on screen (an arrow's head, a mark's tick) in the look of the point it belongs to.
-pub(crate) fn screen_line(painter: &Painter, ends: [Pos2; 2], stroke: Stroke, hidden: bool) {
-    if hidden {
-        painter.extend(Shape::dashed_line(&ends, faint_stroke(stroke), theme::HIDDEN_DASH * 0.5, theme::HIDDEN_GAP * 0.5));
+/// A short line on screen (an arrow's head, a mark's tick) in the look of the point it belongs to,
+/// `covered` or not, in `style`.
+pub(crate) fn screen_line(painter: &Painter, ends: [Pos2; 2], stroke: Stroke, covered: bool, style: LineStyle) {
+    let stroke = if covered { faint_stroke(stroke) } else { stroke };
+    if dashes(style, covered) {
+        painter.extend(Shape::dashed_line(&ends, stroke, theme::HIDDEN_DASH * 0.5, theme::HIDDEN_GAP * 0.5));
     } else {
         painter.line_segment(ends, stroke);
     }
-}
-
-/// Whether a mark (a grip, a dot, an icon) at `at` shows in the covered look: covered, and not
-/// held or under the pointer (`lit`), which always shows whole.
-pub(crate) fn hidden_mark(projector: &Projector, at: Vec3, lit: bool) -> bool {
-    !lit && projector.covered(at)
 }
 
 /// A filled mark's fill and edge in its look: covered, it is hollow, outlined in its fill's colour,
@@ -113,9 +153,27 @@ pub(crate) fn mark(fill: Color32, edge: Stroke, hidden: bool) -> (Color32, Strok
 
 /// A round dot at `at` in the world, in its look.
 pub(crate) fn dot(painter: &Painter, projector: &Projector, at: Vec3, radius: f32, (fill, edge): (Color32, Stroke)) {
+    styled_dot(painter, projector, at, radius, (fill, edge), LineStyle::DashedWhenHidden);
+}
+
+/// A round dot at `at` in the world in a script's `style`: covered, always fainter; hollow where
+/// the style would dash a line.
+pub(crate) fn styled_dot(painter: &Painter, projector: &Projector, at: Vec3, radius: f32, (fill, edge): (Color32, Stroke), style: LineStyle) {
     let Some(center) = projector.project(at) else { return };
-    let (fill, edge) = mark(fill, edge, projector.covered(at));
+    let covered = projector.covered(at);
+    let (fill, edge) = match (dashes(style, covered), covered) {
+        (true, covered) => (Color32::TRANSPARENT, Stroke::new(edge.width.max(1.5), if covered { faint(fill) } else { fill })),
+        (false, true) => (faint(fill), Stroke::new(edge.width, faint(edge.color))),
+        (false, false) => (fill, edge),
+    };
     painter.circle(center, radius, fill, edge);
+}
+
+/// A round dot at `at` in the world as seen, whatever covers it: a tool's cursor.
+pub(crate) fn whole_dot(painter: &Painter, projector: &Projector, at: Vec3, radius: f32, (fill, edge): (Color32, Stroke)) {
+    if let Some(center) = projector.project(at) {
+        painter.circle(center, radius, fill, edge);
+    }
 }
 
 #[cfg(test)]

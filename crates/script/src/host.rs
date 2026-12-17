@@ -16,7 +16,7 @@ use super::rt::{self, Caller, Engine, Linker, Module, Store, TypedFunc};
 use super::{Error, LinkError, error, instantiate, limits, out_of_fuel, trap_message};
 #[cfg(not(target_arch = "wasm32"))]
 use super::{from_val, to_val};
-use crate::drawing::{Drawn, Shape};
+use crate::drawing::{Drawn, LineStyle, Shape};
 use crate::{
     ABI_VERSION, DeclaredEvent, Description, EVERY_OBJECT, EventArg, FUEL_PER_CALL, GameState, Input, LogLine, MAX_COLLECTION_ITEMS, MAX_DECLARED_EVENTS,
     MAX_DESCRIPTION_BYTES, MAX_EVENT_ARGS, MAX_EVENT_TEXT, MAX_FUEL_PER_CALL, MAX_LOG_BYTES, MAX_LOG_LINES, MAX_MESSAGE_NAME, MAX_MESSAGES_PER_CALL,
@@ -2080,9 +2080,9 @@ impl Poses {
 }
 
 /// Keeps a shape the selected object's script drew, its colour kept between 0 and 1.
-fn drawn(state: &mut HostState, shape: Shape, color: [f32; 4]) -> bool {
+fn drawn(state: &mut HostState, shape: Shape, color: [f32; 4], style: LineStyle) -> bool {
     let (slot, object, index) = (state.current, state.object, state.index);
-    state.draw.add(slot, object, index, shape, color.map(|c| c.clamp(0.0, 1.0)))
+    state.draw.add(slot, object, index, shape, (color.map(|c| c.clamp(0.0, 1.0)), style))
 }
 
 /// A view with nothing in it, which a store holds between calls so the host can change the kept one
@@ -3154,8 +3154,9 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             caller.data_mut().logs.push(text);
             Ok(())
         })?;
-        // A shape for this frame (see `crate::drawing`): its kind, two points (or a point and a
-        // direction or size), a size and a colour. 1 kept, 0 not (past the limit, or drawings off).
+        // A shape for this frame (see `crate::drawing`): its kind (with its line style above the
+        // low 8 bits), two points (or a point and a direction or size), a size and a colour.
+        // 1 kept, 0 not (past the limit, or drawings off).
         linker.func_wrap(
             "bayleaf",
             "draw",
@@ -3176,10 +3177,11 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 if ![ax, ay, az, bx, by, bz, size, red, green, blue, alpha].iter().all(|v| v.is_finite()) {
                     return Err(fault(&mut caller, "draw: give finite numbers".to_owned()));
                 }
-                let Some(shape) = Shape::of(kind, [ax, ay, az], [bx, by, bz], size) else {
-                    return Err(fault(&mut caller, format!("draw: {kind} is not a shape (0 to 6)")));
+                let (shape_kind, style) = LineStyle::of(kind);
+                let Some(shape) = Shape::of(shape_kind, [ax, ay, az], [bx, by, bz], size) else {
+                    return Err(fault(&mut caller, format!("draw: {kind} is not a shape (0 to 6, its line style above the low 8 bits)")));
                 };
-                Ok(i32::from(drawn(caller.data_mut(), shape, [red, green, blue, alpha])))
+                Ok(i32::from(drawn(caller.data_mut(), shape, [red, green, blue, alpha], style)))
             },
         )?;
         linker.func_wrap(
@@ -3200,7 +3202,7 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 if ![x, y, z, red, green, blue, alpha].iter().all(|v| v.is_finite()) {
                     return Err(fault(&mut caller, "draw_text: give finite numbers".to_owned()));
                 }
-                Ok(i32::from(drawn(caller.data_mut(), Shape::Text { at: [x, y, z], text }, [red, green, blue, alpha])))
+                Ok(i32::from(drawn(caller.data_mut(), Shape::Text { at: [x, y, z], text }, [red, green, blue, alpha], LineStyle::default())))
             },
         )?;
         linker.func_wrap("bayleaf", "transform_get", |mut caller: Caller<'_, HostState>, out: i32| -> Result<(), Error> {

@@ -675,13 +675,14 @@ pub(crate) fn line(a: [i32; 2], b: [i32; 2]) -> Vec<[i32; 2]> {
 }
 
 /// Outlines the cell `cell` of `map` at `world`: a rectangle, diamond or hexagon as its grid has.
+/// It is the painting tool's cursor, so it shows whole whatever covers it.
 pub(crate) fn paint_cell(painter: &egui::Painter, projector: &Projector, world: DMat4, map: &TileMap, cell: [i32; 2], stroke: egui::Stroke) {
     let relative = projector.relative(world);
     let mut corners: Vec<Vec3> = map.cell_outline(cell[0], cell[1]).iter().map(|[cx, cy]| relative.transform_point3(Vec3::new(*cx, *cy, 0.0))).collect();
     if let Some(&first) = corners.first() {
         corners.push(first);
     }
-    crate::overlay::path(painter, projector, &corners, stroke);
+    crate::overlay::whole_path(painter, projector, &corners, stroke);
 }
 
 #[cfg(test)]

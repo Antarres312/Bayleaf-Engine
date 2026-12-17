@@ -370,15 +370,23 @@ follows, until the next step.
 
 | Import | Signature | What it does |
 | --- | --- | --- |
-| `draw` | `(kind: i32, ax, ay, az, bx, by, bz, size, red, green, blue, alpha: f32) -> i32` | a shape: kind `0` a line from a to b, `1` a ray from a along b, `2` an arrow from a to b, `3` a wire box lined up with the world's axes (a its centre, b its full size), `4` a wire sphere (a its centre, size its radius), `5` a wire circle (a its centre, b its normal, size its radius), `6` a point (a, size pixels across at any distance; `0` the usual size). Sizes count by their absolute values; the colour is kept between 0 and 1. `1` kept, `0` not (past the limit, or drawings off). Another kind, or a number that is not finite, is a fault |
+| `draw` | `(kind: i32, ax, ay, az, bx, by, bz, size, red, green, blue, alpha: f32) -> i32` | a shape: kind `0` a line from a to b, `1` a ray from a along b, `2` an arrow from a to b, `3` a wire box lined up with the world's axes (a its centre, b its full size), `4` a wire sphere (a its centre, size its radius), `5` a wire circle (a its centre, b its normal, size its radius), `6` a point (a, size pixels across at any distance; `0` the usual size). The kind's low 8 bits are the shape and the bits above them its line style (`kind = shape \| style << 8`, see below; `0`, what modules built before styles give, is the default). Sizes count by their absolute values; the colour is kept between 0 and 1. `1` kept, `0` not (past the limit, or drawings off). Another shape, or a number that is not finite, is a fault |
 | `draw_text` | `(ptr, len: i32, x, y, z, red, green, blue, alpha: f32) -> i32` | a text label at a point, facing the view; at most 256 bytes are kept. As `draw` |
+
+A shape's line style says how its lines show where a surface covers them in the Scene view: `0`
+Dashed When Hidden (the default: solid where seen, fainter and dashed where covered), `1` Solid
+(never dashed; still fainter where covered, so covered and seen differ), `2` Dashed (always dashed,
+fainter where covered). A point is hollow where its style would dash a line. A style number the host
+does not know draws as `0`. Text has no style: it always shows whole, so it stays readable. The style
+was added to the kind, with no new import, so modules built before it run unchanged.
 
 One script of one object keeps at most 1,024 shapes in a step, and again in each drawing; past that
 the calls answer `0`, and the console says so once, naming the object and the script. `scene.drawings`
 gives agents what scripts draw (`docs/automation.md`). Rust: `Script::DRAWS` and `DRAWS_SELECTED`,
 `Script::draw` and `draw_selected`, and the `draw` module (`draw::line`, `ray`, `arrow`, `wire_box`,
-`wire_sphere`, `wire_circle`, `point`, `text`, each with a colour as red, green and blue). Visual
-scripts: On Draw, On Draw Selected and the Draw nodes (`docs/graphs.md`).
+`wire_sphere`, `wire_circle`, `point`, `text`, each with a colour as red, green and blue; the same
+shapes but text through a `draw::Pen` in a `draw::LineStyle`: `draw::styled(LineStyle::Solid).line(...)`).
+Visual scripts: On Draw, On Draw Selected and the Draw nodes, with their Line Style (`docs/graphs.md`).
 
 ### Messages
 

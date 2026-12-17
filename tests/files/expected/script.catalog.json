@@ -157,7 +157,19 @@
             "type": "flow"
           }
         ],
-        "settings": [],
+        "settings": [
+          {
+            "kind": {
+              "choice": [
+                "Dashed When Hidden",
+                "Solid",
+                "Dashed"
+              ]
+            },
+            "label": "Line Style",
+            "name": "style"
+          }
+        ],
         "unique": false
       },
       {
@@ -217,7 +229,19 @@
             "type": "flow"
           }
         ],
-        "settings": [],
+        "settings": [
+          {
+            "kind": {
+              "choice": [
+                "Dashed When Hidden",
+                "Solid",
+                "Dashed"
+              ]
+            },
+            "label": "Line Style",
+            "name": "style"
+          }
+        ],
         "unique": false
       },
       {
@@ -277,7 +301,19 @@
             "type": "flow"
           }
         ],
-        "settings": [],
+        "settings": [
+          {
+            "kind": {
+              "choice": [
+                "Dashed When Hidden",
+                "Solid",
+                "Dashed"
+              ]
+            },
+            "label": "Line Style",
+            "name": "style"
+          }
+        ],
         "unique": false
       },
       {
@@ -337,7 +373,19 @@
             "type": "flow"
           }
         ],
-        "settings": [],
+        "settings": [
+          {
+            "kind": {
+              "choice": [
+                "Dashed When Hidden",
+                "Solid",
+                "Dashed"
+              ]
+            },
+            "label": "Line Style",
+            "name": "style"
+          }
+        ],
         "unique": false
       },
       {
@@ -393,7 +441,19 @@
             "type": "flow"
           }
         ],
-        "settings": [],
+        "settings": [
+          {
+            "kind": {
+              "choice": [
+                "Dashed When Hidden",
+                "Solid",
+                "Dashed"
+              ]
+            },
+            "label": "Line Style",
+            "name": "style"
+          }
+        ],
         "unique": false
       },
       {
@@ -461,7 +521,19 @@
             "type": "flow"
           }
         ],
-        "settings": [],
+        "settings": [
+          {
+            "kind": {
+              "choice": [
+                "Dashed When Hidden",
+                "Solid",
+                "Dashed"
+              ]
+            },
+            "label": "Line Style",
+            "name": "style"
+          }
+        ],
         "unique": false
       },
       {
@@ -517,7 +589,19 @@
             "type": "flow"
           }
         ],
-        "settings": [],
+        "settings": [
+          {
+            "kind": {
+              "choice": [
+                "Dashed When Hidden",
+                "Solid",
+                "Dashed"
+              ]
+            },
+            "label": "Line Style",
+            "name": "style"
+          }
+        ],
         "unique": false
       },
       {

@@ -302,34 +302,23 @@ pub(crate) fn edit(
     view.bounds_drag.is_some() || near.is_some()
 }
 
-/// The face's outline and grips, where the object is now; `lit` is the grip held or under the pointer.
+/// The face's outline and grips, where the object is now; `lit` is the grip held or under the
+/// pointer. They are the tool's controls, so they show whole whatever covers them.
 fn paint(ui: &egui::Ui, clip: Rect, projector: &Projector, editor: &Editor, id: StableId, face: &Face, lit: Option<Grip>) {
     let Some(world) = editor.session.scene().world_matrix(id) else { return };
     let m = projector.relative(world);
     let t = theme::tokens(ui);
     let painter = ui.painter().with_clip_rect(clip);
     let world_at = |g: Grip| m.transform_point3(face.point(g));
-    let mut outline: Vec<Vec3> = [(-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1)].into_iter().map(|(x, y)| world_at(Grip { x, y })).collect();
-    if lit == Some(Grip::INSIDE) {
-        // The face held or under the pointer shows whole.
-        let corners: Option<Vec<Pos2>> = outline.drain(..).map(|p| projector.project(p)).collect();
-        if let Some(corners) = corners {
-            painter.add(egui::Shape::line(corners, Stroke::new(1.5, t.accent)));
-        }
-    } else {
-        crate::overlay::path(&painter, projector, &outline, Stroke::new(1.5, t.axis_y));
-    }
+    let outline: Vec<Vec3> = [(-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1)].into_iter().map(|(x, y)| world_at(Grip { x, y })).collect();
+    // The face held or under the pointer shows in the accent colour.
+    let color = if lit == Some(Grip::INSIDE) { t.accent } else { t.axis_y };
+    crate::overlay::whole_path(&painter, projector, &outline, Stroke::new(1.5, color));
     for grip in Grip::all() {
         let Some(p) = projector.project(world_at(grip)) else { continue };
         let on = lit == Some(grip);
         let size = if on { 10.0 } else { 8.0 };
-        // A grip behind a surface is hollow and fainter, unless it is held or under the pointer.
-        let hidden = crate::overlay::hidden_mark(projector, world_at(grip), on);
-        let (fill, edge) = if hidden {
-            crate::overlay::mark(t.axis_y, Stroke::new(1.5, t.axis_y), true)
-        } else {
-            (if on { t.accent } else { t.panel }, Stroke::new(1.5, if on { t.backdrop } else { t.axis_y }))
-        };
+        let (fill, edge) = (if on { t.accent } else { t.panel }, Stroke::new(1.5, if on { t.backdrop } else { t.axis_y }));
         painter.rect(Rect::from_center_size(p, vec2(size, size)), 1.0, fill, edge, egui::StrokeKind::Outside);
     }
 }
