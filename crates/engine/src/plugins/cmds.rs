@@ -12,9 +12,9 @@ use crate::confine::Access;
 use crate::project_cmds::{PROJECT_VERSION, ProjectFile, project_file_in};
 use crate::{CommandError, CommandSpec, Mutates, Prompt, Session};
 
-/// What building an editor with plugins and restarting in it cannot do yet, said wherever it is
-/// offered (AA 15).
-pub const RESTART_MISSING: &str = "The editor cannot build itself with plugins and restart in them yet: project.plugins.buildEditor writes the workspace (and builds it with build: true); start the editor it builds with the project yourself.";
+/// How plugins chosen to run built in come to run: the editor rebuilds itself with them, asked
+/// first, and restarts in that build (`super::rebuild`).
+pub const REBUILD_NOTE: &str = "Plugins chosen to run built in run once the editor is rebuilt with them and restarted in that build; the editor asks before it does either (project.plugins.editorStatus, project.plugins.rebuild, project.plugins.restart).";
 
 fn not_playing(session: &Session) -> Result<(), crate::Message> {
     if session.is_playing() {
@@ -88,7 +88,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Build Editor with Plugins",
             menu: "",
             shortcut: "",
-            params: "{folder?, build?: bool}: writes the Cargo workspace of an editor with the project's built-in plugins compiled in, kept per set of plugins (in folder, else ~/.bayleaf/editors/<set>), and with build: true builds it (many minutes the first time). Returns {folder, program, set, plugins, built, note}. Restarting in it from the editor is not available yet: start the program it builds yourself",
+            params: "{folder?, build?: bool}: writes the Cargo workspace of an editor with the project's built-in plugins compiled in, kept per set of plugins (in folder, else ~/.bayleaf/editors/<set>), and with build: true builds it (many minutes the first time). Returns {folder, program, set, plugins, built, note}. project.plugins.rebuild does the same with progress and cancelling, and project.plugins.restart restarts the editor in the build",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: not_playing,
@@ -161,7 +161,7 @@ fn list(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         "safeStart": super::builtin::safe_start(),
         "plugins": plugins,
         "problems": super::problems(session).iter().map(ToString::to_string).collect::<Vec<_>>(),
-        "editor": {"available": false, "note": RESTART_MISSING},
+        "editor": {"available": true, "note": REBUILD_NOTE},
     }))
 }
 
@@ -307,6 +307,9 @@ fn change(session: &mut Session, p: SetParams) -> Result<(), CommandError> {
         )));
     }
     if entry.mode == Mode::Builtin && entry.on {
+        if let Some(why) = super::rebuild::builtin_unavailable(session, &p.id) {
+            return Err(CommandError::Failed(format!("the plugin {} cannot run built in here: {why}; it can run isolated", p.id)));
+        }
         if !entry.trusted {
             return Err(CommandError::Failed(format!(
                 "built in, the plugin {} runs with every right the editor has (your files, the network, other programs): give trust: true to accept that, or run it isolated",
@@ -406,6 +409,6 @@ fn build_editor(session: &mut Session, params: &Value) -> Result<Value, CommandE
         "plugins": sources.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
         "built": program.is_file(),
         "keptFromBefore": built_before && !p.build,
-        "note": RESTART_MISSING,
+        "note": REBUILD_NOTE,
     }))
 }

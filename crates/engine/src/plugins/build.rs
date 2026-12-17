@@ -219,8 +219,12 @@ pub fn prepare_editor(engine: &Path, plugins: &[Source], folder: &Path) -> Resul
     );
     let editor = folder.join("editor").join("Cargo.toml");
     std::fs::write(&editor, manifest).map_err(|e| fail(&editor, e))?;
+    // What it has compiled in, with each plugin's source fingerprint, noted before any plugin
+    // code runs, so the editor can tell when the project needs another build and when its last
+    // start broke (`super::rebuild`).
+    let stamps: String = plugins.iter().map(|p| format!("        ({:?}, {:?}, {:?}),\n", p.id, p.version, super::rebuild::fingerprint(&p.folder))).collect();
     let main = format!(
-        "//! The editor with a project's plugins built in. Written by Bayleaf; do not edit.\n\nfn main() -> std::process::ExitCode {{\n{}    bayleaf::main()\n}}\n",
+        "//! The editor with a project's plugins built in. Written by Bayleaf; do not edit.\n\nfn main() -> std::process::ExitCode {{\n    bayleaf_engine::plugins::builtin::starting(&[\n{stamps}    ]);\n    if !bayleaf_engine::plugins::builtin::safe_start() {{\n    {}    }}\n    bayleaf::main()\n}}\n",
         registration(plugins)
     );
     let main_path = folder.join("editor").join("src").join("main.rs");
