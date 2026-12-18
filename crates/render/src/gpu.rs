@@ -1205,7 +1205,7 @@ impl Renderer {
         // The displayed picture, from the scene's colour (with screen reflections, when on).
         let scene = if reflecting {
             let surfaces = target.surfaces(device);
-            self.post.reflect(device, queue, &mut encoder, (target, surfaces), &self.globals_group, &frame.post);
+            self.post.reflect(device, queue, &mut encoder, (target, surfaces), &self.globals, &frame.post);
             &surfaces.out
         } else {
             target.hdr_view()

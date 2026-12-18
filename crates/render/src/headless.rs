@@ -84,7 +84,19 @@ impl HeadlessGpu {
     /// Picks a GPU (on [`native_backends`]), falling back to a software adapter when there is
     /// none. `WGPU_BACKEND` and `WGPU_POWER_PREF` choose another, as they do for the editor's window.
     pub fn new() -> Result<Self, RenderError> {
-        let descriptor = wgpu::InstanceDescriptor { backends: native_backends(), ..wgpu::InstanceDescriptor::new_without_display_handle() };
+        Self::on(native_backends())
+    }
+
+    /// Picks a GPU through OpenGL only, to check what OpenGL draws, and with it WebGL in browsers,
+    /// which shares its limits (such as 16 pictures a pipeline). Refuses where there is no OpenGL.
+    pub fn opengl() -> Result<Self, RenderError> {
+        let gpu = Self::on(wgpu::Backends::GL)?;
+        let backend = gpu.device.adapter_info().backend;
+        if backend == wgpu::Backend::Gl { Ok(gpu) } else { Err(RenderError::NoGpu(format!("no OpenGL adapter, only {backend:?}"))) }
+    }
+
+    fn on(backends: wgpu::Backends) -> Result<Self, RenderError> {
+        let descriptor = wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() };
         let instance = wgpu::Instance::new(descriptor);
         let chosen = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::from_env().unwrap_or_default(), ..Default::default() };
         let adapter = pollster::block_on(instance.request_adapter(&chosen))

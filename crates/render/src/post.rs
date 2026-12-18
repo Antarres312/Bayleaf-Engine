@@ -222,6 +222,11 @@ impl SurfaceBuffers {
 /// The screen reflections' passes: the rays (`fs_trace`), then what they found put in place of the
 /// shapes' own reflections (`fs_resolve`).
 struct Reflect {
+    /// Only the frame's values (`globals`), in place of the shapes' whole group 0: the rays read
+    /// none of its pictures, and OpenGL (and WebGL) gives every picture in a pipeline's groups one of
+    /// only 16 slots, whether the shader reads it or not, which the 10 there and the rays' own 7
+    /// would pass.
+    camera_layout: wgpu::BindGroupLayout,
     layout: wgpu::BindGroupLayout,
     trace: wgpu::RenderPipeline,
     resolve: wgpu::RenderPipeline,
@@ -232,7 +237,16 @@ struct Reflect {
 }
 
 impl Reflect {
-    fn new(device: &wgpu::Device, globals_layout: &wgpu::BindGroupLayout) -> Self {
+    fn new(device: &wgpu::Device) -> Self {
+        let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bayleaf screen reflections camera layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            }],
+        });
         let plain = |binding| texture_entry(binding, wgpu::TextureSampleType::Float { filterable: false }, false);
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bayleaf screen reflections layout"),
@@ -264,7 +278,7 @@ impl Reflect {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("bayleaf screen reflections pipeline layout"),
-            bind_group_layouts: &[Some(globals_layout), Some(&layout)],
+            bind_group_layouts: &[Some(&camera_layout), Some(&layout)],
             immediate_size: 0,
         });
         let make = |entry: &str| {
@@ -303,7 +317,7 @@ impl Reflect {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        Self { layout, trace: make("fs_trace"), resolve: make("fs_resolve"), params, sampler, pyramid: crate::pyramid::Pyramid::new(device) }
+        Self { camera_layout, layout, trace: make("fs_trace"), resolve: make("fs_resolve"), params, sampler, pyramid: crate::pyramid::Pyramid::new(device) }
     }
 }
 
@@ -599,7 +613,7 @@ impl Post {
             sampler,
             params,
             lookup: stand_in_lookup(device),
-            reflect: Reflect::new(device, globals_layout),
+            reflect: Reflect::new(device),
             occlude: Occlude::new(device, globals_layout),
             all_kept: stand_in_occlusion(device),
         }
@@ -614,10 +628,15 @@ impl Post {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         (target, surfaces): (&RenderTarget, &SurfaceBuffers),
-        globals: &wgpu::BindGroup,
+        globals: &wgpu::Buffer,
         settings: &PostSettings,
     ) {
         let reflect = &self.reflect;
+        let globals = &device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bayleaf screen reflections camera group"),
+            layout: &reflect.camera_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() }],
+        });
         reflect.pyramid.nearest(device, encoder, &surfaces.depth, &surfaces.nearest_levels);
         let (width, height) = target.size();
         encoder.copy_texture_to_texture(

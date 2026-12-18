@@ -2834,6 +2834,41 @@ fn screen_reflections_show_a_neighbouring_cube_in_a_mirror_cube_s_face() {
     assert!(reflected[0] > reflected[1] + 40 && reflected[0] > reflected[2] + 40, "with them it mirrors the red cube beside it: {reflected:?}");
 }
 
+/// OpenGL, and WebGL in browsers with it, gives the pictures in a pipeline's groups only 16 slots,
+/// whatever the shader reads: with every effect on, each pass stays inside them, and the mirror
+/// cube's face still shows the red cube beside it. A process keeps to one graphics backend (two
+/// crash it), so the test runs the drawing in a process of its own.
+#[test]
+fn every_effect_draws_on_opengl() {
+    const CHILD: &str = "BAYLEAF_OPENGL_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let this = std::env::current_exe().unwrap();
+        let out = std::process::Command::new(this).args(["every_effect_draws_on_opengl", "--exact", "--nocapture"]).env(CHILD, "1").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "drawing on OpenGL failed:\n{said}");
+        if said.contains("skipped:") {
+            eprintln!("{said}");
+        }
+        return;
+    }
+    let gpu = match HeadlessGpu::opengl() {
+        Ok(gpu) => gpu.with_paths(PATHS),
+        Err(reason) => {
+            eprintln!("skipped: {reason}");
+            return;
+        }
+    };
+    let (scene, camera) = mirror_cube_scene();
+    let mut frame = extract(&scene, camera, OPTIONS);
+    screen_reflections(&mut frame);
+    frame.post.occlusion = 1.0;
+    frame.post.bloom = 0.5;
+    frame.post.antialiasing = bayleaf_scene::post::Antialiasing::Fine;
+    let at = camera_pixel(&frame.camera, MIRROR_FACE, 128);
+    let reflected = gpu.render(&frame, 128, 128).unwrap().pixel(at.0, at.1).unwrap();
+    assert!(reflected[0] > reflected[1] + 40 && reflected[0] > reflected[2] + 40, "the face mirrors the red cube beside it: {reflected:?}");
+}
+
 /// How many times the brightness down a column turns back on itself by more than a few levels each
 /// way: stripes across a reflection make many, a reflected shape's edge only one or two.
 fn wiggles(column: &[u32]) -> usize {
