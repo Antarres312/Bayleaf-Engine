@@ -26,6 +26,7 @@ pub mod game_fonts;
 pub mod game_interface;
 mod game_size;
 mod game_view;
+pub mod picture_textures;
 pub use game_view::picture_rect;
 mod area_select;
 mod bounds_tool;

@@ -270,6 +270,8 @@ pub struct RenderStats {
     pub scene_waiting: bool,
     /// Flat Mirrors the last frame drew the scene for again (one picture each).
     pub mirrored: u32,
+    /// Camera Pictures the last frame drew again (one picture each).
+    pub pictured: u32,
 }
 
 /// Offscreen colour, multisample and depth textures of one size.
@@ -297,6 +299,16 @@ pub struct RenderTarget {
 impl RenderTarget {
     pub fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
         Self::with_samples(device, width, height, DEFAULT_SAMPLES)
+    }
+
+    /// `kept` when it is `size` at `samples` per pixel, else a new target that is; and whether it
+    /// was made anew. A picture drawn before the frame (a mirror's, a Camera Picture's) keeps its
+    /// target from frame to frame this way.
+    pub(crate) fn reused(kept: Option<Self>, device: &wgpu::Device, size: (u32, u32), samples: u32) -> (Self, bool) {
+        match kept {
+            Some(target) if target.size() == size && target.samples() == device_samples(device, samples) => (target, false),
+            _ => (Self::with_samples(device, size.0, size.1, samples), true),
+        }
     }
 
     /// A target drawn with `samples` per pixel (multisampling): 1 for none. A count not in
@@ -500,6 +512,10 @@ pub struct Renderer {
     mirrors: crate::mirrors::Mirrors,
     /// Flat Mirrors the last frame drew again.
     mirrored: u32,
+    /// The Camera Pictures' textures (see [`crate::pictures`]).
+    pictures: crate::pictures::Pictures,
+    /// Camera Pictures the last frame drew again.
+    pictured: u32,
     /// Moves skinned models' vertices on the CPU and uploads them per item, instead of on the GPU:
     /// for devices without the vertex inputs GPU skinning needs, and for tests.
     cpu_skinning: bool,
@@ -823,6 +839,8 @@ impl Renderer {
             probes,
             mirrors,
             mirrored: 0,
+            pictures: crate::pictures::Pictures::default(),
+            pictured: 0,
             // Sixteen vertex inputs: the vertex's five (with its joints and weights) and the item's eleven.
             cpu_skinning: device.limits().max_vertex_attributes < 16,
             posed_version: 0,
@@ -883,8 +901,48 @@ impl Renderer {
             self.seen_needs = crate::image_stream::levels_needed(&frame.items, &frame.camera, target.size().1, &self.streamed);
             self.capture_reflections(device, queue, frame, &volumes);
         }
+        self.draw_pictures(device, queue, frame);
         self.draw_mirrors(device, queue, target, frame);
-        self.draw_frame(device, queue, target, frame, true);
+        self.draw_frame(device, queue, target, frame, Pass::Shown);
+    }
+
+    /// Draws the scene again for each of `frame`'s Camera Pictures that is due, from its camera, into
+    /// its texture, which what shows the picture reads in place of its file's stand-in. Pictures no
+    /// longer in the frame give their textures up, and show the stand-in again.
+    fn draw_pictures(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame) {
+        self.pictured = 0;
+        let now = self.pictures.next_frame();
+        let wanted: std::collections::HashSet<u64> = frame.pictures.iter().map(|p| p.image).collect();
+        for gone in self.pictures.keep_only(&wanted) {
+            self.textures.remove(&gone);
+            self.texture_groups.retain(|key, _| !key.0.contains(&gone));
+        }
+        // The bare wireframe draws no images.
+        if !frame.mode.fills() {
+            return;
+        }
+        for picture in frame.pictures.iter().take(crate::pictures::MAX_CAMERA_PICTURES) {
+            let (mut kept, made) = self.pictures.take(device, picture.image, picture.size, self.samples);
+            if made {
+                let view = kept.target.view().clone();
+                self.textures.insert(picture.image, GpuImage { texture: kept.target.texture().clone(), color_copy: None, color: view.clone(), raw: view });
+                self.texture_groups.retain(|key, _| !key.0.contains(&picture.image));
+            }
+            if picture.due(kept.drawn_at.map(|at| now.saturating_sub(at)), kept.asked) {
+                let seen = crate::pictures::picture_frame(frame, picture);
+                self.draw_frame(device, queue, &kept.target, &seen, Pass::Picture);
+                kept.drawn_at = Some(now);
+                kept.asked = picture.asked;
+                self.pictured += 1;
+            }
+            self.pictures.put(picture.image, kept);
+        }
+    }
+
+    /// The texture Camera Picture `image` (the id its file reads as) was last drawn into, if this
+    /// renderer drew it: for showing it elsewhere (a game interface) or reading it back.
+    pub fn picture(&self, image: u64) -> Option<&RenderTarget> {
+        self.pictures.target(image)
     }
 
     /// Draws the scene again for each of `frame`'s Flat Mirrors, from the camera mirrored in its
@@ -905,7 +963,7 @@ impl Renderer {
             let Some(seen) = crate::mirrors::mirror_frame(frame, mirror) else { continue };
             let Some(plane) = seen.clip_plane else { continue };
             let picture = self.mirrors.take_target(device, slot, size, self.samples);
-            self.draw_frame(device, queue, &picture, &seen, false);
+            self.draw_frame(device, queue, &picture, &seen, Pass::Face);
             self.mirrors.store(device, queue, &picture, slot, seen.camera.view_proj(), plane);
             self.mirrors.put_target(slot, picture);
             self.mirrored += 1;
@@ -968,7 +1026,7 @@ impl Renderer {
             let mut seen = crate::reflections::capture_frame(frame, volume);
             for face in 0..6 {
                 seen.camera = crate::reflections::face_camera(frame, volume, face);
-                self.draw_frame(device, queue, &capture.target, &seen, false);
+                self.draw_frame(device, queue, &capture.target, &seen, Pass::Face);
                 crate::reflections::Probes::store_face(device, queue, &capture, face);
             }
             self.probes.finish(device, queue, &capture, layer, volume);
@@ -976,9 +1034,11 @@ impl Renderer {
         }
     }
 
-    /// Draws `frame` into `target`: the scene, then (for the `shown` picture, not a Reflection
-    /// Volume's face) post-processing and the selection outline, and its statistics are kept.
-    fn draw_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &RenderTarget, frame: &Frame, shown: bool) {
+    /// Draws `frame` into `target`: the scene, then (for the shown picture and a Camera Picture, not
+    /// a Reflection Volume's face or a mirror's picture) post-processing, and for the shown picture
+    /// the selection outline, and its statistics are kept.
+    fn draw_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &RenderTarget, frame: &Frame, pass: Pass) {
+        let shown = pass == Pass::Shown;
         // What the solid shapes cover, from each shape on its own (merged shapes are no longer
         // convex), then which of the drawn ones it hides.
         let started = bayleaf_core::time::Instant::now();
@@ -1061,8 +1121,9 @@ impl Renderer {
         let mut drawn: Drawn = (0, 0);
         // Screen reflections and ambient occlusion need the shapes' surfaces drawn again, into
         // buffers of their own.
-        let reflecting = shown && frame.post.reflections > 0.0 && frame.mode.fills();
-        let occluding = shown && frame.post.occlusion > 0.0 && frame.mode.fills();
+        let processed = pass != Pass::Face;
+        let reflecting = processed && frame.post.reflections > 0.0 && frame.mode.fills();
+        let occluding = processed && frame.post.occlusion > 0.0 && frame.mode.fills();
         let surfaced = reflecting || occluding;
         {
             let shared = Shared { frame, globals: &self.globals_group, instances: &self.instances, meshes: &self.meshes, images: &self.texture_groups };
@@ -1133,12 +1194,14 @@ impl Renderer {
             .filter(|(_, i)| frame.selected == Some(i.object) || frame.highlighted.contains(&i.object))
             .map(|(index, i)| (index as u32, *i))
             .collect();
-        if !shown {
+        if !processed {
             // A Reflection Volume's face keeps the scene's colour as drawn.
             queue.submit([encoder.finish()]);
             return;
         }
-        self.drawn = drawn;
+        if shown {
+            self.drawn = drawn;
+        }
         // The displayed picture, from the scene's colour (with screen reflections, when on).
         let scene = if reflecting {
             let surfaces = target.surfaces(device);
@@ -1155,15 +1218,15 @@ impl Renderer {
             None
         };
         self.post.run(device, queue, &mut encoder, (target, scene, kept), &self.globals_group, &frame.post);
-        if !selected.is_empty() {
+        if !selected.is_empty() && shown {
             self.outline(device, &mut encoder, target, &selected);
         }
-        let timer = self.timer.as_mut().and_then(Option::as_mut);
+        let timer = self.timer.as_mut().and_then(Option::as_mut).filter(|_| shown);
         if let Some(timer) = timer {
             timer.end(&mut encoder);
         }
         queue.submit([encoder.finish()]);
-        if let Some(timer) = self.timer.as_mut().and_then(Option::as_mut) {
+        if let Some(timer) = self.timer.as_mut().and_then(Option::as_mut).filter(|_| shown) {
             timer.after_submit();
         }
     }
@@ -1248,6 +1311,7 @@ impl Renderer {
             scene_captured: self.scene_captured,
             scene_waiting: self.scene_waiting,
             mirrored: self.mirrored,
+            pictured: self.pictured,
         }
     }
 
@@ -2308,6 +2372,17 @@ const SHARP: u8 = 1 << 7;
 
 /// Texture id of the one-pixel flat normal map (image ids from files are odd, 0 is white).
 const FLAT_NORMAL: u64 = 2;
+
+/// What a [`Renderer::draw_frame`] draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pass {
+    /// The picture shown: post-processing, the selection outline, and the frame's statistics.
+    Shown,
+    /// A Camera Picture: post-processing, nothing else.
+    Picture,
+    /// A Reflection Volume's face or a Flat Mirror's picture: the scene's colour as drawn.
+    Face,
+}
 
 /// An image on the GPU: one texture, read through two views, as colour and as plain numbers.
 struct GpuImage {

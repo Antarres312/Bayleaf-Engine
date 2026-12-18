@@ -186,6 +186,8 @@ enum Kind {
     AnimationStates,
     /// A behaviour tree (`.bbehaviour`).
     BehaviourTree,
+    /// A Camera Picture (`.bpicture`): a picture a camera draws into, shown like an image.
+    CameraPicture,
     Image,
     /// A sound file an Audio Source plays.
     Sound,
@@ -211,6 +213,7 @@ impl Kind {
             Some("bmaterial") => Kind::Material,
             Some("banim") => Kind::AnimationStates,
             Some("bbehaviour") => Kind::BehaviourTree,
+            Some(bayleaf_render::assets::picture::EXTENSION) => Kind::CameraPicture,
             Some(bayleaf_engine::input_cmds::INPUT_EXTENSION) => Kind::InputMap,
             Some(bayleaf_engine::scene::lighting::EXTENSION) => Kind::Lighting,
             Some(bayleaf_engine::scene::post::EXTENSION) => Kind::PostProcessing,
@@ -244,6 +247,7 @@ impl Kind {
             Kind::Material => "Material",
             Kind::AnimationStates => "Animation States",
             Kind::BehaviourTree => "Behaviour Tree",
+            Kind::CameraPicture => "Camera Picture",
             Kind::InputMap => "Input Map",
             Kind::Lighting => "Lighting",
             Kind::PostProcessing => "Post-processing",
@@ -510,6 +514,19 @@ impl ProjectView {
         self.files_of(&[Kind::Font])
     }
 
+    /// Every Camera Picture (`.bpicture`) in the project.
+    pub(crate) fn picture_files(&self) -> Vec<String> {
+        self.files_of(&[Kind::CameraPicture])
+    }
+
+    /// Every PNG and JPEG image in the project, then every Camera Picture: what a Sprite or a
+    /// material's Image node shows.
+    pub(crate) fn shown_image_files(&self) -> Vec<String> {
+        let mut files = self.image_files();
+        files.extend(self.picture_files());
+        files
+    }
+
     /// Every PNG and JPEG image in the project (the image formats the engine reads).
     pub(crate) fn image_files(&self) -> Vec<String> {
         self.files_of(&[Kind::Image])
@@ -737,7 +754,7 @@ impl ProjectView {
 
 /// What the Create panel offers: the kind, its group (none: at the top, outside the groups), its
 /// name, what it is, and the name a new one starts with.
-const CREATABLE: [(AssetKind, Option<&str>, &str, &str, &str); 16] = [
+const CREATABLE: [(AssetKind, Option<&str>, &str, &str, &str); 17] = [
     (AssetKind::Folder, None, "Folder", "A folder to sort files into", "New Folder"),
     (AssetKind::Scene, None, "Scene", "A level or screen, with a camera and a light", "New Scene"),
     (AssetKind::Material, Some("Rendering"), "Material", "How a surface looks, as a graph", "New Material"),
@@ -754,6 +771,7 @@ const CREATABLE: [(AssetKind, Option<&str>, &str, &str, &str); 16] = [
         "Bloom, tone mapping, colour, vignette and more, for a scene or a camera",
         "New Post-processing",
     ),
+    (AssetKind::CameraPicture, Some("Rendering"), "Camera Picture", "A picture a camera draws into, for a monitor, a map or a preview", "New Camera Picture"),
     (AssetKind::Interface, Some("Interface"), "Interface", "A game's menu or display: panels, text, buttons and more", "New Interface"),
     (AssetKind::InterfaceStyle, Some("Interface"), "Interface Style", "How interfaces look: rules for kinds, classes and names", "New Interface Style"),
     (AssetKind::GameText, Some("Interface"), "Game Text", "The game's own words in each of its languages, by key", "New Game Text"),
@@ -766,7 +784,7 @@ const CREATABLE: [(AssetKind, Option<&str>, &str, &str, &str); 16] = [
 /// (Folder and Scene, made most) come first, outside them.
 const CREATE_GROUPS: [(&str, &str); 4] = [
     ("Gameplay", "Scripts, input maps, behaviour trees and animation states"),
-    ("Rendering", "Materials, lighting and post-processing"),
+    ("Rendering", "Materials, lighting, post-processing and Camera Pictures"),
     ("Interface", "Menus and displays, how they look, and the game's text in each language"),
     ("Data", "Data shapes and the data files that follow them"),
 ];
@@ -790,6 +808,7 @@ fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::GameText => "game text table",
         AssetKind::AnimationStates => "animation states",
         AssetKind::BehaviourTree => "behaviour tree",
+        AssetKind::CameraPicture => "camera picture",
     }
 }
 
@@ -812,6 +831,7 @@ fn kind_icon(kind: AssetKind) -> Kind {
         AssetKind::GameText => Kind::GameText,
         AssetKind::AnimationStates => Kind::AnimationStates,
         AssetKind::BehaviourTree => Kind::BehaviourTree,
+        AssetKind::CameraPicture => Kind::CameraPicture,
     }
 }
 
@@ -1454,7 +1474,8 @@ fn create(editor: &mut Editor, naming: &Naming, name: &str) -> Result<PathBuf, S
         | AssetKind::InterfaceStyle
         | AssetKind::DataShape
         | AssetKind::DataFile
-        | AssetKind::Enum => {
+        | AssetKind::Enum
+        | AssetKind::CameraPicture => {
             editor.inspect_file(path.clone());
         }
         AssetKind::Interface => editor.open_interface(&path),
@@ -2638,7 +2659,8 @@ fn default_action(entry: &Entry) -> Option<Action> {
         | Kind::DataFile
         | Kind::Enum
         | Kind::TileSet
-        | Kind::HeightMap => None,
+        | Kind::HeightMap
+        | Kind::CameraPicture => None,
         Kind::Interface => Some(Action::OpenInterface(path)),
         Kind::GameText => Some(Action::OpenGameText(path)),
         Kind::Scene | Kind::Project => Some(Action::OpenScene(path)),
@@ -2806,6 +2828,7 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
         | Kind::InterfaceStyle
         | Kind::GameText
         | Kind::Image
+        | Kind::CameraPicture
         | Kind::Sound
         | Kind::Font
         | Kind::TileSet
@@ -2824,7 +2847,7 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
                 Kind::Lighting => t.warning,
                 Kind::PostProcessing => t.pin_vector,
                 Kind::Interface | Kind::InterfaceStyle => t.pin_object,
-                Kind::Image => t.axis_y,
+                Kind::Image | Kind::CameraPicture => t.axis_y,
                 Kind::TileSet => t.pin_int,
                 Kind::HeightMap => t.axis_x,
                 Kind::DataFile => t.pin_number,
@@ -2921,6 +2944,17 @@ fn page_drawing(painter: &egui::Painter, kind: Kind, s: f32, inner: egui::Rect, 
                 egui::Stroke::NONE,
             ));
             painter.circle_filled(inner.right_top() + egui::vec2(-s * 0.06, s * 0.06), s * 0.05, t.warning);
+        }
+        Kind::CameraPicture if s >= 24.0 => {
+            // A camera's frame: a screen with a lens above it.
+            let screen = egui::Rect::from_min_max(inner.left_top() + egui::vec2(0.0, inner.height() * 0.3), inner.right_bottom());
+            painter.rect_stroke(screen, (s * 0.03).max(1.0), stroke(accent), egui::StrokeKind::Inside);
+            painter.circle_filled(egui::pos2(inner.center().x, inner.top() + inner.height() * 0.12), s * 0.06, accent);
+            painter.add(egui::Shape::convex_polygon(
+                vec![screen.left_bottom(), screen.center() + egui::vec2(-s * 0.02, -s * 0.04), screen.right_bottom()],
+                accent,
+                egui::Stroke::NONE,
+            ));
         }
         Kind::Sound => {
             // A sound wave: bars of different heights.

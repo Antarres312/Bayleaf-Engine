@@ -380,6 +380,92 @@ impl SceneComponent for Camera {
     }
 }
 
+/// Makes the camera on the same object draw into a Camera Picture (`.bpicture`, a file holding the
+/// picture's size) instead of the screen: materials' Image nodes, sprites and interface images that
+/// name the file show what the camera sees (a monitor, a minimap, a character in a menu). While it
+/// is on, the camera is never the one the game shows. The picture is drawn with the camera's own
+/// post-processing, before the frame that shows it; up to [`MAX_CAMERA_PICTURES`] are drawn a frame,
+/// in hierarchy order. A picture does not show itself: inside it, its own picture shows as it was
+/// the last time it was drawn.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct CameraPicture {
+    /// Off, the camera draws nothing into the picture and may again be the game's camera.
+    pub on: bool,
+    /// The Camera Picture it draws into, relative to the project folder; empty for none.
+    pub picture: String,
+    /// When it draws the picture again.
+    pub refresh: PictureRefresh,
+    /// With `refresh` Every Few Frames, how many frames apart, 2 to [`MAX_PICTURE_INTERVAL`].
+    pub every: u32,
+}
+
+impl Default for CameraPicture {
+    fn default() -> Self {
+        Self { on: true, picture: String::new(), refresh: PictureRefresh::EveryFrame, every: 2 }
+    }
+}
+
+/// When a Camera Picture is drawn again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PictureRefresh {
+    /// Every frame drawn: moving things move in it.
+    #[default]
+    EveryFrame,
+    /// Every `every` frames: a cheaper picture that moves less smoothly.
+    EveryFewFrames,
+    /// When it first shows, when the scene is edited (not while the game plays), and when
+    /// `picture.refresh` asks.
+    WhenAsked,
+}
+
+impl PictureRefresh {
+    pub const NAMES: &'static [&'static str] = &["everyFrame", "everyFewFrames", "whenAsked"];
+}
+
+/// Most Camera Pictures drawn in one frame; the others keep the picture they last had.
+pub const MAX_CAMERA_PICTURES: usize = 4;
+/// Most frames apart a Camera Picture refreshed Every Few Frames is drawn.
+pub const MAX_PICTURE_INTERVAL: u32 = 600;
+
+impl SceneComponent for CameraPicture {
+    const NAME: &'static str = "cameraPicture";
+    const LABEL: &'static str = "Camera Picture";
+    const MENU: &'static str = "Rendering/Camera Picture";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        file_field("picture", &self.picture, &[PICTURE_EXTENSION])?;
+        if !(2..=MAX_PICTURE_INTERVAL).contains(&self.every) {
+            return Err(format!("every must be between 2 and {MAX_PICTURE_INTERVAL} frames"));
+        }
+        Ok(())
+    }
+
+    fn options(field: &str) -> &'static [&'static str] {
+        if field == "refresh" { PictureRefresh::NAMES } else { &[] }
+    }
+}
+
+/// The file extension of Camera Pictures (`bayleaf_assets::picture`).
+pub const PICTURE_EXTENSION: &str = "bpicture";
+
+/// The image file extensions a sprite's or an interface's image may name, with Camera Pictures.
+pub const SHOWN_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", PICTURE_EXTENSION];
+
+/// Whether the camera on `id` (if it has one) draws into a picture instead of the screen: its
+/// Camera Picture is on. Such a camera is never the one the game shows.
+pub fn draws_picture(scene: &crate::Scene, id: bayleaf_core::StableId) -> bool {
+    scene.get::<CameraPicture>(id).is_some_and(|p| p.on)
+}
+
+/// Whether object `id` has a camera that may be the one the game shows: a Camera that does not
+/// draw into a picture.
+pub fn screen_camera(scene: &crate::Scene, id: bayleaf_core::StableId) -> bool {
+    scene.get::<Camera>(id).is_some() && !draws_picture(scene, id)
+}
+
 /// Light from a distant source, such as the sun. It shines along the object's local −Z axis.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -715,7 +801,7 @@ impl SceneComponent for Sprite {
 
     fn validate(&self) -> Result<(), String> {
         unit_range("color", &self.color)?;
-        file_field("image", &self.image, &["png", "jpg", "jpeg"])?;
+        file_field("image", &self.image, SHOWN_IMAGE_EXTENSIONS)?;
         file_field("normal", &self.normal, &["png", "jpg", "jpeg"])?;
         file_field("material", &self.material, &["bmaterial"])?;
         if ![self.layer, self.order].iter().all(|n| (-MAX_SPRITE_ORDER..=MAX_SPRITE_ORDER).contains(n)) {

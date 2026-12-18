@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 82,
+  "version": 83,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -17,6 +17,12 @@
           "postProcessing": "post/cam.bpost",
           "projection": "orthographic",
           "size": 5.5
+        },
+        "cameraPicture": {
+          "every": 3,
+          "on": false,
+          "picture": "pictures/monitor.bpicture",
+          "refresh": "everyFewFrames"
         },
         "flatMirror": {
           "distortion": 0.25,

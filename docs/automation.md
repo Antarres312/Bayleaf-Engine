@@ -495,6 +495,38 @@ camera's `postProcessing` field chooses the asset, and `project.settings.set`
 (`settings.graphics.effects.reflections`) turns them off or on for the project; `scene.render`
 (with `camera` or `view`) shows the result.
 
+A Camera Picture lets a camera draw into a picture instead of the screen, for a security monitor,
+a map seen from above or a character shown in a menu. The picture is a small file, `.bpicture`
+(`{"format": "bayleaf.picture", "version": 1, "width", "height"}`, each side 16 to 2048 pixels,
+512 to start), made with `asset.create` (kind `cameraPicture`) and sized with `picture.setSize`
+(`{path, width, height}`). The camera's object gets the Camera Picture component (`cameraPicture`,
+scene format 83: `on`, `picture` (the `.bpicture` path), `refresh` `everyFrame`, `everyFewFrames`
+or `whenAsked`, and `every` 2 to 600 frames for `everyFewFrames`). Anything that shows an image names
+the picture file in its place: a material graph's Image node, a Sprite's `image`, and an interface
+Image element (layout version 7 when one does). A file names the picture, not the camera, because
+images are named by their path everywhere (materials and interfaces are shared between scenes), so
+renaming the file follows its uses, an export takes it along, and what shows it knows its size
+without the scene; read as an image, the file is a black pixel until its camera draws.
+
+A camera whose Camera Picture is on is never the camera the game shows: the first camera in
+hierarchy order without one is (turned off, it may be the game's again). Before each frame the
+renderer draws each picture from its camera, with that camera's own post-processing, into a
+picture of its own, which the frame's shapes, sprites and screen interfaces then read. Up to 4
+pictures draw a frame, the first in hierarchy order; a camera left out, or a second camera naming
+the same file, is said in `scene.render`'s `warnings` and in the console, and keeps the picture it
+last drew. Every Frame draws it each frame; Every Few Frames each `every` frames; When Asked the
+first time it shows, after each edit of the scene by a command, and when `picture.refresh`
+(`{id?}`; without `id`, every picture) asks, which is the Inspector's Draw Now (pictures are not
+drawn again while the game plays unless asked). A picture never shows itself as it is being drawn:
+inside its own picture (a monitor the camera sees), and inside pictures drawn before it, it shows
+as it was last drawn, black the first time, so there is no loop. World-space interface panels show
+a picture as black (they are drawn into pictures of their own before the frame). `picture.save`
+(`{id, path}`) draws the scene and writes the picture the camera on `id` draws as a PNG, at the
+picture's size, so an agent sees what a monitor shows; the path is checked against the automation
+write folders. `scene.render`, the Scene view and the Game view show the pictures while editing,
+not only in play, and they work in the web player too, as Flat Mirrors do (the same draw into a
+target that the frame then reads, which WebGL 2 does).
+
 A Decal (`decal`: `image`, a project PNG or JPEG, empty for the colour alone; `color` RGBA, which
 tints the image and whose alpha fades it; `size` [width, height, depth] in the object's units
 before its scale; `roughness` 0 to 1) lays its image onto the still, solid 3D shapes inside its box,

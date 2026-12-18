@@ -40,6 +40,8 @@ struct Gpu {
     renderer: Renderer,
     target: RenderTarget,
     texture: egui::TextureId,
+    /// The Camera Pictures the renderer drew, for the game's interfaces.
+    pictures: bayleaf_ui_egui::picture_textures::PictureTextures,
 }
 
 struct Player {
@@ -149,7 +151,8 @@ impl Player {
         let view = self.gpu.get_or_insert_with(|| {
             let target = RenderTarget::with_samples(&gpu.device, width, height, samples);
             let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), render::wgpu::FilterMode::Nearest);
-            Gpu { renderer: Renderer::with_samples(&gpu.device, samples, &bayleaf_engine::draw_paths(&self.session).makers()), target, texture }
+            let renderer = Renderer::with_samples(&gpu.device, samples, &bayleaf_engine::draw_paths(&self.session).makers());
+            Gpu { renderer, target, texture, pictures: Default::default() }
         });
         if view.target.size() != (width, height) {
             view.target = RenderTarget::with_samples(&gpu.device, width, height, samples);
@@ -189,6 +192,7 @@ impl Player {
         let over_world_panel = self.world.prepare(parts, &mut self.session, &mut self.interfaces, &mut frame.items);
         let drawing = bayleaf_core::time::Instant::now();
         view.renderer.render(&gpu.device, &gpu.queue, &view.target, &frame);
+        view.pictures.update(gpu, &view.renderer, &frame.pictures, &mut self.interfaces);
         let stats = view.renderer.stats();
         let drawn = bayleaf_engine::profiler::DrawnStats {
             extract,

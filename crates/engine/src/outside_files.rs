@@ -423,6 +423,7 @@ fn rewrite_open(session: &mut Session, project: &Path, destinations: &Destinatio
         session.record_scene_step(BRING_IN, false, None);
         session.dirty = true;
         session.scene.capture_reflections(None);
+        session.scene.refresh_pictures(None);
     }
     scene_changed
 }

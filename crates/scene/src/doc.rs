@@ -55,9 +55,10 @@ pub const FORMAT: &str = "bayleaf.scene";
 /// here; version 80 the Reflection Volume (`reflectionVolume`); version 81 the Flat Mirror (`flatMirror`);
 /// version 82 files that merge (see [`file_text`]): objects listed by id, each with its place among its
 /// parent's children (`order`, left out when 0) and without `parent` when it has none, short lists of
-/// numbers on one line, and the conflicts a merge left (`conflicts`, `crate::merge`).
+/// numbers on one line, and the conflicts a merge left (`conflicts`, `crate::merge`); version 83 the
+/// Camera Picture (`cameraPicture`), and sprites showing one (`sprite.image` naming a `.bpicture`).
 /// Older files still load.
-pub const VERSION: u32 = 82;
+pub const VERSION: u32 = 83;
 /// The first version whose files list objects by id, each with its `order` among its siblings.
 pub const BY_ID: u32 = 82;
 pub const EXTENSION: &str = "bscene";

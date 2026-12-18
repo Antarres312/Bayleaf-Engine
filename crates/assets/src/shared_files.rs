@@ -227,6 +227,10 @@ fn written(path: &Path) -> Option<String> {
         let text = std::fs::read_to_string(path).unwrap_or_default();
         return Some(ImportSettings::from_text(&text).map_or_else(|_| "refused\n".to_owned(), |s| s.to_text()));
     }
+    if extension == crate::picture::EXTENSION {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        return Some(crate::picture::PictureFile::from_text(&text).map_or_else(|_| "refused\n".to_owned(), |p| p.to_text()));
+    }
     if crate::MODEL_EXTENSIONS.contains(&extension.as_str()) {
         return Some(model_summary(path));
     }
@@ -323,7 +327,8 @@ fn the_shared_models_and_images_read_as_the_expected_files_say() {
         let Some(text) = written(&input) else { continue };
         let relative = input.strip_prefix(&root).unwrap_or(&input).components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>();
         let name = relative.iter().skip_while(|c| *c == "tests" || *c == "files").cloned().collect::<Vec<_>>().join("__");
-        let settings = crate::import::is_settings_file(&input);
+        // Settings and Camera Pictures are written back whole; models and images as summaries.
+        let settings = crate::import::is_settings_file(&input) || crate::picture::is_picture(&input);
         compare(if settings { name } else { format!("{name}.summary") }, text, settings, &input);
     }
     for (name, text) in extra {

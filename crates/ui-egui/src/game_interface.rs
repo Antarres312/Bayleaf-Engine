@@ -29,6 +29,12 @@ pub struct GameInterfaces {
     files: HashMap<PathBuf, Cached>,
     /// By image path: when it changed, and its picture (or `None` when it could not be read).
     images: HashMap<PathBuf, (Option<SystemTime>, Option<egui::TextureHandle>)>,
+    /// Camera Pictures' sizes by their file's path: when it changed, and its size (or `None` when
+    /// it could not be read).
+    picture_sizes: HashMap<PathBuf, (Option<SystemTime>, Option<[u32; 2]>)>,
+    /// The Camera Pictures the program drew this frame, by their file as the cameras name them
+    /// (see [`GameInterfaces::set_pictures`]): the texture egui draws.
+    pictures: HashMap<String, egui::TextureId>,
     /// A text field's text while the player types, by object and element name.
     typing: HashMap<(StableId, String), String>,
     /// How far each list is scrolled, in points, by object and the list's name (or its place
@@ -87,6 +93,23 @@ impl GameInterfaces {
     }
 
     /// Runs `draw` with no gamepad, for an interface the gamepad is not driving now.
+    /// Shows the Camera Pictures `pictures` (each one's file as its camera names it, and the
+    /// texture egui draws of it, valid in the context the interfaces are drawn in) in the images
+    /// that name them, until set again. An image naming a picture not among them shows black, as
+    /// the picture's stand-in does in the scene.
+    pub fn set_pictures(&mut self, pictures: impl IntoIterator<Item = (String, egui::TextureId)>) {
+        self.pictures = pictures.into_iter().map(|(path, id)| (picture_key(&path), id)).collect();
+    }
+
+    /// Draws with no Camera Pictures (a world panel's own context, where the program's textures
+    /// are not), then gives them back.
+    pub(crate) fn without_pictures<T>(&mut self, draw: impl FnOnce(&mut Self) -> T) -> T {
+        let pictures = std::mem::take(&mut self.pictures);
+        let out = draw(self);
+        self.pictures = pictures;
+        out
+    }
+
     pub fn without_pad<T>(&mut self, draw: impl FnOnce(&mut Self) -> T) -> T {
         let (before, now) = (self.pad_before, self.pad_now);
         self.pad_before = 0;
@@ -141,6 +164,14 @@ impl GameInterfaces {
         for element in root.walk().into_iter().filter(|e| !e.image.is_empty()) {
             let path = bayleaf_core::files::stand_in(&base.join(&element.image)).into_owned();
             let stamp = modified(&path);
+            // A Camera Picture's pixels come from its camera: only its size is read.
+            if element.shows_picture() {
+                if !self.picture_sizes.get(&path).is_some_and(|(seen, _)| *seen == stamp) {
+                    let size = bayleaf_render::assets::picture::PictureFile::load(&path).ok().map(|p| [p.width, p.height]);
+                    self.picture_sizes.insert(path, (stamp, size));
+                }
+                continue;
+            }
             if self.images.get(&path).is_some_and(|(seen, _)| *seen == stamp) {
                 continue;
             }
@@ -158,6 +189,7 @@ impl GameInterfaces {
 struct Measure<'a> {
     painter: &'a egui::Painter,
     images: &'a HashMap<PathBuf, (Option<SystemTime>, Option<egui::TextureHandle>)>,
+    picture_sizes: &'a HashMap<PathBuf, (Option<SystemTime>, Option<[u32; 2]>)>,
     base: &'a Path,
     fonts: std::cell::RefCell<&'a mut crate::game_fonts::GameFonts>,
     /// The language the game plays in, which chooses the game's font.
@@ -175,6 +207,10 @@ impl TextMeasure for Measure<'_> {
     }
 
     fn image(&self, path: &str) -> Option<[f32; 2]> {
+        if bayleaf_render::assets::picture::is_picture(path) {
+            let size = self.picture_sizes.get(&*bayleaf_core::files::stand_in(&self.base.join(path)))?.1?;
+            return Some([size[0] as f32, size[1] as f32]);
+        }
         let texture = self.images.get(&*bayleaf_core::files::stand_in(&self.base.join(path)))?.1.as_ref()?;
         let size = texture.size_vec2();
         Some([size.x, size.y])
@@ -371,8 +407,14 @@ pub(crate) fn show_list(
         cache.load_images(ui.ctx(), &base, &root);
         let right_to_left = bayleaf_engine::scene::text::right_to_left(&language);
         let placed = {
-            let measure =
-                Measure { painter: &painter, images: &cache.images, base: &base, fonts: std::cell::RefCell::new(&mut cache.fonts), language: &language };
+            let measure = Measure {
+                painter: &painter,
+                images: &cache.images,
+                picture_sizes: &cache.picture_sizes,
+                base: &base,
+                fonts: std::cell::RefCell::new(&mut cache.fonts),
+                language: &language,
+            };
             let mut placed = bayleaf_interface::layout(&root, &loaded.styles, [area.width(), area.height()], scale, &measure);
             // A language read from right to left reads the interface from the right too.
             if right_to_left {
@@ -538,7 +580,14 @@ pub(crate) fn preview(
     let language = cache.fonts.default_language();
     let right_to_left = bayleaf_engine::scene::text::right_to_left(&language);
     let placed = {
-        let measure = Measure { painter: &painter, images: &cache.images, base, fonts: std::cell::RefCell::new(&mut cache.fonts), language: &language };
+        let measure = Measure {
+            painter: &painter,
+            images: &cache.images,
+            picture_sizes: &cache.picture_sizes,
+            base,
+            fonts: std::cell::RefCell::new(&mut cache.fonts),
+            language: &language,
+        };
         let mut placed = bayleaf_interface::layout(&root, &loaded.styles, [area.width(), area.height()], fit, &measure);
         if right_to_left {
             bayleaf_interface::mirror(&mut placed, area.width());
@@ -577,8 +626,12 @@ struct Drawing<'a> {
 /// otherwise; as in a mirror when `mirrored` (a pointing image, while the game plays in a language
 /// read from right to left).
 pub(crate) fn draw_image(painter: &egui::Painter, texture: &egui::TextureHandle, inner: egui::Rect, style: &bayleaf_interface::Style, mirrored: bool) {
+    draw_texture(painter, (texture.id(), texture.size_vec2()), inner, style, mirrored);
+}
+
+/// [`draw_image`] for the texture `id` of `size` pixels (a Camera Picture's).
+fn draw_texture(painter: &egui::Painter, (id, size): (egui::TextureId, egui::Vec2), inner: egui::Rect, style: &bayleaf_interface::Style, mirrored: bool) {
     let tint = color32(Color([255, 255, 255, 255]), style.opacity);
-    let size = texture.size_vec2();
     let into = bayleaf_interface::Rect { x: inner.left(), y: inner.top(), w: inner.width(), h: inner.height() };
     let mut parts = bayleaf_interface::nine_slices(into, [size.x, size.y], style.slices, style.slice_size);
     if mirrored {
@@ -587,8 +640,13 @@ pub(crate) fn draw_image(painter: &egui::Painter, texture: &egui::TextureHandle,
     for (place, shows) in parts {
         let place = egui::Rect::from_min_size(egui::pos2(place.x, place.y), egui::vec2(place.w, place.h));
         let uv = egui::Rect::from_min_size(egui::pos2(shows.x, shows.y), egui::vec2(shows.w, shows.h));
-        painter.image(texture.id(), place, uv, tint);
+        painter.image(id, place, uv, tint);
     }
+}
+
+/// A Camera Picture's path as the layouts and the cameras name it, the same either way.
+fn picture_key(path: &str) -> String {
+    path.replace('\\', "/").trim_start_matches("./").to_owned()
 }
 
 /// What an on-screen control holds now: from a finger on it, else the mouse held on it, else the
@@ -828,6 +886,16 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
         Kind::Progress => {
             let share = element.value.clamp(0.0, 1.0) as f32;
             painter.rect_filled(filled(rect, share, right_to_left), style.radius, fade(style.accent));
+        }
+        Kind::Image if element.shows_picture() => {
+            let size = cache.picture_sizes.get(&*bayleaf_core::files::stand_in(&base.join(&element.image))).and_then(|(_, size)| *size);
+            match (cache.pictures.get(&picture_key(&element.image)), size) {
+                (Some(id), Some([w, h])) => draw_texture(&painter, (*id, egui::vec2(w as f32, h as f32)), inner, style, right_to_left && style.mirror_in_rtl),
+                // Not drawn here: its stand-in, black.
+                _ => {
+                    painter.rect_filled(inner, 0.0, color32(Color([0, 0, 0, 255]), style.opacity));
+                }
+            }
         }
         Kind::Image => {
             if let Some((_, Some(texture))) = cache.images.get(&*bayleaf_core::files::stand_in(&base.join(&element.image))) {

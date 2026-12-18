@@ -10447,3 +10447,114 @@ fn a_file_picked_from_outside_the_project_is_offered_to_copy_in_first() {
     assert_eq!(value(&harness), Some(named));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_camera_picture_s_card_offers_its_picture_files_and_draws_it_now() {
+    let (mut harness, dir) = project_harness("camera-picture");
+    harness.state_mut().dispatch("asset.create", &json!({ "kind": "cameraPicture", "folder": dir, "name": "monitor" }), None).unwrap();
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(3);
+    let lens = json!({ "projection": "perspective", "fov": 50, "size": 5, "near": 0.1, "far": 100 });
+    let made = harness
+        .state_mut()
+        .dispatch("scene.object.create", &json!({ "name": "Security Camera", "components": { "camera": lens, "cameraPicture": {} } }), None)
+        .unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    harness.state_mut().select_only(Some(id));
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("Choose the Camera Picture it draws into").is_some(), "a camera without a picture says what it lacks");
+    let note = harness.query_by_label_contains("Up to 4 Camera Pictures draw a frame");
+    assert!(note.is_some(), "the card says what the picture costs and how it shows itself");
+    // The file is chosen from the project's Camera Pictures.
+    harness.get_by_label("Picture").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Picture").click();
+    harness.run();
+    harness.get_by_label("monitor.bpicture").click();
+    harness.run();
+    let picture = harness.state().session.scene().get::<bayleaf_engine::scene::components::CameraPicture>(id).cloned().unwrap();
+    assert_eq!(picture.picture, "monitor.bpicture");
+    assert!(harness.query_by_label_contains("Choose the Camera Picture it draws into").is_none(), "no longer missing");
+    // Drawn again on request, by the button as by picture.refresh.
+    let before = harness.state().session.scene().picture_refreshes(id);
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Draw Now").scroll_to_me();
+    harness.run();
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Draw Now").click();
+    harness.run();
+    assert_ne!(harness.state().session.scene().picture_refreshes(id), before, "the button asks for the picture again");
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A camera drawing into a picture: the Scene view shows it on a plane while editing, and a game
+/// interface's image shows it over the game in play.
+#[test]
+fn with_a_gpu_a_camera_picture_shows_in_the_scene_view_while_editing_and_in_an_interface_in_play() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-camera-picture-gpu-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let editor = harness.state_mut();
+    editor.dispatch("project.new", &json!({ "path": dir }), None).unwrap();
+    editor.dispatch("asset.create", &json!({ "kind": "cameraPicture", "folder": dir, "name": "monitor" }), None).unwrap();
+    // A material whose own light is the picture.
+    editor.dispatch("graph.new", &json!({ "domain": "material" }), None).unwrap();
+    let output = u64::from(editor.session.graph().unwrap().graph.nodes[0].id);
+    let image = editor.dispatch("graph.node.add", &json!({ "kind": "texture", "position": [0, 0] }), None).unwrap()["node"].as_u64().unwrap();
+    editor.dispatch("graph.node.set", &json!({ "node": image, "name": "image", "value": "monitor.bpicture" }), None).unwrap();
+    editor.dispatch("graph.node.set", &json!({ "node": output, "name": "baseColor", "value": [0, 0, 0] }), None);
+    editor.dispatch("graph.link.add", &json!({ "from": { "node": image, "pin": "color" }, "to": { "node": output, "pin": "emissive" } }), None).unwrap();
+    editor.dispatch("graph.save", &json!({ "path": dir.join("screen.bmaterial") }), None).unwrap();
+    editor.dispatch("graph.close", &json!({}), None).unwrap();
+    // Far above the starter scene: a security camera looking at a red cube, and a monitor.
+    let transform = |position: [f32; 3], rotation: [f32; 3], scale: [f32; 3]| json!({ "position": position, "rotation": rotation, "scale": scale });
+    let lens = json!({ "projection": "perspective", "fov": 40, "size": 5, "near": 0.1, "far": 200 });
+    let drawn = json!({ "on": true, "picture": "monitor.bpicture", "refresh": "everyFrame", "every": 2 });
+    let camera = json!({ "camera": lens, "cameraPicture": drawn, "transform": transform([0.0, 100.0, -30.0], [0.0; 3], [1.0; 3]) });
+    editor.dispatch("scene.object.create", &json!({ "name": "Security Camera", "components": camera }), None).unwrap();
+    let cube = json!({ "model": "shapes/Cube.glb", "color": [1, 0, 0, 1], "metallic": 0, "roughness": 0.9 });
+    let cube = json!({ "mesh": cube, "transform": transform([0.0, 100.0, -36.0], [0.0; 3], [3.0; 3]) });
+    editor.dispatch("scene.object.create", &json!({ "name": "Red Cube", "components": cube }), None).unwrap();
+    let screen = json!({ "model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "material": "screen.bmaterial" });
+    let screen = json!({ "mesh": screen, "transform": transform([0.0, 100.0, 0.0], [90.0, 0.0, 0.0], [3.0; 3]) });
+    editor.dispatch("scene.object.create", &json!({ "name": "Monitor", "components": screen }), None).unwrap();
+    editor.select_only(None);
+    harness.run();
+    harness.get_by_role_and_label(egui::accesskit::Role::Tab, "Scene").click();
+    harness.run_steps(2);
+    let orbit = crate::scene_view::Orbit { target: bayleaf_core::math::DVec3::new(0.0, 100.0, 0.0), yaw: 0.0, pitch: 0.0, distance: 4.0, flat: false };
+    harness.state_mut().scene_view.orbit = orbit;
+    harness.run_steps(4);
+    let red = |picture: &Picture, rect: egui::Rect| {
+        let mut count = 0;
+        for y in (rect.top().max(0.0) as u32..rect.bottom().min(picture.height as f32) as u32).step_by(2) {
+            for x in (rect.left().max(0.0) as u32..rect.right().min(picture.width as f32) as u32).step_by(2) {
+                let at = ((y * picture.width + x) * 4) as usize;
+                let [r, g, b] = [picture.rgba[at], picture.rgba[at + 1], picture.rgba[at + 2]].map(u32::from);
+                count += usize::from(r > g + 60 && r > b + 60);
+            }
+        }
+        count
+    };
+    let view = harness.get_by_label("Scene view").rect();
+    let editing = picture(&mut harness);
+    keep_for_review(&editing, "camera-picture-scene-view");
+    assert!(red(&editing, view) > 500, "the monitor shows the red cube in the Scene view while editing: {} red", red(&editing, view));
+
+    // An interface image showing the picture, over the game in play.
+    let layout = json!({
+        "format": "bayleaf.interface", "version": 7, "styles": [],
+        "root": { "kind": "panel", "style": { "width": "100%", "height": "100%" }, "children": [
+            { "kind": "image", "name": "Monitor", "image": "monitor.bpicture", "style": { "width": "240px", "height": "180px" } }
+        ] }
+    });
+    std::fs::write(dir.join("hud.bui"), layout.to_string()).unwrap();
+    let hud = json!({ "interface": { "layout": "hud.bui", "visible": true, "order": 0 } });
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "HUD", "components": hud }), None).unwrap();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    harness.run_steps(4);
+    let view = harness.get_by_label("Game view, playing").rect();
+    let playing = picture(&mut harness);
+    keep_for_review(&playing, "camera-picture-interface");
+    assert!(red(&playing, view) > 500, "the interface image shows the red cube over the game: {} red", red(&playing, view));
+    std::fs::remove_dir_all(&dir).ok();
+}

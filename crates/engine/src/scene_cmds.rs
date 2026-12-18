@@ -466,6 +466,43 @@ pub(crate) fn scene_render(session: &mut Session, params: &Value) -> Result<Valu
     if !(1..=largest).contains(&p.width) || !(1..=largest).contains(&p.height) {
         return Err(CommandError::BadParams(format!("width and height must be between 1 and {largest}")));
     }
+    let Drawing { image, overlays: drawn, time, source, mode, warnings, .. } = draw_scene(session, &p)?;
+    match path {
+        Some(path) => {
+            image.write_png(&path).map_err(|e| CommandError::Failed(e.to_string()))?;
+            let mut result =
+                json!({ "path": path, "width": p.width, "height": p.height, "time": time, "camera": source, "mode": mode.key(), "warnings": warnings });
+            if let Some(drawn) = drawn {
+                result["overlays"] = drawn;
+            }
+            Ok(result)
+        }
+        None => {
+            let png = image.png_bytes().map_err(|e| CommandError::Failed(e.to_string()))?;
+            let mut result =
+                json!({ "png": base64(&png), "width": p.width, "height": p.height, "time": time, "camera": source, "mode": mode.key(), "warnings": warnings });
+            if let Some(drawn) = drawn {
+                result["overlays"] = drawn;
+            }
+            Ok(result)
+        }
+    }
+}
+
+/// What [`draw_scene`] drew: the picture, with what `scene.render` says of it.
+pub(crate) struct Drawing {
+    image: bayleaf_render::Image,
+    /// Each Camera Picture the frame drew: its file as the camera names it, and its pixels.
+    pub(crate) pictures: Vec<(String, bayleaf_render::Image)>,
+    overlays: Option<Value>,
+    time: f64,
+    source: &'static str,
+    mode: bayleaf_render::DrawMode,
+    pub(crate) warnings: Vec<String>,
+}
+
+/// Draws the scene as `scene.render` asks in `p` (its size already checked), its interfaces too.
+fn draw_scene(session: &mut Session, p: &RenderParams) -> Result<Drawing, CommandError> {
     if p.time.is_some_and(|t| !(0.0..=MAX_RENDER_TIME).contains(&t)) {
         return Err(CommandError::BadParams(format!("time must be between 0 and {MAX_RENDER_TIME} seconds")));
     }
@@ -542,57 +579,61 @@ pub(crate) fn scene_render(session: &mut Session, params: &Value) -> Result<Valu
             .push("Scene Reflections are off (settings.graphics.sceneReflections): shiny surfaces outside Reflection Volumes reflect only the sky".to_owned());
     }
     // The interfaces, by the painter the program installed: those in the world into the frame,
-    // the screen's over the picture.
+    // the screen's over the picture once it is drawn (its images may show Camera Pictures).
     let mut painter = session.interface_painter.take();
-    let screen = match painter.as_mut() {
-        Some(painter) => {
-            frame.items.extend(painter.world(session, &frame.camera));
-            painter.screen(session, p.width, p.height)
-        }
-        None => {
-            if has_interfaces(&session.scene) {
-                warnings.push("the scene's interfaces are not in the picture: this program cannot draw them".to_owned());
-            }
-            None
+    match painter.as_mut() {
+        Some(painter) => frame.items.extend(painter.world(session, &frame.camera)),
+        None if has_interfaces(&session.scene) => warnings.push("the scene's interfaces are not in the picture: this program cannot draw them".to_owned()),
+        None => {}
+    }
+    let rendered = render_frame(session, &frame, (p.width, p.height), p.overlays, &mut warnings);
+    let rendered = match rendered {
+        Ok(rendered) => rendered,
+        Err(error) => {
+            session.interface_painter = painter;
+            return Err(error);
         }
     };
+    let screen = painter.as_mut().and_then(|painter| painter.screen(session, p.width, p.height, &rendered.pictures));
     session.interface_painter = painter;
+    let mut image = rendered.image;
+    let drawn = rendered.depth.map(|depth| {
+        let lines = overlay_lines(session, &mut cache, frame.camera.origin);
+        let drawn = bayleaf_render::overlay::draw_lines(&mut image, &frame.camera, Some(&depth), &lines);
+        json!({ "seen": drawn.seen, "hidden": drawn.hidden })
+    });
+    if let Some(layer) = screen {
+        over(&mut image.pixels, &layer);
+    }
+    Ok(Drawing { image, pictures: rendered.pictures, overlays: drawn, time, source, mode, warnings })
+}
+
+/// The scene drawn as the game shows it (a small picture), for the Camera Pictures the frame draws:
+/// each one's file as its camera names it and its pixels ([`Drawing::pictures`]), with what was said
+/// while drawing.
+pub(crate) fn draw_pictures(session: &mut Session) -> Result<Drawing, CommandError> {
+    let p: RenderParams = parse(&json!({ "width": 16, "height": 16 }))?;
+    draw_scene(session, &p)
+}
+
+/// Draws `frame` at `size` on a GPU without a window, with the project's drawing paths and as many
+/// samples a pixel as its settings ask (fewer said in `warnings` when the GPU has not as many), and
+/// reads back the picture, its Camera Pictures and, with `depth`, the depth. Camera Pictures left
+/// out are said in `warnings` already, by the frame's assets.
+pub(crate) fn render_frame(
+    session: &Session,
+    frame: &bayleaf_render::Frame,
+    size: (u32, u32),
+    depth: bool,
+    warnings: &mut Vec<String>,
+) -> Result<bayleaf_render::Rendered, CommandError> {
+    let graphics = crate::project_cmds::settings_of(session).graphics;
     let gpu = bayleaf_render::HeadlessGpu::new().map_err(|e| CommandError::Failed(e.to_string()))?.with_paths(&crate::draw_paths(session).makers());
     let samples = bayleaf_render::usable_samples(graphics.samples(), gpu.supported_samples());
     if samples != graphics.samples() {
         warnings.push(format!("this GPU cannot draw {} samples a pixel, so the picture has {samples}", graphics.samples()));
     }
-    let (mut image, drawn) = if p.overlays {
-        let (mut image, depth) = gpu.render_with_depth(&frame, p.width, p.height, samples).map_err(|e| CommandError::Failed(e.to_string()))?;
-        let lines = overlay_lines(session, &mut cache, frame.camera.origin);
-        let drawn = bayleaf_render::overlay::draw_lines(&mut image, &frame.camera, Some(&depth), &lines);
-        (image, Some(json!({ "seen": drawn.seen, "hidden": drawn.hidden })))
-    } else {
-        (gpu.render_with_samples(&frame, p.width, p.height, samples).map_err(|e| CommandError::Failed(e.to_string()))?, None)
-    };
-    if let Some(layer) = screen {
-        over(&mut image.pixels, &layer);
-    }
-    match path {
-        Some(path) => {
-            image.write_png(&path).map_err(|e| CommandError::Failed(e.to_string()))?;
-            let mut result =
-                json!({ "path": path, "width": p.width, "height": p.height, "time": time, "camera": source, "mode": mode.key(), "warnings": warnings });
-            if let Some(drawn) = drawn {
-                result["overlays"] = drawn;
-            }
-            Ok(result)
-        }
-        None => {
-            let png = image.png_bytes().map_err(|e| CommandError::Failed(e.to_string()))?;
-            let mut result =
-                json!({ "png": base64(&png), "width": p.width, "height": p.height, "time": time, "camera": source, "mode": mode.key(), "warnings": warnings });
-            if let Some(drawn) = drawn {
-                result["overlays"] = drawn;
-            }
-            Ok(result)
-        }
-    }
+    gpu.render_all(frame, size.0, size.1, samples, depth).map_err(|e| CommandError::Failed(e.to_string()))
 }
 
 /// Every physics shape's lines and every point and spot light's reach, measured from `origin`, in

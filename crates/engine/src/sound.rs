@@ -80,7 +80,7 @@ mod imp {
     use bayleaf_audio::{AreaEffect, Audio, Echo, Effects, Filter, GroupSpec, Listener, Place, Start};
     use bayleaf_core::StableId;
     use bayleaf_core::math::DVec3;
-    use bayleaf_scene::components::{AudioSource, Camera, EFFECTS_GROUP, SoundArea, SoundEcho, SoundFilter};
+    use bayleaf_scene::components::{AudioSource, EFFECTS_GROUP, SoundArea, SoundEcho, SoundFilter};
     use serde_json::{Value, json};
 
     use crate::Session;
@@ -257,7 +257,7 @@ mod imp {
         // The camera the game shows hears: a cutscene's, else the first.
         let live = bayleaf_render::camera_object(scene).and_then(|id| scene.world_matrix(id));
         let listener = live
-            .or_else(|| matrices.iter().find(|(id, _)| scene.get::<Camera>(*id).is_some()).map(|(_, m)| *m))
+            .or_else(|| matrices.iter().find(|(id, _)| bayleaf_scene::components::screen_camera(scene, *id)).map(|(_, m)| *m))
             .map_or_else(Listener::default, |m| Listener { at: m.w_axis.truncate(), right: m.x_axis.truncate() });
         let owners: Vec<StableId> = audio.with(|mixer| mixer.voices().iter().filter_map(|v| v.owner).collect());
         let places: HashMap<StableId, DVec3> = matrices.iter().filter(|(id, _)| owners.contains(id)).map(|(id, m)| (*id, m.w_axis.truncate())).collect();

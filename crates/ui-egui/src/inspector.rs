@@ -1594,7 +1594,24 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
     let effects_area = scene.get::<bayleaf_engine::scene::components::EffectsArea>(id).cloned();
     let keyframes = scene.get::<bayleaf_engine::scene::components::KeyframeAnimation>(id).cloned();
     let label = scene.get::<bayleaf_engine::scene::components::TextLabel>(id).cloned();
+    let camera_picture = scene.get::<bayleaf_engine::scene::components::CameraPicture>(id).cloned();
     let mut fields = Vec::new();
+    if let Some(picture) = camera_picture {
+        let problem =
+            (!picture.picture.is_empty()).then(|| bayleaf_render::assets::picture::PictureFile::load(&base.join(&picture.picture)).err()).flatten().or_else(
+                || (picture.on && picture.picture.is_empty()).then(|| tl("Choose the Camera Picture it draws into; until then it draws nothing").to_owned()),
+            );
+        fields.push(FileField {
+            component: "cameraPicture",
+            field: "picture",
+            label: "Picture",
+            none: "None (draws nothing)",
+            no_files: "No Camera Pictures (.bpicture) in the project folder; make one with Create > Rendering > Camera Picture",
+            files: editor.project.picture_files(),
+            problem,
+            editable: false,
+        });
+    }
     if let Some(label) = label {
         let missing = !label.font.is_empty() && !base.join(&label.font).is_file();
         fields.push(FileField {
@@ -1862,8 +1879,8 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
             field: "image",
             label: "Image",
             none: "None (plain colour)",
-            no_files: "No .png files in the project folder",
-            files: editor.project.image_files(),
+            no_files: "No .png files or Camera Pictures in the project folder",
+            files: editor.project.shown_image_files(),
             problem: image,
             editable: false,
         });
@@ -2214,6 +2231,12 @@ fn reflection_note(ui: &mut egui::Ui, t: &crate::theme::Tokens, component: &str,
             tl("Every Frame draws the scene six times more each frame for this volume: keep it for volumes where things move, and their resolution low."),
             t.warning,
         ),
+        "cameraPicture" => (
+            tl(
+                "Draws what this camera sees into the picture, before the frame, for materials, sprites and interface images that show it. Up to 4 Camera Pictures draw a frame; inside its own picture, a picture shows as it was last drawn.",
+            ),
+            t.text_muted,
+        ),
         "flatMirror" => (
             tl(
                 "For flat shapes only: draws the scene again each frame, mirrored in the shape's flat side that faces the camera. Up to 2 mirrors draw a frame, and mirrors do not show other mirrors.",
@@ -2232,6 +2255,7 @@ fn bake_button(ui: &mut egui::Ui, component: &str, params: Value) -> Option<Pend
         "bakedLightArea" => {
             (tl("Bake Light"), tl("Works out the light inside the box from the scene as it stands and writes it to the baked file"), "light.bake")
         }
+        "cameraPicture" => (tl("Draw Now"), tl("Draws the Camera Picture again with the next frame, whatever its refresh"), "picture.refresh"),
         "reflectionVolume" => {
             (tl("Capture Now"), tl("Draws the scene around the volume again now, for the shiny surfaces inside it to reflect"), "render.reflections.capture")
         }

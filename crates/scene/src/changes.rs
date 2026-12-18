@@ -307,6 +307,7 @@ impl Scene {
         self.structure += 1;
         // Put back as if opened again: Reflection Volumes draw it again.
         self.reflection_captures += 1;
+        self.picture_refreshes += 1;
         Ok(redo)
     }
 

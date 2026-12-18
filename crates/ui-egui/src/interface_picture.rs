@@ -59,7 +59,7 @@ impl InterfacePictures {
 }
 
 impl bayleaf_engine::InterfacePainter for InterfacePictures {
-    fn screen(&mut self, session: &mut Session, width: u32, height: u32) -> Option<Vec<u8>> {
+    fn screen(&mut self, session: &mut Session, width: u32, height: u32, pictures: &[(String, bayleaf_render::Image)]) -> Option<Vec<u8>> {
         let scene = session.scene();
         let any = scene
             .world_matrices()
@@ -68,9 +68,21 @@ impl bayleaf_engine::InterfacePainter for InterfacePictures {
         if !any {
             return None;
         }
-        Some(self.paint([width, height], |ui, screen, cache| {
+        // The Camera Pictures the frame drew, as textures of this context for the images showing them.
+        let held: Vec<(String, egui::TextureHandle)> = pictures
+            .iter()
+            .map(|(path, image)| {
+                let picture = ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.pixels);
+                (path.clone(), self.ctx.load_texture(format!("camera picture {path}"), picture, egui::TextureOptions::LINEAR))
+            })
+            .collect();
+        self.cache.set_pictures(held.iter().map(|(path, texture)| (path.clone(), texture.id())));
+        let painted = self.paint([width, height], |ui, screen, cache| {
             crate::game_interface::show(ui, screen, session, cache, false);
-        }))
+        });
+        self.cache.set_pictures([]);
+        drop(held);
+        Some(painted)
     }
 
     fn world(&mut self, session: &mut Session, camera: &CameraView) -> Vec<DrawItem> {
@@ -80,7 +92,7 @@ impl bayleaf_engine::InterfacePainter for InterfacePictures {
             let points = panel_points(&component);
             let one = vec![(id, component.clone())];
             let rgba = self.paint(points, |ui, screen, cache| {
-                crate::game_interface::show_list(ui, screen, 1.0, session, cache, false, one.clone());
+                cache.without_pictures(|cache| crate::game_interface::show_list(ui, screen, 1.0, session, cache, false, one.clone()));
             });
             let picture =
                 bayleaf_render::assets::Image { mipmaps: false, ..bayleaf_render::assets::Image::new(picture_id(id, points), points[0], points[1], rgba) };
@@ -272,11 +284,11 @@ mod tests {
         registry.execute(&mut session, "asset.create", &json!({ "kind": "interface", "folder": "", "name": "menu" })).unwrap();
         registry.execute(&mut session, "scene.new", &json!({})).unwrap();
         let mut painter = InterfacePictures::default();
-        assert!(painter.screen(&mut session, 64, 48).is_none(), "a scene without interfaces has nothing to lay over its picture");
+        assert!(painter.screen(&mut session, 64, 48, &[]).is_none(), "a scene without interfaces has nothing to lay over its picture");
 
         let menu = json!({ "layout": "menu.bui", "visible": true, "order": 0 });
         registry.execute(&mut session, "scene.object.create", &json!({ "name": "Menu", "components": { "interface": menu } })).unwrap();
-        let screen = painter.screen(&mut session, 64, 48).unwrap();
+        let screen = painter.screen(&mut session, 64, 48, &[]).unwrap();
         assert_eq!(screen.len(), 64 * 48 * 4);
         assert!(screen.as_chunks::<4>().0.iter().any(|p| p[3] > 0), "the menu shows on the screen");
 

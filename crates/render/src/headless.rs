@@ -41,6 +41,15 @@ impl Image {
     }
 }
 
+/// What [`HeadlessGpu::render_all`] read back.
+pub struct Rendered {
+    pub image: Image,
+    /// Each Camera Picture the frame drew: its file as the camera names it, and its pixels.
+    pub pictures: Vec<(String, Image)>,
+    pub depth: Option<crate::DepthPicture>,
+    pub stats: crate::RenderStats,
+}
+
 /// A device for rendering without a window.
 pub struct HeadlessGpu {
     pub device: wgpu::Device,
@@ -137,6 +146,15 @@ impl HeadlessGpu {
     /// [`Self::render_with_samples`], with the depth it drew at the picture's full size: what
     /// covers what, for lines drawn over it ([`crate::overlay::draw_lines`]).
     pub fn render_with_depth(&self, frame: &Frame, width: u32, height: u32, samples: u32) -> Result<(Image, crate::DepthPicture), RenderError> {
+        let drawn = self.render_all(frame, width, height, samples, true)?;
+        let depth = drawn.depth.ok_or_else(|| RenderError::Gpu("the depth could not be read".to_owned()))?;
+        Ok((drawn.image, depth))
+    }
+
+    /// Renders `frame` at `width` × `height` with `samples` per pixel and reads back the picture,
+    /// each Camera Picture the frame drew (its file as named, and its pixels), and with `depth`
+    /// the depth too.
+    pub fn render_all(&self, frame: &Frame, width: u32, height: u32, samples: u32, depth: bool) -> Result<Rendered, RenderError> {
         let samples = crate::usable_samples(samples, &self.samples);
         let mut renderer = Renderer::with_samples(&self.device, samples, &self.paths);
         let target = RenderTarget::with_samples(&self.device, width, height, samples);
@@ -145,14 +163,27 @@ impl HeadlessGpu {
             return Err(RenderError::Gpu(format!("a material shader was refused: {error}")));
         }
         let image = self.read_back(&target)?;
+        let mut pictures = Vec::new();
+        for picture in &frame.pictures {
+            if let Some(drawn) = renderer.picture(picture.image) {
+                pictures.push((picture.path.clone(), self.read_back(drawn)?));
+            }
+        }
+        let depth = if depth { Some(self.read_depth(&target, frame, samples)?) } else { None };
+        Ok(Rendered { image, pictures, depth, stats: renderer.stats() })
+    }
+
+    /// The depth `target` holds of `frame`, at its full size.
+    fn read_depth(&self, target: &RenderTarget, frame: &Frame, samples: u32) -> Result<crate::DepthPicture, RenderError> {
+        let (width, height) = target.size();
         let mut reader = crate::DepthReader::new(&self.device, samples);
         let key = crate::depth_picture::frame_key(frame);
-        if !reader.request(&self.device, &self.queue, &target, &frame.camera, key, width.max(height)) {
+        if !reader.request(&self.device, &self.queue, target, &frame.camera, key, width.max(height)) {
             return Err(RenderError::Gpu("the depth could not be read".to_owned()));
         }
         reader.wait(&self.device)?;
         let depth = reader.latest().ok_or_else(|| RenderError::Gpu("the depth could not be read".to_owned()))?;
-        Ok((image, std::sync::Arc::unwrap_or_clone(depth)))
+        Ok(std::sync::Arc::unwrap_or_clone(depth))
     }
 
     /// Reads what was last drawn into `target` back as pixels.

@@ -19,7 +19,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Create Asset",
             menu: "",
             shortcut: "",
-            params: "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\" | \"enum\" | \"gameText\" | \"animationStates\" | \"behaviourTree\", folder, name, shape?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do",
+            params: "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\" | \"enum\" | \"gameText\" | \"animationStates\" | \"behaviourTree\" | \"cameraPicture\", folder, name, shape?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -473,6 +473,7 @@ pub(crate) fn asset_kind(path: &Path) -> &'static str {
         Some("binput") => "Input Map",
         Some("blight") => "Lighting",
         Some("bpost") => "Post-processing",
+        Some("bpicture") => "Camera Picture",
         Some("bui") => "Interface",
         Some("bstyle") => "Interface Style",
         Some("bshape") => "Data Shape",
@@ -643,6 +644,8 @@ pub enum AssetKind {
     AnimationStates,
     /// A behaviour tree (`.bbehaviour`): a graph that decides what a character does.
     BehaviourTree,
+    /// A Camera Picture (`.bpicture`): a picture a camera draws into, 512 pixels square to start.
+    CameraPicture,
 }
 
 impl AssetKind {
@@ -664,6 +667,7 @@ impl AssetKind {
             AssetKind::GameText => Some(bayleaf_scene::text::TEXT_EXTENSION),
             AssetKind::AnimationStates => Some(bayleaf_animation::states::CATALOG.extension),
             AssetKind::BehaviourTree => Some(bayleaf_behaviour::CATALOG.extension),
+            AssetKind::CameraPicture => Some(bayleaf_render::assets::picture::EXTENSION),
         }
     }
 }
@@ -738,6 +742,7 @@ fn asset_create(session: &mut Session, params: &Value) -> Result<Value, CommandE
         AssetKind::GameText => std::fs::write(&path, starter_text(session).to_text()).map_err(failed)?,
         AssetKind::AnimationStates => std::fs::write(&path, bayleaf_graph::Graph::new(&bayleaf_animation::states::CATALOG).to_json()).map_err(failed)?,
         AssetKind::BehaviourTree => std::fs::write(&path, bayleaf_graph::Graph::new(&bayleaf_behaviour::CATALOG).to_json()).map_err(failed)?,
+        AssetKind::CameraPicture => std::fs::write(&path, bayleaf_render::assets::picture::PictureFile::default().to_text()).map_err(failed)?,
     }
     Ok(json!({ "path": path }))
 }

@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 82
+      "version": 83
     },
     {
       "ids": [
@@ -272,6 +272,11 @@
       {
         "label": "Camera",
         "name": "camera",
+        "removable": true
+      },
+      {
+        "label": "Camera Picture",
+        "name": "cameraPicture",
         "removable": true
       },
       {
@@ -621,7 +626,7 @@
             "parent": null
           }
         ],
-        "version": 82
+        "version": 83
       }
     }
   ]
