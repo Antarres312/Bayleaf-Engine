@@ -263,7 +263,7 @@ fn trace(start: vec3<f32>, r: vec3<f32>, reach: f32) -> vec4<f32> {
             let behind = -dot(normal, here - piece);
             // Just behind a front facing it (by about the depth's precision), it went through it.
             let at_front = facing > 0.0 && behind <= seen * 0.002;
-            let through_front = at_front || facing > 1e-3 && shows_front(here - r * min(max(behind, 0.0) / facing, distance(here, start)), normal, piece, seen);
+            let through_front = at_front || (facing > 1e-3 && shows_front(here - r * min(max(behind, 0.0) / facing, distance(here, start)), normal, piece, seen));
             let through = through_front || went_through(s0 + d * max(t - 0.5 / across, 0.0), here) || went_through(s0 + d * max(t - 1.5 / across, 0.0), here);
             if (!through) {
                 return miss;

@@ -974,3 +974,53 @@ fn a_given_mesh_is_drawn_and_met_like_a_model() {
     assert!((hit.point.y + frame.camera.origin.y as f32 - 1.0).abs() < 1e-3, "a height of 1 in the slope's middle: {:?}", hit.point);
     assert!(hit.normal.x < -0.1 && hit.normal.y > 0.1, "it faces up the slope's way: {:?}", hit.normal);
 }
+
+/// Where `&&` and `||` meet at one level of brackets in `source`, by line: WGSL needs brackets
+/// there, and browsers refuse a shader without them, though wgpu's own reader takes it.
+fn and_or_unbracketed(source: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    // For each open bracket, which of `&&` and `||` it has met so far.
+    let mut levels: Vec<[bool; 2]> = vec![[false; 2]];
+    for (number, line) in source.lines().enumerate() {
+        let code = line.split("//").next().unwrap_or("");
+        let mut chars = code.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '(' | '[' => levels.push([false; 2]),
+                ')' | ']' if levels.len() > 1 => {
+                    levels.pop();
+                }
+                ';' | '{' | '}' => levels = vec![[false; 2]],
+                '&' | '|' if chars.peek() == Some(&c) => {
+                    chars.next();
+                    if let Some(level) = levels.last_mut() {
+                        level[usize::from(c == '|')] = true;
+                        if level[0] && level[1] {
+                            found.push(number + 1);
+                            *level = [false; 2];
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn every_shader_brackets_where_and_meets_or() {
+    assert_eq!(and_or_unbracketed("let a = b || c && d;"), [1], "the check finds what it looks for");
+    assert!(and_or_unbracketed("let a = b || (c && d);\nlet e = f && g;").is_empty());
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut seen = 0;
+    for name in ["render", "render2d", "render3d"] {
+        let Ok(files) = std::fs::read_dir(crates.join(name).join("src/shaders")) else { continue };
+        for path in files.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "wgsl")) {
+            let source = std::fs::read_to_string(&path).unwrap();
+            seen += 1;
+            assert!(and_or_unbracketed(&source).is_empty(), "{} mixes && and || without brackets on lines {:?}", path.display(), and_or_unbracketed(&source));
+        }
+    }
+    assert!(seen > 0, "the shaders are found");
+}
