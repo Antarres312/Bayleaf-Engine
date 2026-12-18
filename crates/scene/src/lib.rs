@@ -103,6 +103,10 @@ pub struct Scene {
     reflection_captures: u64,
     /// The same, for each volume asked on its own.
     reflection_captures_of: std::collections::BTreeMap<StableId, u64>,
+    /// Counts the times the Camera Pictures were asked to draw again (the scene edited, or
+    /// `picture.refresh`), and the same for each camera asked on its own; never saved.
+    picture_refreshes: u64,
+    picture_refreshes_of: std::collections::BTreeMap<StableId, u64>,
     /// What edits changed while recording ([`Scene::record_changes`]), for undo; never saved.
     changes: Option<changes::Changes>,
 }
@@ -140,6 +144,8 @@ impl Default for Scene {
             post_keys: post::PostKeys::default(),
             reflection_captures: first_structure(),
             reflection_captures_of: std::collections::BTreeMap::new(),
+            picture_refreshes: 0,
+            picture_refreshes_of: std::collections::BTreeMap::new(),
             changes: None,
         }
     }
@@ -180,6 +186,21 @@ impl Scene {
         match id {
             Some(id) => *self.reflection_captures_of.entry(id).or_insert(0) += 1,
             None => self.reflection_captures += 1,
+        }
+    }
+
+    /// Which drawing the Camera Picture of the camera on `id` should show, when it is drawn only when
+    /// asked: when this changes, it is drawn again. Never saved.
+    pub fn picture_refreshes(&self, id: StableId) -> (u64, u64) {
+        (self.picture_refreshes, self.picture_refreshes_of.get(&id).copied().unwrap_or(0))
+    }
+
+    /// Asks the Camera Picture of the camera on `id`, or (`None`) every one, to draw again at the
+    /// next frame drawn.
+    pub fn refresh_pictures(&mut self, id: Option<StableId>) {
+        match id {
+            Some(id) => *self.picture_refreshes_of.entry(id).or_insert(0) += 1,
+            None => self.picture_refreshes += 1,
         }
     }
 

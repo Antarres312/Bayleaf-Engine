@@ -27,6 +27,11 @@ pub trait AssetSource {
         self.material(path).filter(|m| m.in_2d().is_ok())
     }
     fn image(&mut self, path: &str) -> Option<Arc<Image>>;
+    /// The Camera Picture (`.bpicture`) at `path`: its size. Its pixels come from the camera that
+    /// draws it; [`AssetSource::image`] gives its stand-in.
+    fn picture(&mut self, _path: &str) -> Option<bayleaf_assets::picture::PictureFile> {
+        None
+    }
     fn model(&mut self, path: &str) -> Option<Arc<MeshData>>;
     /// Node `node`'s triangles of the model at `path`, in the node's own space (a model placed as
     /// objects); the whole model when `node` is empty.
@@ -191,6 +196,9 @@ impl AssetSource for FileAssets<'_> {
     }
     fn image(&mut self, path: &str) -> Option<Arc<Image>> {
         self.load(path, |s, full| s.cache.image(full))
+    }
+    fn picture(&mut self, path: &str) -> Option<bayleaf_assets::picture::PictureFile> {
+        self.load(path, |s, full| s.cache.picture(full))
     }
     fn model(&mut self, path: &str) -> Option<Arc<MeshData>> {
         self.load(path, |s, full| s.cache.model(full))
@@ -360,6 +368,12 @@ impl CameraView {
         let distance = f64::from(radius.max(0.5)) * 2.6 + 1.0;
         let eye = center + DVec3::new(0.6, 0.45, 0.65).normalize() * distance;
         Self::look_at_world(eye, center, 50.0, aspect)
+    }
+
+    /// The same view measured from `origin` instead: what it sees stays the same.
+    pub fn measured_from(self, origin: DVec3) -> Self {
+        let shift = (origin - self.origin).as_vec3();
+        Self { view: self.view * Mat4::from_translation(shift), position: self.position - shift, origin, ..self }
     }
 
     /// `world` (a world matrix in double precision) measured from this view's origin.
@@ -931,6 +945,12 @@ pub struct Frame {
     /// Flat Mirrors the camera sees, nearest it first, up to [`crate::mirrors::MAX_FLAT_MIRRORS`]:
     /// each draws the scene again, mirrored, for its shapes to reflect.
     pub mirrors: Vec<crate::mirrors::FlatMirrorItem>,
+    /// Cameras that draw into a picture, up to [`crate::pictures::MAX_CAMERA_PICTURES`] in hierarchy
+    /// order: each draws the scene again, before the frame, for what shows its picture.
+    pub pictures: Vec<crate::pictures::PictureItem>,
+    /// Cameras that would draw into a picture but are left out (past the limit, or a second camera
+    /// for the same file), each said in a sentence for the console.
+    pub pictures_left_out: Vec<String>,
     /// Only what lies on the front side of this plane is drawn (xyz its normal, w so that a point
     /// `p` on it has `normal · p + w = 0`, in the frame's space): a mirror's picture, cut off at
     /// the mirror. It is the camera's near plane, which must lie in front of the eye.
@@ -963,6 +983,48 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// This frame's scene seen by `camera` instead, showing `items`, as a picture drawn before it
+    /// (a Flat Mirror's, a Camera Picture's, a Reflection Volume's face): the same light, sky and
+    /// reflections, without the frame's mirrors and pictures, the editor's selection and grid,
+    /// post-processing, or shapes left out as covered.
+    pub(crate) fn seen_by(&self, camera: CameraView, items: Vec<DrawItem>) -> Frame {
+        Frame {
+            camera,
+            items,
+            lights: self.lights.clone(),
+            ambient2d: self.ambient2d,
+            lights2d: self.lights2d.clone(),
+            shadow_edges2d: self.shadow_edges2d.clone(),
+            shadow_opacity2d: self.shadow_opacity2d.clone(),
+            ambient: self.ambient,
+            ambient_ground: self.ambient_ground,
+            clear_color: self.clear_color,
+            sky: self.sky,
+            sky_image: self.sky_image.clone(),
+            baked_lights: self.baked_lights.clone(),
+            reflection_volumes: self.reflection_volumes.clone(),
+            scene_reflections: self.scene_reflections,
+            scene_reflection_size: self.scene_reflection_size,
+            scene_version: self.scene_version,
+            mirrors: Vec::new(),
+            pictures: Vec::new(),
+            pictures_left_out: Vec::new(),
+            clip_plane: None,
+            particle_systems: self.particle_systems.clone(),
+            still: self.still.clone(),
+            hide_covered: false,
+            background: true,
+            fog: self.fog,
+            show_grid: false,
+            selected: None,
+            shadows: self.shadows,
+            post: crate::PostSettings::default(),
+            highlighted: Vec::new(),
+            time: self.time,
+            mode: self.mode,
+        }
+    }
+
     /// Draws the frame in `mode`; a mode that shows plain values (all but the lit ones) leaves
     /// out post-processing.
     pub fn draw_as(&mut self, mode: crate::DrawMode) {
@@ -1470,6 +1532,8 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     let mut decals = Vec::new();
     let mut mesh_worlds = std::collections::HashMap::new();
     let mut still = std::collections::HashMap::new();
+    // Cameras that draw into pictures, in hierarchy order.
+    let mut picture_cameras = Vec::new();
     // What a cutscene turned off is not drawn.
     for (id, scene_world) in followed_worlds(scene, options.time, assets).into_iter().filter(|(id, _)| scene.is_shown(*id)) {
         let world = camera.relative(scene_world);
@@ -1487,6 +1551,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
             environment = scene.get::<Environment>(id).cloned();
         }
         has_sun |= scene.get::<DirectionalLight>(id).is_some();
+        picture_cameras.extend(crate::pictures::Candidate::of(scene, id, scene_world));
         if let Some(mesh) = scene.get::<Mesh>(id) {
             mesh_worlds.insert(id, scene_world);
             let material = if mesh.material.is_empty() { None } else { assets.material(&mesh.material) };
@@ -1696,6 +1761,10 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     let baked_lights = nearest_baked(baked_lights, camera.position);
     light_mapped(&mut items, &still, &baked_lights, assets);
     let mirrors = crate::mirrors::of_scene(scene, &mut items, &camera);
+    let (pictures, pictures_left_out) = crate::pictures::place(picture_cameras, camera.origin, scene, assets, |id, eye, assets| {
+        let options = FrameOptions { effects: Effects { camera: Some(id), ..options.effects }, ..options };
+        frame_post(scene, &options, assets, eye)
+    });
     // Half of what lies fogDistance away is hidden: 1 - exp(-density * distance) = 0.5.
     let fog = match environment {
         Some(env) if env.fog_distance > 0.0 => (Vec3::from(env.horizon_color), std::f32::consts::LN_2 / env.fog_distance),
@@ -1720,6 +1789,8 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         scene_reflection_size: crate::DEFAULT_SCENE_REFLECTION_SIZE,
         scene_version: scene_version(scene),
         mirrors,
+        pictures,
+        pictures_left_out,
         clip_plane: None,
         particle_systems: Vec::new(),
         still,
@@ -1813,6 +1884,8 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         scene_reflection_size: crate::DEFAULT_SCENE_REFLECTION_SIZE,
         scene_version: 0,
         mirrors: Vec::new(),
+        pictures: Vec::new(),
+        pictures_left_out: Vec::new(),
         clip_plane: None,
         particle_systems: Vec::new(),
         still: std::collections::HashMap::new(),
@@ -1831,21 +1904,27 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
 }
 
 /// The camera object the game shows: the one a cutscene cut to ([`Scene::live_camera`]), else the
-/// first camera object in hierarchy order, if the scene has one.
+/// first camera object in hierarchy order that does not draw into a Camera Picture, if the scene
+/// has one.
 pub fn camera_object(scene: &Scene) -> Option<StableId> {
     if let Some(live) = scene.live_camera().filter(|live| scene.get::<Camera>(live.camera).is_some()) {
         return Some(live.camera);
     }
-    scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.get::<Camera>(*id).is_some())
+    scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| bayleaf_scene::components::screen_camera(scene, *id))
 }
 
 /// The view the game shows: a cutscene's camera (part of the way from the camera before while a
-/// blend runs), else the first camera object's in hierarchy order, if the scene has one.
+/// blend runs), else the first camera object's in hierarchy order that does not draw into a Camera
+/// Picture, if the scene has one.
 pub fn scene_camera(scene: &Scene, viewport: Viewport) -> Option<CameraView> {
     if let Some(view) = scene.live_camera().and_then(|live| live_view(scene, live, viewport)) {
         return Some(view);
     }
-    scene.world_matrices().into_iter().find_map(|(id, world)| scene.get::<Camera>(id).map(|camera| CameraView::from_camera(world, camera, viewport)))
+    scene
+        .world_matrices()
+        .into_iter()
+        .filter(|(id, _)| bayleaf_scene::components::screen_camera(scene, *id))
+        .find_map(|(id, world)| scene.get::<Camera>(id).map(|camera| CameraView::from_camera(world, camera, viewport)))
 }
 
 /// The view of a cutscene's camera: during a blend, its place, turn and lens part of the way from

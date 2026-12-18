@@ -22,6 +22,7 @@ pub mod font;
 pub mod import;
 pub mod morph;
 mod neutral;
+pub mod picture;
 pub mod sequence;
 pub mod shading;
 pub mod shapes;
@@ -302,7 +303,13 @@ pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "exr"];
 /// Reads a PNG, JPEG or OpenEXR file. The kind comes from the file's first bytes, not its name.
 /// Its import settings apply. A file with a stand-in (`bayleaf_core::files::stand_in`, a picture in
 /// the language the game plays in) reads as the stand-in, with the stand-in's own import settings.
+/// A Camera Picture (`.bpicture`, [`picture`]) reads as its stand-in of one black pixel, which the
+/// renderer shows the drawn picture in place of.
 pub fn load_image(path: &Path) -> Result<Image, String> {
+    if picture::is_picture(path) {
+        picture::PictureFile::load(path)?;
+        return Ok(picture::stand_in(file_id(path, bayleaf_core::files::modified(path))));
+    }
     let path = &*bayleaf_core::files::stand_in(path);
     let settings = import::ImportSettings::read_for(path)?;
     let (bytes, modified) = read_limited(path)?;
@@ -1456,6 +1463,8 @@ type Cached<T> = HashMap<PathBuf, (Seen, Result<T, String>)>;
 #[derive(Default)]
 pub struct AssetCache {
     images: Cached<Arc<Image>>,
+    /// Camera Pictures' sizes, by the file.
+    pictures: Cached<picture::PictureFile>,
     models: Cached<Arc<MeshData>>,
     /// Single nodes' triangles, by the file and the node.
     nodes: HashMap<String, Cached<Arc<MeshData>>>,
@@ -1485,6 +1494,11 @@ impl AssetCache {
 
     pub fn image(&mut self, path: &Path) -> Result<Arc<Image>, String> {
         cached(&mut self.images, path, |p| load_image(p).map(Arc::new))
+    }
+
+    /// The Camera Picture at `path`: its size.
+    pub fn picture(&mut self, path: &Path) -> Result<picture::PictureFile, String> {
+        cached(&mut self.pictures, path, picture::PictureFile::load)
     }
 
     /// The face of the font at `path`, with its atlas: kept beside it, else in `base`'s

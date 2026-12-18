@@ -189,39 +189,7 @@ pub(crate) fn mirror_frame(frame: &Frame, mirror: &FlatMirrorItem) -> Option<Fra
             item
         })
         .collect();
-    Some(Frame {
-        camera: mirrored_camera(&frame.camera, plane),
-        items,
-        lights: frame.lights.clone(),
-        ambient2d: frame.ambient2d,
-        lights2d: frame.lights2d.clone(),
-        shadow_edges2d: frame.shadow_edges2d.clone(),
-        shadow_opacity2d: frame.shadow_opacity2d.clone(),
-        ambient: frame.ambient,
-        ambient_ground: frame.ambient_ground,
-        clear_color: frame.clear_color,
-        sky: frame.sky,
-        sky_image: frame.sky_image.clone(),
-        baked_lights: frame.baked_lights.clone(),
-        reflection_volumes: frame.reflection_volumes.clone(),
-        scene_reflections: frame.scene_reflections,
-        scene_reflection_size: frame.scene_reflection_size,
-        scene_version: frame.scene_version,
-        mirrors: Vec::new(),
-        clip_plane: Some(plane),
-        particle_systems: frame.particle_systems.clone(),
-        still: frame.still.clone(),
-        hide_covered: false,
-        background: true,
-        fog: frame.fog,
-        show_grid: false,
-        selected: None,
-        shadows: frame.shadows,
-        post: crate::PostSettings::default(),
-        highlighted: Vec::new(),
-        time: frame.time,
-        mode: frame.mode,
-    })
+    Some(Frame { clip_plane: Some(plane), ..frame.seen_by(mirrored_camera(&frame.camera, plane), items) })
 }
 
 /// The size of a mirror's picture for a view of `width` × `height` at `scale` of it.
@@ -299,10 +267,7 @@ impl Mirrors {
     /// The target slot `slot` draws its scene into, `size` at `samples` per pixel; give it back with
     /// [`Self::put_target`].
     pub(crate) fn take_target(&mut self, device: &wgpu::Device, slot: usize, size: (u32, u32), samples: u32) -> RenderTarget {
-        match self.targets.get_mut(slot).and_then(Option::take) {
-            Some(target) if target.size() == size && target.samples() == samples => target,
-            _ => RenderTarget::with_samples(device, size.0, size.1, samples),
-        }
+        RenderTarget::reused(self.targets.get_mut(slot).and_then(Option::take), device, size, samples).0
     }
 
     pub(crate) fn put_target(&mut self, slot: usize, target: RenderTarget) {

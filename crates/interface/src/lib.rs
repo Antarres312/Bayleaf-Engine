@@ -25,8 +25,9 @@ pub const LAYOUT_EXTENSION: &str = "bui";
 /// version 4 adds on-screen controls (`stick`, `screenButton`, and when they show, `shown`), and a
 /// file holding one is written as version 4; version 5 adds choosing a font (`fontFamily`,
 /// `fontWeight`, `italic`), and a file that chooses one is written as version 5; version 6 adds
-/// `mirrorInRtl`, and a file that sets it is written as version 6.
-pub const VERSION: u32 = 6;
+/// `mirrorInRtl`, and a file that sets it is written as version 6; version 7 lets an image element
+/// show a Camera Picture (`image` naming a `.bpicture`), and a file with one is written as version 7.
+pub const VERSION: u32 = 7;
 /// The first version with the `slices` style property.
 pub(crate) const SLICES_VERSION: u32 = 3;
 /// The first version with on-screen controls.
@@ -35,6 +36,10 @@ pub(crate) const SCREEN_CONTROLS_VERSION: u32 = 4;
 pub(crate) const FONTS_VERSION: u32 = 5;
 /// The first version with the `mirrorInRtl` style property.
 pub(crate) const MIRROR_VERSION: u32 = 6;
+/// The first version whose images may be Camera Pictures.
+pub(crate) const PICTURE_VERSION: u32 = 7;
+/// The file extension of Camera Pictures (`bayleaf_assets::picture`), which an image element may show.
+pub const PICTURE_EXTENSION: &str = "bpicture";
 /// Most elements in one layout.
 pub const MAX_ELEMENTS: usize = 4096;
 /// Deepest nesting.
@@ -214,6 +219,11 @@ fn is_one(v: &f64) -> bool {
 }
 
 impl Element {
+    /// Whether its image is a Camera Picture (a `.bpicture`), drawn by a camera, not read from a file.
+    pub fn shows_picture(&self) -> bool {
+        self.image.to_ascii_lowercase().ends_with(&format!(".{PICTURE_EXTENSION}"))
+    }
+
     pub fn new(kind: Kind) -> Self {
         Self {
             kind,
@@ -287,11 +297,14 @@ impl Layout {
 
     /// The file's text; a layout whose elements use `slices` is written as at least version 3, one
     /// holding an on-screen control as at least version 4, one whose elements choose a font as
-    /// at least version 5, and one whose elements set `mirrorInRtl` as at least version 6, so an
-    /// editor that cannot read them says the file is newer.
+    /// at least version 5, one whose elements set `mirrorInRtl` as at least version 6, and one with
+    /// an image showing a Camera Picture as version 7, so an editor that cannot read them says the
+    /// file is newer.
     pub fn to_text(&self) -> String {
         let elements = self.root.walk();
-        let needed = if elements.iter().any(|e| e.style.contains_key(style::MIRROR_PROPERTY)) {
+        let needed = if elements.iter().any(|e| e.shows_picture()) {
+            PICTURE_VERSION
+        } else if elements.iter().any(|e| e.style.contains_key(style::MIRROR_PROPERTY)) {
             MIRROR_VERSION
         } else if elements.iter().any(|e| e.style.keys().any(|p| style::is_font_property(p))) {
             FONTS_VERSION
@@ -403,8 +416,9 @@ fn check_element(element: &Element) -> Result<(), String> {
     }
     if !element.image.is_empty() {
         let lower = element.image.to_ascii_lowercase();
-        if element.image.len() > 512 || !(lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg")) {
-            return Err(format!("{what}: image must be the path of a .png or .jpg file"));
+        let picture = lower.ends_with(&format!(".{PICTURE_EXTENSION}"));
+        if element.image.len() > 512 || !(lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") || picture) {
+            return Err(format!("{what}: image must be the path of a .png or .jpg file, or of a Camera Picture (.{PICTURE_EXTENSION})"));
         }
     }
     if !(element.value.is_finite() && element.min.is_finite() && element.max.is_finite()) || element.min > element.max {

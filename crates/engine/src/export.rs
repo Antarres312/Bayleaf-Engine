@@ -36,6 +36,7 @@ const GAME_EXTENSIONS: &[&str] = &[
     crate::input_cmds::INPUT_EXTENSION,
     bayleaf_scene::lighting::EXTENSION,
     bayleaf_scene::post::EXTENSION,
+    bayleaf_render::assets::picture::EXTENSION,
     bayleaf_scene::data::SHAPE_EXTENSION,
     bayleaf_scene::data::DATA_EXTENSION,
     "glb",

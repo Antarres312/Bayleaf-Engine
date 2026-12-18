@@ -206,6 +206,9 @@ impl bayleaf_render::AssetSource for Posed<'_> {
     fn image(&mut self, path: &str) -> Option<Arc<bayleaf_render::assets::Image>> {
         self.assets.image(path)
     }
+    fn picture(&mut self, path: &str) -> Option<bayleaf_render::assets::picture::PictureFile> {
+        self.assets.picture(path)
+    }
     fn model(&mut self, path: &str) -> Option<Arc<bayleaf_render::assets::MeshData>> {
         self.assets.model(path)
     }

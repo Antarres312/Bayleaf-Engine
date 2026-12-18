@@ -85,6 +85,7 @@ pub fn describe(session: &Session, path: &Path) -> Info {
         e if bayleaf_render::assets::MODEL_EXTENSIONS.contains(&e) => model(path),
         e if bayleaf_render::assets::font::FONT_EXTENSIONS.contains(&e) => font(session, path),
         "bscene" => scene(path),
+        bayleaf_render::assets::picture::EXTENSION => picture(path),
         "bprefab" => prefab(session, path),
         "bmaterial" | "bscript" | "banim" | "bbehaviour" => graph(path, &extension),
         "wasm" => script(path),
@@ -376,6 +377,19 @@ fn tile_set(session: &Session, path: &Path) -> Info {
 }
 
 /// An enum: how many names it has, the names, and whether they are flags.
+/// A Camera Picture: its size; the pixels come from the camera that draws into it.
+fn picture(path: &Path) -> Info {
+    let mut info = Info { kind: "Camera Picture", ..Info::default() };
+    match bayleaf_render::assets::picture::PictureFile::load(path) {
+        Ok(picture) => {
+            info.row("Size", format!("{} × {} pixels", picture.width, picture.height));
+            info.row("Pixels", "Drawn by the camera whose Camera Picture names this file, while the game or the editor draws");
+        }
+        Err(problem) => info.problems.push(problem),
+    }
+    info
+}
+
 fn enum_list(path: &Path) -> Info {
     let mut info = Info { kind: "Enum", ..Info::default() };
     match bayleaf_scene::enums::EnumList::load(path) {

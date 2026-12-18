@@ -249,10 +249,10 @@ pub const CATALOG: Catalog = Catalog {
             kind: "texture",
             label: "Image",
             category: "Inputs",
-            description: "Colours from a PNG image, laid over the surface by its texture coordinates.",
+            description: "Colours from an image (PNG, JPEG, OpenEXR) or a Camera Picture, laid over the surface by its texture coordinates.",
             inputs: &[PinDef::with("uv", "Coordinates", Vec3, PinDefault::Implicit("uv"))],
             outputs: &[pin("color", "Color", Color), pin("alpha", "Alpha", Float)],
-            settings: &[SettingDef::new("image", "Image File", SettingKind::Text("")).file(bayleaf_assets::IMAGE_EXTENSIONS)],
+            settings: &[SettingDef::new("image", "Image File", SettingKind::Text("")).file(bayleaf_assets::picture::SHOWN_EXTENSIONS)],
             unique: false,
             ..NodeDef::BASE
         },

@@ -29,6 +29,8 @@ struct Gpu {
     /// How egui samples the picture: pixel by pixel when it shows at a whole number of screen
     /// pixels per game pixel, smoothly otherwise.
     filter: bayleaf_render::wgpu::FilterMode,
+    /// The Camera Pictures the renderer drew, for the game's interfaces.
+    pictures: crate::picture_textures::PictureTextures,
 }
 
 pub(crate) struct GameView {
@@ -51,6 +53,8 @@ pub(crate) struct GameView {
     pub pointer_lock: crate::pointer_lock::PointerLock,
     /// The Saves section: the slot chosen, and the slots as last listed.
     saves: crate::saves_section::Saves,
+    /// The Camera Pictures left out of the frame last said in the console, so each is said once.
+    pictures_left_out: Vec<String>,
 }
 
 impl Default for GameView {
@@ -66,6 +70,7 @@ impl Default for GameView {
             readout: crate::frame_readout::FrameReadout::default(),
             pointer_lock: crate::pointer_lock::PointerLock::default(),
             saves: crate::saves_section::Saves::default(),
+            pictures_left_out: Vec::new(),
         }
     }
 }
@@ -154,7 +159,8 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     let target = view.gpu.get_or_insert_with(|| {
         let target = RenderTarget::with_samples(&gpu.device, width, height, samples);
         let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), filter);
-        Gpu { renderer: Renderer::with_samples(&gpu.device, samples, &paths.makers()), paths: paths.clone(), target, texture, filter }
+        let pictures = crate::picture_textures::PictureTextures::default();
+        Gpu { renderer: Renderer::with_samples(&gpu.device, samples, &paths.makers()), paths: paths.clone(), target, texture, filter, pictures }
     });
     // Turning a drawing module on or off in Project Settings remakes the renderer with its paths.
     if target.paths != paths {
@@ -200,6 +206,14 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     let over_world_panel = editor.world_game.prepare(view_parts, &mut editor.session, &mut editor.game_interfaces, &mut frame.items);
     let drawing = std::time::Instant::now();
     target.renderer.render(&gpu.device, &gpu.queue, &target.target, &frame);
+    target.pictures.update(gpu, &target.renderer, &frame.pictures, &mut editor.game_interfaces);
+    // Cameras left out of drawing their pictures are said in the console, once while they stay out.
+    if frame.pictures_left_out != view.pictures_left_out {
+        for line in frame.pictures_left_out.iter().filter(|line| !view.pictures_left_out.contains(line)) {
+            editor.session.log_line(bayleaf_engine::Level::Info, line.clone());
+        }
+        view.pictures_left_out = std::mem::take(&mut frame.pictures_left_out);
+    }
     // The game's frame, for the profiler while it records.
     let stats = target.renderer.stats();
     // Scene Reflections wait for the scene to keep still after an edit, then are drawn again.

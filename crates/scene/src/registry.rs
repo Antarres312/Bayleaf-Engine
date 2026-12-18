@@ -245,6 +245,7 @@ impl ComponentRegistry {
                 ComponentKind::of::<SpriteAnimation>(),
                 ComponentKind::of::<crate::components::TextLabel>(),
                 ComponentKind::of::<Camera>(),
+                ComponentKind::of::<crate::components::CameraPicture>(),
                 ComponentKind::of::<DirectionalLight>(),
                 ComponentKind::of::<PointLight>(),
                 ComponentKind::of::<SpotLight>(),

@@ -318,11 +318,14 @@ impl WorldInterfaces {
             let output = panel.ctx.run_ui(input, |ui| {
                 let one = vec![(id, component.clone())];
                 // Only the panel that has the keyboard follows the gamepad.
-                blocks_here = if has_keyboard {
-                    crate::game_interface::show_list(ui, screen, 1.0, session, cache, interactive, one)
-                } else {
-                    cache.without_pad(|cache| crate::game_interface::show_list(ui, screen, 1.0, session, cache, interactive, one))
-                };
+                // The program's Camera Pictures are textures of its own context, not the panel's.
+                blocks_here = cache.without_pictures(|cache| {
+                    if has_keyboard {
+                        crate::game_interface::show_list(ui, screen, 1.0, session, cache, interactive, one)
+                    } else {
+                        cache.without_pad(|cache| crate::game_interface::show_list(ui, screen, 1.0, session, cache, interactive, one))
+                    }
+                });
             });
             panel.taking = cache.taking.take().unwrap_or_default();
             blocked |= blocks_here && over.is_some();

@@ -32,7 +32,7 @@ Each element has a `kind` and may have:
 | `name` | How scripts and name rules find it: once per layout, at most 48 bytes, no `:` |
 | `classes` | Class rules that apply to it (up to 16) |
 | `text` | What text, a button, a toggle or a text field shows |
-| `image` | An image file (PNG or JPEG), relative to the project folder |
+| `image` | An image file (PNG or JPEG), or a Camera Picture (`.bpicture`: what a camera draws, see `docs/automation.md`), relative to the project folder. A layout with an image showing a Camera Picture is written as version 7. On a world-space panel a Camera Picture shows black |
 | `value` | A toggle's state (0 or 1), a slider's number, a progress bar's fill (0 to 1) |
 | `min`, `max` | A slider's range (0 and 1 when left out) |
 | `onClick` | The message the object's scripts get when the player clicks it, such as `openInventory`; any kind can have it (a panel, an image, a text), and it then answers the pointer and the keyboard as a button does |

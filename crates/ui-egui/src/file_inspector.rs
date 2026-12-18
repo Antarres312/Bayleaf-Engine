@@ -58,6 +58,8 @@ pub(crate) struct Inspected {
     /// object stands at the frames' bottom middle (their centre if not).
     sequence_rate: f32,
     sequence_feet: bool,
+    /// A Camera Picture's size as read (and being edited), or why it could not be read.
+    picture: Option<Result<[u32; 2], String>>,
 }
 
 impl Inspected {
@@ -84,6 +86,7 @@ impl Inspected {
             tile_size: [16, 16],
             sequence_rate: bayleaf_engine::sequence_cmds::DEFAULT_RATE,
             sequence_feet: false,
+            picture: None,
         }
     }
 
@@ -122,6 +125,8 @@ impl Inspected {
             self.data_shape_modified = shape_path.and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
             let enum_list = bayleaf_engine::scene::enums::EnumList::load;
             self.enum_list = (extension == bayleaf_engine::scene::enums::EXTENSION).then(|| enum_list(&self.path).map_err(|e| e.to_string()));
+            let picture = bayleaf_render::assets::picture::PictureFile::load;
+            self.picture = (extension == bayleaf_render::assets::picture::EXTENSION).then(|| picture(&self.path).map(|p| [p.width, p.height]));
         }
     }
 }
@@ -151,6 +156,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut data_edit = None;
     let mut changed_enum = None;
     let mut make_tiles = None;
+    let mut picture_size = None;
     let mut solid_tile = None;
     let mut one_way_tile = None;
     let mut tile_normal = None;
@@ -265,6 +271,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             }
             None => {}
         }
+        // A Camera Picture's size; its pixels come from the camera that names it.
+        picture_size = file.picture.as_mut().and_then(|read| read.as_mut().ok()).and_then(|size| picture_section(ui, t, size));
         if file.info.kind == "Material" {
             material_picture(ui, &mut editor.thumbnails, &file.path, &name);
         }
@@ -543,6 +551,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         params["path"] = serde_json::json!(file.path);
         editor.dispatch(command, &params, None);
     }
+    picture_size.map(|[width, height]| editor.dispatch("picture.setSize", &serde_json::json!({ "path": file.path, "width": width, "height": height }), None));
     let mut made_tiles = None;
     if let Some((image, tile_size)) = make_tiles
         && let Some(made) = editor.dispatch("tileset.create", &serde_json::json!({ "image": image, "tileSize": tile_size }), None)
@@ -574,6 +583,30 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
 }
 
 /// `path` relative to the project folder, with forward slashes.
+/// A Camera Picture's width and height, from 16 to 2048 pixels: the size to write when one changes
+/// and is let go.
+fn picture_section(ui: &mut egui::Ui, t: &theme::Tokens, size: &mut [u32; 2]) -> Option<[u32; 2]> {
+    use bayleaf_render::assets::picture::{MAX_SIDE, MIN_SIDE};
+    let mut chosen = None;
+    theme::section(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label(tl("Size"));
+            for (side, hover) in [(0, tl("Width of the picture in pixels")), (1, tl("Height of the picture in pixels"))] {
+                let field =
+                    ui.add(crate::number::whole(&mut size[side], |d| d.range(MIN_SIDE..=MAX_SIDE).suffix(" px"))).labelled_by(label.id).on_hover_text(hover);
+                if field.drag_stopped() || (field.changed() && !field.dragged()) {
+                    chosen = Some(*size);
+                }
+            }
+        });
+        let note = tl("The camera whose Camera Picture names this file draws into it, before each frame; materials, sprites and interface images show it.");
+        ui.add(egui::Label::new(egui::RichText::new(note).small().color(t.text_muted)).wrap());
+    });
+    ui.add_space(theme::SECTION_GAP);
+    chosen
+}
+
 fn shown_relative(path: &Path, base: &Path) -> String {
     path.strip_prefix(base).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }

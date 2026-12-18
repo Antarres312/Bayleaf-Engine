@@ -607,7 +607,7 @@
         },
         {
           "category": "Inputs",
-          "description": "Colours from a PNG image, laid over the surface by its texture coordinates.",
+          "description": "Colours from an image (PNG, JPEG, OpenEXR) or a Camera Picture, laid over the surface by its texture coordinates.",
           "inputs": [
             {
               "label": "Coordinates",
@@ -635,7 +635,8 @@
                 "png",
                 "jpg",
                 "jpeg",
-                "exr"
+                "exr",
+                "bpicture"
               ],
               "kind": {
                 "text": ""

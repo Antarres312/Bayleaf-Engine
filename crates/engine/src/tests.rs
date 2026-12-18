@@ -182,6 +182,11 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"plugin": "example.ground", "tool": "raise", "phase": "press", "ray": {"origin": [0, 10, 0], "direction": [0, -1, 0]}, "surface": {"point": [f64::MAX, f64::NAN, 0], "normal": [0, 0, 0], "object": "0".repeat(32)}}),
         json!({"plugin": "example.ground", "tool": "raise", "ray": {"origin": [0, 10, 0], "direction": [0, -1, 0]}, "surface": {"point": [0, 0], "normal": "up"}}),
         json!({"id": "0".repeat(32), "plugin": 5}),
+        // picture.*: a picture file outside the folders, sizes out of range, and a camera without one.
+        json!({"path": "../../outside.bpicture", "width": u32::MAX, "height": 0}),
+        json!({"path": "C:/Windows/screen.bpicture", "width": 64, "height": 64}),
+        json!({"path": "screen.png", "width": 64, "height": 64}),
+        json!({"id": real, "path": "C:/Windows/picture.png"}),
         // project.files.bringIn: a path of the wrong type, and a folder for one.
         json!({"path": ["C:/\\/bayleaf-no-such-folder/x.png"]}),
         json!({"path": {"folder": "assets/imported"}}),
@@ -3227,7 +3232,7 @@ fn a_smooth_sprites_edge_shows_its_own_pixels_not_the_images_other_side() {
 struct Banner;
 
 impl crate::InterfacePainter for Banner {
-    fn screen(&mut self, _: &mut Session, width: u32, height: u32) -> Option<Vec<u8>> {
+    fn screen(&mut self, _: &mut Session, width: u32, height: u32, _: &[(String, bayleaf_render::Image)]) -> Option<Vec<u8>> {
         let mut layer = vec![0; (width * height * 4) as usize];
         for pixel in layer.as_chunks_mut::<4>().0.iter_mut().take((width * height / 2) as usize) {
             pixel.copy_from_slice(&[255, 0, 0, 255]);

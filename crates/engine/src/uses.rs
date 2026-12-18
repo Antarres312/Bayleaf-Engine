@@ -20,6 +20,7 @@ use crate::{CommandError, CommandSpec, Mutates, Prompt, Session, always, parse};
 /// File extensions a project file may name another by.
 pub const NAMED_EXTENSIONS: &[&str] = &[
     "bscene",
+    bayleaf_render::assets::picture::EXTENSION,
     "bui",
     "bstyle",
     "blight",

@@ -198,51 +198,26 @@ pub(crate) fn capture_frame(frame: &Frame, volume: &ReflectionVolumeItem) -> Fra
         let away = item.model.transform_point3((lo + hi) * 0.5).distance(volume.capture);
         radius * volume.resolution as f32 >= away
     };
+    let items = frame
+        .items
+        .iter()
+        .filter(seen)
+        .map(|item| {
+            let mut item = item.clone();
+            // Scene Reflections see only the shapes' fronts: one whose box holds the point they
+            // are drawn from shows nothing of itself from inside (a room's walls, facing in,
+            // still show).
+            item.look.double_sided &= volume.object != SCENE_ID;
+            item
+        })
+        .collect();
     Frame {
-        camera: face_camera(frame, volume, 0),
-        items: frame
-            .items
-            .iter()
-            .filter(seen)
-            .map(|item| {
-                let mut item = item.clone();
-                // Scene Reflections see only the shapes' fronts: one whose box holds the point they
-                // are drawn from shows nothing of itself from inside (a room's walls, facing in,
-                // still show).
-                item.look.double_sided &= volume.object != SCENE_ID;
-                item
-            })
-            .collect(),
-        lights: frame.lights.clone(),
-        ambient2d: frame.ambient2d,
-        lights2d: frame.lights2d.clone(),
-        shadow_edges2d: frame.shadow_edges2d.clone(),
-        shadow_opacity2d: frame.shadow_opacity2d.clone(),
-        ambient: frame.ambient,
-        ambient_ground: frame.ambient_ground,
-        clear_color: frame.clear_color,
-        sky: frame.sky,
-        sky_image: frame.sky_image.clone(),
-        baked_lights: frame.baked_lights.clone(),
         reflection_volumes: Vec::new(),
         scene_reflections: false,
-        scene_reflection_size: frame.scene_reflection_size,
-        scene_version: frame.scene_version,
-        mirrors: Vec::new(),
-        clip_plane: None,
-        particle_systems: frame.particle_systems.clone(),
-        still: frame.still.clone(),
-        hide_covered: false,
         // Scene Reflections leave the sky out, so it is reflected in the ray's own direction.
         background: volume.object != SCENE_ID,
-        fog: frame.fog,
-        show_grid: false,
-        selected: None,
-        shadows: frame.shadows,
-        post: crate::PostSettings::default(),
-        highlighted: Vec::new(),
-        time: frame.time,
         mode: crate::DrawMode::Lit,
+        ..frame.seen_by(face_camera(frame, volume, 0), items)
     }
 }
 

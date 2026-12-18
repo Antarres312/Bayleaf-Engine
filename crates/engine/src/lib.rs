@@ -42,6 +42,7 @@ pub mod navigation;
 pub mod outside_files;
 pub mod pack;
 pub mod packs;
+mod picture_cmds;
 mod placing;
 mod play;
 mod play_lighting;
@@ -402,8 +403,9 @@ pub struct Session {
 /// ([`Session::set_interface_painter`]); without it a picture leaves them out and says so.
 pub trait InterfacePainter: Send {
     /// The screen's interfaces over a picture `width` by `height` pixels: rows of premultiplied
-    /// RGBA, or `None` when the scene shows none.
-    fn screen(&mut self, session: &mut Session, width: u32, height: u32) -> Option<Vec<u8>>;
+    /// RGBA, or `None` when the scene shows none. Images showing a Camera Picture show the one of
+    /// `pictures` (its file as the camera names it, and its pixels) the frame drew.
+    fn screen(&mut self, session: &mut Session, width: u32, height: u32, pictures: &[(String, bayleaf_render::Image)]) -> Option<Vec<u8>>;
     /// The interfaces standing in the world, each a panel showing its picture, for the frame
     /// `camera` sees.
     fn world(&mut self, session: &mut Session, camera: &bayleaf_render::CameraView) -> Vec<bayleaf_render::DrawItem>;
@@ -1169,6 +1171,7 @@ impl CommandRegistry {
         commands.extend(lighting_cmds::commands());
         commands.extend(bake_cmds::commands());
         commands.extend(reflection_cmds::commands());
+        commands.extend(picture_cmds::commands());
         commands.extend(navigation::commands());
         commands.extend(data_cmds::commands());
         commands.extend(game_text::commands());
@@ -1362,8 +1365,9 @@ impl CommandRegistry {
                     }
                     _ => {
                         session.dirty = true;
-                        // The scene was edited: Reflection Volumes draw what it is now.
+                        // The scene was edited: Reflection Volumes and Camera Pictures draw what it is now.
                         session.scene.capture_reflections(None);
+                        session.scene.refresh_pictures(None);
                     }
                 }
                 Ok(result)
@@ -1424,6 +1428,8 @@ mod cutscene_tests;
 mod font_tests;
 #[cfg(test)]
 mod node_kind_tests;
+#[cfg(test)]
+mod picture_tests;
 
 #[cfg(test)]
 mod merge_tests;

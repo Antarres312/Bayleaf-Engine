@@ -7,7 +7,7 @@
 use bayleaf_core::StableId;
 use bayleaf_core::math::{DMat4, DVec3, EulerRot, Vec3};
 use bayleaf_scene::Scene;
-use bayleaf_scene::components::{Camera, CameraFollow, CharacterBody, CharacterBody2d, PlayerControl, Transform};
+use bayleaf_scene::components::{CameraFollow, CharacterBody, CharacterBody2d, PlayerControl, Transform};
 
 /// The actions Player Control reads.
 pub const MOVE_FORWARD: &str = "MoveForward";
@@ -100,9 +100,9 @@ fn heading_forward(heading: f32) -> Vec3 {
     Vec3::new(-h.sin(), 0.0, -h.cos())
 }
 
-/// Where the scene's first camera looks, on the ground plane (unit length).
+/// Where the scene's first camera (not one drawing into a Camera Picture) looks, on the ground plane (unit length).
 fn camera_forward(scene: &Scene) -> Vec3 {
-    let world = scene.world_matrices().into_iter().find(|(id, _)| scene.get::<Camera>(*id).is_some()).map(|(_, m)| m);
+    let world = scene.world_matrices().into_iter().find(|(id, _)| bayleaf_scene::components::screen_camera(scene, *id)).map(|(_, m)| m);
     let forward = world.map_or(DVec3::NEG_Z, |m| m.transform_vector3(DVec3::NEG_Z)).as_vec3();
     Vec3::new(forward.x, 0.0, forward.z).try_normalize().unwrap_or(Vec3::NEG_Z)
 }
@@ -116,7 +116,7 @@ pub fn followed(scene: &Scene) -> Option<StableId> {
 /// toward the followed object, or where that camera looks when it stands right above it.
 pub fn start_heading(scene: &Scene) -> f32 {
     let all = scene.world_matrices();
-    let camera = all.iter().find(|(id, _)| scene.get::<Camera>(*id).is_some()).map(|(_, m)| *m);
+    let camera = all.iter().find(|(id, _)| bayleaf_scene::components::screen_camera(scene, *id)).map(|(_, m)| *m);
     let target = followed(scene).and_then(|id| all.iter().find(|(o, _)| *o == id)).map(|(_, m)| m.w_axis.truncate());
     let away = match (camera, target) {
         (Some(camera), Some(target)) => Some(camera.w_axis.truncate() - target),
@@ -147,7 +147,7 @@ pub fn follow_camera(scene: &Scene, heading: f32) -> Option<(StableId, Transform
     let target_id = followed(scene)?;
     let control = scene.get::<PlayerControl>(target_id)?.clone();
     let target = scene.world_matrix(target_id)?.w_axis.truncate();
-    let camera = scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.get::<Camera>(*id).is_some())?;
+    let camera = scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| bayleaf_scene::components::screen_camera(scene, *id))?;
     if scene.parent(camera).is_some() {
         return None;
     }

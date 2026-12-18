@@ -239,14 +239,15 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     events.sort();
                     events.dedup();
                     // The project's images and layouts an Image or a Part may name: an interface
-                    // shows PNG and JPEG images only, and a layout is not offered inside itself.
+                    // shows PNG and JPEG images and Camera Pictures only, and a layout is not
+                    // offered inside itself.
                     let images: Vec<String> = editor
                         .project
-                        .image_files()
+                        .shown_image_files()
                         .into_iter()
                         .filter(|f| {
                             let f = f.to_ascii_lowercase();
-                            [".png", ".jpg", ".jpeg"].iter().any(|e| f.ends_with(e))
+                            [".png", ".jpg", ".jpeg", ".bpicture"].iter().any(|e| f.ends_with(e))
                         })
                         .collect();
                     let layouts: Vec<String> = editor.project.interface_files().into_iter().filter(|f| f.replace('\\', "/") != relative).collect();
