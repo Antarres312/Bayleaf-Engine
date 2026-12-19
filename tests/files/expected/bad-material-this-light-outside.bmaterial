@@ -1,0 +1,53 @@
+{
+  "format": "bayleaf.graph",
+  "version": 18,
+  "domain": "material",
+  "nodes": [
+    {
+      "id": 1,
+      "kind": "customLighting",
+      "position": [
+        400.0,
+        0.0
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "thisLight",
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 3,
+      "kind": "multiply",
+      "position": [
+        200.0,
+        0.0
+      ]
+    }
+  ],
+  "links": [
+    {
+      "from": {
+        "node": 2,
+        "pin": "nDotL"
+      },
+      "to": {
+        "node": 3,
+        "pin": "a"
+      }
+    },
+    {
+      "from": {
+        "node": 3,
+        "pin": "result"
+      },
+      "to": {
+        "node": 1,
+        "pin": "color"
+      }
+    }
+  ]
+}

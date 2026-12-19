@@ -130,7 +130,9 @@ fn every_node_material() -> Graph {
     // The outline option too, so its pipeline is built and checked.
     g.set_value(&CATALOG, out, "outlineWidth", json!(0.02)).unwrap();
     let mut previous: Option<u32> = None;
-    for def in CATALOG.nodes.iter().filter(|d| d.kind != "output" && d.kind != "customLighting") {
+    // The part run for each light is wired of its own, after the chain.
+    let own_part = |kind: &str| matches!(kind, "output" | "customLighting" | "eachLightOutput" | "thisLight");
+    for def in CATALOG.nodes.iter().filter(|d| !own_part(d.kind)) {
         let id = g.add_node(&CATALOG, def.kind, [0.0, 0.0]).unwrap();
         if def.kind == "texture" {
             g.set_value(&CATALOG, id, "image", json!("any.png")).unwrap();
@@ -171,6 +173,20 @@ fn every_node_material() -> Graph {
             link(&mut g, sum, "result", out, "emissive");
         }
     }
+    // The Each Light Output, which the chain's Each Light Sum reads: every output of This Light
+    // added into it, so each one is compiled.
+    let each = g.add_node(&CATALOG, "eachLightOutput", [0.0, 0.0]).unwrap();
+    let light = g.add_node(&CATALOG, "thisLight", [0.0, 0.0]).unwrap();
+    let mut total: Option<u32> = None;
+    for pin in CATALOG.get("thisLight").unwrap().outputs {
+        let add = g.add_node(&CATALOG, "add", [0.0, 0.0]).unwrap();
+        link(&mut g, light, pin.name, add, "a");
+        if let Some(before) = total {
+            link(&mut g, before, "result", add, "b");
+        }
+        total = Some(add);
+    }
+    link(&mut g, total.unwrap(), "result", each, "color");
     g
 }
 
@@ -237,7 +253,71 @@ fn the_example_materials_compile() {
         seen.push((path.file_stem().unwrap().to_string_lossy().into_owned(), compiled));
     }
     let toon = seen.iter().find(|(name, _)| name == "toon").map(|(_, m)| m).expect("the toon example ships");
-    assert!(toon.outline.is_some() && toon.surface.contains("CUSTOM_LIGHTING: bool = true"), "it shows the stylised nodes together");
+    assert!(
+        toon.outline.is_some() && toon.surface.contains("CUSTOM_LIGHTING: bool = true") && toon.surface.contains("EACH_LIGHT: bool = true"),
+        "it shows the stylised nodes together"
+    );
+}
+
+/// A toon material whose Each Light Output gives each light a hard band in its own colour, and
+/// whose Custom Lighting Output shows their sum: (output, Each Light Output, This Light).
+fn banded_each_light() -> (Graph, u32, u32, u32) {
+    let mut g = Graph::empty(&CATALOG);
+    let out = g.add_node(&CATALOG, "customLighting", [0.0, 0.0]).unwrap();
+    let sum = g.add_node(&CATALOG, "eachLightSum", [0.0, 0.0]).unwrap();
+    link(&mut g, sum, "color", out, "color");
+    let each = g.add_node(&CATALOG, "eachLightOutput", [0.0, 0.0]).unwrap();
+    let light = g.add_node(&CATALOG, "thisLight", [0.0, 0.0]).unwrap();
+    let band = g.add_node(&CATALOG, "step", [0.0, 0.0]).unwrap();
+    g.set_value(&CATALOG, band, "edge", json!(0.3)).unwrap();
+    link(&mut g, light, "nDotL", band, "value");
+    let colored = g.add_node(&CATALOG, "multiply", [0.0, 0.0]).unwrap();
+    link(&mut g, band, "result", colored, "a");
+    link(&mut g, light, "color", colored, "b");
+    link(&mut g, colored, "result", each, "color");
+    (g, out, each, light)
+}
+
+#[test]
+fn the_each_light_part_reads_only_this_light_and_the_rest_only_its_sum() {
+    let (g, out, each, light) = banded_each_light();
+    let compiled = compile(&g).unwrap_or_else(|p| panic!("{p:?}"));
+    assert!(compiled.surface.contains("EACH_LIGHT: bool = true") && compiled.surface.contains("fn bl_each_light"), "{}", compiled.surface);
+    assert!(compiled.lights && compiled.in_2d().is_err(), "it reads the 3D lights, which sprites do not take");
+
+    // This Light read outside the part run for each light: refused, naming it.
+    let mut outside = g.clone();
+    outside.links.retain(|l| l.to.node != out);
+    let times = outside.add_node(&CATALOG, "multiply", [0.0, 0.0]).unwrap();
+    link(&mut outside, light, "nDotL", times, "a");
+    link(&mut outside, times, "result", out, "color");
+    let problems = compile(&outside).unwrap_err();
+    assert!(problems.iter().any(|p| p.node == Some(light) && p.message.contains("Each Light Output")), "{problems:?}");
+
+    // An image, or another Lights node, in the part run for each light: refused, naming it.
+    for kind in ["texture", "mainLight", "allLights"] {
+        let mut inside = g.clone();
+        inside.links.retain(|l| l.to.node != each);
+        let node = inside.add_node(&CATALOG, kind, [0.0, 0.0]).unwrap();
+        if kind == "texture" {
+            inside.set_value(&CATALOG, node, "image", json!("ramp.png")).unwrap();
+        }
+        let pin = CATALOG.get(kind).unwrap().outputs.iter().find(|p| p.ty == bayleaf_graph::PinType::Color).unwrap().name;
+        link(&mut inside, node, pin, each, "color");
+        let problems = compile(&inside).unwrap_err();
+        assert!(problems.iter().any(|p| p.node == Some(node) && p.message.contains("each light")), "{kind}: {problems:?}");
+    }
+
+    // A sum with nothing to add up, and an output nothing reads: each said on its node.
+    let mut alone = g.clone();
+    alone.remove_node(each).unwrap();
+    let sum = alone.nodes.iter().find(|n| n.kind == "eachLightSum").unwrap().id;
+    let problems = compile(&alone).unwrap_err();
+    assert!(problems.iter().any(|p| p.node == Some(sum)), "{problems:?}");
+    let mut unread = g.clone();
+    unread.links.retain(|l| l.to.node != out);
+    let problems = compile(&unread).unwrap_err();
+    assert!(problems.iter().any(|p| p.node == Some(each) && p.message.contains("Each Light Sum")), "{problems:?}");
 }
 
 #[test]

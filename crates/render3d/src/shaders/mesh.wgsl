@@ -229,10 +229,13 @@ fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
 // @material
 
 // How one light reaches a point: the direction towards it, and its strength there from distance,
-// cone and shadow (0 to 1, times the light's radiance).
+// cone and shadow (0 to 1, times the light's radiance); and apart, from distance and cone alone
+// (`reach`) and from shadow alone (`shadow`), for a material's Each Light Output.
 struct LightReach {
     dir: vec3<f32>,
     falloff: f32,
+    reach: f32,
+    shadow: f32,
 };
 
 fn light_reach(index: u32, world_pos: vec3<f32>, geometric: vec3<f32>) -> LightReach {
@@ -258,12 +261,13 @@ fn reach_of(light: Light, index: i32, world_pos: vec3<f32>, geometric: vec3<f32>
             falloff = falloff * smoothstep(light.radiance.w, max(light.extra.x, light.radiance.w + 1e-4), along);
         }
     }
+    var shadow = 1.0;
     for (var slot = 0u; slot < u32(globals.shadow_count.x); slot = slot + 1u) {
         if (index >= 0 && f32(index) == globals.shadow_lights[slot].x) {
-            falloff = falloff * shadow_factor(slot, world_pos, geometric);
+            shadow = shadow * shadow_factor(slot, world_pos, geometric);
         }
     }
-    return LightReach(l, falloff);
+    return LightReach(l, falloff * shadow, falloff, shadow);
 }
 
 // @surface
@@ -336,31 +340,54 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
     var light_color = vec3<f32>(0.0);
     var light_shadow = 1.0;
     var other_light = vec3<f32>(0.0);
+    var all_light = vec3<f32>(0.0);
+    var each_light = vec3<f32>(0.0);
     let clip = globals.view_proj * vec4<f32>(in.world_pos, 1.0);
     let screen = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
     // The lights past the first that reach this point's cluster.
     let cluster = bl_cluster(in.world_pos, screen);
     let extra = bl_cluster_count(cluster);
+    // What the material reads of the pixel; its Each Light Output's function reads it too, before
+    // the lights are filled in.
+    var input = SurfaceIn(in.world_pos, n, v, in.color, in.params, globals.camera_pos.w, in.uv, in.uv2, in.glow, in.look, light_dir, light_color, light_shadow, other_light, all_light, each_light, screen, in.local, in.object, in.rotation, in.scale);
     if (USES_LIGHTS) {
-        if (count > 0u) {
-            let main = light_reach(0u, in.world_pos, n);
-            light_dir = main.dir;
-            light_color = globals.lights[0].radiance.rgb;
-            light_shadow = main.falloff;
+        // The first lights light every point; then those of the point's cluster. Only the first
+        // cast shadows.
+        for (var index = 0u; index < count + extra; index = index + 1u) {
+            var light: Light;
+            var reach: LightReach;
+            if (index < count) {
+                light = globals.lights[index];
+                reach = light_reach(index, in.world_pos, n);
+            } else {
+                light = bl_cluster_light(cluster, index - count);
+                reach = reach_of(light, -1, in.world_pos, n);
+            }
+            let n_dot_l = dot(n, reach.dir);
+            let given = light.radiance.rgb * max(n_dot_l, 0.0) * reach.falloff;
+            all_light = all_light + given;
+            let main = index == 0u && count > 0u;
+            if (main) {
+                light_dir = reach.dir;
+                light_color = light.radiance.rgb;
+                light_shadow = reach.falloff;
+            } else {
+                other_light = other_light + given;
+            }
+            if (EACH_LIGHT) {
+                each_light = each_light + bl_each_light(input, LightIn(n_dot_l, reach.reach, reach.shadow, light.radiance.rgb, reach.dir, select(0.0, 1.0, main)));
+            }
         }
-        for (var index = 1u; index < count; index = index + 1u) {
-            let reach = light_reach(index, in.world_pos, n);
-            other_light = other_light + globals.lights[index].radiance.rgb * max(dot(n, reach.dir), 0.0) * reach.falloff;
-        }
-        for (var i = 0u; i < extra; i = i + 1u) {
-            let light = bl_cluster_light(cluster, i);
-            let reach = reach_of(light, -1, in.world_pos, n);
-            other_light = other_light + light.radiance.rgb * max(dot(n, reach.dir), 0.0) * reach.falloff;
-        }
+        input.light_dir = light_dir;
+        input.light_color = light_color;
+        input.light_shadow = light_shadow;
+        input.other_light = other_light;
+        input.all_light = all_light;
+        input.each_light = each_light;
     }
     // The surface is worked out before any branch that returns, so its images can pick their
     // smaller copies from how fast the texture coordinates change across the screen.
-    let s = surface(SurfaceIn(in.world_pos, n, v, in.color, in.params, globals.camera_pos.w, in.uv, in.uv2, in.glow, in.look, light_dir, light_color, light_shadow, other_light, screen, in.local, in.object, in.rotation, in.scale));
+    let s = surface(input);
     // A one-sided model's back faces are left out (after the surface, whose images need every
     // pixel of a quad).
     if ((sides & 1u) != 0u && !facing) {

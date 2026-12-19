@@ -78,7 +78,7 @@
         },
         {
           "category": "Output",
-          "description": "The colour the surface shows, worked out by the graph itself (with Main Light and Other Lights) instead of the engine's lighting.",
+          "description": "The colour the surface shows, worked out by the graph itself (with the Lights nodes) instead of the engine's lighting.",
           "inputs": [
             {
               "label": "Color",
@@ -128,6 +128,22 @@
           "version": 1
         },
         {
+          "category": "Output",
+          "description": "How one light becomes colour, worked out again for every light that reaches the pixel (the main light and the others) from what This Light gives; an Each Light Sum in the rest of the graph reads their sum. What leads into it reads This Light and the pixel, not images or the other Lights nodes. Meshes only.",
+          "inputs": [
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            }
+          ],
+          "kind": "eachLightOutput",
+          "label": "Each Light Output",
+          "outputs": [],
+          "settings": [],
+          "version": 1
+        },
+        {
           "category": "Lights",
           "description": "The main light at this point (the sun when there is one): the direction towards it, its colour and strength, and how much of it the shadows let through (1 lit).",
           "inputs": [],
@@ -164,6 +180,89 @@
               "label": "Color",
               "name": "color",
               "type": "color"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Lights",
+          "description": "The light every light gives this point, main light included, added up: each one's colour times how much the surface faces it, its falloff and its shadow; and how bright that is as one number, to cut into bands.",
+          "inputs": [],
+          "kind": "allLights",
+          "label": "All Lights",
+          "outputs": [
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            },
+            {
+              "label": "Strength",
+              "name": "strength",
+              "type": "float"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Lights",
+          "description": "One light, for what leads into the Each Light Output, which runs for each light in turn: N·L (how much the surface faces it, −1 to 1), its falloff with distance and cone (0 to 1), how much of it the shadows let through (1 lit), its colour and strength, the direction towards it, and 1 when it is the main light (0 for the others).",
+          "inputs": [],
+          "kind": "thisLight",
+          "label": "This Light",
+          "outputs": [
+            {
+              "label": "N·L",
+              "name": "nDotL",
+              "type": "float"
+            },
+            {
+              "label": "Falloff",
+              "name": "falloff",
+              "type": "float"
+            },
+            {
+              "label": "Shadow",
+              "name": "shadow",
+              "type": "float"
+            },
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            },
+            {
+              "label": "Direction",
+              "name": "direction",
+              "type": "vec3"
+            },
+            {
+              "label": "Main Light",
+              "name": "main",
+              "type": "float"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Lights",
+          "description": "What the Each Light Output gives for every light reaching this point, added up; and how bright that is as one number.",
+          "inputs": [],
+          "kind": "eachLightSum",
+          "label": "Each Light Sum",
+          "outputs": [
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            },
+            {
+              "label": "Strength",
+              "name": "strength",
+              "type": "float"
             }
           ],
           "settings": [],

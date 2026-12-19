@@ -113,8 +113,9 @@ and what both shaders compile against is in `crates/render/src/shaders/material.
 **Object Color** reads the sprite's colour times its image, **Texture Coordinates** run across the
 sprite, and the base colour takes the light of 2D lights as a plain sprite's colour does, with the
 emission added; metallic and roughness do nothing, and Custom Lighting Output shows its colour as
-it is. **Main Light** and **Other Lights** read 3D lights, which sprites do not take: a sprite whose
-material uses them is drawn without it, and the Inspector and `scene.render` say why.
+it is. **Main Light**, **Other Lights**, **All Lights** and **Each Light Sum** read 3D lights, which
+sprites do not take: a sprite whose material uses them is drawn without it, and the Inspector and
+`scene.render` say why.
 The **Image** node reads a PNG or JPEG file (relative to the project folder) by the surface's texture
 coordinates; **Texture Coordinates** gives them as a vector, to scale or move them. A material may
 use up to 4 images. Its **Wrap** says what lies past 0 and 1: the image again (**Repeat**, the
@@ -168,8 +169,10 @@ noise, as a number and a colour). **Edge Glow** is bright where the surface turn
 
 For a stylised look (cel shading, say), **Main Light** gives the main light at the point (the
 direction towards it, its colour, and how much of it the shadows let through), **Other Lights** the
-light the others give, added up, and **View Direction** and **Screen Position** where the point is
-seen from. **Dot Product**, **Normalize**, **Step**, **Smooth Step**, **Posterize** (flat bands),
+light the others give, added up (smoothly: each one's colour times N·L and its falloff, past its
+shadow), **All Lights** the same for every light, the main one included, with its Strength (its
+brightness as one number, to cut into bands), and **View Direction** and **Screen Position** where
+the point is seen from. **Dot Product**, **Normalize**, **Step**, **Smooth Step**, **Posterize** (flat bands),
 **Remap**, **Power**, **Square Root**, **Vector Length**, **Clamp 0 to 1**, **Lerp** (from A to B by a factor),
 **Inverse Lerp** (where a value lies from A to B, 0 to 1), **Split Vector** and
 **Make Vector** shape them; **Value to Color** turns the light's angle into bands of chosen
@@ -193,7 +196,31 @@ goes round:
 
 The band modes outline the outer edge only (not where the shape passes in front of itself), cost
 three full-screen passes in frames that have them, and do not follow an Opacity cutoff's holes.
-`examples/demo/materials/toon.bmaterial` puts them together.
+
+To band or colour each light on its own, a material describes how one light becomes colour with
+an **Each Light Output**: what leads into it is run again for every light that reaches the pixel
+(the main light, the other lights of every point, and those of the point's cluster), and an **Each
+Light Sum** in the rest of the graph reads what it gave, added up (and its Strength), for either
+output. There **This Light** gives the light in turn: **N·L** (how much the surface faces it, −1 to
+1, before any clamping), its **Falloff** with distance and cone (0 to 1, 1 for a sun), its
+**Shadow** (1 lit, 0 in shadow), its **Color** (colour times intensity), the **Direction** towards
+it, and **Main Light** (1 for the main light, 0 for the others). A Step on N·L times the light's
+colour gives each point light a hard band in its own colour, and One Minus Main Light leaves the
+main light to the Main Light node. The compiler turns that part into a WGSL function,
+`bl_each_light(s, light)`, which the mesh shader's light loop calls once for each light, so it takes
+every light the engine's own lighting takes, past the first 8 too. The part may read the pixel
+(Normal, View Direction, positions, Object Color, Time, numbers, and the math and pattern nodes) and
+This Light, but not images (they are read once a pixel, outside the loop) or the other Lights nodes;
+This Light works only there. Either way round, the compiler refuses the graph and names the node,
+as it does an Each Light Output that no Each Light Sum reads and an Each Light Sum without one. The
+3D path only: sprites take 2D lights.
+
+All Lights, This Light and Main Light take the shadows the engine draws: the sun's cascades, and
+the shadow maps of the spot and point lights that cast shadows; lights past the first 8 (those
+of the clusters) cast none, as in the engine's own lighting.
+
+`examples/demo/materials/toon.bmaterial` puts them together: the main light in three bands, every
+other light in three bands of its own colour through an Each Light Output, and an outline.
 
 While a material is open in the graph editor, the scene view shows its unsaved changes, and a
 preview in the canvas corner shows it on a sphere (Hide puts it away; Show Preview in the toolbar

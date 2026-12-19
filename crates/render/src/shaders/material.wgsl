@@ -37,6 +37,11 @@ struct SurfaceIn {
     light_shadow: f32,
     // The other lights' diffuse light on the point, summed.
     other_light: vec3<f32>,
+    // Every light's diffuse light on the point, the main one's too, each past its shadow, summed.
+    all_light: vec3<f32>,
+    // What the material's Each Light Output gives for every light reaching the point, summed
+    // (`bl_each_light`; none without one).
+    each_light: vec3<f32>,
     // Where the pixel is on the screen, 0 to 1 from the top left.
     screen: vec2<f32>,
     // Where the pixel is in the object's own space (from its origin, before its rotation and scale).
@@ -46,6 +51,24 @@ struct SurfaceIn {
     object: vec3<f32>,
     rotation: vec3<f32>,
     scale: vec3<f32>,
+};
+
+// One light reaching the point, as a material's Each Light Output reads it (its This Light node):
+// the shader calls the material's `bl_each_light` with each light in turn and adds up the colours.
+struct LightIn {
+    // How much the surface faces the light: the cosine between its normal and the direction
+    // towards the light, -1 to 1.
+    n_dot_l: f32,
+    // Its strength from distance and cone, 0 to 1 (1 for a sun).
+    falloff: f32,
+    // How much of it the shadows let through: 1 lit, 0 in shadow.
+    shadow: f32,
+    // Its colour times its strength.
+    color: vec3<f32>,
+    // From the point towards the light.
+    direction: vec3<f32>,
+    // 1 for the main light, 0 for the others.
+    main: f32,
 };
 
 // Bends normal n by a tangent-space normal map value. The tangent frame comes from how position

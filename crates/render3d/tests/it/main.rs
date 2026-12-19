@@ -136,7 +136,9 @@ fn every_node_material() -> Graph {
     // The outline option too, so its pipeline is built and checked.
     g.set_value(&CATALOG, out, "outlineWidth", json!(0.02)).unwrap();
     let mut previous: Option<u32> = None;
-    for def in CATALOG.nodes.iter().filter(|d| d.kind != "output" && d.kind != "customLighting") {
+    // The part run for each light is wired of its own, after the chain.
+    let own_part = |kind: &str| matches!(kind, "output" | "customLighting" | "eachLightOutput" | "thisLight");
+    for def in CATALOG.nodes.iter().filter(|d| !own_part(d.kind)) {
         let id = g.add_node(&CATALOG, def.kind, [0.0, 0.0]).unwrap();
         if def.kind == "texture" {
             g.set_value(&CATALOG, id, "image", json!("any.png")).unwrap();
@@ -177,6 +179,20 @@ fn every_node_material() -> Graph {
             link(&mut g, sum, "result", out, "emissive");
         }
     }
+    // The Each Light Output, which the chain's Each Light Sum reads: every output of This Light
+    // added into it, so each one is drawn.
+    let each = g.add_node(&CATALOG, "eachLightOutput", [0.0, 0.0]).unwrap();
+    let light = g.add_node(&CATALOG, "thisLight", [0.0, 0.0]).unwrap();
+    let mut total: Option<u32> = None;
+    for pin in CATALOG.get("thisLight").unwrap().outputs {
+        let add = g.add_node(&CATALOG, "add", [0.0, 0.0]).unwrap();
+        link(&mut g, light, pin.name, add, "a");
+        if let Some(before) = total {
+            link(&mut g, before, "result", add, "b");
+        }
+        total = Some(add);
+    }
+    link(&mut g, total.unwrap(), "result", each, "color");
     g
 }
 
@@ -1273,6 +1289,156 @@ fn an_image_node_s_wrap_keeps_or_repeats_its_edge_and_nearest_keeps_its_pixels_h
     assert!(between(&nearest) == 0 && between(&linear) > 8, "hard steps when nearest: {} pixels between against {}", between(&nearest), between(&linear));
     assert!(nearest[8][0] > nearest[8][2] + 150 && nearest[56][2] > nearest[56][0] + 150, "red then blue: {nearest:?}");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A sphere lit only by a red point light on its right and a blue one on its left (no sun), with
+/// `material`, seen head on: the picture's middle row, across the sphere's inside (its rim, where
+/// the edge blends into the background, left out). Written to `BAYLEAF_PICTURES` (a folder) as
+/// `name.png` when set.
+fn two_lights_row(gpu: &HeadlessGpu, material: Arc<bayleaf_render::CompiledMaterial>, name: &str) -> Vec<[u8; 4]> {
+    let mut scene = Scene::new();
+    let id = mesh(&mut scene, "sphere", [0.0, 0.0, 0.0]);
+    scene
+        .set_component(id, "mesh", json!({"model": "shapes/Sphere.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5, "material": "m.bmaterial"}))
+        .unwrap();
+    object(&mut scene, "pointLight", json!({"color": [1, 0, 0], "intensity": 12, "range": 8}), [2.0, 0.0, 0.6], [0.0; 3]);
+    object(&mut scene, "pointLight", json!({"color": [0, 0, 1], "intensity": 12, "range": 8}), [-2.0, 0.0, 0.6], [0.0; 3]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 2.0), Vec3::ZERO, 50.0, 1.0);
+    let frame = extract_with(&scene, camera, OPTIONS, &mut Materials(None, material));
+    assert!(frame.lights.iter().all(|l| l.kind != bayleaf_render::LightKind::Directional), "no sun");
+    let image = gpu.render(&frame, 128, 128).unwrap();
+    if let Some(dir) = std::env::var_os("BAYLEAF_PICTURES") {
+        image.write_png(&std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
+    }
+    // The sphere's radius on screen is about 33 pixels.
+    (64 - 28..64 + 28).map(|x| image.pixel(x, 64).unwrap()).collect()
+}
+
+/// How many different colours `pixels` hold.
+fn colours(pixels: &[[u8; 4]]) -> usize {
+    pixels.iter().map(|p| [p[0], p[1], p[2]]).collect::<std::collections::BTreeSet<_>>().len()
+}
+
+/// A Custom Lighting Output showing `kind`'s `pin` times `scale`: (graph, output, node).
+fn showing_light(kind: &str, pin: &str, scale: f32) -> (Graph, u32, u32) {
+    let mut g = Graph::empty(&CATALOG);
+    let out = g.add_node(&CATALOG, "customLighting", [0.0, 0.0]).unwrap();
+    let node = g.add_node(&CATALOG, kind, [0.0, 0.0]).unwrap();
+    let times = g.add_node(&CATALOG, "multiply", [0.0, 0.0]).unwrap();
+    g.set_value(&CATALOG, times, "b", json!(scale)).unwrap();
+    link(&mut g, node, pin, times, "a");
+    link(&mut g, times, "result", out, "color");
+    (g, out, times)
+}
+
+/// A material whose Each Light Output gives each light a hard band in its own colour where the
+/// surface faces it more than `edge` (N·L), times `shadowed` its shadow when set; the Custom
+/// Lighting Output shows their sum.
+fn each_light_banded(edge: f32, shadowed: bool) -> Arc<bayleaf_render::CompiledMaterial> {
+    let (mut g, _, _) = showing_light("eachLightSum", "color", 1.0);
+    let each = g.add_node(&CATALOG, "eachLightOutput", [0.0, 0.0]).unwrap();
+    let light = g.add_node(&CATALOG, "thisLight", [0.0, 0.0]).unwrap();
+    let band = g.add_node(&CATALOG, "step", [0.0, 0.0]).unwrap();
+    g.set_value(&CATALOG, band, "edge", json!(edge)).unwrap();
+    link(&mut g, light, "nDotL", band, "value");
+    let lit = if shadowed {
+        let times = g.add_node(&CATALOG, "multiply", [0.0, 0.0]).unwrap();
+        link(&mut g, band, "result", times, "a");
+        link(&mut g, light, "shadow", times, "b");
+        times
+    } else {
+        band
+    };
+    // The light's colour, made unit strength: its colour over its brightest part.
+    let split = g.add_node(&CATALOG, "split", [0.0, 0.0]).unwrap();
+    link(&mut g, light, "color", split, "vector");
+    let strength = g.add_node(&CATALOG, "add", [0.0, 0.0]).unwrap();
+    link(&mut g, split, "x", strength, "a");
+    let rest = g.add_node(&CATALOG, "add", [0.0, 0.0]).unwrap();
+    link(&mut g, split, "y", rest, "a");
+    link(&mut g, split, "z", rest, "b");
+    link(&mut g, rest, "result", strength, "b");
+    let unit = g.add_node(&CATALOG, "divide", [0.0, 0.0]).unwrap();
+    link(&mut g, light, "color", unit, "a");
+    link(&mut g, strength, "result", unit, "b");
+    let colored = g.add_node(&CATALOG, "multiply", [0.0, 0.0]).unwrap();
+    link(&mut g, unit, "result", colored, "a");
+    link(&mut g, lit, "result", colored, "b");
+    let dimmed = g.add_node(&CATALOG, "multiply", [0.0, 0.0]).unwrap();
+    g.set_value(&CATALOG, dimmed, "b", json!(0.8)).unwrap();
+    link(&mut g, colored, "result", dimmed, "a");
+    link(&mut g, dimmed, "result", each, "color");
+    Arc::new(compile(&g).unwrap_or_else(|p| panic!("{p:?}")))
+}
+
+/// Point lights alone, no sun: All Lights through Posterize cuts both lights into flat bands, an
+/// Each Light Output with a hard step gives each light a band of its own colour, where Other
+/// Lights alone shades smoothly.
+#[test]
+fn every_light_is_banded_through_all_lights_and_each_light_where_other_lights_is_smooth() {
+    let Some(gpu) = gpu() else { return };
+    let smooth = two_lights_row(&gpu, Arc::new(compile(&showing_light("otherLights", "color", 0.5).0).unwrap()), "each-light-other-lights");
+
+    let (mut g, _, times) = showing_light("allLights", "color", 0.5);
+    let bands = g.add_node(&CATALOG, "posterize", [0.0, 0.0]).unwrap();
+    g.set_value(&CATALOG, bands, "steps", json!(3.0)).unwrap();
+    let out = g.nodes.iter().find(|n| n.kind == "customLighting").unwrap().id;
+    g.disconnect(&PinRef::new(out, "color"));
+    link(&mut g, times, "result", bands, "value");
+    link(&mut g, bands, "result", out, "color");
+    let posterized = two_lights_row(&gpu, Arc::new(compile(&g).unwrap_or_else(|p| panic!("{p:?}"))), "each-light-all-lights-posterized");
+
+    let each = two_lights_row(&gpu, each_light_banded(0.3, false), "each-light-step");
+
+    let (left, right) = (&each[..each.len() / 2], &each[each.len() / 2..]);
+    let red = |p: &[u8; 4]| p[0] > 100 && p[0] > p[2] + 80;
+    let blue = |p: &[u8; 4]| p[2] > 100 && p[2] > p[0] + 80;
+    assert!(right.iter().filter(|p| red(p)).count() > 4 && !right.iter().any(blue), "a red band on the red light's side: {right:?}");
+    assert!(left.iter().filter(|p| blue(p)).count() > 4 && !left.iter().any(red), "a blue band on the blue light's side: {left:?}");
+    assert!(colours(left) <= 3 && colours(right) <= 3, "each side a few flat shades: {} and {}", colours(left), colours(right));
+
+    let smooth_shades = colours(&smooth);
+    assert!(smooth_shades >= 12, "Other Lights shades smoothly: {smooth_shades} colours");
+    for (what, row) in [("All Lights posterized", &posterized), ("Each Light", &each)] {
+        assert!(colours(row) * 3 < smooth_shades, "{what}: flat bands, {} colours against {smooth_shades}", colours(row));
+    }
+    // All Lights reads both lights: both sides are lit, each in its light's colour.
+    let (left, right) = (&posterized[..posterized.len() / 2], &posterized[posterized.len() / 2..]);
+    assert!(right.iter().any(red) && left.iter().any(blue), "both lights in the bands: {posterized:?}");
+}
+
+/// The floor in a cube's shadow from the sun, with `material`: (under the cube, away from it).
+fn shadowed_floor(gpu: &HeadlessGpu, material: Arc<bayleaf_render::CompiledMaterial>) -> ([u8; 4], [u8; 4]) {
+    let sun = ("directionalLight", json!({"color": [1, 1, 1], "intensity": 1.5, "shadows": true}), [0.0, 5.0, 0.0], [-90.0, 0.0, 0.0]);
+    let mut scene = floor_scene(&[sun]);
+    let floor = scene.world_matrices()[0].0;
+    scene
+        .set_component(
+            floor,
+            "mesh",
+            json!({"model": "shapes/Plane.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9, "material": "m.bmaterial"}),
+        )
+        .unwrap();
+    object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [3.0, 2.0, 0.0], [0.0; 3]);
+    let camera = CameraView::look_at(Vec3::new(3.0, 6.0, 9.0), Vec3::new(3.0, 0.0, 0.0), 50.0, 1.0);
+    let frame = extract_with(&scene, camera, OPTIONS, &mut Materials(Some("m.bmaterial"), material));
+    let under = camera_pixel(&frame.camera, Vec3::new(3.0, 0.0, 0.3), 64);
+    let away = camera_pixel(&frame.camera, Vec3::new(-1.5, 0.0, 0.3), 64);
+    let image = gpu.render(&frame, 64, 64).unwrap();
+    (image.pixel(under.0, under.1).unwrap(), image.pixel(away.0, away.1).unwrap())
+}
+
+#[test]
+fn all_lights_and_each_light_take_the_sun_s_shadow() {
+    let Some(gpu) = gpu() else { return };
+    let all = Arc::new(compile(&showing_light("allLights", "color", 0.5).0).unwrap());
+    let (under, away) = shadowed_floor(&gpu, all);
+    assert!(brightness(away) > brightness(under) + 80, "All Lights: the floor under the cube is in shadow: under {under:?}, away {away:?}");
+    let (under, away) = shadowed_floor(&gpu, each_light_banded(0.3, true));
+    assert!(brightness(away) > brightness(under) + 80, "This Light's Shadow: under {under:?}, away {away:?}");
+    // Without the shadow read, the band covers both.
+    let (under, away) = shadowed_floor(&gpu, each_light_banded(0.3, false));
+    assert!(brightness(away).abs_diff(brightness(under)) < 30, "the band alone ignores the shadow: under {under:?}, away {away:?}");
 }
 
 /// A cube turned so three faces and the edges between them show, with `material`: the whole picture.

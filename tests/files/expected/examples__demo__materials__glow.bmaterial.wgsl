@@ -10,6 +10,10 @@ fn surface(s: SurfaceIn) -> Surface {
     let n9_result = (n8_result * vec3<f32>(n7_result));
     return Surface(n2_color, 0.0f, material_values[0].x, n9_result, 1.0f, s.normal, 1.0);
 }
+const EACH_LIGHT: bool = false;
+fn bl_each_light(s: SurfaceIn, light: LightIn) -> vec3<f32> {
+    return vec3<f32>(0.0);
+}
 const USES_LIGHTS: bool = false;
 const CUSTOM_LIGHTING: bool = false;
 const OUTLINE: vec4<f32> = vec4<f32>(vec3<f32>(0.0f, 0.0f, 0.0f), 0.0f);

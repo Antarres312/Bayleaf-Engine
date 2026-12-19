@@ -111,7 +111,7 @@ impl Path3d {
         let shadow_pipeline = shadow_pipeline(device, &shadow_pass_layout, &shadow_shader);
         let mesh_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("bayleaf mesh shader"),
-            source: wgpu::ShaderSource::Wgsl(mesh_source(device, DEFAULT_SURFACE).into()),
+            source: wgpu::ShaderSource::Wgsl(mesh_source(device, &format!("{DEFAULT_SURFACE}{}", bayleaf_render::material::NO_EACH_LIGHT)).into()),
         });
         let layout = layouts.scene;
         let mut pipelines = HashMap::new();
@@ -1030,7 +1030,8 @@ fn surface(s: SurfaceIn) -> Surface {
 }
 const USES_LIGHTS: bool = false;
 const CUSTOM_LIGHTING: bool = false;
-const OUTLINE: vec4<f32> = vec4<f32>(0.0);";
+const OUTLINE: vec4<f32> = vec4<f32>(0.0);
+";
 
 /// The mesh shader with `surface` filled in, reading the shadow map as `device` can.
 fn mesh_source(device: &wgpu::Device, surface: &str) -> String {
