@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use bayleaf_core::StableId;
+use bayleaf_core::files::OnDisk;
 use bayleaf_scene::Scene;
 use bayleaf_scene::components::{Prefab, Transform};
 use bayleaf_scene::doc::ObjectDoc;
@@ -90,7 +91,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Save Prefab",
             menu: "",
             shortcut: "",
-            params: "none: writes the open prefab to its file; returns {path}",
+            params: "{force?}: writes the open prefab to its file; returns {path}. Refused when another program changed the file since it was opened or last saved (edit.changedOnDisk); force writes over it",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: |s| if s.prefab_edits.is_empty() { Err(crate::msg!("no prefab is open")) } else { Ok(()) },
@@ -179,6 +180,8 @@ pub(crate) struct PrefabEdit {
     variant: Option<OpenVariant>,
     /// The scene's saved point and floor in the undo history ([`Session::swap_scene_points`]).
     points: (Option<u64>, Option<u64>),
+    /// What the prefab's own file held when it was opened or last saved ([`crate::disk_changes`]).
+    pub(crate) disk: Option<OnDisk>,
 }
 
 /// The base of a variant open on its own.
@@ -198,6 +201,11 @@ impl PrefabEdit {
     /// The undo steps of the scene it stands in front of.
     pub(crate) fn undo_steps(&self) -> &[crate::HistoryStep] {
         &self.undo
+    }
+
+    /// Whether the scene it stands in front of has unsaved changes.
+    pub(crate) fn underneath_dirty(&self) -> bool {
+        self.dirty
     }
 
     pub(crate) fn underneath(&mut self) -> (&mut Scene, &mut bool, &mut Vec<crate::HistoryStep>, &mut Vec<crate::HistoryStep>) {
@@ -229,22 +237,7 @@ fn prefab_open(session: &mut Session, params: &Value) -> Result<Value, CommandEr
             variant = edit.source
         )));
     }
-    let objects = read_prefab(session, &source)?;
-    // The objects keep their ids from the file, so saving keeps them too and what names them
-    // (a keyframe animation's parts) stays valid.
-    let root = objects.first().map(|o| o.id).ok_or_else(|| CommandError::Said(crate::msg!("the prefab is empty")))?;
-    let doc = bayleaf_scene::doc::SceneDoc {
-        format: bayleaf_scene::doc::FORMAT.to_owned(),
-        version: bayleaf_scene::doc::VERSION,
-        settings: bayleaf_scene::lighting::SceneSettings::default(),
-        objects,
-    };
-    let mut scene = Scene::from_doc(&doc)?;
-    // Around the origin: copies keep their own transform anyway.
-    if let Some(mut transform) = scene.get::<Transform>(root).cloned() {
-        transform.position = [0.0; 3];
-        scene.set(root, transform)?;
-    }
+    let (scene, root, disk) = prefab_scene(session, &source)?;
     let edit = PrefabEdit {
         source: source.clone(),
         scene: std::mem::replace(&mut session.scene, scene),
@@ -259,23 +252,79 @@ fn prefab_open(session: &mut Session, params: &Value) -> Result<Value, CommandEr
             let fresh = session.fresh_serial();
             session.swap_scene_points((Some(fresh), Some(fresh)))
         },
+        disk,
     };
     session.prefab_edits.push(edit);
-    // Copies of other prefabs inside it come from their own files.
+    let problems = follow_inside(session, &source, root);
+    let mut result = json!({ "source": source, "depth": session.prefab_edits.len(), "problems": problems });
+    if let Some(variant) = session.prefab_edits.last().and_then(|e| e.variant.as_ref()) {
+        result["base"] = json!(variant.base);
+    }
+    Ok(result)
+}
+
+/// Prefab `source` as it opens on its own: a scene of its objects, its root at the origin; its
+/// root; and what its own file held, taken before it was read (a variant's is its own file, not
+/// its base's).
+fn prefab_scene(session: &Session, source: &str) -> Result<(Scene, StableId, Option<OnDisk>), CommandError> {
+    let own = session.allowed(&session.script_dir().join(source), Access::Read)?;
+    let disk = OnDisk::read(&own).ok().map(|(_, disk)| disk);
+    let objects = read_prefab(session, source)?;
+    // The objects keep their ids from the file, so saving keeps them too and what names them
+    // (a keyframe animation's parts) stays valid.
+    let root = objects.first().map(|o| o.id).ok_or_else(|| CommandError::Said(crate::msg!("the prefab is empty")))?;
+    let doc = bayleaf_scene::doc::SceneDoc {
+        format: bayleaf_scene::doc::FORMAT.to_owned(),
+        version: bayleaf_scene::doc::VERSION,
+        settings: bayleaf_scene::lighting::SceneSettings::default(),
+        objects,
+    };
+    let mut scene = Scene::from_doc(&doc)?;
+    // Around the origin: copies keep their own transform anyway.
+    at_origin(&mut scene, root)?;
+    Ok((scene, root, disk))
+}
+
+/// After the prefab open on its own (`source`, with `root`) was read: copies of other prefabs
+/// inside it come from their own files, and a variant's base is read. The problems are returned.
+fn follow_inside(session: &mut Session, source: &str, root: StableId) -> Vec<String> {
     let mut problems = Vec::new();
     for nested in nested_copies(&session.scene, root) {
-        if let Err(e) = refresh(session, nested, true, &mut vec![source.clone()]) {
+        if let Err(e) = refresh(session, nested, true, &mut vec![source.to_owned()]) {
             problems.push(e.to_string());
         }
     }
     if let Err(e) = read_variant_base(session) {
         problems.push(e.to_string());
     }
-    let mut result = json!({ "source": source, "depth": session.prefab_edits.len(), "problems": problems });
-    if let Some(variant) = session.prefab_edits.last().and_then(|e| e.variant.as_ref()) {
-        result["base"] = json!(variant.base);
+    problems
+}
+
+/// Reads the prefab open on its own (the innermost) again from its file, in place of what is
+/// open; its undo steps go, and what it sculpted or plugins kept since it was saved. The problems
+/// with files inside it are returned.
+pub(crate) fn reload(session: &mut Session) -> Result<Vec<String>, CommandError> {
+    let source = session.prefab_edits.last().map(|e| e.source.clone()).ok_or_else(|| CommandError::Said(crate::msg!("no prefab is open")))?;
+    let (scene, root, disk) = prefab_scene(session, &source)?;
+    if session.dirty
+        && let Some(edit) = session.prefab_edits.last_mut()
+    {
+        let terrain = std::mem::take(&mut edit.terrain);
+        let plugin_files = std::mem::take(&mut edit.plugin_files);
+        crate::terrain_cmds::discard_kept(session, terrain);
+        crate::plugins::held::discard_for_prefab(session, plugin_files);
     }
-    Ok(result)
+    session.scene = scene;
+    if let Some(edit) = session.prefab_edits.last_mut() {
+        edit.disk = disk;
+    }
+    session.dirty = false;
+    session.forget(|s| matches!(s, crate::Snapshot::Scene(_)));
+    #[cfg(feature = "terrain")]
+    session.forget(|s| matches!(s, crate::Snapshot::Terrain(_)));
+    let problems = follow_inside(session, &source, root);
+    session.mark_saved(crate::Doc::Scene);
+    Ok(problems)
 }
 
 /// Reads the base of the prefab open on its own again, when it is a variant, for what its changes
@@ -292,8 +341,17 @@ fn read_variant_base(session: &mut Session) -> Result<(), CommandError> {
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaveParams {
+    /// Writes over the prefab's file when another program changed it since it was opened or last
+    /// saved.
+    #[serde(default)]
+    force: bool,
+}
+
 fn prefab_save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
-    let _: serde_json::Map<String, Value> = parse(params)?;
+    let p: SaveParams = parse(params)?;
     let source = session.prefab_edits.last().map(|e| e.source.clone()).ok_or_else(|| CommandError::Said(crate::msg!("no prefab is open")))?;
     let roots = session.scene.children(None).to_vec();
     let [root] = roots.as_slice() else {
@@ -301,7 +359,16 @@ fn prefab_save(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     };
     refuse_self_copy(session, *root, &source)?;
     let objects = for_file(&session.scene, *root)?;
-    let path = write_objects(session, &session.script_dir().join(&source), objects, true)?;
+    let target = session.allowed(&session.script_dir().join(&source), Access::Write)?;
+    if !p.force
+        && let Some(edit) = session.prefab_edits.last_mut()
+    {
+        crate::disk_changes::refuse_changed(&mut edit.disk, &target)?;
+    }
+    let (path, disk) = write_objects(session, &target, objects, true)?;
+    if let Some(edit) = session.prefab_edits.last_mut() {
+        edit.disk = Some(disk);
+    }
     // Its Terrains' height maps are files of their own.
     crate::terrain_cmds::save_kept(session)?;
     crate::plugins::held::save_for_prefab(session)?;
@@ -514,7 +581,7 @@ fn keep_file_ids(objects: &mut [ObjectDoc], file: &[ObjectDoc]) {
 
 /// Writes `objects` (root first) to the prefab file at `path`. With `keep_variant`, a variant's
 /// file stays one and keeps only what they change on its base.
-fn write_objects(session: &mut Session, path: &Path, objects: Vec<ObjectDoc>, keep_variant: bool) -> Result<PathBuf, CommandError> {
+fn write_objects(session: &mut Session, path: &Path, objects: Vec<ObjectDoc>, keep_variant: bool) -> Result<(PathBuf, OnDisk), CommandError> {
     let path = session.allowed(path, Access::Write)?;
     let source = link_path(session, &path);
     let base = if keep_variant { file_base(session, &source) } else { None };
@@ -536,7 +603,8 @@ fn write_objects(session: &mut Session, path: &Path, objects: Vec<ObjectDoc>, ke
     write_file(&path, &file)
 }
 
-fn write_file(path: &Path, file: &PrefabFile) -> Result<PathBuf, CommandError> {
+/// Writes `file` to `path`: the full path, and what it holds now.
+fn write_file(path: &Path, file: &PrefabFile) -> Result<(PathBuf, OnDisk), CommandError> {
     let path = path.to_path_buf();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| CommandError::Said(crate::msg!("cannot make {parent}: {e}", parent = parent.display(), e = e)))?;
@@ -544,8 +612,9 @@ fn write_file(path: &Path, file: &PrefabFile) -> Result<PathBuf, CommandError> {
     // Written as scenes are, so two people's changes to it merge (scene format 82).
     let value = serde_json::to_value(file).map_err(|e| CommandError::Failed(e.to_string()))?;
     let text = bayleaf_scene::doc::file_text(&value, &[]);
-    std::fs::write(&path, text).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
-    Ok(path)
+    std::fs::write(&path, &text).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
+    let disk = OnDisk::written(&path, text.as_bytes());
+    Ok((path, disk))
 }
 
 #[derive(Deserialize)]
@@ -564,7 +633,7 @@ fn prefab_create(session: &mut Session, params: &Value) -> Result<Value, Command
     let source = link_path(session, &path);
     refuse_self_copy(session, p.id, &source)?;
     let objects = for_file(&session.scene, p.id)?;
-    let written = write_objects(session, &path, objects, false)?;
+    let (written, _) = write_objects(session, &path, objects, false)?;
     let source = link_path(session, &written);
     session.scene.set(p.id, Prefab::new(source.clone()))?;
     Ok(json!({ "path": written, "source": source }))
@@ -995,7 +1064,7 @@ fn variant_create(session: &mut Session, params: &Value) -> Result<Value, Comman
         ..VariantChanges::default()
     };
     let file = PrefabFile { format: PREFAB_FORMAT.to_owned(), version: bayleaf_scene::doc::VERSION, base: Some(base.clone()), objects: Vec::new(), changes };
-    let written = write_file(&path, &file)?;
+    let (written, _) = write_file(&path, &file)?;
     Ok(json!({ "path": written, "source": link_path(session, &written), "base": base }))
 }
 

@@ -60,7 +60,7 @@
     "label": "Save Scene",
     "menu": "File/Save Scene",
     "shortcut": "Ctrl+S",
-    "params": "none",
+    "params": "{force?}: writes the scene to its file. Refused when another program changed the file since it was opened or last saved (edit.changedOnDisk); force writes over it",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "the scene has no file yet; use Save Scene As"
@@ -70,7 +70,7 @@
     "label": "Save Scene As…",
     "menu": "File/Save Scene As…",
     "shortcut": "Ctrl+Shift+S",
-    "params": "{path}",
+    "params": "{path, force?}: writes the scene to path, which becomes its file; onto its own file, as scene.save",
     "prompt": "saveScene",
     "enabled": true
   },
@@ -223,7 +223,7 @@
     "label": "Inspect Object",
     "menu": "",
     "shortcut": "",
-    "params": "{id}; returns {id, parent, children, active: its own switch, activeInWorld: it and every object above it switched on, components}",
+    "params": "{id}; returns {id, parent, children, active: its own switch, activeInWorld: it and every object above it switched on, components, world: {position, rotation, scale, right, up, forward}}: world is where the object is in the world, its parents' transforms taken in (rotation in Euler degrees; right, up and forward its +X, +Y and -Z, each of length 1)",
     "prompt": "selectedObject",
     "enabled": true
   },
@@ -279,6 +279,33 @@
     "shortcut": "",
     "params": "{id, component, script?}: puts every field back to its default; with script (an index, component \"scripts\") only that script's properties, to their declared defaults. On a prefab copy the prefab file's values are used instead, where the file has them. Returns {from: \"defaults\"} or {from: \"prefab\", source}",
     "prompt": "selectedObject",
+    "enabled": true
+  },
+  {
+    "id": "edit.changedOnDisk",
+    "label": "Files Changed on Disk",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; returns {changed: [{kind, id?, path, dirty, underneath, version}]}: the open documents (kind scene, prefab, graph with its id, or timeline) whose files another program changed since they were opened or last saved. dirty: it has unsaved changes here; underneath: the scene waits under an open prefab; version: the same text for the same file contents, while this program runs. Asks each file's time and size, and reads it only when they differ or are too new to trust",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "edit.reloadFromDisk",
+    "label": "Reload from Disk",
+    "menu": "",
+    "shortcut": "",
+    "params": "{kind, id?, discard?}: reads the document (kind scene, prefab (the innermost one open), graph with its id, or timeline) again from its file, in place of what is open; its undo and redo steps go. Refuses unsaved changes unless discard. Returns {kind, path, warnings}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "edit.keepMine",
+    "label": "Keep Mine",
+    "menu": "",
+    "shortcut": "",
+    "params": "{kind, id?}: keeps the document as it is open although its file changed on disk: the file as it is now counts as seen, the document has unsaved changes, and the next save writes over the file",
+    "prompt": "none",
     "enabled": true
   },
   {
@@ -1212,7 +1239,7 @@
     "label": "Save Graph",
     "menu": "",
     "shortcut": "",
-    "params": "{path?} (needed for a graph that has no file yet)",
+    "params": "{path?, force?}: path is needed for a graph that has no file yet. Saving to its own file is refused when another program changed the file since it was opened or last saved (edit.changedOnDisk); force writes over it",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open or create a graph first"
@@ -1415,7 +1442,7 @@
     "label": "Add Property",
     "menu": "",
     "shortcut": "",
-    "params": "{name, type, shape?, key?, default?}: declares a property of a visual script (type and shape as for variables), with a default (else zero); the Inspector sets it per object",
+    "params": "{name, type, shape?, key?, default?, fromModel?}: declares a property of a visual script (type and shape as for variables), with a default (else zero); the Inspector sets it per object. In a material graph: type \"number\", \"vector\", \"color\" or \"image\" (a .png or .jpg path, \"\" for none), one value; an image's fromModel (\"baseColor\", \"normal\", \"metallicRoughness\" or \"emission\") takes that map of the model the material is drawn on, before its default; each object (mesh.materialValues) and each material variant may set it",
     "prompt": "none",
     "enabled": true
   },
@@ -1424,7 +1451,7 @@
     "label": "Change Property",
     "menu": "",
     "shortcut": "",
-    "params": "{name, rename?, type?, shape?, key?, default?, inspector?}: a new default, a new type or shape (as for variables; options that no longer fit go), a new name that its Property and Set Property nodes follow, or how the Inspector shows it ({label?, hint?, group?, range?, slider?, overridable?, readOnly?, choices?, choicesFrom?, showIf?}; choicesFrom names an enum file (.benum) whose names are the choices; {} for a plain row)",
+    "params": "{name, rename?, type?, shape?, key?, default?, inspector?}: a new default, a new type or shape (as for variables; options that no longer fit go), a new name that its Property and Set Property nodes follow, or how the Inspector shows it ({label?, hint?, group?, range?, slider?, overridable?, readOnly?, choices?, choicesFrom?, showIf?}; choicesFrom names an enum file (.benum) whose names are the choices; {} for a plain row). In a material graph also fromModel (null for none), and of inspector only label, hint, range, slider and overridable",
     "prompt": "none",
     "enabled": true
   },
@@ -1699,7 +1726,7 @@
     "label": "Save Prefab",
     "menu": "",
     "shortcut": "",
-    "params": "none: writes the open prefab to its file; returns {path}",
+    "params": "{force?}: writes the open prefab to its file; returns {path}. Refused when another program changed the file since it was opened or last saved (edit.changedOnDisk); force writes over it",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "no prefab is open"
@@ -2035,7 +2062,7 @@
     "label": "Create Asset",
     "menu": "",
     "shortcut": "",
-    "params": "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\" | \"enum\" | \"gameText\" | \"animationStates\" | \"behaviourTree\" | \"cameraPicture\", folder, name, shape?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do",
+    "params": "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\" | \"enum\" | \"gameText\" | \"animationStates\" | \"behaviourTree\" | \"cameraPicture\" | \"materialVariant\", folder, name, shape?, base?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do. A material variant (a .bmaterial) names base, the material it is made from (relative to the project folder), and sets none of its properties yet (material.variant.set sets them)",
     "prompt": "none",
     "enabled": true
   },
@@ -2081,6 +2108,33 @@
     "menu": "",
     "shortcut": "",
     "params": "{paths}: copies files and folders of the project (each relative to the project folder or absolute) beside themselves, a folder with everything in it, under the first free name of `name 2`, `name 3`, … (a file keeps its extension; its import settings are copied too). Never the project folder, the project file or a Rust script's folder. All are checked first: when one cannot be copied none is. Returns {paths}: the copies, in order",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "scene.mesh.materialProperties",
+    "label": "Material Properties of Mesh",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id}: the properties the object's mesh material declares (with a variant's values over its base's), each {name, type, default, value, set, fromModel?, range?, overridable?}: value is the mesh's own (mesh.materialValues) when set, else the default; and unused: the mesh's values the material does not declare, or not of their property's type, which are kept and left out when drawing. Set them with scene.component.set on mesh.materialValues ({name: value}; leave a name out for the default)",
+    "prompt": "selectedObject",
+    "enabled": true
+  },
+  {
+    "id": "material.variant.get",
+    "label": "Read Material Variant",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path}: a material variant (.bmaterial, relative to the project folder): {base, bases, values, properties}, bases being its base, that one's base and so on; properties as scene.mesh.materialProperties gives them, value being the variant's own when it sets one",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "material.variant.set",
+    "label": "Change Material Variant",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, base?, name?, value?}: in a material variant's file, its base (another .bmaterial: a material graph or a variant, not itself) and/or the value of property name (a number, three numbers, or an image's path, \"\" for none; null gives it the base's again); returns what material.variant.get does. Records no undo step",
     "prompt": "none",
     "enabled": true
   },
@@ -2379,7 +2433,7 @@
     "label": "Save Keyframe Animation",
     "menu": "",
     "shortcut": "",
-    "params": "{path?} (needed for a timeline that has no file yet)",
+    "params": "{path?, force?}: path is needed for a timeline that has no file yet. Saving to its own file is refused when another program changed the file since it was opened or last saved (edit.changedOnDisk); force writes over it",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open or create a timeline first (timeline.open, timeline.new)"

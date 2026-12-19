@@ -33,6 +33,18 @@
 //!
 //! A script on many objects can run them all in one go instead, with [`Script::update_many`]:
 //! [`Many::iter_mut`] gives each object's script and transform with no call to the host.
+//!
+//! [`Transform`] is an object's transform relative to its parent. [`Object::parent`],
+//! [`Object::children`], [`Object::world_transform`] and [`Object::forward`] (with
+//! [`Object::right`] and [`Object::up`]) reach the hierarchy and the world, and
+//! [`Object::set_world_place`] puts an object somewhere in the world whatever its parents:
+//!
+//! ```ignore
+//! // A ray from the camera on a turned head of a moving player, with no maths of its own.
+//! if let Some(camera) = Object::find("Camera") {
+//!     let hit = raycast(camera.world_position(), camera.forward(), 3.0);
+//! }
+//! ```
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -1154,6 +1166,86 @@ impl Object {
     pub fn set_transform(self, t: &Transform) {
         let [p, r, s] = [t.position, t.rotation, t.scale];
         abi::transform_set_of(self.0, &[p[0], p[1], p[2], r[0], r[1], r[2], s[0], s[1], s[2]]);
+    }
+
+    /// The object it is a child of; `None` for an object at the top of the hierarchy.
+    pub fn parent(self) -> Option<Object> {
+        Some(abi::parent_of(self.0)).filter(|h| *h != 0).map(Object)
+    }
+
+    /// Its children, in the hierarchy's order, as the step began.
+    pub fn children(self) -> impl Iterator<Item = Object> {
+        (0..self.child_count()).filter_map(move |index| self.child(index))
+    }
+
+    /// How many children it has.
+    pub fn child_count(self) -> usize {
+        usize::try_from(abi::child_count(self.0)).unwrap_or(0)
+    }
+
+    /// Its child at `index` (from 0, in the hierarchy's order); `None` past the last.
+    pub fn child(self, index: usize) -> Option<Object> {
+        let index = i32::try_from(index).ok()?;
+        Some(abi::child_of(self.0, index)).filter(|h| *h != 0).map(Object)
+    }
+
+    /// Where it is in the world: its transform and its parents', as this call reads them (what it
+    /// set comes in). The rotation is in Euler degrees, as [`Transform`]'s; under a parent scaled
+    /// unevenly and turned, the scale is the nearest one without a slant.
+    pub fn world_transform(self) -> Transform {
+        abi::world_transform_of(self.0).map_or(Transform::IDENTITY, |v| Transform::from_values(&v))
+    }
+
+    /// Its position in the world.
+    pub fn world_position(self) -> [f32; 3] {
+        self.world_transform().position
+    }
+
+    /// Its rotation in the world, in Euler degrees (X then Y then Z).
+    pub fn world_rotation(self) -> [f32; 3] {
+        self.world_transform().rotation
+    }
+
+    /// The way it faces in the world (its -Z axis), unit length.
+    pub fn forward(self) -> [f32; 3] {
+        self.axes()[2]
+    }
+
+    /// Its right in the world (its +X axis), unit length.
+    pub fn right(self) -> [f32; 3] {
+        self.axes()[0]
+    }
+
+    /// Its up in the world (its +Y axis), unit length.
+    pub fn up(self) -> [f32; 3] {
+        self.axes()[1]
+    }
+
+    /// Right, up and forward in the world; zeros for an object that is gone.
+    fn axes(self) -> [[f32; 3]; 3] {
+        let v = abi::world_axes_of(self.0).unwrap_or_default();
+        [[v[0], v[1], v[2]], [v[3], v[4], v[5]], [v[6], v[7], v[8]]]
+    }
+
+    /// Puts it at `position` in the world, turned as it is there, when this call ends: its local
+    /// transform changes so that, under its parents as they are, it is there. False for an object
+    /// that is gone or a parent scaled to nothing.
+    pub fn set_world_position(self, position: [f32; 3]) -> bool {
+        self.set_world_place(position, self.world_rotation())
+    }
+
+    /// Turns it to `rotation` (Euler degrees) in the world, where it is, when this call ends; as
+    /// [`Object::set_world_position`].
+    pub fn set_world_rotation(self, rotation: [f32; 3]) -> bool {
+        self.set_world_place(self.world_position(), rotation)
+    }
+
+    /// Puts it at `position` turned to `rotation` (Euler degrees) in the world when this call ends,
+    /// keeping its own scale. Under a parent scaled unevenly and turned, the rotation is as near
+    /// as a local transform comes. False for an object that is gone or a parent scaled to nothing.
+    pub fn set_world_place(self, position: [f32; 3], rotation: [f32; 3]) -> bool {
+        let [p, r] = [position, rotation];
+        abi::world_place_of(self.0, &[p[0], p[1], p[2], r[0], r[1], r[2]])
     }
 
     /// Deletes it and its children after this step. False when this call already asked too much.

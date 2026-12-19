@@ -112,7 +112,7 @@ fn answer_calls(c: &mut Compiler<'_>, functions: &str, message: &mut String) {
                 VariableType::WholeNumber => format!(" (i32.trunc_sat_f64_s (call $tree_number {key}))"),
                 VariableType::TrueFalse => format!(" (f64.ne (call $tree_number {key}) (f64.const 0))"),
                 VariableType::Object => format!(" (call $tree_object {key})"),
-                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
                     format!(" (call $tree_text_of {key})")
                 }
                 VariableType::Vector | VariableType::Color => {
@@ -155,7 +155,7 @@ fn answer_calls(c: &mut Compiler<'_>, functions: &str, message: &mut String) {
                 VariableType::WholeNumber => format!("(call $tree_set_number {key} (f64.convert_i32_s {}))", get(0)),
                 VariableType::TrueFalse => format!("(call $tree_set_number {key} (f64.convert_i32_u {}))", get(0)),
                 VariableType::Object => format!("(call $tree_set_object {key} {})", get(0)),
-                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
                     format!("(call $tree_set_text {key} (call $tp {0}) (call $tl {0}))", get(0))
                 }
                 VariableType::Vector | VariableType::Color => format!("(call $tree_set_vector {key} {} {} {})", get(0), get(1), get(2)),
@@ -1026,6 +1026,61 @@ pub const CATALOG: Catalog = Catalog {
             description: "The position of the linked object, else the first object named in Object Name (relative to its parent).",
             inputs: &[TARGET],
             outputs: &[pin("position", "Position", Vec3)],
+            settings: &[OBJECT_NAME],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "parentOf",
+            label: "Parent",
+            category: "Object",
+            description: "The object the linked object (else the first one named in Object Name, else this object) is a child of. Found is false for an object at the top of the hierarchy.",
+            inputs: &[TARGET],
+            outputs: &[pin("parent", "Parent", PinType::Object), pin("found", "Found", Bool)],
+            settings: &[OBJECT_NAME],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "children",
+            label: "Children",
+            category: "Object",
+            description: "The children of the linked object (else the first one named in Object Name, else this object): how many it has, and the one at Index (from 0, in the hierarchy's order; none past the last).",
+            inputs: &[TARGET, INDEX],
+            outputs: &[pin("child", "Child", PinType::Object), pin("count", "Count", PinType::Int)],
+            settings: &[OBJECT_NAME],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "worldPosition",
+            label: "World Position",
+            category: "Object",
+            description: "Where the linked object (else the first one named in Object Name, else this object) is in the world, with its parents' transforms taken in.",
+            inputs: &[TARGET],
+            outputs: &[pin("position", "Position", Vec3)],
+            settings: &[OBJECT_NAME],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "worldRotation",
+            label: "World Rotation",
+            category: "Object",
+            description: "How the linked object (else the first one named in Object Name, else this object) is turned in the world, in degrees, with its parents' transforms taken in.",
+            inputs: &[TARGET],
+            outputs: &[pin("rotation", "Rotation", Vec3)],
+            settings: &[OBJECT_NAME],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "forward",
+            label: "Forward",
+            category: "Object",
+            description: "The way the linked object (else the first one named in Object Name, else this object) faces in the world (its -Z axis), and its right (+X) and up (+Y), each of length 1: a camera's Forward is where a ray from it goes.",
+            inputs: &[TARGET],
+            outputs: &[pin("forward", "Forward", Vec3), pin("right", "Right", Vec3), pin("up", "Up", Vec3)],
             settings: &[OBJECT_NAME],
             unique: false,
             ..NodeDef::BASE
@@ -2838,7 +2893,9 @@ fn typed_variable_kinds(ty: VariableType) -> [&'static str; 2] {
         VariableType::Vector => ["vectorVariable", "setVectorVariable"],
         VariableType::TrueFalse => ["flag", "setFlag"],
         VariableType::WholeNumber => ["wholeVariable", "setWholeVariable"],
-        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => ["textVariable", "setTextVariable"],
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
+            ["textVariable", "setTextVariable"]
+        }
         VariableType::Object => ["objectVariable", "setObjectVariable"],
         VariableType::Color => ["colorVariable", "setColorVariable"],
         VariableType::Component(_) => COMPONENT_VARIABLE_KINDS,
@@ -2858,7 +2915,9 @@ fn typed_property_kinds(ty: VariableType) -> [&'static str; 2] {
         VariableType::TrueFalse => ["flagProperty", "setFlagProperty"],
         VariableType::Vector => ["vectorProperty", "setVectorProperty"],
         VariableType::Color => ["colorProperty", "setColorProperty"],
-        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => ["textProperty", "setTextProperty"],
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
+            ["textProperty", "setTextProperty"]
+        }
         VariableType::Object => ["objectProperty", "setObjectProperty"],
         VariableType::Component(_) => COMPONENT_PROPERTY_KINDS,
     }
@@ -2897,6 +2956,8 @@ pub fn scene_property_type(ty: VariableType) -> PropertyType {
         VariableType::Sound => PropertyType::Sound,
         VariableType::Material => PropertyType::Material,
         VariableType::Data => PropertyType::Data,
+        // Only materials have image properties; a script names one as text.
+        VariableType::Image => PropertyType::Text,
         // Not a property type yet (`NO_COMPONENT_PROPERTIES`): its object, as close as there is.
         VariableType::Component(_) => PropertyType::Object,
     }
@@ -3595,7 +3656,7 @@ impl Compiler<'_> {
             VariableType::Number => Val::F(format!("(call $event_number {at})")),
             VariableType::WholeNumber => Val::I(format!("(call $event_whole {at})")),
             VariableType::TrueFalse => Val::B(format!("(call $event_flag {at})")),
-            VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+            VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
                 Val::T(format!("(call $event_string {at})"))
             }
             VariableType::Component(_) => return Err(Problem::on(node, NO_COMPONENT_EVENTS)),
@@ -3688,7 +3749,7 @@ impl Compiler<'_> {
                 VariableType::WholeNumber => 1,
                 VariableType::TrueFalse => 2,
                 VariableType::Vector | VariableType::Color => 3,
-                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => 4,
+                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => 4,
                 VariableType::Object => 5,
                 VariableType::Component(_) => return Err(Problem::on(node, NO_COMPONENT_EVENTS)),
             };
@@ -3712,7 +3773,7 @@ impl Compiler<'_> {
                         let _ = writeln!(code, "{indent}(f32.store {} {part})", place(4 + j * 4));
                     }
                 }
-                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
                     // The text once, then where it is and how long.
                     let kept = format!("$event_text_{node}_{k}");
                     self.global(format!("(global {kept} (mut i64) (i64.const 0))"));
@@ -4410,7 +4471,7 @@ impl Compiler<'_> {
                 let value = self.input(next, "value")?;
                 let zero = lit(0.0);
                 let set = match ty {
-                    VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+                    VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
                         format!("(call $property_set_string {key} {})", as_text(next, value)?)
                     }
                     VariableType::Object => format!("(call $property_set_string {key} (call $name {}))", as_object(next, value)?),
@@ -4598,6 +4659,33 @@ impl Compiler<'_> {
             "{indent}(drop (call $limb_target {handle} (i32.const {at}) (i32.const {len}) {reach}))
 "
         ))
+    }
+
+    /// An output of Parent, Children, World Position, World Rotation or Forward.
+    fn hierarchy_output(&mut self, node: u32, kind: &str, pin: &str) -> Result<Val, Problem> {
+        let handle = self.target(node, Ok("(call $self_handle)"))?;
+        Ok(match kind {
+            "parentOf" => {
+                let parent = format!("(call $parent_of {handle})");
+                if pin == "found" { Val::B(format!("(i32.ne {parent} (i32.const 0))")) } else { Val::O(parent) }
+            }
+            "children" if pin == "count" => Val::I(format!("(call $child_count {handle})")),
+            "children" => {
+                let index = self.input(node, "index").and_then(|v| as_int(node, v))?;
+                Val::O(format!("(call $child_of {handle} {index})"))
+            }
+            _ => {
+                // The world transform's parts, or right, up and forward.
+                let (helper, first) = match (kind, pin) {
+                    ("worldPosition", _) => ("world_part", 0),
+                    ("worldRotation", _) => ("world_part", 3),
+                    (_, "right") => ("axis_part", 0),
+                    (_, "up") => ("axis_part", 3),
+                    _ => ("axis_part", 6),
+                };
+                Val::V([0, 1, 2].map(|i| format!("(call ${helper} {handle} (i32.const {}))", first + i)))
+            }
+        })
     }
 
     /// An output of Animation State or Joint Position: what the last step posed.
@@ -4867,6 +4955,7 @@ impl Compiler<'_> {
                 let handle = self.target(node, Err("link or name the object to read"))?;
                 Val::V([0, 1, 2].map(|i| format!("(call $t_of {handle} (i32.const {i}))")))
             }
+            "parentOf" | "children" | "worldPosition" | "worldRotation" | "forward" => self.hierarchy_output(node, &n.kind, pin)?,
             "getComponent" | "tryGetComponent" => {
                 let component = self.component_target(n, node)?;
                 let handle = self.target(node, Ok("(call $self_handle)"))?;
@@ -5333,7 +5422,13 @@ fn wasm_types(param: &bayleaf_graph::Param) -> &'static [&'static str] {
     match param.ty {
         VariableType::Number => &["f32"],
         VariableType::WholeNumber | VariableType::TrueFalse | VariableType::Object => &["i32"],
-        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Component(_) => &["i64"],
+        VariableType::Text
+        | VariableType::Prefab
+        | VariableType::Sound
+        | VariableType::Material
+        | VariableType::Data
+        | VariableType::Image
+        | VariableType::Component(_) => &["i64"],
         VariableType::Vector | VariableType::Color => &["f32", "f32", "f32"],
     }
 }
@@ -5350,7 +5445,7 @@ fn val_of(param: &bayleaf_graph::Param, mut parts: Vec<String>) -> Val {
         VariableType::Number => Val::F(next()),
         VariableType::WholeNumber => Val::I(next()),
         VariableType::TrueFalse => Val::B(next()),
-        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => Val::T(next()),
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => Val::T(next()),
         VariableType::Object => Val::O(next()),
         VariableType::Component(_) => Val::C(next()),
         VariableType::Vector | VariableType::Color => Val::V([next(), next(), next()]),
@@ -5368,7 +5463,9 @@ fn parts_of(node: u32, param: &bayleaf_graph::Param, value: Val) -> Result<Vec<S
         VariableType::Number => vec![as_float(node, value)?],
         VariableType::WholeNumber => vec![as_int(node, value)?],
         VariableType::TrueFalse => vec![as_bool(node, value)?],
-        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => vec![as_text(node, value)?],
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
+            vec![as_text(node, value)?]
+        }
         VariableType::Object => vec![as_object(node, value)?],
         VariableType::Component(_) => vec![as_component(node, value)?],
         VariableType::Vector | VariableType::Color => as_vec(node, value)?.to_vec(),
@@ -5782,6 +5879,11 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "limb_target" (func $limb_target (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "limp_set" (func $limp_set (param i32 i32) (result i32)))
   (import "bayleaf" "joint_transform" (func $joint_transform (param i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "parent_of" (func $parent_of (param i32) (result i32)))
+  (import "bayleaf" "child_count" (func $child_count (param i32) (result i32)))
+  (import "bayleaf" "child_of" (func $child_of (param i32 i32) (result i32)))
+  (import "bayleaf" "world_transform_of" (func $world_transform_of (param i32 i32) (result i32)))
+  (import "bayleaf" "world_axes_of" (func $world_axes_of (param i32 i32) (result i32)))
   (import "bayleaf" "ui_set_text" (func $ui_set_text (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "ui_set_value" (func $ui_set_value (param i32 i32 i32 f64) (result i32)))
   (import "bayleaf" "ui_show" (func $ui_show (param i32 i32 i32 i32) (result i32)))
@@ -6397,6 +6499,15 @@ const PRELUDE: &str = r#"(module
   ;; Part i (0 x, 1 y, 2 z) of where the joint named by p, n of the object with handle h is.
   (func $joint_part (param $h i32) (param $p i32) (param $n i32) (param $i i32) (result f32)
     (drop (call $joint_transform (local.get $h) (local.get $p) (local.get $n) (i32.const 0)))
+    (f32.load (i32.shl (local.get $i) (i32.const 2))))
+  ;; Part i (0 to 8: position, rotation in degrees, scale) of where the object with handle h is in
+  ;; the world.
+  (func $world_part (param $h i32) (param $i i32) (result f32)
+    (drop (call $world_transform_of (local.get $h) (i32.const 0)))
+    (f32.load (i32.shl (local.get $i) (i32.const 2))))
+  ;; Part i (0 to 8: right, up, forward) of the object with handle h's directions in the world.
+  (func $axis_part (param $h i32) (param $i i32) (result f32)
+    (drop (call $world_axes_of (local.get $h) (i32.const 0)))
     (f32.load (i32.shl (local.get $i) (i32.const 2))))
   ;; Sets the position of the object with handle h.
   (func $set_position_of (param $h i32) (param $x f32) (param $y f32) (param $z f32)

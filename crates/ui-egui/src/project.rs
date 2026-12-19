@@ -809,6 +809,7 @@ fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::AnimationStates => "animation states",
         AssetKind::BehaviourTree => "behaviour tree",
         AssetKind::CameraPicture => "camera picture",
+        AssetKind::MaterialVariant => "material variant",
     }
 }
 
@@ -832,6 +833,7 @@ fn kind_icon(kind: AssetKind) -> Kind {
         AssetKind::AnimationStates => Kind::AnimationStates,
         AssetKind::BehaviourTree => Kind::BehaviourTree,
         AssetKind::CameraPicture => Kind::CameraPicture,
+        AssetKind::MaterialVariant => Kind::Material,
     }
 }
 
@@ -865,6 +867,8 @@ enum Action {
     NewKeyframes(PathBuf),
     /// Makes a variant of this prefab beside it (`prefab.variant.create`).
     CreateVariant(PathBuf),
+    /// Makes a variant of this material beside it (`asset.create` of a material variant).
+    CreateMaterialVariant(PathBuf),
     /// Opens a keyframe animation in the Keyframes panel.
     OpenKeyframes(PathBuf),
     OpenGraph(PathBuf),
@@ -1083,6 +1087,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 editor.project.selected = Some(path);
             }
         }
+        Some(Action::CreateMaterialVariant(base)) => create_material_variant(editor, &base),
         Some(Action::OpenKeyframes(path)) => crate::timeline_view::open(editor, &path),
         Some(Action::OpenGraph(path)) => editor.open_graph(&path),
         Some(Action::StartNew(kind, folder)) => {
@@ -1475,7 +1480,8 @@ fn create(editor: &mut Editor, naming: &Naming, name: &str) -> Result<PathBuf, S
         | AssetKind::DataShape
         | AssetKind::DataFile
         | AssetKind::Enum
-        | AssetKind::CameraPicture => {
+        | AssetKind::CameraPicture
+        | AssetKind::MaterialVariant => {
             editor.inspect_file(path.clone());
         }
         AssetKind::Interface => editor.open_interface(&path),
@@ -2427,14 +2433,7 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
             outcome.action = Some(Action::NewKeyframes(entry.path.clone()));
             ui.close();
         }
-        if entry.kind == Kind::Prefab
-            && one(ui, egui::Button::new(tl("Create Variant")))
-                .on_hover_text(tl("Make a prefab from this one, beside it, that keeps its own changes and follows this one's"))
-                .clicked()
-        {
-            outcome.action = Some(Action::CreateVariant(entry.path.clone()));
-            ui.close();
-        }
+        variant_item(ui, entry, many, outcome);
         if entry.kind == Kind::KeyframeAnimation && one(ui, egui::Button::new(tl("Open in Keyframes Panel"))).clicked() {
             outcome.action = Some(Action::OpenKeyframes(entry.path.clone()));
             ui.close();
@@ -3219,6 +3218,45 @@ impl ProjectView {
             }
         }
         self.truncated |= truncated;
+    }
+}
+
+/// The item of a prefab's or a material's menu that makes a variant of it beside it.
+fn variant_item(ui: &mut egui::Ui, entry: &Entry, many: bool, outcome: &mut Outcome) {
+    let (label, hint, action): (&str, &str, fn(PathBuf) -> Action) = match entry.kind {
+        Kind::Prefab => ("Create Variant", "Make a prefab from this one, beside it, that keeps its own changes and follows this one's", Action::CreateVariant),
+        Kind::Material => (
+            "Create Material Variant",
+            "Make a material from this one, beside it, that draws with its graph and sets values of its own",
+            Action::CreateMaterialVariant,
+        ),
+        _ => return,
+    };
+    let button = ui.add_enabled(!many, egui::Button::new(tl(label))).on_disabled_hover_text(tl("Works on one item: select only this one"));
+    if button.on_hover_text(tl(hint)).clicked() {
+        outcome.action = Some(action(entry.path.clone()));
+        ui.close();
+    }
+}
+
+/// Makes a variant of the material `base` beside it, named after it, and shows it in the Inspector.
+fn create_material_variant(editor: &mut Editor, base: &Path) {
+    let folder = base.parent().map(Path::to_path_buf).unwrap_or_default();
+    let stem = base.file_stem().map_or_else(|| "Material".to_owned(), |s| s.to_string_lossy().into_owned());
+    let root = editor.session.script_dir();
+    let relative = base.strip_prefix(&root).map_or_else(|_| base.to_string_lossy().into_owned(), |p| p.to_string_lossy().replace('\\', "/"));
+    // A free name beside it: "<name> Variant", then "<name> Variant 2" and on.
+    let name = (1..1000)
+        .map(|i| if i == 1 { format!("{stem} Variant") } else { format!("{stem} Variant {i}") })
+        .find(|n| !folder.join(format!("{n}.bmaterial")).exists());
+    if let Some(name) = name
+        && let Some(made) =
+            editor.dispatch("asset.create", &json!({ "kind": AssetKind::MaterialVariant, "folder": folder, "name": name, "base": relative }), None)
+    {
+        let path = PathBuf::from(made["path"].as_str().unwrap_or_default());
+        editor.project.scanned = None;
+        editor.project.selected = Some(path.clone());
+        editor.inspect_file(path);
     }
 }
 

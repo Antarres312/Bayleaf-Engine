@@ -162,6 +162,16 @@ fn every_node_material() -> Graph {
         if def.kind == "texture" {
             g.set_value(&CATALOG, id, "image", json!("any.png")).unwrap();
         }
+        // A number property, and an image property read beside it.
+        if def.kind == "property" {
+            g.add_property("amount", bayleaf_graph::VariableType::Number, Some(json!(0.5))).unwrap();
+            g.set_value(&CATALOG, id, "name", json!("amount")).unwrap();
+            g.add_property("map", bayleaf_graph::VariableType::Image, None).unwrap();
+            let image = g.add_node(&CATALOG, "property", [0.0, 0.0]).unwrap();
+            g.set_value(&CATALOG, image, "name", json!("map")).unwrap();
+            g.set_value(&CATALOG, image, "item", json!(["image"])).unwrap();
+            link(&mut g, image, "alpha", out, "metallic");
+        }
         // The output's Normal too, so the bent normal is compiled.
         if def.kind == "normalMap" {
             link(&mut g, id, "normal", out, "normal");
@@ -1171,4 +1181,108 @@ fn the_shiny_objects_seen_largest_reflect_their_own_pictures_and_the_rest_say_wh
     let mut off = frame.clone();
     off.object_reflections = false;
     assert!(crate::choose_objects(&off, crate::MAX_OBJECT_REFLECTIONS).0.is_empty(), "turned off, none");
+}
+
+/// A material that glows in its colour property `tint`, times `images` image properties
+/// (`map1`, `map2`, ...) each read once, the first taking the model's base colour map.
+fn property_material(images: usize) -> Graph {
+    let mut g = Graph::new(&CATALOG);
+    let out = g.nodes[0].id;
+    g.add_property("tint", bayleaf_graph::VariableType::Color, Some(json!([1, 1, 1]))).unwrap();
+    let tint = g.add_node(&CATALOG, "property", [0.0, 0.0]).unwrap();
+    g.set_value(&CATALOG, tint, "name", json!("tint")).unwrap();
+    g.set_value(&CATALOG, tint, "item", json!(["color"])).unwrap();
+    let mut last = (tint, "value");
+    for i in 1..=images {
+        let name = format!("map{i}");
+        g.add_property(&name, bayleaf_graph::VariableType::Image, None).unwrap();
+        if i == 1 {
+            g.properties.last_mut().unwrap().from_model = Some(bayleaf_graph::ModelMap::BaseColor);
+        }
+        let read = g.add_node(&CATALOG, "property", [0.0, 0.0]).unwrap();
+        g.set_value(&CATALOG, read, "name", json!(name)).unwrap();
+        g.set_value(&CATALOG, read, "item", json!(["image"])).unwrap();
+        let times = g.add_node(&CATALOG, "multiply", [0.0, 0.0]).unwrap();
+        link(&mut g, last.0, last.1, times, "a");
+        link(&mut g, read, "color", times, "b");
+        last = (times, "result");
+    }
+    link(&mut g, last.0, last.1, out, "emissive");
+    g
+}
+
+/// An object's own values change only the material's values: the same shader, values of its own,
+/// and the same values for objects that set the same; a value of the wrong type changes nothing.
+#[test]
+fn per_object_values_change_only_the_values_and_equal_values_are_shared() {
+    let material = compile(&property_material(0)).unwrap();
+    let values = |tint: serde_json::Value| std::collections::BTreeMap::from([("tint".to_owned(), tint)]);
+    let red = material.with_slot_values(material.object_values(&values(json!([1, 0, 0]))).unwrap());
+    let also_red = material.with_slot_values(material.object_values(&values(json!([1, 0, 0]))).unwrap());
+    let blue = material.with_slot_values(material.object_values(&values(json!([0, 0, 1]))).unwrap());
+    assert_eq!(red.key, material.key, "the same shader");
+    assert_ne!(red.values_key, material.values_key);
+    assert_ne!(red.values_key, blue.values_key);
+    assert_eq!(red.values_key, also_red.values_key, "equal values draw together");
+    assert!(material.object_values(&values(json!("red"))).is_none(), "a value of another type is not used");
+    assert!(material.object_values(&values(json!([1, 1, 1]))).is_none(), "the material's own value changes nothing");
+}
+
+/// Image properties take texture slots like Image nodes: four fit, a fifth is refused.
+#[test]
+fn image_properties_count_towards_the_four_images_and_a_fifth_is_refused() {
+    assert_eq!(compile(&property_material(4)).unwrap().textures.len(), 4);
+    let refused = compile(&property_material(5)).err().unwrap();
+    assert!(refused.iter().any(|p| p.message.contains("at most 4 images")), "{refused:?}");
+}
+
+/// An image property taking the model's map uses the drawn part's own map, the object's own image
+/// over it, a variant's image in place of it, and a neutral one where the model has none.
+#[test]
+fn an_image_property_takes_the_model_s_map_unless_the_object_or_a_variant_chooses_one() {
+    let material = compile(&property_material(1)).unwrap();
+    assert!(material.from_model());
+    let map = |id: u64| std::sync::Arc::new(bayleaf_assets::Image::new(id, 1, 1, vec![255; 4]));
+    let model = bayleaf_assets::ModelMaterial { image: Some(map(7)), ..bayleaf_assets::ModelMaterial::default() };
+    let bare = bayleaf_assets::ModelMaterial::default();
+    let mut files = |path: &str| Some(map(if path == "own.png" { 11 } else { 13 }));
+    let none = std::collections::BTreeMap::new();
+    let id = |images: Vec<Option<std::sync::Arc<bayleaf_assets::Image>>>| images[0].as_ref().map(|i| i.id);
+    assert_eq!(id(crate::material_images_from(&material, &none, Some(Some(&model)), &mut files)), Some(7), "the model's own map");
+    assert_eq!(id(crate::material_images_from(&material, &none, Some(Some(&bare)), &mut files)), None, "white where the model has none");
+    let own = std::collections::BTreeMap::from([("map1".to_owned(), json!("own.png"))]);
+    assert_eq!(id(crate::material_images_from(&material, &own, Some(Some(&model)), &mut files)), Some(11), "the object's own image");
+    let mut variant = material.clone();
+    assert!(variant.set_values(&std::collections::BTreeMap::from([("map1".to_owned(), json!("variant.png"))])).is_empty());
+    assert!(!variant.from_model(), "the variant chose its image");
+    assert_eq!(id(crate::material_images_from(&variant, &none, Some(Some(&model)), &mut files)), Some(13), "the variant's image");
+}
+
+/// A variant draws its base's graph with its own values, through a variant of it too; one made
+/// from itself is refused.
+#[test]
+fn variants_resolve_through_their_bases_and_one_made_from_itself_is_refused() {
+    use crate::material::variant::MaterialVariant;
+    let dir = std::env::temp_dir().join(format!("bayleaf-material-variants-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("base.bmaterial"), property_material(0).to_json()).unwrap();
+    let variant = |base: &str, tint: [f32; 3]| {
+        let mut v = MaterialVariant::new(base);
+        v.values.insert("tint".to_owned(), json!(tint));
+        v.to_json()
+    };
+    std::fs::write(dir.join("wood.bmaterial"), variant("base.bmaterial", [0.5, 0.25, 0.125])).unwrap();
+    std::fs::write(dir.join("dark wood.bmaterial"), variant("wood.bmaterial", [0.25, 0.125, 0.0])).unwrap();
+    std::fs::write(dir.join("loop.bmaterial"), variant("loop.bmaterial", [1.0, 0.0, 0.0])).unwrap();
+    let mut library = crate::MaterialLibrary::new();
+    let base = library.get_in(&dir.join("base.bmaterial"), &dir).unwrap();
+    let wood = library.get_in(&dir.join("wood.bmaterial"), &dir).unwrap();
+    let dark = library.get_in(&dir.join("dark wood.bmaterial"), &dir).unwrap();
+    assert_eq!(wood.key, base.key, "the base's shader");
+    assert_eq!(wood.property("tint").unwrap().default, json!([0.5, 0.25, 0.125]));
+    assert_eq!(dark.property("tint").unwrap().default, json!([0.25, 0.125, 0.0]), "the nearest variant's value");
+    assert_ne!(dark.values_key, wood.values_key);
+    let refused = library.get_in(&dir.join("loop.bmaterial"), &dir).err().unwrap();
+    assert!(refused.contains("itself"), "{refused}");
+    std::fs::remove_dir_all(&dir).ok();
 }

@@ -24,6 +24,8 @@ pub struct GraphDoc {
     pub path: Option<PathBuf>,
     /// True when the graph has changes that are not saved.
     pub dirty: bool,
+    /// What its file held when it was opened or last saved ([`crate::disk_changes`]).
+    pub disk: Option<bayleaf_core::files::OnDisk>,
 }
 
 impl GraphDoc {
@@ -145,7 +147,13 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Mutates::No,
             graph_open,
         ),
-        spec("graph.save", "Save Graph", "{path?} (needed for a graph that has no file yet)", Mutates::No, graph_save),
+        spec(
+            "graph.save",
+            "Save Graph",
+            "{path?, force?}: path is needed for a graph that has no file yet. Saving to its own file is refused when another program changed the file since it was opened or last saved (edit.changedOnDisk); force writes over it",
+            Mutates::No,
+            graph_save,
+        ),
         spec(
             "graph.close",
             "Close Graph",
@@ -223,14 +231,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "graph.property.add",
             "Add Property",
-            "{name, type, shape?, key?, default?}: declares a property of a visual script (type and shape as for variables), with a default (else zero); the Inspector sets it per object",
+            "{name, type, shape?, key?, default?, fromModel?}: declares a property of a visual script (type and shape as for variables), with a default (else zero); the Inspector sets it per object. In a material graph: type \"number\", \"vector\", \"color\" or \"image\" (a .png or .jpg path, \"\" for none), one value; an image's fromModel (\"baseColor\", \"normal\", \"metallicRoughness\" or \"emission\") takes that map of the model the material is drawn on, before its default; each object (mesh.materialValues) and each material variant may set it",
             Mutates::Graph,
             property_add,
         ),
         spec(
             "graph.property.set",
             "Change Property",
-            "{name, rename?, type?, shape?, key?, default?, inspector?}: a new default, a new type or shape (as for variables; options that no longer fit go), a new name that its Property and Set Property nodes follow, or how the Inspector shows it ({label?, hint?, group?, range?, slider?, overridable?, readOnly?, choices?, choicesFrom?, showIf?}; choicesFrom names an enum file (.benum) whose names are the choices; {} for a plain row)",
+            "{name, rename?, type?, shape?, key?, default?, inspector?}: a new default, a new type or shape (as for variables; options that no longer fit go), a new name that its Property and Set Property nodes follow, or how the Inspector shows it ({label?, hint?, group?, range?, slider?, overridable?, readOnly?, choices?, choicesFrom?, showIf?}; choicesFrom names an enum file (.benum) whose names are the choices; {} for a plain row). In a material graph also fromModel (null for none), and of inspector only label, hint, range, slider and overridable",
             Mutates::Graph,
             property_set,
         ),
@@ -362,6 +370,11 @@ fn follow_tree_value(graph: &mut Graph, name: &str, ty: bayleaf_graph::VariableT
         graph.drop_unfit_links(catalog, id);
     }
     Ok(())
+}
+
+/// Whether the graph in use is a material graph (whose properties `crate::material_props` keeps).
+fn is_material(session: &Session) -> bool {
+    session.graph.as_ref().is_some_and(|g| g.graph.domain == bayleaf_render::material::CATALOG.domain)
 }
 
 /// The open graph, when it is a visual script: only scripts have properties, functions and events.
@@ -539,6 +552,9 @@ struct PropertyAddParams {
 }
 
 fn property_add(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    if is_material(session) {
+        return crate::material_props::property_add(session, params);
+    }
     let p: PropertyAddParams = parse(params)?;
     let graph = open_script(session)?;
     let mut trial = graph.clone();
@@ -571,6 +587,9 @@ struct PropertySetParams {
 }
 
 fn property_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    if is_material(session) {
+        return crate::material_props::property_set(session, params);
+    }
     let p: PropertySetParams = parse(params)?;
     let graph = open_script(session)?;
     let property = graph.property(&p.name).ok_or_else(|| CommandError::BadParams(format!("there is no property {}", p.name)))?;
@@ -604,6 +623,9 @@ fn property_set(session: &mut Session, params: &Value) -> Result<Value, CommandE
 }
 
 fn property_remove(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    if is_material(session) {
+        return crate::material_props::property_remove(session, params);
+    }
     let p: VariableNameParams = parse(params)?;
     open_script(session)?.remove_property(&p.name).map_err(failed)?;
     Ok(json!({}))
@@ -808,7 +830,7 @@ fn graph_catalog(session: &mut Session, params: &Value) -> Result<Value, Command
 
 fn graph_new(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let catalog = domain(params)?;
-    session.add_graph(GraphDoc { id: 0, graph: Graph::new(catalog), path: None, dirty: false });
+    session.add_graph(GraphDoc { id: 0, graph: Graph::new(catalog), path: None, dirty: false, disk: None });
     graph_get(session, &Value::Null)
 }
 
@@ -833,12 +855,10 @@ fn graph_open(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         session.activate_graph(id)?;
         return graph_get(session, &Value::Null);
     }
-    let text = std::fs::read_to_string(&path).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?;
-    let (graph, dropped) =
-        Graph::from_json_mending(&text, catalog).map_err(|e| CommandError::Said(crate::msg!("{path}: {e}", path = path.display(), e = e)))?;
+    let (graph, dropped, disk) = read_graph(&path, catalog)?;
     // Values that no longer fit their input were dropped to open it: the graph differs from its file.
     let dirty = !dropped.is_empty();
-    session.add_graph(GraphDoc { id: 0, graph, path: Some(path), dirty });
+    session.add_graph(GraphDoc { id: 0, graph, path: Some(path), dirty, disk: Some(disk) });
     let mut opened = graph_get(session, &Value::Null)?;
     if dirty {
         opened["warnings"] = json!(dropped);
@@ -846,11 +866,32 @@ fn graph_open(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     Ok(opened)
 }
 
+/// The graph file at `path`, the values dropped that no longer fit their input, and what the file
+/// held.
+pub(crate) fn read_graph(path: &Path, catalog: &'static Catalog) -> Result<(Graph, Vec<String>, bayleaf_core::files::OnDisk), CommandError> {
+    let (bytes, disk) =
+        bayleaf_core::files::OnDisk::read(path).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?;
+    let text = String::from_utf8(bytes).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?;
+    if bayleaf_render::material::variant::MaterialVariant::is_variant(&text) {
+        return Err(CommandError::Said(crate::msg!(
+            "{path} is a material variant: it keeps values over its base, not a graph; material.variant.get and material.variant.set read and change it",
+            path = path.display()
+        )));
+    }
+    let (graph, dropped) =
+        Graph::from_json_mending(&text, catalog).map_err(|e| CommandError::Said(crate::msg!("{path}: {e}", path = path.display(), e = e)))?;
+    Ok((graph, dropped, disk))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SaveParams {
     #[serde(default)]
     path: Option<PathBuf>,
+    /// Writes over the graph's own file when another program changed it since it was opened or
+    /// last saved.
+    #[serde(default)]
+    force: bool,
 }
 
 fn graph_save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -862,9 +903,20 @@ fn graph_save(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         return Err(CommandError::BadParams(format!("{} files end in .{}", catalog.label, catalog.extension)));
     }
     let path = session.allowed(&path, Access::Write)?;
-    std::fs::write(&path, doc.graph.to_json()).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
+    let own = doc.path.as_deref().is_some_and(|own| crate::disk_changes::same_file(own, &path));
+    if own
+        && !p.force
+        && let Some(doc) = session.graph.as_mut()
+    {
+        crate::disk_changes::refuse_changed(&mut doc.disk, &path)?;
+    }
+    let doc = session.graph.as_ref().ok_or_else(|| CommandError::Failed(NO_GRAPH.to_owned()))?;
+    let text = doc.graph.to_json();
+    std::fs::write(&path, &text).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
+    let disk = bayleaf_core::files::OnDisk::written(&path, text.as_bytes());
     if let Some(doc) = session.graph.as_mut() {
         doc.path = Some(path.clone());
+        doc.disk = Some(disk);
         doc.dirty = false;
         let id = doc.id;
         session.mark_saved(crate::Doc::Graph(id));
@@ -1021,6 +1073,9 @@ fn follow_name(graph: &mut Graph, catalog: &bayleaf_graph::Catalog, id: u32) -> 
             graph.drop_unfit_links(catalog, id);
         }
         return Ok(());
+    }
+    if catalog.domain == bayleaf_render::material::CATALOG.domain {
+        return crate::material_props::follow_name(graph, catalog, id);
     }
     if catalog.domain != bayleaf_script::visual::CATALOG.domain {
         return Ok(());

@@ -57,7 +57,8 @@ pub const FORMAT: &str = "bayleaf.scene";
 /// parent's children (`order`, left out when 0) and without `parent` when it has none, short lists of
 /// numbers on one line, and the conflicts a merge left (`conflicts`, `crate::merge`); version 83 the
 /// Camera Picture (`cameraPicture`), and sprites showing one (`sprite.image` naming a `.bpicture`);
-/// version 85 objects switched off (`active`: `false`; older files' objects are all on).
+/// version 84 a mesh's own values of its material's properties (`mesh.materialValues`); version 85
+/// objects switched off (`active`: `false`; older files' objects are all on).
 /// Older files still load.
 pub const VERSION: u32 = 85;
 /// The first version whose files list objects by id, each with its `order` among its siblings.

@@ -1992,6 +1992,9 @@ fn cast_shape(_: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &CastShapePa
 pub(crate) struct InputAssets {
     maps: std::collections::HashMap<String, Result<std::sync::Arc<bayleaf_script::actions::InputMaps>, String>>,
     kept: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<String>>>,
+    /// The scene's structure and number of objects when the objects' Input Maps last matched their
+    /// components: they match until either changes, so a step does not look at every object.
+    synced: Option<(u64, usize)>,
 }
 
 /// What the player's bindings now are, for the objects with these Input Maps that come later in
@@ -2029,6 +2032,11 @@ pub(crate) fn project_input(session: &Session) -> Result<Option<std::sync::Arc<b
 /// went wrong with assets read for the first time and with starting maps.
 fn sync_object_input(session: &Session, host: &ScriptHost, assets: &mut InputAssets) -> Vec<crate::Message> {
     let mut problems = Vec::new();
+    let shape = (session.scene.structure(), session.scene.object_count());
+    if assets.synced == Some(shape) {
+        return problems;
+    }
+    assets.synced = Some(shape);
     let wanted: Vec<(bayleaf_core::StableId, bayleaf_scene::components::InputMap)> = session
         .scene
         .world_matrices()

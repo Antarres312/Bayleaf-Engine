@@ -340,6 +340,48 @@ fn scripts_move_other_objects_read_the_mouse_and_ask_for_spawns_and_destroys() {
     assert!(scene.contains(junk), "the play loop does the destroy, not the host");
 }
 
+/// The objects the host reads in a step of a scene of `still` objects that never move and one script
+/// that turns its object and reads a component field (so scripts see every object's fields).
+fn objects_read_per_step(still: usize) -> u64 {
+    let text = r#"(module
+        (import "bayleaf" "transform_get" (func $get (param i32)))
+        (import "bayleaf" "transform_set" (func $set (param i32)))
+        (import "bayleaf" "self_handle" (func $me (result i32)))
+        (import "bayleaf" "component_get" (func $field (param i32 i32 i32 i32 i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        (data (i32.const 100) "transform")
+        (data (i32.const 120) "scale")
+        (func (export "bayleaf_abi") (result i32) i32.const 1)
+        (func (export "bayleaf_update") (param $dt f32)
+          (drop (call $field (call $me) (i32.const 100) (i32.const 9) (i32.const 120) (i32.const 5) (i32.const 64)))
+          (call $get (i32.const 0))
+          (f32.store (i32.const 16) (f32.add (f32.load (i32.const 16)) (f32.load (i32.const 64))))
+          (call $set (i32.const 0))))"#;
+    let (mut scene, id, script) = setup(&[]);
+    for i in 0..still {
+        scene.create_object(None, &format!("Wall {i}")).unwrap();
+    }
+    let mut host = super::test_host();
+    load(&mut host, &mut scene, id, &script, &wat::parse_str(text).unwrap()).unwrap();
+    let input = Arc::new(Input::default());
+    host.update(&mut scene, 0.1, 0.0, &input);
+    let before = (host.objects_read(), rotation_y(&scene, id));
+    for _ in 0..10 {
+        host.update(&mut scene, 0.1, 0.0, &input);
+    }
+    assert!(host.take_faults().is_empty());
+    assert!(rotation_y(&scene, id) > before.1, "the script ran and read its scale");
+    (host.objects_read() - before.0) / 10
+}
+
+#[test]
+fn a_step_reads_the_objects_that_moved_not_the_scene() {
+    let small = objects_read_per_step(10);
+    let large = objects_read_per_step(1000);
+    assert_eq!(small, large, "objects that never move cost a step nothing");
+    assert!(large < 10, "a step reads about the one object that moves: {large}");
+}
+
 #[test]
 fn bad_handles_stop_the_script_with_a_reason() {
     let text = r#"(module
@@ -512,6 +554,32 @@ mod natives {
         bayleaf_script_sdk::script!(super::TreeLists);
     }
 
+    /// Says where its object is in the world and what is around it in the hierarchy, then puts the
+    /// object Marker (a child of its parent) one unit above it in the world, turned as it is.
+    #[derive(Default)]
+    pub struct Aim;
+
+    impl Script for Aim {
+        fn update(&mut self, _dt: f32) {
+            let Some(me) = bayleaf_script_sdk::Object::this() else { return };
+            let round = |v: [f32; 3]| v.map(|x| (x * 1000.0).round() / 1000.0 + 0.0);
+            let parent = me.parent().map(|p| p.name()).unwrap_or_default();
+            let siblings: Vec<String> = me.parent().map(|p| p.children().map(|c| c.name()).collect()).unwrap_or_default();
+            log(&format!("{parent} {siblings:?} {}", me.child_count()));
+            log(&format!("{:?} {:?} {:?}", round(me.world_position()), round(me.forward()), round(me.world_rotation())));
+            log(&format!("{:?} {:?}", round(me.right()), round(me.up())));
+            let mut above = me.world_position();
+            above[1] += 1.0;
+            if let Some(marker) = bayleaf_script_sdk::Object::find("Marker") {
+                marker.set_world_place(above, me.world_rotation());
+            }
+        }
+    }
+
+    pub mod aim {
+        bayleaf_script_sdk::script!(super::Aim);
+    }
+
     /// Lets others call greet(name): a line naming them and how many it greeted so far.
     #[derive(Default)]
     pub struct Greeter {
@@ -641,6 +709,32 @@ fn load_native(host: &mut ScriptHost, scene: &mut Scene, object: StableId, path:
     let script =
         ScriptRef { module: path.into(), properties: scene.get::<Scripts>(object).and_then(|s| s.0.first().map(|s| s.properties.clone())).unwrap_or_default() };
     host.load_bytes(object, 0, Path::new(path), None, b"", &script, scene, 0.0, &Arc::new(Input::default()))
+}
+
+#[test]
+fn a_rust_script_reads_its_parent_children_and_place_in_the_world_and_places_another_there() {
+    // Eye is 2 ahead of Rig (its -Z); Rig stands at x 10, turned a quarter round Y, so ahead is -X.
+    let mut host = super::test_host();
+    host.set_natives(vec![(std::path::PathBuf::from("scripts/aim.wasm"), natives::aim::bayleaf_native())]);
+    let mut scene = Scene::new();
+    let rig = scene.create_object(None, "Rig").unwrap();
+    scene.set(rig, Transform { position: [10.0, 0.0, 0.0], rotation: [0.0, 90.0, 0.0], scale: [1.0; 3] }).unwrap();
+    let eye = scene.create_object(Some(rig), "Eye").unwrap();
+    scene.set(eye, Transform { position: [0.0, 1.5, -2.0], ..Transform::default() }).unwrap();
+    let marker = scene.create_object(Some(rig), "Marker").unwrap();
+    scene.set(eye, Scripts(vec![ScriptRef { module: "game/scripts/aim.wasm".into(), properties: Default::default() }])).unwrap();
+    load_native(&mut host, &mut scene, eye, "game/scripts/aim.wasm").unwrap();
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    assert!(host.take_faults().is_empty());
+    let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(logs[0], r#"Rig ["Eye", "Marker"] 0"#);
+    assert_eq!(logs[1], "[8.0, 1.5, 0.0] [-1.0, 0.0, 0.0] [0.0, 90.0, 0.0]", "the parent's place and turn carry the child");
+    assert_eq!(logs[2], "[0.0, 0.0, -1.0] [0.0, 1.0, 0.0]");
+    // One above Eye in the world, turned as Eye is: under Rig, that is above Eye's own place.
+    let placed = scene.get::<Transform>(marker).unwrap();
+    let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4);
+    assert!(near(placed.position, [0.0, 2.5, -2.0]), "{placed:?}");
+    assert!(placed.rotation.iter().all(|r| r.abs() < 1e-3), "{placed:?}");
 }
 
 #[test]

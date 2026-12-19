@@ -1071,9 +1071,9 @@ fn fresh_ids(scene: &str) -> Result<String, CommandError> {
 
 fn open_scene_at(session: &mut Session, scene: &Path) -> Result<(), CommandError> {
     let path = session.allowed(scene, Access::Read)?;
-    let loaded = bayleaf_scene::Scene::load(&path)?;
+    let (loaded, disk) = crate::disk_changes::read_scene(&path)?;
     // A prefab file that cannot be read leaves its copies as the scene holds them.
-    let _ = session.replace_scene(loaded, Some(path));
+    let _ = session.replace_scene(loaded, Some(path), Some(disk));
     Ok(())
 }
 

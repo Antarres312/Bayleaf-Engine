@@ -275,6 +275,41 @@ pub struct Mesh {
     /// call. Moving it still works, but makes their merged mesh again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub still: bool,
+    /// With `material`: this object's own values of the material's properties, by name, over the
+    /// material's defaults (a number, three numbers for a vector or colour, or an image's path, `""`
+    /// for none). A name the material does not declare, or a value of another type, is kept and
+    /// left out when drawing.
+    #[serde(default, rename = "materialValues", skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub material_values: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+/// Most material property values one Mesh (or one material variant) holds.
+pub const MAX_MATERIAL_VALUES: usize = 256;
+
+/// Checks values set for a material's properties, by name (a Mesh's `materialValues`, a material
+/// variant's `values`): at most [`MAX_MATERIAL_VALUES`], each name 1 to 64 letters, digits or `_`,
+/// each value a finite number, three finite numbers, or an image's path (`.png`, `.jpg`, `.jpeg`,
+/// at most 512 bytes; `""` for none).
+pub fn check_material_values(field: &str, values: &std::collections::BTreeMap<String, serde_json::Value>) -> Result<(), String> {
+    if values.len() > MAX_MATERIAL_VALUES {
+        return Err(format!("{field} holds at most {MAX_MATERIAL_VALUES} values"));
+    }
+    let number = |v: &serde_json::Value| v.as_f64().is_some_and(|f| f.is_finite() && f.abs() < f64::from(f32::MAX));
+    for (name, value) in values {
+        if name.is_empty() || name.chars().count() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(format!("{field}: {name:?} is not a property name (1 to 64 letters, digits or _)"));
+        }
+        let fits = match value {
+            serde_json::Value::Number(_) => number(value),
+            serde_json::Value::Array(parts) => parts.len() == 3 && parts.iter().all(number),
+            serde_json::Value::String(path) => file_field(name, path, &["png", "jpg", "jpeg"]).is_ok(),
+            _ => false,
+        };
+        if !fits {
+            return Err(format!("{field}: {name} must be a number, three numbers, or the path of a .png or .jpg image (\"\" for none)"));
+        }
+    }
+    Ok(())
 }
 
 impl Mesh {
@@ -300,6 +335,7 @@ impl Default for Mesh {
             shading: Shading::AsMade,
             morphs: std::collections::BTreeMap::new(),
             still: false,
+            material_values: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -324,6 +360,7 @@ impl SceneComponent for Mesh {
         {
             return Err(format!("morphs are at most {MAX_MORPH_WEIGHTS} names of at most {MAX_NODE_NAME} characters, each with a weight from -100 to 100"));
         }
+        check_material_values("materialValues", &self.material_values)?;
         Ok(())
     }
 

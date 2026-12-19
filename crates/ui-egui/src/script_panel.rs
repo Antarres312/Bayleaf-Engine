@@ -18,7 +18,7 @@ use crate::theme::{self, ROW_HEIGHT, Tokens};
 /// Names being typed, by the variable they rename, until the field is left.
 #[derive(Default)]
 pub(crate) struct ScriptPanel {
-    renaming: HashMap<String, String>,
+    pub(crate) renaming: HashMap<String, String>,
     /// The menu path as typed while its field has focus, and why it was refused, if it was.
     menu: Option<(String, Option<String>)>,
     /// The base script as typed while its field has focus, and why it was refused, if it was.
@@ -181,6 +181,7 @@ fn variables(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
                     VariableType::Sound => "sound",
                     VariableType::Material => "material",
                     VariableType::Data => "data",
+                    VariableType::Image => "image",
                     VariableType::Component(_) => "component",
                 };
                 let name = free_name(stem, |n| graph.variable(n).is_some());
@@ -250,7 +251,7 @@ pub(crate) fn start_editor(ui: &mut egui::Ui, ty: VariableType, start: &Value, n
             ui.ctx().accesskit_node_builder(field.id, |node| node.set_label(crate::i18n::tf("Start of {name}", &[("name", name)])));
             field.changed().then(|| json!(rgb))
         }
-        VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+        VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
             let chosen = start.as_str().unwrap_or_default();
             let fits = |path: &str| ty.fits(&json!(path));
             let (field, picked) = crate::value_editor::file_combo(ui, ("start file", name), chosen, files, fits, field_size(ui, 1)[0]);
@@ -268,6 +269,7 @@ pub(crate) fn files_for(editor: &Editor, ty: VariableType) -> Vec<String> {
         VariableType::Sound => editor.project.sound_files(),
         VariableType::Material => editor.project.material_files(),
         VariableType::Data => editor.project.data_files(),
+        VariableType::Image => editor.project.image_files(),
         _ => Vec::new(),
     }
 }
@@ -367,6 +369,7 @@ fn properties(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph,
                         VariableType::Sound => "sound",
                         VariableType::Material => "material",
                         VariableType::Data => "data",
+                        VariableType::Image => "map",
                         // Not offered: properties do not hold components yet.
                         VariableType::Component(_) => "component",
                     };
@@ -963,7 +966,7 @@ fn fitted(ui: &mut egui::Ui, after: f32, body: impl FnOnce(&mut egui::Ui)) {
 
 /// A name typed in place: what is typed stays until the field is left, then it is returned if it
 /// changed. `key` keeps the typing apart from other fields.
-fn name_field(ui: &mut egui::Ui, renaming: &mut HashMap<String, String>, key: &str, current: &str, label: &str) -> Option<String> {
+pub(crate) fn name_field(ui: &mut egui::Ui, renaming: &mut HashMap<String, String>, key: &str, current: &str, label: &str) -> Option<String> {
     let text = renaming.entry(key.to_owned()).or_insert_with(|| current.to_owned());
     let field = ui.add_sized([ui.available_width().max(40.0), ROW_HEIGHT - 4.0], egui::TextEdit::singleline(text));
     ui.ctx().accesskit_node_builder(field.id, |node| node.set_label(label));

@@ -13,6 +13,7 @@ pub mod brand;
 mod console;
 mod data_editor;
 mod dialog;
+mod disk_prompt;
 mod dock;
 mod drag_wrap;
 mod enum_choices;
@@ -44,6 +45,7 @@ mod inspector;
 pub mod interface_picture;
 mod interface_view;
 mod markdown_view;
+mod material_panel;
 mod merge_window;
 mod modules_window;
 mod new_project_window;
@@ -212,6 +214,8 @@ pub struct Editor {
     export_window: Option<export_window::ExportWindow>,
     /// An edit naming a file outside the project, held while the editor asks whether to copy it in.
     outside_offer: Option<outside_offer::Offer>,
+    /// The open files another program changed: looked at twice a second, and what is asked.
+    pub(crate) disk: disk_prompt::DiskWatch,
     /// The held edit runs as asked, outside file and all.
     outside_allowed: bool,
     /// The New Project window, while it is open.
@@ -328,6 +332,7 @@ impl Default for Editor {
             scene_selected: false,
             export_window: None,
             outside_offer: None,
+            disk: disk_prompt::DiskWatch::default(),
             outside_allowed: false,
             new_project_window: None,
             modules_window: None,
@@ -388,6 +393,7 @@ impl Editor {
         file_drop::begin(ui.ctx());
         self.poll_builds(ui.ctx());
         self.update_model_copies(ui.ctx());
+        disk_prompt::poll(self, ui.ctx());
         self.run_play_frame(ui.ctx());
         self.note_recent_project();
         if self.session.is_playing() != self.was_playing {
@@ -414,9 +420,9 @@ impl Editor {
                 bake_progress::status_indicator(self, ui);
                 rebuild_view::status_indicator(self, ui);
                 let status = ui.label(egui::RichText::new(&self.status).color(t.text_muted));
-                // How a bake went is read out, as it ends away from where the person works, and
-                // what a switch did to the objects under it.
-                if self.bakes.said.as_ref() == Some(&self.status) || self.said.as_ref() == Some(&self.status) {
+                // How a bake went, a file read again, and what a switch did to the objects under
+                // it are read out: they happen away from where the person works.
+                if self.bakes.said.as_ref() == Some(&self.status) || self.disk.said.as_ref() == Some(&self.status) || self.said.as_ref() == Some(&self.status) {
                     ui.ctx().accesskit_node_builder(status.id, |node| node.set_live(egui::accesskit::Live::Polite));
                 }
             });
@@ -482,6 +488,7 @@ impl Editor {
         merge_window::show(self, ui.ctx());
         rebuild_view::show(self, ui.ctx());
         outside_offer::show(self, ui.ctx());
+        disk_prompt::show(self, ui.ctx());
         self.guard_close(ui.ctx());
         // Before objects that left with a level are pruned from the selection, it waits for that level.
         self.follow_prefab_levels();
@@ -615,6 +622,11 @@ impl Editor {
     /// Opens a material graph or visual script in a tab of its own, or brings its tab forward
     /// when it is open already.
     pub fn open_graph(&mut self, path: &std::path::Path) {
+        // A material variant has no graph of its own: its base and values show in the Inspector.
+        if path.extension().is_some_and(|e| e == "bmaterial") && bayleaf_engine::material_props::read_variant_file(path).is_some() {
+            self.inspect_file(path.to_path_buf());
+            return;
+        }
         self.dispatch("graph.open", &json!({ "path": path }), None);
     }
 
@@ -1599,6 +1611,8 @@ impl Editor {
             }
             Err(error) => {
                 self.status = crate::i18n::tf("{command}: {error}", &[("command", label), ("error", &crate::i18n::failure(&error))]);
+                // A save over a file another program changed: the editor asks what to do.
+                disk_prompt::hold_save(self, id, params, &error);
                 None
             }
         }

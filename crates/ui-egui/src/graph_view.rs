@@ -726,6 +726,18 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
                 crate::script_panel::show(editor, ui, &doc.graph, [center.x, center.y], &mut view.script_panel);
             });
     }
+    // A material's properties, beside its graph.
+    if catalog.domain == bayleaf_render::material::CATALOG.domain {
+        egui::Panel::left(ui.make_persistent_id("material panel"))
+            .resizable(true)
+            .default_size(230.0)
+            .min_size(160.0)
+            .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin::symmetric(6, 2)))
+            .show(ui, |ui| {
+                let center = if view.scene_rect.is_finite() && view.scene_rect.is_positive() { view.scene_rect.center() } else { egui::pos2(0.0, 0.0) };
+                crate::material_panel::show(editor, ui, &doc.graph, [center.x, center.y], &mut view.script_panel);
+            });
+    }
     // A behaviour tree's values, and while playing what it does, beside its graph.
     view.marks.clear();
     if catalog.domain == bayleaf_engine::behaviour_tree::CATALOG.domain {
@@ -817,7 +829,7 @@ fn material_preview(editor: &mut Editor, ui: &egui::Ui, graph: &Graph, gpu: Opti
             Some(material) => {
                 let base = editor.session.script_dir();
                 let cache = &mut editor.scene_view.assets;
-                let textures = material.textures.iter().map(|path| cache.image(&base.join(path)).ok()).collect();
+                let textures = bayleaf_render::material_images_from(&material, &Default::default(), None, &mut |path| cache.image(&base.join(path)).ok());
                 if material.animated {
                     ui.ctx().request_repaint();
                 }

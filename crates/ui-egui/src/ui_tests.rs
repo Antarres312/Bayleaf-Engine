@@ -665,6 +665,31 @@ fn a_renamed_node_is_found_by_its_former_label_which_is_not_shown() {
 }
 
 #[test]
+fn a_material_s_panel_declares_a_property_and_places_a_node_that_reads_it() {
+    let mut harness = graph_harness("material");
+    harness.get_by_label("Add Property").click();
+    harness.run();
+    harness.get_by_label("Color").click();
+    harness.run();
+    let declared = graph(&harness).properties.iter().map(|p| (p.name.clone(), p.ty)).collect::<Vec<_>>();
+    assert_eq!(declared, vec![("tint".to_owned(), bayleaf_engine::graph::VariableType::Color)]);
+    harness.get_by_label("Get property tint").click();
+    harness.run();
+    let placed = graph(&harness);
+    let node = placed.nodes.iter().find(|n| n.kind == "property").expect("a Property node");
+    assert_eq!(node.values.get("name"), Some(&json!("tint")));
+    assert_eq!(bayleaf_engine::render::material::property_item(node), bayleaf_engine::graph::VariableType::Color, "it reads a colour");
+    // Undo takes the node back out, then the property.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run();
+    assert!(graph(&harness).properties.is_empty(), "undone");
+}
+
+#[test]
 fn pins_link_from_the_keyboard_and_the_link_is_announced_on_both_pins() {
     let mut harness = graph_harness("material");
     harness.state_mut().dispatch("graph.node.add", &json!({ "kind": "color", "position": [0, 0] }), None);
@@ -858,6 +883,42 @@ fn a_mesh_s_morph_targets_are_held_by_their_rows_and_released() {
     harness.get_by_label("Release").click();
     harness.run();
     assert!(harness.state().session.scene().component(id, "mesh").unwrap().get("morphs").is_none(), "released, Smile follows the file again");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_mesh_s_material_properties_show_as_rows_that_set_the_object_s_own_value_and_reset_it() {
+    use bayleaf_engine::graph::{Graph, VariableType};
+    use bayleaf_engine::render::material::CATALOG;
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-material-properties-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // A material with a ranged number and a colour, each set per object.
+    let mut graph = Graph::new(&CATALOG);
+    graph.add_property("shine", VariableType::Number, Some(json!(0.5))).unwrap();
+    graph.properties[0].inspector.range = Some([0.0, 1.0]);
+    graph.add_property("tint", VariableType::Color, Some(json!([1, 1, 1]))).unwrap();
+    std::fs::write(dir.join("toon.bmaterial"), graph.to_json()).unwrap();
+    let mut harness = harness();
+    let editor = harness.state_mut();
+    editor.dispatch("scene.saveAs", &json!({ "path": dir.join("s.bscene") }), None);
+    let mesh = json!({ "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "shapes/Cube.glb", "material": "toon.bmaterial" });
+    editor.dispatch("scene.object.create", &json!({ "name": "Box", "components": { "mesh": mesh } }), None);
+    let id = editor.selected.unwrap();
+    harness.run();
+    assert!(harness.query_by_label("Material Properties").is_some());
+    assert!(harness.query_by_label("tint").is_some(), "a row for each property");
+    assert!(harness.query_by_label("Reset shine").is_none(), "nothing is the object's own yet");
+    // A key on the shine row's field gives the object its own value.
+    harness.get_by_role_and_label(egui::accesskit::Role::SpinButton, "shine").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    let own = |harness: &Harness<'static, Editor>| harness.state().session.scene().component(id, "mesh").unwrap().get("materialValues").cloned();
+    let shine = own(&harness).and_then(|v| v["shine"].as_f64());
+    assert!(shine.is_some_and(|s| s > 0.5), "{shine:?}");
+    harness.get_by_label("Reset shine").click();
+    harness.run();
+    assert!(own(&harness).is_none(), "reset, the object takes the material's value again");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -10582,6 +10643,80 @@ fn a_file_picked_from_outside_the_project_is_offered_to_copy_in_first() {
     harness.run_steps(3);
     assert!(harness.query_by_label("Copy the file into the project?").is_none());
     assert_eq!(value(&harness), Some(named));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Another program writes `name`'s scene to `path`, keeping the file's time, as a second write
+/// within one tick of a coarse clock does.
+fn scene_written_by_another(path: &std::path::Path, name: &str) {
+    let registry = bayleaf_engine::CommandRegistry::with_builtins();
+    let mut other = bayleaf_engine::Session::default();
+    registry.execute(&mut other, "scene.object.create", &json!({ "name": name })).unwrap();
+    let time = std::fs::metadata(path).unwrap().modified().unwrap();
+    std::fs::write(path, other.scene().to_text()).unwrap();
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
+}
+
+fn root_names(harness: &Harness<'static, Editor>) -> Vec<String> {
+    let scene = harness.state().session.scene();
+    scene.children(None).iter().filter_map(|id| scene.name(*id).map(str::to_owned)).collect()
+}
+
+/// The open scene written by another program: with no unsaved changes it is read again and the
+/// status bar says so; with them the editor asks, and Keep Mine has the keyboard. A save over a
+/// file changed since asks Overwrite, Reload from Disk or Cancel, which has the keyboard.
+#[test]
+fn a_scene_changed_on_disk_is_reloaded_or_asked_about() {
+    let (mut harness, dir) = project_harness("disk-changes");
+    let file = dir.join("s.bscene");
+    let look_now = |harness: &mut Harness<'static, Editor>| {
+        harness.state_mut().disk.next = 0.0;
+        harness.run_steps(3);
+    };
+
+    scene_written_by_another(&file, "Theirs");
+    look_now(&mut harness);
+    assert_eq!(root_names(&harness), ["Theirs"], "no unsaved changes: read again");
+    assert!(harness.query_by_label("s.bscene changed on disk and was reloaded").is_some(), "the status bar says so");
+
+    create_named(&mut harness, "Mine");
+    scene_written_by_another(&file, "Others");
+    look_now(&mut harness);
+    assert!(harness.query_by_label("s.bscene changed on disk").is_some(), "unsaved changes: the editor asks");
+    assert_eq!(root_names(&harness), ["Theirs", "Mine"], "nothing is lost while it asks");
+    harness.check_accessibility();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("s.bscene changed on disk").is_none());
+    assert!(harness.state().session.is_dirty() && root_names(&harness) == ["Theirs", "Mine"], "Keep Mine keeps them");
+    assert!(std::fs::read_to_string(&file).unwrap().contains("Others"), "and writes nothing yet");
+
+    // Saving over a file changed since: Cancel (Esc) writes nothing.
+    scene_written_by_another(&file, "Again");
+    assert!(harness.state_mut().dispatch("scene.save", &serde_json::Value::Null, None).is_none(), "the save waits for the answer");
+    harness.run_steps(3);
+    assert!(harness.query_by_role_and_label(egui::accesskit::Role::Button, "Overwrite").is_some());
+    harness.check_accessibility();
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(3);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("Again"));
+
+    // Overwrite writes over it.
+    harness.state_mut().dispatch("scene.save", &serde_json::Value::Null, None);
+    harness.run_steps(3);
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Overwrite").click();
+    harness.run_steps(3);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("Mine") && !harness.state().session.is_dirty());
+
+    // Reload from Disk takes theirs.
+    create_named(&mut harness, "More");
+    scene_written_by_another(&file, "Last");
+    harness.state_mut().dispatch("scene.save", &serde_json::Value::Null, None);
+    harness.run_steps(3);
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Reload from Disk").click();
+    harness.run_steps(3);
+    assert_eq!(root_names(&harness), ["Last"]);
+    assert!(!harness.state().session.is_dirty() && !harness.state().session.can_undo());
     std::fs::remove_dir_all(&dir).ok();
 }
 

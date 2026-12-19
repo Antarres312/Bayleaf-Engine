@@ -199,6 +199,17 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"name": "x".repeat(10_000), "seconds": -1, "on": "yes"}),
         json!({"name": "../../etc", "seconds": 1e300}),
         json!({"name": "", "on": 5}),
+        // edit.reloadFromDisk, edit.keepMine and the saves' force: kinds and ids no document has,
+        // and switches that are not ones.
+        json!({"kind": "../../etc", "id": u64::MAX, "discard": "yes"}),
+        json!({"kind": "graph", "id": u64::MAX, "discard": true}),
+        json!({"kind": "timeline", "id": 1}),
+        json!({"kind": "scene", "discard": true, "force": 1}),
+        json!({"force": "yes", "path": "../../outside.bscene"}),
+        // material.variant.*: a variant outside the folders, a base out of the project, values of no type.
+        json!({"path": "../../outside.bmaterial", "base": "../../etc/base.bmaterial", "name": "x".repeat(10_000), "value": {"deep": 1}}),
+        json!({"path": "C:/Windows/variant.bmaterial", "base": "C:/Windows/base.bmaterial", "name": "tint", "value": [f64::MAX, 0, 0]}),
+        json!({"id": real, "path": "x.bmaterial", "name": "\u{0}", "value": null}),
         // project.files.bringIn: a path of the wrong type, and a folder for one.
         json!({"path": ["C:/\\/bayleaf-no-such-folder/x.png"]}),
         json!({"path": {"folder": "assets/imported"}}),
@@ -3759,6 +3770,63 @@ fn particles_play_with_the_game_and_scripts_burst_them() {
     assert!(status["particles"].as_u64().unwrap() >= 40);
     registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
     assert!(session.particles().is_none(), "stopping takes them away");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn commands_and_scripts_see_a_child_where_it_is_in_the_world_under_a_moved_and_turned_parent() {
+    // Eye is 2 ahead of Rig (its -Z); Rig stands at x 10, turned a quarter round Y, so ahead is -X.
+    // Eye's script puts Marker where Eye is in the world, one unit further along Eye's forward.
+    let module = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "self_handle" (func $me (result i32)))
+            (import "bayleaf" "find" (func $find (param i32 i32) (result i32)))
+            (import "bayleaf" "world_transform_of" (func $world (param i32 i32) (result i32)))
+            (import "bayleaf" "world_axes_of" (func $axes (param i32 i32) (result i32)))
+            (import "bayleaf" "world_place_of" (func $place (param i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 200) "Marker")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param $dt f32)
+              (drop (call $world (call $me) (i32.const 0)))
+              (drop (call $axes (call $me) (i32.const 64)))
+              ;; Position plus forward (bytes 88..100), then the rotation as it is.
+              (f32.store (i32.const 0) (f32.add (f32.load (i32.const 0)) (f32.load (i32.const 88))))
+              (f32.store (i32.const 4) (f32.add (f32.load (i32.const 4)) (f32.load (i32.const 92))))
+              (f32.store (i32.const 8) (f32.add (f32.load (i32.const 8)) (f32.load (i32.const 96))))
+              (drop (call $place (call $find (i32.const 200) (i32.const 6)) (i32.const 0)))))"#,
+    )
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("bayleaf-play-world-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("aim.wasm"), module).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let at = |position: [f64; 3], rotation: [f64; 3]| json!({"position": position, "rotation": rotation, "scale": [1, 1, 1]});
+    let rig = create(&registry, &mut session, json!({"name": "Rig", "components": {"transform": at([10.0, 0.0, 0.0], [0.0, 90.0, 0.0])}}));
+    let eye = create(
+        &registry,
+        &mut session,
+        json!({"name": "Eye", "parent": rig, "components": {"transform": at([0.0, 1.5, -2.0], [0.0; 3]), "scripts": [{"module": "aim.wasm"}]}}),
+    );
+    let marker = create(&registry, &mut session, json!({"name": "Marker"}));
+    let near = |found: &Value, expected: [f64; 3]| {
+        let found: Vec<f64> = found.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        found.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-4)
+    };
+    let seen = registry.execute(&mut session, "scene.object.inspect", &json!({"id": eye})).unwrap();
+    assert!(near(&seen["world"]["position"], [8.0, 1.5, 0.0]), "the parent's turn and place carry the child: {seen}");
+    assert!(near(&seen["world"]["rotation"], [0.0, 90.0, 0.0]), "{seen}");
+    assert!(near(&seen["world"]["forward"], [-1.0, 0.0, 0.0]), "{seen}");
+    assert!(near(&seen["world"]["right"], [0.0, 0.0, -1.0]), "{seen}");
+
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("world.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.02, "steps": 1})).unwrap();
+    let placed = registry.execute(&mut session, "scene.object.inspect", &json!({"id": marker})).unwrap();
+    assert!(near(&placed["world"]["position"], [7.0, 1.5, 0.0]), "one ahead of Eye in the world: {placed}");
+    assert!(near(&placed["world"]["rotation"], [0.0, 90.0, 0.0]), "turned as Eye is: {placed}");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }
 
