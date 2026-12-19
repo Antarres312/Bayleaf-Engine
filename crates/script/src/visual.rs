@@ -221,7 +221,8 @@ fn component_problems(graph: &Graph) -> Vec<Problem> {
 }
 
 fn takes_messages(kind: &str) -> bool {
-    matches!(kind, "message" | "interfacePressed" | "interfaceChanged" | "eventStart" | "componentEventStart") || contact_message(kind).is_some()
+    matches!(kind, "message" | "interfacePressed" | "interfaceChanged" | "interfaceFocused" | "eventStart" | "componentEventStart")
+        || contact_message(kind).is_some()
 }
 
 /// The message the engine sends for an event node that runs on one of its own: the physics step's
@@ -1777,6 +1778,55 @@ pub const CATALOG: Catalog = Catalog {
             ..NodeDef::BASE
         },
         NodeDef {
+            kind: "interfaceFocused",
+            label: "On Interface Focused",
+            category: "Interface",
+            description: "Runs when the keyboard and gamepad focus moves to the element named in Element, in this object's Interface: by the player (Tab, the D-pad), by Focus Interface Element or by a command.",
+            inputs: &[],
+            outputs: &[THEN],
+            settings: &[ELEMENT],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "focusInterface",
+            label: "Focus Interface Element",
+            category: "Interface",
+            description: "Moves the keyboard and gamepad focus to the element named in Element after this step, so the player goes on from there with the D-pad or Tab; the interface's scripts then hear it (On Interface Focused). Which interface: as Set Interface Value.",
+            inputs: &[RUN, TARGET],
+            outputs: &[THEN],
+            settings: &[ELEMENT, OBJECT_NAME],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "setInterfaceStyle",
+            label: "Set Interface Style",
+            category: "Interface",
+            description: "Sets one style property of the element named in Element (Property: background, borderColor, borderWidth, opacity... as style files write them) to Value after this step, over what its files say; an empty Value puts back what they say. A value that does not read is an error in the console. Which interface: as Set Interface Value.",
+            inputs: &[RUN, TARGET, text("value", "Value", "#ffb000")],
+            outputs: &[THEN],
+            settings: &[ELEMENT, SettingDef { name: "property", label: "Property", kind: SettingKind::Text("background"), ..SettingDef::BASE }, OBJECT_NAME],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "setInterfaceClass",
+            label: "Set Interface Class",
+            category: "Interface",
+            description: "Adds the class in Class to the element named in Element, takes it off, or makes it the element's only class (Change), after this step, so the style rules of that class apply to it or stop. Which interface: as Set Interface Value.",
+            inputs: &[RUN, TARGET],
+            outputs: &[THEN],
+            settings: &[
+                ELEMENT,
+                SettingDef { name: "class", label: "Class", kind: SettingKind::Text("selected"), ..SettingDef::BASE },
+                SettingDef { name: "change", label: "Change", kind: SettingKind::Choice(&["Add", "Remove", "Only This"]), ..SettingDef::BASE },
+                OBJECT_NAME,
+            ],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
             kind: "walk",
             label: "Walk",
             category: "Physics",
@@ -3148,6 +3198,7 @@ fn to_wat_with(graph: &Graph, trace: bool) -> Result<String, Vec<Problem>> {
                 let name = match event.kind.as_str() {
                     "interfacePressed" => format!("pressed:{}", c.setting_text(event.id, "element", "Start")),
                     "interfaceChanged" => format!("changed:{}", c.setting_text(event.id, "element", "Start")),
+                    "interfaceFocused" => format!("focused:{}", c.setting_text(event.id, "element", "Start")),
                     "eventStart" => c.setting_text(event.id, "event", ""),
                     // A subscribed component's event arrives as `<its script>/<event>`.
                     "componentEventStart" => format!("{}/{}", c.setting_text(event.id, "script", ""), c.setting_text(event.id, "event", "")),
@@ -4273,6 +4324,47 @@ impl Compiler<'_> {
                     _ => {
                         let visible = self.input(next, "visible").and_then(|v| as_bool(next, v))?;
                         let _ = writeln!(code, "{indent}(drop (call $ui_show {handle} (i32.const {at}) (i32.const {len}) {visible}))");
+                    }
+                }
+            }
+            "focusInterface" | "setInterfaceStyle" | "setInterfaceClass" => {
+                let handle = self.target(next, Ok("(call $self_handle)"))?;
+                let element = self.setting_text(next, "element", "Start");
+                if element.trim().is_empty() {
+                    return Err(Problem::on(next, "name the element"));
+                }
+                let (at, len) = self.text(element.as_bytes());
+                match n.kind.as_str() {
+                    "focusInterface" => {
+                        let _ = writeln!(code, "{indent}(drop (call $ui_focus {handle} (i32.const {at}) (i32.const {len})))");
+                    }
+                    "setInterfaceStyle" => {
+                        let property = self.setting_text(next, "property", "background");
+                        if property.trim().is_empty() {
+                            return Err(Problem::on(next, "name the style property"));
+                        }
+                        let (property_at, property_len) = self.text(property.trim().as_bytes());
+                        let value = self.input(next, "value").and_then(|v| as_text(next, v))?;
+                        let _ = writeln!(
+                            code,
+                            "{indent}(call $ui_style {handle} (i32.const {at}) (i32.const {len}) (i32.const {property_at}) (i32.const {property_len}) {value})"
+                        );
+                    }
+                    _ => {
+                        let class = self.setting_text(next, "class", "selected");
+                        let mode = match self.setting_text(next, "change", "Add").as_str() {
+                            "Remove" => 0,
+                            "Only This" => 2,
+                            _ => 1,
+                        };
+                        if class.trim().is_empty() && mode != 2 {
+                            return Err(Problem::on(next, "name the class"));
+                        }
+                        let (class_at, class_len) = self.text(class.trim().as_bytes());
+                        let _ = writeln!(
+                            code,
+                            "{indent}(drop (call $ui_class {handle} (i32.const {at}) (i32.const {len}) (i32.const {class_at}) (i32.const {class_len}) (i32.const {mode})))"
+                        );
                     }
                 }
             }
@@ -5552,7 +5644,17 @@ fn event_scope(node: u32) -> String {
 fn is_event(kind: &str) -> bool {
     matches!(
         kind,
-        "init" | "start" | "update" | "message" | "keyPressed" | "actionPressed" | "actionReleased" | "timer" | "interfacePressed" | "interfaceChanged"
+        "init"
+            | "start"
+            | "update"
+            | "message"
+            | "keyPressed"
+            | "actionPressed"
+            | "actionReleased"
+            | "timer"
+            | "interfacePressed"
+            | "interfaceChanged"
+            | "interfaceFocused"
     ) || contact_message(kind).is_some()
         || kind == "eventStart"
         || kind == "componentEventStart"
@@ -5836,6 +5938,9 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "ui_remove" (func $ui_remove (param i32 i32 i32) (result i32)))
   (import "bayleaf" "ui_value" (func $ui_value (param i32 i32 i32) (result f64)))
   (import "bayleaf" "ui_text" (func $ui_text_get (param i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "ui_set_style" (func $ui_set_style (param i32 i32 i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "ui_class" (func $ui_class (param i32 i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "ui_focus" (func $ui_focus (param i32 i32 i32) (result i32)))
   (import "bayleaf" "character_walk" (func $character_walk (param i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "character_jump" (func $character_jump (param i32 f32) (result i32)))
   (import "bayleaf" "character_drop_through" (func $character_drop_through (param i32 f32) (result i32)))
@@ -6036,6 +6141,8 @@ const PRELUDE: &str = r#"(module
     (local.set $p (call $alloc (local.get $n)))
     (drop (call $ui_text_get (local.get $h) (local.get $np) (local.get $nl) (local.get $p) (local.get $n)))
     (call $mk (local.get $p) (local.get $n)))
+  (func $ui_style (param $h i32) (param $np i32) (param $nl i32) (param $pp i32) (param $pl i32) (param $t i64)
+    (drop (call $ui_set_style (local.get $h) (local.get $np) (local.get $nl) (local.get $pp) (local.get $pl) (call $tp (local.get $t)) (call $tl (local.get $t)))))
   (func $ui_remove_named (param $h i32) (param $t i64)
     (drop (call $ui_remove (local.get $h) (call $tp (local.get $t)) (call $tl (local.get $t)))))
   (func $join (param $a i64) (param $b i64) (result i64) (local $p i32)

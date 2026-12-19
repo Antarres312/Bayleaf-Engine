@@ -1,0 +1,22 @@
+{
+  "format": "bayleaf.interface",
+  "version": 7,
+  "root": {
+    "kind": "panel",
+    "name": "Screen",
+    "style": { "width": "100%", "height": "100%", "grow": 1, "opacity": 0.5, "visible": true },
+    "children": [
+      { "kind": "column", "name": "Hud", "style": { "gap": "8px" } },
+      {
+        "kind": "panel",
+        "name": "Inventory",
+        "style": { "position": "overlay", "anchor": "center", "offset": "-12px 4.5px", "layer": "2", "width": "50%" },
+        "children": [
+          { "kind": "panel", "name": "Slots", "style": { "columns": "4", "gap": "4px", "lineGap": "6px" } },
+          { "kind": "row", "name": "Tags", "style": { "wrap": "true", "gap": "2px" } },
+          { "kind": "image", "name": "Preview", "image": "ui/preview.png", "style": { "aspectRatio": "16/9", "layer": "-1" } }
+        ]
+      }
+    ]
+  }
+}

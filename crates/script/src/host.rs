@@ -1443,6 +1443,12 @@ impl ScriptHost {
         std::mem::take(&mut self.timings)
     }
 
+    /// Sends the scripts of `to` a message with the next ones delivered (after the next step, or
+    /// with a message sent now), as a script's `send` does: for what the engine does after a step.
+    pub fn queue(&mut self, to: StableId, name: &str, value: f32) {
+        self.messages.push(Message { to: Some(to), name: name.to_owned(), value, args: Arc::from([]), script: None, from: None });
+    }
+
     /// Sends the scripts of `to` a message now (a button of the Inspector, `play.message`).
     pub fn send(&mut self, scene: &mut Scene, to: StableId, name: &str, value: f32, time: f64, input: &Arc<Input>) {
         self.messages.push(Message { to: Some(to), name: name.to_owned(), value, args: Arc::from([]), script: None, from: None });
@@ -4563,6 +4569,40 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 interface_request(&mut caller, "ui_show", handle, (name_ptr, name_len), crate::InterfaceChange::Visible(visible != 0))
             },
         )?;
+        linker.func_wrap(
+            "bayleaf",
+            "ui_set_style",
+            |mut caller: Caller<'_, HostState>,
+             handle: i32,
+             name_ptr: i32,
+             name_len: i32,
+             property_ptr: i32,
+             property_len: i32,
+             value_ptr: i32,
+             value_len: i32|
+             -> Result<i32, Error> {
+                let property = read_text(&mut caller, property_ptr, property_len, 64).map_err(|m| fault(&mut caller, format!("ui_set_style: {m}")))?;
+                let value = read_text(&mut caller, value_ptr, value_len, 128).map_err(|m| fault(&mut caller, format!("ui_set_style: {m}")))?;
+                interface_request(&mut caller, "ui_set_style", handle, (name_ptr, name_len), crate::InterfaceChange::Style { property, value })
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "ui_class",
+            |mut caller: Caller<'_, HostState>, handle: i32, name_ptr: i32, name_len: i32, class_ptr: i32, class_len: i32, mode: i32| -> Result<i32, Error> {
+                let class = read_text(&mut caller, class_ptr, class_len, 64).map_err(|m| fault(&mut caller, format!("ui_class: {m}")))?;
+                let change = match mode {
+                    0 => crate::ClassChange::Remove,
+                    1 => crate::ClassChange::Add,
+                    2 => crate::ClassChange::Only,
+                    _ => return Err(fault(&mut caller, format!("ui_class: mode {mode} is not 0 (remove), 1 (add) or 2 (only this class)"))),
+                };
+                interface_request(&mut caller, "ui_class", handle, (name_ptr, name_len), crate::InterfaceChange::Class { class, change })
+            },
+        )?;
+        linker.func_wrap("bayleaf", "ui_focus", |mut caller: Caller<'_, HostState>, handle: i32, name_ptr: i32, name_len: i32| -> Result<i32, Error> {
+            interface_request(&mut caller, "ui_focus", handle, (name_ptr, name_len), crate::InterfaceChange::Focus)
+        })?;
         for (name, stop) in [("sound_play", false), ("sound_stop", true)] {
             linker.func_wrap("bayleaf", name, move |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
                 let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {

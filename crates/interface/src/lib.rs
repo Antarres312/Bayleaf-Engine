@@ -16,7 +16,10 @@ mod layout;
 mod style;
 
 pub use layout::{Placed, Rect, STICK_DEAD_ZONE, TextMeasure, layout, mirror, mirror_slices, nine_slices, stick_value};
-pub use style::{Align, Color, Direction, Justify, Length, PROPERTIES, Rule, STYLE_EXTENSION, STYLE_FORMAT, Style, StyleSheet, TextAlign};
+pub use style::{
+    Align, Color, Direction, Justify, Length, MAX_COLUMNS, MAX_LAYER, PROPERTIES, Rule, STYLE_EXTENSION, STYLE_FORMAT, Style, StyleSheet, TextAlign,
+    check_property,
+};
 
 pub const LAYOUT_FORMAT: &str = "bayleaf.interface";
 pub const LAYOUT_EXTENSION: &str = "bui";
@@ -26,8 +29,11 @@ pub const LAYOUT_EXTENSION: &str = "bui";
 /// file holding one is written as version 4; version 5 adds choosing a font (`fontFamily`,
 /// `fontWeight`, `italic`), and a file that chooses one is written as version 5; version 6 adds
 /// `mirrorInRtl`, and a file that sets it is written as version 6; version 7 lets an image element
-/// show a Camera Picture (`image` naming a `.bpicture`), and a file with one is written as version 7.
-pub const VERSION: u32 = 7;
+/// show a Camera Picture (`image` naming a `.bpicture`), and a file with one is written as version 7;
+/// version 8 adds arranging children past one line (`wrap`, `columns`, `lineGap`), overlays
+/// (`position`, `anchor`, `offset`), a draw order (`layer`) and `aspectRatio`, and a file setting
+/// one is written as version 8.
+pub const VERSION: u32 = 8;
 /// The first version with the `slices` style property.
 pub(crate) const SLICES_VERSION: u32 = 3;
 /// The first version with on-screen controls.
@@ -38,6 +44,8 @@ pub(crate) const FONTS_VERSION: u32 = 5;
 pub(crate) const MIRROR_VERSION: u32 = 6;
 /// The first version whose images may be Camera Pictures.
 pub(crate) const PICTURE_VERSION: u32 = 7;
+/// The first version with wrapping, grids, overlays, layers and aspect ratios.
+pub(crate) const ARRANGEMENT_VERSION: u32 = 8;
 /// The file extension of Camera Pictures (`bayleaf_assets::picture`), which an image element may show.
 pub const PICTURE_EXTENSION: &str = "bpicture";
 /// Most elements in one layout.
@@ -193,7 +201,7 @@ pub struct Element {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub bind: String,
     /// Its own style, applied last: property name to value.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "style::loose_map")]
     pub style: BTreeMap<String, String>,
     /// On a part: the text shown by named elements inside it, by their name in the part, instead
     /// of the part's own (a character card's name, say, different where each card is used).
@@ -297,12 +305,15 @@ impl Layout {
 
     /// The file's text; a layout whose elements use `slices` is written as at least version 3, one
     /// holding an on-screen control as at least version 4, one whose elements choose a font as
-    /// at least version 5, one whose elements set `mirrorInRtl` as at least version 6, and one with
-    /// an image showing a Camera Picture as version 7, so an editor that cannot read them says the
-    /// file is newer.
+    /// at least version 5, one whose elements set `mirrorInRtl` as at least version 6, one with
+    /// an image showing a Camera Picture as at least version 7, and one whose elements wrap, lay a
+    /// grid, lie over their parent, set a layer or an aspect ratio as version 8, so an editor that
+    /// cannot read them says the file is newer.
     pub fn to_text(&self) -> String {
         let elements = self.root.walk();
-        let needed = if elements.iter().any(|e| e.shows_picture()) {
+        let needed = if elements.iter().any(|e| e.style.keys().any(|p| style::is_arrangement_property(p))) {
+            ARRANGEMENT_VERSION
+        } else if elements.iter().any(|e| e.shows_picture()) {
             PICTURE_VERSION
         } else if elements.iter().any(|e| e.style.contains_key(style::MIRROR_PROPERTY)) {
             MIRROR_VERSION

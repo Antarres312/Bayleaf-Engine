@@ -104,6 +104,28 @@ pub enum InterfaceChange {
     },
     /// The element goes, with what it holds.
     Remove,
+    /// One style property of the element set over what its files say (an empty value puts back
+    /// what they say).
+    Style {
+        property: String,
+        value: String,
+    },
+    /// A class added to the element, taken off it, or made its only one (none when empty).
+    Class {
+        class: String,
+        change: ClassChange,
+    },
+    /// The keyboard and gamepad focus moved to the element; its scripts hear `focused:<name>`.
+    Focus,
+}
+
+/// How [`InterfaceChange::Class`] changes an element's classes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClassChange {
+    Add,
+    Remove,
+    /// The element has this class only (none when the class is empty).
+    Only,
 }
 
 /// What a script asks of a Cutscene Player (`cutscene_*` host functions), done after the step.

@@ -16,7 +16,7 @@ pub const STYLE_EXTENSION: &str = "bstyle";
 pub const MAX_RULES: usize = 1024;
 
 /// Every style property, with a value to start from when one is added.
-pub const PROPERTIES: [(&str, &str); 30] = [
+pub const PROPERTIES: [(&str, &str); 38] = [
     ("direction", "row"),
     ("gap", "8px"),
     ("padding", "8px"),
@@ -47,6 +47,14 @@ pub const PROPERTIES: [(&str, &str); 30] = [
     ("pointer", "pass"),
     ("slices", "8px"),
     ("mirrorInRtl", "true"),
+    ("wrap", "true"),
+    ("columns", "4"),
+    ("lineGap", "8px"),
+    ("position", "overlay"),
+    ("anchor", "center"),
+    ("offset", "0px 0px"),
+    ("layer", "1"),
+    ("aspectRatio", "1"),
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -67,7 +75,22 @@ pub struct Rule {
     pub class: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(deserialize_with = "loose_map")]
     pub set: BTreeMap<String, String>,
+}
+
+/// A map of style properties to their values, as written: each value text, or a plain number or
+/// `true`/`false`, which reads as the text it is written as (`"grow": 1` is `"grow": "1"`).
+pub(crate) fn loose_map<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error> {
+    let raw = BTreeMap::<String, serde_json::Value>::deserialize(deserializer)?;
+    raw.into_iter()
+        .map(|(property, value)| match value {
+            serde_json::Value::String(text) => Ok((property, text)),
+            serde_json::Value::Number(number) => Ok((property, number.to_string())),
+            serde_json::Value::Bool(flag) => Ok((property, flag.to_string())),
+            _ => Err(serde::de::Error::custom(format!("{property}: a style value is text, a number or true/false"))),
+        })
+        .collect()
 }
 
 impl StyleSheet {
@@ -82,10 +105,13 @@ impl StyleSheet {
     }
 
     /// The file's text; rules that set `slices` make it at least version 3, rules picking an
-    /// on-screen control's kind at least version 4, rules choosing a font at least version 5, and
-    /// rules setting `mirrorInRtl` at least version 6.
+    /// on-screen control's kind at least version 4, rules choosing a font at least version 5,
+    /// rules setting `mirrorInRtl` at least version 6, and rules setting wrapping, a grid, an
+    /// overlay or an aspect ratio version 8.
     pub fn to_text(&self) -> String {
-        let needed = if self.rules.iter().any(|r| r.set.contains_key(MIRROR_PROPERTY)) {
+        let needed = if self.rules.iter().any(|r| r.set.keys().any(|p| is_arrangement_property(p))) {
+            crate::ARRANGEMENT_VERSION
+        } else if self.rules.iter().any(|r| r.set.contains_key(MIRROR_PROPERTY)) {
             crate::MIRROR_VERSION
         } else if self.rules.iter().any(|r| r.set.keys().any(|p| is_font_property(p))) {
             crate::FONTS_VERSION
@@ -239,6 +265,28 @@ pub struct Style {
     /// An image that points one way (an arrow, a hand): drawn as in a mirror while the game plays
     /// in a language read from right to left, as the interface around it is.
     pub mirror_in_rtl: bool,
+    /// A row or column whose children go on to the next line when the line is full (a list never
+    /// wraps: it scrolls).
+    pub wrap: bool,
+    /// More than 0: the children are laid in a grid of this many columns, left to right and then
+    /// down, each column the same width.
+    pub columns: u16,
+    /// The room between the lines of a wrapping box and between a grid's rows; `gap` when `None`.
+    pub line_gap: Option<f32>,
+    /// Out of its parent's flow, over the parent's inner box (`position: overlay`), placed by
+    /// `anchor` and `offset`.
+    pub overlay: bool,
+    /// Where an overlay sits in its parent's inner box: 0, 0.5 or 1 across (left, middle, right)
+    /// and down (top, middle, bottom).
+    pub anchor: [f32; 2],
+    /// How far an overlay is moved from its anchor: right and down, in points.
+    pub offset: [f32; 2],
+    /// Its draw order among its siblings: higher draws over lower; at the same layer, children in
+    /// the flow first, then overlays, each in file order.
+    pub layer: i32,
+    /// Width over height, kept as the box's size changes: its width is worked out first and its
+    /// height follows, unless only its height is set, when its width follows.
+    pub aspect_ratio: Option<f32>,
 }
 
 const WHITE: Color = Color([255, 255, 255, 255]);
@@ -279,6 +327,14 @@ impl Style {
             slices: [0.0; 4],
             slice_size: [0.0; 4],
             mirror_in_rtl: false,
+            wrap: false,
+            columns: 0,
+            line_gap: None,
+            overlay: false,
+            anchor: [0.0, 0.0],
+            offset: [0.0, 0.0],
+            layer: 0,
+            aspect_ratio: None,
         };
         match kind {
             Kind::Row => style.direction = Direction::Row,
@@ -412,6 +468,38 @@ impl Style {
                 (self.slices, self.slice_size) = (slices, slices);
             }
             MIRROR_PROPERTY => self.mirror_in_rtl = keyword(value, &[("true", true), ("false", false)])?,
+            "wrap" => self.wrap = keyword(value, &[("true", true), ("false", false)])?,
+            "columns" => {
+                self.columns =
+                    value.parse::<u16>().ok().filter(|n| *n <= MAX_COLUMNS).ok_or_else(|| format!("{value:?} is a whole number from 0 to {MAX_COLUMNS}"))?;
+            }
+            "lineGap" => self.line_gap = Some(px(value)?),
+            "position" => self.overlay = keyword(value, &[("flow", false), ("overlay", true)])?,
+            "anchor" => {
+                self.anchor = keyword(
+                    value,
+                    &[
+                        ("topLeft", [0.0, 0.0]),
+                        ("top", [0.5, 0.0]),
+                        ("topRight", [1.0, 0.0]),
+                        ("left", [0.0, 0.5]),
+                        ("center", [0.5, 0.5]),
+                        ("right", [1.0, 0.5]),
+                        ("bottomLeft", [0.0, 1.0]),
+                        ("bottom", [0.5, 1.0]),
+                        ("bottomRight", [1.0, 1.0]),
+                    ],
+                )?;
+            }
+            "offset" => self.offset = offset(value)?,
+            "layer" => {
+                self.layer = value
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|n| n.abs() <= MAX_LAYER)
+                    .ok_or_else(|| format!("{value:?} is a whole number from -{MAX_LAYER} to {MAX_LAYER}"))?;
+            }
+            "aspectRatio" => self.aspect_ratio = aspect_ratio(value)?,
             other => return Err(format!("{other:?} is not a style property; see the list in docs/interface.md")),
         }
         Ok(())
@@ -419,7 +507,7 @@ impl Style {
 }
 
 /// Whether `value` is a valid value of `property`.
-pub(crate) fn check_property(property: &str, value: &str) -> Result<(), String> {
+pub fn check_property(property: &str, value: &str) -> Result<(), String> {
     if value.len() > 128 {
         return Err(format!("{property}: a value is at most 128 characters"));
     }
@@ -429,6 +517,46 @@ pub(crate) fn check_property(property: &str, value: &str) -> Result<(), String> 
 /// The style property that mirrors a pointing image for languages read from right to left
 /// (version 6).
 pub(crate) const MIRROR_PROPERTY: &str = "mirrorInRtl";
+
+/// Most columns of a grid.
+pub const MAX_COLUMNS: u16 = 64;
+/// The highest layer (and, below 0, the lowest).
+pub const MAX_LAYER: i32 = 100;
+
+/// Whether a style property arranges children past one line: wrapping, a grid, an overlay, a
+/// draw order or an aspect ratio (version 8).
+pub(crate) fn is_arrangement_property(property: &str) -> bool {
+    matches!(property, "wrap" | "columns" | "lineGap" | "position" | "anchor" | "offset" | "layer" | "aspectRatio")
+}
+
+/// An overlay's offset: two lengths in points, across (right) then down, each from -10000px to
+/// 10000px; one sets both.
+fn offset(value: &str) -> Result<[f32; 2], String> {
+    let signed = |part: &str| {
+        part.strip_suffix("px")
+            .and_then(number)
+            .filter(|n| n.abs() <= 10_000.0)
+            .ok_or_else(|| format!("{value:?} is one or two lengths like 12px -4px, across then down"))
+    };
+    let parts: Vec<f32> = value.split_whitespace().map(signed).collect::<Result<_, _>>()?;
+    match parts.as_slice() {
+        [both] => Ok([*both, *both]),
+        [across, down] => Ok([*across, *down]),
+        _ => Err(format!("{value:?} is one or two lengths like 12px -4px, across then down")),
+    }
+}
+
+/// `auto` (none), a number (`1.5`) or a share (`16/9`): width over height, from 0.01 to 100.
+fn aspect_ratio(value: &str) -> Result<Option<f32>, String> {
+    if value == "auto" {
+        return Ok(None);
+    }
+    let ratio = match value.split_once('/') {
+        Some((w, h)) => number(w.trim()).zip(number(h.trim())).filter(|(_, h)| *h > 0.0).map(|(w, h)| w / h),
+        None => number(value),
+    };
+    ratio.filter(|r| (0.01..=100.0).contains(r)).map(Some).ok_or_else(|| format!("{value:?} is auto, or width over height like 1, 1.5 or 16/9 (0.01 to 100)"))
+}
 
 /// Whether a style property chooses the font (version 5).
 pub(crate) fn is_font_property(property: &str) -> bool {

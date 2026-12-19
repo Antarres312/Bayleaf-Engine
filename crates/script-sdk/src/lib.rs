@@ -1009,8 +1009,8 @@ impl Object {
     }
 
     /// Sets the text of the element named `element` in the object's Interface, after this step.
-    /// Buttons send the object's scripts `pressed:<name>`, and toggles, sliders and text fields
-    /// `changed:<name>` with their new value.
+    /// Buttons send the object's scripts `pressed:<name>`, toggles, sliders and text fields
+    /// `changed:<name>` with their new value, and an element the focus moves to `focused:<name>`.
     pub fn set_interface_text(self, element: &str, text: &str) -> bool {
         abi::ui_set_text(self.0, element, text)
     }
@@ -1048,6 +1048,38 @@ impl Object {
     /// is empty.
     pub fn show_interface(self, element: &str, visible: bool) -> bool {
         abi::ui_show(self.0, element, visible)
+    }
+
+    /// Sets one style property of the element named `element` in the object's Interface, after
+    /// this step, over what its layout and style files say (`"background"`, `"#ffb000"`); an empty
+    /// `value` puts back what they say. A property or value that does not read is an error in the
+    /// console.
+    pub fn set_interface_style(self, element: &str, property: &str, value: &str) -> bool {
+        abi::ui_set_style(self.0, element, property, value)
+    }
+
+    /// Adds the class `class` to an element of the object's Interface, after this step, so the
+    /// style rules of that class apply to it.
+    pub fn add_interface_class(self, element: &str, class: &str) -> bool {
+        abi::ui_class(self.0, element, class, 1)
+    }
+
+    /// Takes the class `class` off an element of the object's Interface, after this step.
+    pub fn remove_interface_class(self, element: &str, class: &str) -> bool {
+        abi::ui_class(self.0, element, class, 0)
+    }
+
+    /// Makes `class` the only class of an element of the object's Interface (none when empty),
+    /// after this step.
+    pub fn set_interface_class(self, element: &str, class: &str) -> bool {
+        abi::ui_class(self.0, element, class, 2)
+    }
+
+    /// Moves the keyboard and gamepad focus of the object's Interface to the element named
+    /// `element`, after this step; the object's scripts then hear `focused:<name>`, as they do
+    /// when the player moves the focus.
+    pub fn focus_interface(self, element: &str) -> bool {
+        abi::ui_focus(self.0, element)
     }
 
     /// Plays its Audio Source after this step; false when this call asked too often.

@@ -62,6 +62,12 @@ pub struct GameInterfaces {
     screen_next: BTreeMap<String, bayleaf_engine::script::ScreenControl>,
     /// The project's fonts, registered with egui.
     fonts: crate::game_fonts::GameFonts,
+    /// By object: how many times scripts and commands had moved its interface's focus when it
+    /// was last followed here (`InterfaceState::focus_asked`).
+    focus_followed: HashMap<StableId, u64>,
+    /// The named element the focus was on last frame, by object, to tell the scripts when the
+    /// player moves it.
+    focus_before: Option<(StableId, String)>,
 }
 
 /// The finger number the mouse takes when it stands in for one.
@@ -367,11 +373,17 @@ pub(crate) fn show_list(
     let painter = ui.painter_at(area);
     // The controls drawn, in order, for the D-pad to move the focus between.
     let mut controls: Vec<(egui::Id, egui::Rect)> = Vec::new();
+    // The named elements the focus can be on, by object, and the focus scripts asked for.
+    let mut focusable: Vec<(StableId, String, egui::Id)> = Vec::new();
+    let mut asked: Vec<(StableId, Option<String>, u64)> = Vec::new();
     let touch_device = session.touch_device();
     for (object, component) in list {
         let state = session.interface_state(object);
         if !state.and_then(|s| s.visible).unwrap_or(component.visible) {
             continue;
+        }
+        if let Some(state) = state.filter(|s| interactive && s.focus_asked != cache.focus_followed.get(&object).copied().unwrap_or(0)) {
+            asked.push((object, state.focus.clone(), state.focus_asked));
         }
         let loaded = match cache.load(&base, &component.layout) {
             Ok(loaded) => loaded,
@@ -443,8 +455,12 @@ pub(crate) fn show_list(
             let drawing = Drawing { painter: &painter, area, object, base: &base, interactive, language: &language, right_to_left };
             draw(ui, &drawing, index, item, cache, &mut inputs);
             let answers = (item.element.kind.is_control() || !item.element.on_click.is_empty()) && item.element.kind != bayleaf_interface::Kind::TextField;
+            let id = ui.scope_id().with(("game interface", object, index));
             if interactive && answers && item.clip.w > 0.0 && item.clip.h > 0.0 {
-                controls.push((ui.scope_id().with(("game interface", object, index)), to_screen(item.clip, area)));
+                controls.push((id, to_screen(item.clip, area)));
+            }
+            if interactive && !item.element.name.is_empty() && (answers || item.element.kind == bayleaf_interface::Kind::TextField) {
+                focusable.push((object, item.element.name.clone(), id));
             }
             // A list that holds more than it shows scrolls under the wheel, with a bar along its side.
             if let Some([offset, most]) = item.scroll {
@@ -469,6 +485,7 @@ pub(crate) fn show_list(
         }
     }
     pad_focus(ui, cache.pad_pressed(), &controls);
+    follow_focus(ui, cache, &focusable, &asked, |object, name| session.interface_state(object).and_then(|s| s.focus.as_deref()) == Some(name), &mut inputs);
     for (object, element, input) in inputs {
         if let Err(problem) = session.interface_input(object, &element, input) {
             problems.push(problem);
@@ -484,6 +501,36 @@ pub(crate) fn show_list(
         painter.galley(at, galley, t.on_warning);
     }
     blocked
+}
+
+/// Keeps the focus and the interfaces' own say of it together: the focus moves to the element a
+/// script or a command asked for (`asked`: by object, the element and how many times it was asked),
+/// and when the player moves it to a named element (`focusable`) that the interface does not yet
+/// say has it (`said`), its scripts hear `focused:<name>`.
+fn follow_focus(
+    ui: &egui::Ui,
+    cache: &mut GameInterfaces,
+    focusable: &[(StableId, String, egui::Id)],
+    asked: &[(StableId, Option<String>, u64)],
+    said: impl Fn(StableId, &str) -> bool,
+    inputs: &mut Vec<(StableId, String, Input)>,
+) {
+    let focused = ui.memory(|m| m.focused());
+    let now = focused.and_then(|f| focusable.iter().find(|(_, _, id)| *id == f)).map(|(object, name, _)| (*object, name.clone()));
+    if now != cache.focus_before {
+        if let Some((object, name)) = &now
+            && !said(*object, name)
+        {
+            inputs.push((*object, name.clone(), Input::Focused));
+        }
+        cache.focus_before.clone_from(&now);
+    }
+    for (object, name, count) in asked {
+        if let Some((_, _, id)) = focusable.iter().find(|(o, n, _)| o == object && Some(n) == name.as_ref()) {
+            ui.memory_mut(|m| m.request_focus(*id));
+        }
+        cache.focus_followed.insert(*object, *count);
+    }
 }
 
 /// Moves the focus to the control the D-pad points at from the focused one (the nearest along
@@ -906,7 +953,9 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
             if interactive {
                 let key = (object, element.name.clone());
                 let text = cache.typing.entry(key).or_insert_with(|| element.text.clone());
-                let edit = egui::TextEdit::singleline(text).frame(egui::Frame::NONE).font(font).text_color(fade(style.color)).desired_width(inner.width());
+                // Its id is the element's, so the focus scripts move reaches it.
+                let edit =
+                    egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).font(font).text_color(fade(style.color)).desired_width(inner.width());
                 let typed = ui.put(inner, edit);
                 ui.ctx().accesskit_node_builder(typed.id, |node| node.set_label(label.clone()));
                 if typed.changed() {

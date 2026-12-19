@@ -523,6 +523,12 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   the project, the editor sets Type from its kind, and the pin changes with it (graph version 12;
   older files' Interface Text and Set Interface Text open as these nodes of text, and the Add Node
   search still finds them by those names).
+  **On Interface Focused** runs when the keyboard and gamepad focus moves to the element named in
+  Element (by the player, a script or a command); **Focus Interface Element** moves it there after
+  the step. **Set Interface Style** sets one style property (Property, as style files name it) of an
+  element to its Value input over what the files say (an empty Value puts it back), and **Set
+  Interface Class** adds the class in Class, takes it off, or makes it the element's only one
+  (Change: Add, Remove, Only This), so a selected slot can be marked by a class rule.
 - **Gamepad Stick**, **Gamepad Trigger** and **Gamepad Button Held** read the first connected gamepad
   (see `docs/script-abi.md` for the button names). **Vibrate Gamepad** makes it vibrate (Strong and
   Weak, 0 to 1, for Seconds), where **Gamepad Can Vibrate** says it can.

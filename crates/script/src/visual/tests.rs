@@ -852,6 +852,14 @@ fn every_node_kind_compiles_and_runs() {
     b.link(show, "then", add, "run");
     let remove_element = b.node("removeInterfaceElement", json!({}));
     b.link(add, "then", remove_element, "run");
+    // Focus, style and classes, and hearing where the focus went.
+    let focused = b.node("interfaceFocused", json!({ "element": "Slot0" }));
+    let restyle = b.node("setInterfaceStyle", json!({ "element": "Slot0", "property": "borderColor" }));
+    b.link(focused, "then", restyle, "run");
+    let reclass = b.node("setInterfaceClass", json!({ "element": "Slot0", "class": "selected", "change": "Only This" }));
+    b.link(restyle, "then", reclass, "run");
+    let focus = b.node("focusInterface", json!({ "element": "Slot1" }));
+    b.link(reclass, "then", focus, "run");
     // Reading the interface: a value and a text, logged.
     let read_value = b.node("interfaceValue", json!({ "element": "Volume" }));
     let read_text = b.node("interfaceValue", json!({ "element": "Name", "type": "Text" }));

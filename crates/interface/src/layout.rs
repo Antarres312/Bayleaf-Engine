@@ -1,7 +1,10 @@
-//! Flexible boxes, one line each: a box lays its children along its direction with a gap, gives
-//! the room left over to those that grow (or takes it from those that shrink when there is too
-//! little), and places them across by `alignItems` (or their own `alignSelf`). Sizes are fixed
-//! (`px`), shares of the parent's inner size (`%`), or `auto`: what the content needs. Hidden
+//! Flexible boxes: a box lays its children along its direction with a gap, gives the room left
+//! over to those that grow (or takes it from those that shrink when there is too little), and
+//! places them across by `alignItems` (or their own `alignSelf`). A box that wraps breaks its
+//! children into lines that each do so; a box with `columns` lays them in a grid instead. A child
+//! with `position: overlay` is out of the flow, over its parent's inner box at its anchor and
+//! offset, and children draw by their `layer`. Sizes are fixed (`px`), shares of the parent's inner
+//! size (`%`), or `auto`: what the content needs, an aspect ratio tying one to the other. Hidden
 //! elements take no room. The same layout and screen size always give the same places.
 
 use crate::style::{Align, Direction, Justify, Length, Style, StyleSheet};
@@ -194,6 +197,12 @@ fn scale_style(style: &mut Style, scale: f32) {
     for s in &mut style.slice_size {
         *s *= scale;
     }
+    if let Some(gap) = &mut style.line_gap {
+        *gap *= scale;
+    }
+    for o in &mut style.offset {
+        *o *= scale;
+    }
 }
 
 /// A length against its parent's size along the same axis; `None` for `auto` (or a share of an
@@ -227,11 +236,28 @@ fn pad_h(style: &Style) -> f32 {
     style.padding[0] + style.padding[2] + style.border_width * 2.0
 }
 
-/// What a node needs, padding included, when `width` points are there for it (to wrap text in).
-fn content_size(node: &Node<'_>, width: Option<f32>, measure: &dyn TextMeasure) -> [f32; 2] {
+/// The children laid out in `node`'s flow: all but those lying over it.
+fn flow<'n, 'a>(node: &'n Node<'a>) -> Vec<&'n Node<'a>> {
+    node.children.iter().filter(|c| !c.style.overlay).collect()
+}
+
+/// The room between lines of a wrapping box and between a grid's rows.
+fn line_gap(style: &Style) -> f32 {
+    style.line_gap.unwrap_or(style.gap)
+}
+
+/// Whether a box breaks its children into lines: a wrapping row or column (a list scrolls instead).
+fn wraps(node: &Node<'_>) -> bool {
+    node.style.wrap && node.style.columns == 0 && node.element.kind != Kind::List
+}
+
+/// What a node needs, padding included, when `width` points are there for it (to wrap text in)
+/// and, for a column that wraps, `height` points.
+fn content_size(node: &Node<'_>, width: Option<f32>, height: Option<f32>, measure: &dyn TextMeasure) -> [f32; 2] {
     let style = &node.style;
     let e = node.element;
     let inner_width = width.map(|w| (w - pad_w(style)).max(0.0));
+    let inner_height = height.map(|h| (h - pad_h(style)).max(0.0));
     let line = style.font_size * 1.25;
     let inner = match e.kind {
         Kind::Text => measure.text(&e.text, style, inner_width),
@@ -247,20 +273,37 @@ fn content_size(node: &Node<'_>, width: Option<f32>, measure: &dyn TextMeasure) 
         // A part left in place (one that could not be read) takes no room.
         Kind::Slider | Kind::Progress | Kind::Part | Kind::Stick | Kind::ScreenButton => [0.0, 0.0],
         Kind::Panel | Kind::Row | Kind::Column | Kind::List => {
+            let children = flow(node);
             let row = style.direction == Direction::Row;
-            let (mut main, mut cross) = (0.0f32, 0.0f32);
-            for (i, child) in node.children.iter().enumerate() {
-                let [w, h] = outer_size(child, if row { None } else { inner_width }, inner_width.unwrap_or(0.0), 0.0, measure);
-                let (m, c) = if row { (w, h) } else { (h, w) };
-                main += m + if i > 0 { style.gap } else { 0.0 };
-                cross = cross.max(c);
+            if style.columns > 0 {
+                grid_extent(node, &children, inner_width, measure)
+            } else if wraps(node) && (if row { inner_width.is_some() } else { inner_height.is_some() }) {
+                let inner = Rect { x: 0.0, y: 0.0, w: inner_width.unwrap_or(0.0), h: inner_height.unwrap_or(0.0) };
+                let lines = break_lines(node, &children, inner, measure);
+                let (mut main, mut cross) = (0.0f32, 0.0f32);
+                for (i, line) in lines.iter().enumerate() {
+                    let kids: Vec<&Node<'_>> = line.iter().map(|i| children[*i]).collect();
+                    let sizes = shared_sizes(node, &kids, inner, measure);
+                    let length = sizes.iter().map(|s| s[0]).sum::<f32>() + style.gap * kids.len().saturating_sub(1) as f32;
+                    main = main.max(length);
+                    cross += sizes.iter().fold(0.0f32, |most, s| most.max(s[1])) + if i > 0 { line_gap(style) } else { 0.0 };
+                }
+                if row { [main, cross] } else { [cross, main] }
+            } else {
+                let (mut main, mut cross) = (0.0f32, 0.0f32);
+                for (i, child) in children.iter().enumerate() {
+                    let [w, h] = outer_size(child, if row { None } else { inner_width }, inner_width.unwrap_or(0.0), 0.0, measure);
+                    let (m, c) = if row { (w, h) } else { (h, w) };
+                    main += m + if i > 0 { style.gap } else { 0.0 };
+                    cross = cross.max(c);
+                }
+                // A row given a width wraps its text there, and is as tall as the tallest child then.
+                if let (true, Some(width)) = (row, inner_width) {
+                    let shared = shared_sizes(node, &children, Rect { x: 0.0, y: 0.0, w: width, h: 0.0 }, measure);
+                    cross = shared.iter().fold(0.0, |most, s| most.max(s[1]));
+                }
+                if row { [main, cross] } else { [cross, main] }
             }
-            // A row given a width wraps its text there, and is as tall as the tallest child then.
-            if let (true, Some(width)) = (row, inner_width) {
-                let shared = shared_sizes(node, Rect { x: 0.0, y: 0.0, w: width, h: 0.0 }, measure);
-                cross = shared.iter().fold(0.0, |most, s| most.max(s[1]));
-            }
-            if row { [main, cross] } else { [cross, main] }
         }
     };
     [inner[0] + pad_w(style), inner[1] + pad_h(style)]
@@ -274,7 +317,8 @@ fn shrink(node: &Node<'_>, row: bool) -> f32 {
     if !row && holds_text && node.style.height == Length::Auto { 0.0 } else { node.style.shrink }
 }
 
-/// A child's size before growing and shrinking: fixed, a share of the parent, or its content.
+/// A child's size before growing and shrinking: fixed, a share of the parent, or its content. With
+/// an aspect ratio, the height follows the width, unless only the height is set.
 fn outer_size(node: &Node<'_>, width: Option<f32>, parent_w: f32, parent_h: f32, measure: &dyn TextMeasure) -> [f32; 2] {
     // A share of a size not known yet counts as `auto`.
     let known = |length: Length, parent: f32| match length {
@@ -283,21 +327,25 @@ fn outer_size(node: &Node<'_>, width: Option<f32>, parent_w: f32, parent_h: f32,
     };
     let fixed_w = known(node.style.width, parent_w);
     let fixed_h = known(node.style.height, parent_h);
-    let content = content_size(node, fixed_w.or(width), measure);
-    [clamp(fixed_w.unwrap_or(content[0]), &node.style, parent_w, true), clamp(fixed_h.unwrap_or(content[1]), &node.style, parent_h, false)]
+    let content = content_size(node, fixed_w.or(width), fixed_h, measure);
+    let mut w = clamp(fixed_w.unwrap_or(content[0]), &node.style, parent_w, true);
+    let mut h = clamp(fixed_h.unwrap_or(content[1]), &node.style, parent_h, false);
+    if let Some(ratio) = node.style.aspect_ratio {
+        if fixed_h.is_some() && fixed_w.is_none() {
+            w = clamp(h * ratio, &node.style, parent_w, true);
+        } else if fixed_h.is_none() {
+            h = clamp(w / ratio, &node.style, parent_h, false);
+        }
+    }
+    [w, h]
 }
 
-/// Each child's size along `node` and across it, inside `inner`: its own size, then the room left
-/// over shared by `grow` or the room missing given up by `shrink`, inside the sizes each allows.
-/// Across a row, text is measured again at the width it is given, so text that wraps there makes
-/// its row as tall as its lines.
-fn shared_sizes(node: &Node<'_>, inner: Rect, measure: &dyn TextMeasure) -> Vec<[f32; 2]> {
+/// Each child's own size along `node` and across it, inside `inner`, before the room left over is
+/// shared.
+fn own_sizes(node: &Node<'_>, children: &[&Node<'_>], inner: Rect, measure: &dyn TextMeasure) -> Vec<[f32; 2]> {
     let style = &node.style;
     let row = style.direction == Direction::Row;
-    let inner_main = if row { inner.w } else { inner.h };
-    // Each child's size along the box and across it, before the room left over is shared.
-    let mut sizes: Vec<[f32; 2]> = node
-        .children
+    children
         .iter()
         .map(|child| {
             let stretch = child.style.align_self.unwrap_or(style.align_items) == Align::Stretch;
@@ -309,37 +357,205 @@ fn shared_sizes(node: &Node<'_>, inner: Rect, measure: &dyn TextMeasure) -> Vec<
             } else {
                 None
             };
-            let [w, h] = outer_size(child, width, inner.w, inner.h, measure);
+            let [mut w, mut h] = outer_size(child, width, inner.w, inner.h, measure);
+            // Stretched across a column, a box keeping its aspect ratio is as tall as that width makes it.
+            if let Some(ratio) = child.style.aspect_ratio
+                && !row
+                && stretch
+                && child.style.width == Length::Auto
+                && child.style.height == Length::Auto
+            {
+                w = clamp(inner.w, &child.style, inner.w, true);
+                h = clamp(w / ratio, &child.style, inner.h, false);
+            }
             if row { [w, h] } else { [h, w] }
         })
-        .collect();
+        .collect()
+}
+
+/// Each child's size along `node` and across it, inside `inner`: its own size, then the room left
+/// over shared by `grow` or the room missing given up by `shrink`, inside the sizes each allows.
+/// Across a row, text is measured again at the width it is given, so text that wraps there makes
+/// its row as tall as its lines. `children` are one line's.
+fn shared_sizes(node: &Node<'_>, children: &[&Node<'_>], inner: Rect, measure: &dyn TextMeasure) -> Vec<[f32; 2]> {
+    let style = &node.style;
+    let row = style.direction == Direction::Row;
+    let inner_main = if row { inner.w } else { inner.h };
+    let mut sizes = own_sizes(node, children, inner, measure);
     let own: Vec<f32> = sizes.iter().map(|s| s[0]).collect();
-    let gaps = style.gap * node.children.len().saturating_sub(1) as f32;
+    let gaps = style.gap * children.len().saturating_sub(1) as f32;
     let used: f32 = sizes.iter().map(|s| s[0]).sum::<f32>() + gaps;
     let free = inner_main - used;
-    let total_grow: f32 = node.children.iter().map(|c| c.style.grow).sum();
+    // A box keeping its aspect ratio along a column takes its height from its width.
+    let fixed_by_ratio = |child: &Node<'_>| !row && child.style.aspect_ratio.is_some() && child.style.height == Length::Auto;
+    let total_grow: f32 = children.iter().filter(|c| !fixed_by_ratio(c)).map(|c| c.style.grow).sum();
     if free > 0.0 && total_grow > 0.0 {
-        for (size, child) in sizes.iter_mut().zip(&node.children) {
-            size[0] += free * child.style.grow / total_grow;
+        for (size, child) in sizes.iter_mut().zip(children) {
+            if !fixed_by_ratio(child) {
+                size[0] += free * child.style.grow / total_grow;
+            }
         }
     } else if free < 0.0 && node.element.kind != Kind::List {
         // A list keeps its entries whole and cuts off what does not fit.
-        let weight: f32 = sizes.iter().zip(&node.children).map(|(s, c)| s[0] * shrink(c, row)).sum();
+        let weight: f32 = sizes.iter().zip(children).map(|(s, c)| s[0] * shrink(c, row)).sum();
         if weight > 0.0 {
-            for (size, child) in sizes.iter_mut().zip(&node.children) {
+            for (size, child) in sizes.iter_mut().zip(children) {
                 size[0] = (size[0] + free * size[0] * shrink(child, row) / weight).max(0.0);
             }
         }
     }
     // Sizes stay inside the smallest and largest each child allows.
-    for ((size, child), own) in sizes.iter_mut().zip(&node.children).zip(own) {
+    for ((size, child), own) in sizes.iter_mut().zip(children).zip(own) {
         size[0] = clamp(size[0], &child.style, inner_main, row);
-        // Only a child narrower than its own width wraps further.
-        if row && child.style.height == Length::Auto && size[0] < own - 0.01 {
-            size[1] = clamp(content_size(child, Some(size[0]), measure)[1], &child.style, inner.h, false);
+        if !row || child.style.height != Length::Auto {
+            continue;
+        }
+        if let Some(ratio) = child.style.aspect_ratio {
+            // Along a row, its height follows the width it was given.
+            size[1] = clamp(size[0] / ratio, &child.style, inner.h, false);
+        } else if size[0] < own - 0.01 || child.style.wrap || child.style.columns > 0 {
+            // Only a child narrower than its own width wraps further; a box that breaks its
+            // children into lines is measured at the width it has.
+            size[1] = clamp(content_size(child, Some(size[0]), None, measure)[1], &child.style, inner.h, false);
         }
     }
     sizes
+}
+
+/// `children` broken into lines along `node`'s direction, each as long as fits in `inner` (by
+/// their own sizes, a child too long for any line on one of its own): indices into `children`.
+fn break_lines(node: &Node<'_>, children: &[&Node<'_>], inner: Rect, measure: &dyn TextMeasure) -> Vec<Vec<usize>> {
+    let row = node.style.direction == Direction::Row;
+    let room = if row { inner.w } else { inner.h };
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    let mut used = 0.0f32;
+    for (i, size) in own_sizes(node, children, inner, measure).into_iter().enumerate() {
+        match lines.last_mut() {
+            Some(line) if used + node.style.gap + size[0] <= room + 0.01 => {
+                line.push(i);
+                used += node.style.gap + size[0];
+            }
+            _ => {
+                lines.push(vec![i]);
+                used = size[0];
+            }
+        }
+    }
+    lines
+}
+
+/// Each child's size in a grid whose cells are `cell` points wide (`%` widths are of the cell), and
+/// each row's height: its tallest child's. A child that stretches fills its cell's width.
+fn grid_sizes(node: &Node<'_>, children: &[&Node<'_>], cell: f32, measure: &dyn TextMeasure) -> (Vec<[f32; 2]>, Vec<f32>) {
+    let columns = usize::from(node.style.columns.max(1));
+    let sizes: Vec<[f32; 2]> = children
+        .iter()
+        .map(|child| {
+            let [mut w, mut h] = outer_size(child, Some(cell), cell, 0.0, measure);
+            let stretch = child.style.align_self.unwrap_or(node.style.align_items) == Align::Stretch;
+            if stretch && child.style.width == Length::Auto {
+                w = clamp(cell, &child.style, cell, true);
+                if let Some(ratio) = child.style.aspect_ratio.filter(|_| child.style.height == Length::Auto) {
+                    h = clamp(w / ratio, &child.style, 0.0, false);
+                }
+            }
+            [w, h]
+        })
+        .collect();
+    let rows = sizes.chunks(columns).map(|row| row.iter().fold(0.0f32, |most, s| most.max(s[1]))).collect();
+    (sizes, rows)
+}
+
+/// The width of each of a grid's columns in a box `inner_w` points wide inside.
+fn grid_cell(style: &Style, inner_w: f32) -> f32 {
+    let columns = f32::from(style.columns.max(1));
+    ((inner_w - style.gap * (columns - 1.0)) / columns).max(0.0)
+}
+
+/// What a grid needs inside its padding: as wide as its columns need (no wider than `width` when
+/// given), as tall as its rows then are.
+fn grid_extent(node: &Node<'_>, children: &[&Node<'_>], width: Option<f32>, measure: &dyn TextMeasure) -> [f32; 2] {
+    if children.is_empty() {
+        return [0.0, 0.0];
+    }
+    let style = &node.style;
+    let used_columns = usize::from(style.columns.max(1)).min(children.len()) as f32;
+    let widest = children.iter().map(|c| outer_size(c, None, 0.0, 0.0, measure)[0]).fold(0.0f32, f32::max);
+    let natural = widest * used_columns + style.gap * (used_columns - 1.0);
+    let w = width.map_or(natural, |room| natural.min(room));
+    // The cells as wide as the columns there are of `w`.
+    let cell = if width.is_some() && natural > w { grid_cell(style, w) } else { widest };
+    let (_, rows) = grid_sizes(node, children, cell, measure);
+    let h = rows.iter().sum::<f32>() + line_gap(style) * rows.len().saturating_sub(1) as f32;
+    [w, h]
+}
+
+/// Where each of one line's `children` goes inside `line` (the line's box: its length along the
+/// box's direction, its thickness across), with their `sizes` and the box's gap, justify and
+/// alignment; `scroll` points back along the line.
+fn line_rects(node: &Node<'_>, children: &[&Node<'_>], sizes: &[[f32; 2]], line: Rect, scroll: f32) -> Vec<Rect> {
+    let style = &node.style;
+    let row = style.direction == Direction::Row;
+    let (line_main, line_cross) = if row { (line.w, line.h) } else { (line.h, line.w) };
+    let gaps = style.gap * children.len().saturating_sub(1) as f32;
+    let left_over = (line_main - sizes.iter().map(|s| s[0]).sum::<f32>() - gaps).max(0.0);
+    let (mut cursor, between) = match style.justify {
+        Justify::Start => (0.0, 0.0),
+        Justify::Center => (left_over / 2.0, 0.0),
+        Justify::End => (left_over, 0.0),
+        Justify::SpaceBetween if children.len() > 1 => (0.0, left_over / (children.len() - 1) as f32),
+        Justify::SpaceBetween => (0.0, 0.0),
+    };
+    cursor -= scroll;
+    let mut rects = Vec::with_capacity(children.len());
+    for (child, size) in children.iter().zip(sizes) {
+        let align = child.style.align_self.unwrap_or(style.align_items);
+        let fixed_cross = if row { child.style.height } else { child.style.width };
+        // A box keeping its aspect ratio keeps the size it worked out instead of stretching.
+        let stretches = align == Align::Stretch && fixed_cross == Length::Auto && child.style.aspect_ratio.is_none();
+        let cross = if stretches { clamp(line_cross, &child.style, line_cross, !row) } else { size[1] };
+        let offset = match align {
+            Align::Start | Align::Stretch => 0.0,
+            Align::Center => (line_cross - cross) / 2.0,
+            Align::End => line_cross - cross,
+        };
+        rects.push(if row {
+            Rect { x: line.x + cursor, y: line.y + offset, w: size[0], h: cross }
+        } else {
+            Rect { x: line.x + offset, y: line.y + cursor, w: cross, h: size[0] }
+        });
+        cursor += size[0] + style.gap + between;
+    }
+    rects
+}
+
+/// Where each of `children` goes in a grid inside `inner`, each in its cell as its alignment says
+/// (both ways), the rows `scroll` points up; and how tall the rows are together.
+fn grid_rects(node: &Node<'_>, children: &[&Node<'_>], inner: Rect, scroll: f32, measure: &dyn TextMeasure) -> (Vec<Rect>, f32) {
+    let style = &node.style;
+    let columns = usize::from(style.columns.max(1));
+    let cell = grid_cell(style, inner.w);
+    let (sizes, rows) = grid_sizes(node, children, cell, measure);
+    let mut rects = Vec::with_capacity(children.len());
+    let mut y = inner.y - scroll;
+    for (r, row_height) in rows.iter().enumerate() {
+        for c in 0..columns {
+            let Some((child, size)) = children.get(r * columns + c).zip(sizes.get(r * columns + c)) else { break };
+            let align = child.style.align_self.unwrap_or(style.align_items);
+            let stretches = align == Align::Stretch && child.style.height == Length::Auto && child.style.aspect_ratio.is_none();
+            let h = if stretches { clamp(*row_height, &child.style, *row_height, false) } else { size[1] };
+            let place = |room: f32, size: f32| match align {
+                Align::Start | Align::Stretch => 0.0,
+                Align::Center => (room - size) / 2.0,
+                Align::End => room - size,
+            };
+            let x = inner.x + c as f32 * (cell + style.gap);
+            rects.push(Rect { x: x + place(cell, size[0]), y: y + place(*row_height, h), w: size[0], h });
+        }
+        y += row_height + line_gap(style);
+    }
+    let total = rows.iter().sum::<f32>() + line_gap(style) * rows.len().saturating_sub(1) as f32;
+    (rects, total)
 }
 
 fn place<'a>(node: &Node<'a>, rect: Rect, clip: Rect, parent: Option<usize>, measure: &dyn TextMeasure, out: &mut Vec<Placed<'a>>) {
@@ -357,43 +573,73 @@ fn place<'a>(node: &Node<'a>, rect: Rect, clip: Rect, parent: Option<usize>, mea
         style.padding[3] + style.border_width,
     ]);
     let row = style.direction == Direction::Row;
-    let (inner_main, inner_cross) = if row { (inner.w, inner.h) } else { (inner.h, inner.w) };
-    let sizes = shared_sizes(node, inner, measure);
-    let gaps = style.gap * node.children.len().saturating_sub(1) as f32;
-    let left_over = (inner_main - sizes.iter().map(|s| s[0]).sum::<f32>() - gaps).max(0.0);
-    let (mut cursor, between) = match style.justify {
-        Justify::Start => (0.0, 0.0),
-        Justify::Center => (left_over / 2.0, 0.0),
-        Justify::End => (left_over, 0.0),
-        Justify::SpaceBetween if node.children.len() > 1 => (0.0, left_over / (node.children.len() - 1) as f32),
-        Justify::SpaceBetween => (0.0, 0.0),
-    };
+    let list = node.element.kind == Kind::List;
+    let children = flow(node);
     // A list's entries past its box are cut off there, and it scrolls by its value (in points).
-    let child_clip = if node.element.kind == Kind::List { inner.intersect(&clip) } else { clip };
-    if node.element.kind == Kind::List {
-        let content = sizes.iter().map(|s| s[0]).sum::<f32>() + gaps;
-        let most = (content - inner_main).max(0.0);
+    let child_clip = if list { inner.intersect(&clip) } else { clip };
+    let scroll_by = |content: f32, room: f32, out: &mut Vec<Placed<'a>>| {
+        let most = (content - room).max(0.0);
         let offset = (node.element.value as f32).clamp(0.0, most);
-        cursor -= offset;
         if most > 0.0 {
             out[index].scroll = Some([offset, most]);
         }
-    }
-    for (child, size) in node.children.iter().zip(sizes) {
-        let align = child.style.align_self.unwrap_or(style.align_items);
-        let fixed_cross = if row { child.style.height } else { child.style.width };
-        let cross = if align == Align::Stretch && fixed_cross == Length::Auto { clamp(inner_cross, &child.style, inner_cross, !row) } else { size[1] };
-        let offset = match align {
-            Align::Start | Align::Stretch => 0.0,
-            Align::Center => (inner_cross - cross) / 2.0,
-            Align::End => inner_cross - cross,
-        };
-        let child_rect = if row {
-            Rect { x: inner.x + cursor, y: inner.y + offset, w: size[0], h: cross }
+        offset
+    };
+    let flow_rects: Vec<Rect> = if style.columns > 0 {
+        // A list's grid scrolls down.
+        let scroll = if list {
+            let (_, content) = grid_rects(node, &children, inner, 0.0, measure);
+            scroll_by(content, inner.h, out)
         } else {
-            Rect { x: inner.x + offset, y: inner.y + cursor, w: cross, h: size[0] }
+            0.0
         };
-        place(child, child_rect, child_clip, Some(index), measure, out);
-        cursor += size[0] + style.gap + between;
+        grid_rects(node, &children, inner, scroll, measure).0
+    } else if wraps(node) {
+        let lines = break_lines(node, &children, inner, measure);
+        let single = lines.len() == 1;
+        let mut rects = Vec::with_capacity(children.len());
+        let mut across = 0.0;
+        for line in lines {
+            let kids: Vec<&Node<'a>> = line.iter().map(|i| children[*i]).collect();
+            let sizes = shared_sizes(node, &kids, inner, measure);
+            // One line is as thick as the box; more are each as thick as their thickest child.
+            let thickness = if single { if row { inner.h } else { inner.w } } else { sizes.iter().fold(0.0f32, |most, s| most.max(s[1])) };
+            let line_box = if row {
+                Rect { x: inner.x, y: inner.y + across, w: inner.w, h: thickness }
+            } else {
+                Rect { x: inner.x + across, y: inner.y, w: thickness, h: inner.h }
+            };
+            rects.extend(line_rects(node, &kids, &sizes, line_box, 0.0));
+            across += thickness + line_gap(style);
+        }
+        rects
+    } else {
+        let sizes = shared_sizes(node, &children, inner, measure);
+        let scroll = if list {
+            let content = sizes.iter().map(|s| s[0]).sum::<f32>() + style.gap * children.len().saturating_sub(1) as f32;
+            scroll_by(content, if row { inner.w } else { inner.h }, out)
+        } else {
+            0.0
+        };
+        line_rects(node, &children, &sizes, inner, scroll)
+    };
+    // Every child with its box and what cuts it: those in the flow, then those lying over the
+    // parent's inner box where their anchor and offset put them (not scrolled with a list).
+    let mut flow_rects = flow_rects.into_iter();
+    let mut placed: Vec<(&Node<'a>, Rect, Rect)> = Vec::with_capacity(node.children.len());
+    for child in &node.children {
+        if child.style.overlay {
+            let [w, h] = outer_size(child, Some(inner.w), inner.w, inner.h, measure);
+            let x = inner.x + (inner.w - w) * child.style.anchor[0] + child.style.offset[0];
+            let y = inner.y + (inner.h - h) * child.style.anchor[1] + child.style.offset[1];
+            placed.push((child, Rect { x, y, w, h }, clip));
+        } else if let Some(rect) = flow_rects.next() {
+            placed.push((child, rect, child_clip));
+        }
+    }
+    // Drawn by layer, lowest first; at the same layer the flow first, then overlays, each in order.
+    placed.sort_by_key(|(child, _, _)| (child.style.layer, child.style.overlay));
+    for (child, child_rect, cut) in placed {
+        place(child, child_rect, cut, Some(index), measure, out);
     }
 }
