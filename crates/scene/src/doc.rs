@@ -275,7 +275,7 @@ fn write_value(out: &mut String, value: &Value, indent: usize, keys: Keys) {
                 if n > 0 {
                     out.push_str(", ");
                 }
-                out.push_str(&item.to_string());
+                write_value(out, item, indent, keys);
             }
             out.push(']');
         }
@@ -305,6 +305,24 @@ fn write_value(out: &mut String, value: &Value, indent: usize, keys: Keys) {
             pad(out, indent);
             out.push('}');
         }
+        Value::Number(number) => out.push_str(&number_text(number)),
         other => out.push_str(&other.to_string()),
     }
+}
+
+/// `number` as a file writes it. Components keep most numbers as `f32`, which reach JSON as the
+/// `f64` of the same value (`1.8` as `1.7999999523162842`); such a number is written as the
+/// shortest text that reads back to the same `f32`, when that is shorter. A number no `f32` holds
+/// exactly is written as it is.
+fn number_text(number: &serde_json::Number) -> String {
+    let text = number.to_string();
+    let Some(wide) = number.as_f64().filter(|_| number.is_f64()) else { return text };
+    // Narrowed only to check: a value an f32 does not hold exactly is written as it is.
+    let narrow = wide as f32;
+    if f64::from(narrow) != wide {
+        return text;
+    }
+    // Debug gives the shortest text that reads back to the same f32, with `.0` or an exponent.
+    let short = format!("{narrow:?}");
+    if short.len() < text.len() && short.parse::<f32>().is_ok_and(|read| read == narrow) { short } else { text }
 }

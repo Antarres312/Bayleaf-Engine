@@ -12,7 +12,7 @@
         "camera": {
           "far": 500.0,
           "fov": 60.0,
-          "near": 0.10000000149011612,
+          "near": 0.1,
           "pixelsPerUnit": 0.0,
           "projection": "perspective",
           "size": 5.0
@@ -30,7 +30,7 @@
       "order": 1,
       "components": {
         "directionalLight": {
-          "color": [1.0, 0.9599999785423279, 0.8999999761581421],
+          "color": [1.0, 0.96, 0.9],
           "intensity": 3.0,
           "shadows": true
         },
@@ -47,11 +47,11 @@
       "order": 2,
       "components": {
         "mesh": {
-          "color": [0.30000001192092896, 0.36000001430511475, 0.3199999928474426, 1.0],
+          "color": [0.3, 0.36, 0.32, 1.0],
           "material": "materials/ground.bmaterial",
           "metallic": 0.0,
           "model": "shapes/Plane.glb",
-          "roughness": 0.8999999761581421,
+          "roughness": 0.9,
           "shading": "asMade"
         },
         "name": "Ground",
@@ -95,10 +95,10 @@
       "order": 7,
       "components": {
         "mesh": {
-          "color": [1.0, 0.7799999713897705, 0.36000001430511475, 1.0],
-          "metallic": 0.10000000149011612,
+          "color": [1.0, 0.78, 0.36, 1.0],
+          "metallic": 0.1,
           "model": "shapes/Sphere.glb",
-          "roughness": 0.4000000059604645,
+          "roughness": 0.4,
           "shading": "asMade"
         },
         "name": "Spark Orb",
@@ -110,33 +110,33 @@
           "colorKeys": [
             {
               "at": 0.0,
-              "color": [1.0, 0.949999988079071, 0.6000000238418579, 1.0]
+              "color": [1.0, 0.95, 0.6, 1.0]
             },
             {
-              "at": 0.3499999940395355,
-              "color": [1.0, 0.6000000238418579, 0.15000000596046448, 0.8999999761581421]
+              "at": 0.35,
+              "color": [1.0, 0.6, 0.15, 0.9]
             },
             {
               "at": 1.0,
-              "color": [0.800000011920929, 0.15000000596046448, 0.05000000074505806, 0.0]
+              "color": [0.8, 0.15, 0.05, 0.0]
             }
           ],
           "drag": 0.5,
           "duration": 5.0,
           "endColor": [1.0, 1.0, 1.0, 0.0],
-          "endSize": 0.05000000074505806,
+          "endSize": 0.05,
           "flipbookColumns": 1,
           "flipbookRows": 1,
-          "gravity": 0.30000001192092896,
+          "gravity": 0.3,
           "image": "",
           "layer": 0,
-          "lifetime": [1.2000000476837158, 2.200000047683716],
+          "lifetime": [1.2, 2.2],
           "looping": true,
           "material": "",
           "maxParticles": 600,
           "meshShape": "cube",
-          "middleColor": [1.0, 1.0, 1.0, 0.800000011920929],
-          "middleSize": 0.10000000149011612,
+          "middleColor": [1.0, 1.0, 1.0, 0.8],
+          "middleSize": 0.1,
           "order": 0,
           "playing": true,
           "radius": 0.5,
@@ -146,11 +146,11 @@
           "sizeKeys": [
             {
               "at": 0.0,
-              "size": 0.03999999910593033
+              "size": 0.04
             },
             {
               "at": 0.25,
-              "size": 0.11999999731779099
+              "size": 0.12
             },
             {
               "at": 1.0,
@@ -158,15 +158,15 @@
             }
           ],
           "space": "world",
-          "speed": [0.30000001192092896, 0.8999999761581421],
+          "speed": [0.3, 0.9],
           "spin": [0.0, 0.0],
           "startColor": [1.0, 1.0, 1.0, 1.0],
-          "startSize": 0.10000000149011612
+          "startSize": 0.1
         },
         "transform": {
           "position": [0.0, 1.1, 1.6],
           "rotation": [0.0, 0.0, 0.0],
-          "scale": [0.699999988079071, 0.699999988079071, 0.699999988079071]
+          "scale": [0.7, 0.7, 0.7]
         }
       }
     },
@@ -178,7 +178,7 @@
           "color": [1.0, 1.0, 1.0, 1.0],
           "metallic": 0.0,
           "model": "models/crate.obj",
-          "roughness": 0.800000011920929,
+          "roughness": 0.8,
           "shading": "asMade"
         },
         "name": "Crate 2",
@@ -197,14 +197,14 @@
           "color": [1.0, 1.0, 1.0, 1.0],
           "metallic": 0.0,
           "model": "models/crate.obj",
-          "roughness": 0.800000011920929,
+          "roughness": 0.8,
           "shading": "asMade"
         },
         "name": "Crate 3",
         "transform": {
           "position": [2.6, 1.0, -0.1],
           "rotation": [0.0, 40.0, 0.0],
-          "scale": [0.800000011920929, 0.800000011920929, 0.800000011920929]
+          "scale": [0.8, 0.8, 0.8]
         }
       }
     },
@@ -217,7 +217,7 @@
           "layout": "ui/sign.bui",
           "order": 0,
           "pointsPerUnit": 220.0,
-          "size": [3.5999999046325684, 1.7999999523162842],
+          "size": [3.6, 1.8],
           "space": "world",
           "visible": true
         },
@@ -237,7 +237,7 @@
           "color": [1.0, 1.0, 1.0, 1.0],
           "metallic": 0.0,
           "model": "models/crate.obj",
-          "roughness": 0.800000011920929,
+          "roughness": 0.8,
           "shading": "asMade"
         },
         "name": "Crate",

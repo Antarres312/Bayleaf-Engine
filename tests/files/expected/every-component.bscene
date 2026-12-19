@@ -12,7 +12,7 @@
         "camera": {
           "far": 1000.0,
           "fov": 60.0,
-          "near": 0.10000000149011612,
+          "near": 0.1,
           "pixelsPerUnit": 16.0,
           "postProcessing": "post/cam.bpost",
           "projection": "orthographic",
@@ -31,7 +31,7 @@
         },
         "layer": 5,
         "mesh": {
-          "color": [0.800000011920929, 0.10000000149011612, 0.20000000298023224, 1.0],
+          "color": [0.8, 0.1, 0.2, 1.0],
           "material": "materials/a.bmaterial",
           "metallic": 0.25,
           "model": "models/a.glb",
@@ -60,7 +60,7 @@
                   "😀": 4.0
                 }
               },
-              "dir": [0.10000000149011612, 0.20000000298023224, 0.30000001192092896],
+              "dir": [0.1, 0.2, 0.3],
               "on": true,
               "say": "hi",
               "speed": 3.0,
@@ -80,7 +80,7 @@
         ],
         "transform": {
           "position": [1e-7, 123456789.125, -2.5e+20],
-          "rotation": [10.0, -90.0, 33.29999923706055],
+          "rotation": [10.0, -90.0, 33.3],
           "scale": [1.0, 0.5, 2.0]
         }
       }
@@ -98,13 +98,13 @@
           "spacing": 1.5
         },
         "decal": {
-          "color": [0.4000000059604645, 0.30000001192092896, 0.20000000298023224, 0.8999999761581421],
+          "color": [0.4, 0.3, 0.2, 0.9],
           "image": "ui/marker.png",
-          "roughness": 0.6000000238418579,
+          "roughness": 0.6,
           "size": [2.0, 1.0, 0.5]
         },
         "directionalLight": {
-          "color": [1.0, 0.9599999785423279, 0.8999999761581421],
+          "color": [1.0, 0.96, 0.9],
           "intensity": 3.0,
           "shadows": true
         },
@@ -118,25 +118,25 @@
         "environment": {
           "ambient": 1.0,
           "fogDistance": 0.0,
-          "groundColor": [0.2199999988079071, 0.20000000298023224, 0.18000000715255737],
-          "horizonColor": [0.6200000047683716, 0.7200000286102295, 0.8199999928474426],
+          "groundColor": [0.22, 0.2, 0.18],
+          "horizonColor": [0.62, 0.72, 0.82],
           "showSky": false,
-          "skyColor": [0.18000000715255737, 0.36000001430511475, 0.7200000286102295]
+          "skyColor": [0.18, 0.36, 0.72]
         },
         "light2d": {
           "angle": 50.0,
-          "color": [1.0, 0.800000011920929, 0.5],
+          "color": [1.0, 0.8, 0.5],
           "falloff": 0.75,
           "intensity": 1.5,
           "kind": "spot",
           "radius": 6.0,
           "shadows": "soft",
           "size": 0.0,
-          "softness": 0.20000000298023224
+          "softness": 0.2
         },
         "name": "Lights",
         "pointLight": {
-          "color": [1.0, 0.949999988079071, 0.8500000238418579],
+          "color": [1.0, 0.95, 0.85],
           "intensity": 8.0,
           "range": 8.0,
           "shadows": true
@@ -157,7 +157,7 @@
           "intensity": 12.0,
           "range": 12.0,
           "shadows": false,
-          "softness": 0.30000001192092896
+          "softness": 0.3
         },
         "sprite": {
           "color": [1.0, 1.0, 1.0, 0.5],
@@ -210,12 +210,12 @@
         },
         "textLabel": {
           "align": "left",
-          "color": [1.0, 0.8999999761581421, 0.20000000298023224, 1.0],
+          "color": [1.0, 0.9, 0.2, 1.0],
           "faceCamera": true,
           "font": "fonts/Title.ttf",
           "key": "hud.score",
-          "outline": 0.05000000074505806,
-          "outlineColor": [0.0, 0.0, 0.0, 0.800000011920929],
+          "outline": 0.05,
+          "outlineColor": [0.0, 0.0, 0.0, 0.8],
           "size": 0.5,
           "text": "Score: {score}",
           "wrap": 4.0
@@ -254,30 +254,30 @@
       "components": {
         "characterBody": {
           "gravityScale": 1.0,
-          "height": 1.7999999523162842,
+          "height": 1.8,
           "maxFallSpeed": 0.0,
           "maxSlope": 45.0,
-          "radius": 0.4000000059604645,
-          "stepHeight": 0.30000001192092896
+          "radius": 0.4,
+          "stepHeight": 0.3
         },
         "characterBody2d": {
           "gravityScale": 1.0,
-          "height": 1.2000000476837158,
+          "height": 1.2,
           "maxFallSpeed": 0.0,
           "maxSlope": 40.0,
-          "radius": 0.30000001192092896,
+          "radius": 0.3,
           "stepHeight": 0.25
         },
         "collider": {
-          "friction": 0.699999988079071,
+          "friction": 0.7,
           "offset": [0.0, 0.5, 0.0],
-          "restitution": 0.10000000149011612,
+          "restitution": 0.1,
           "shape": "capsule",
           "size": [0.5, 2.0, 0.5],
           "trigger": false
         },
         "collider2d": {
-          "friction": 0.20000000298023224,
+          "friction": 0.2,
           "offset": [0.25, 0.0],
           "oneWay": true,
           "oneWayAngle": 15.0,
@@ -366,11 +366,11 @@
           "playOnStart": true,
           "range": 30.0,
           "spatial": false,
-          "volume": 0.800000011920929
+          "volume": 0.8
         },
         "bendAlongSpline": {
           "collides": true,
-          "color": [0.5, 0.5, 0.6000000238418579, 1.0],
+          "color": [0.5, 0.5, 0.6, 1.0],
           "fit": "stretch",
           "material": "materials/steel.bmaterial",
           "model": "models/rail.glb",
@@ -396,9 +396,9 @@
           "start": 2.0
         },
         "frameTarget": {
-          "damping": 0.4000000059604645,
-          "framing": [-0.33000001311302185, 0.25],
-          "offset": [0.0, 1.600000023841858, 0.0],
+          "damping": 0.4,
+          "framing": [-0.33, 0.25],
+          "offset": [0.0, 1.6, 0.0],
           "target": "Hero"
         },
         "interface": {
@@ -438,7 +438,7 @@
           "faceMovement": true,
           "radius": 0.5,
           "speed": 4.0,
-          "stoppingDistance": 0.20000000298023224
+          "stoppingDistance": 0.2
         },
         "navigationArea": {
           "agentHeight": 2.0,
@@ -451,7 +451,7 @@
           "maxSlope": 35.0,
           "sideView": true,
           "size": [30.0, 8.0, 30.0],
-          "stepHeight": 0.30000001192092896
+          "stepHeight": 0.3
         },
         "navigationLink": {
           "bothWays": false,
@@ -478,10 +478,10 @@
           "drag": 0.0,
           "duration": 5.0,
           "endColor": [1.0, 1.0, 1.0, 0.0],
-          "endSize": 0.10000000149011612,
+          "endSize": 0.1,
           "flipbookColumns": 2,
           "flipbookRows": 2,
-          "gravity": 9.999999974752427e-7,
+          "gravity": 1e-6,
           "image": "",
           "layer": 3,
           "lifetime": [1.5, 2.5],
@@ -489,29 +489,29 @@
           "material": "",
           "maxParticles": 500,
           "meshShape": "quad",
-          "middleColor": [1.0, 1.0, 1.0, 0.800000011920929],
+          "middleColor": [1.0, 1.0, 1.0, 0.8],
           "middleSize": 0.25,
           "order": -2,
           "playing": true,
-          "radius": 0.20000000298023224,
+          "radius": 0.2,
           "rate": 10.0,
           "render": "mesh",
           "shape": "surface",
           "sizeKeys": [
             {
               "at": 0.0,
-              "size": 0.10000000149011612
+              "size": 0.1
             },
             {
               "at": 1.0,
-              "size": 0.30000001192092896
+              "size": 0.3
             }
           ],
           "space": "local",
           "speed": [1.0, 2.0],
           "spin": [-90.0, 90.0],
           "startColor": [1.0, 1.0, 1.0, 1.0],
-          "startSize": 0.20000000298023224
+          "startSize": 0.2
         },
         "savedObject": {
           "allComponents": false,
@@ -528,9 +528,9 @@
         },
         "soundArea": {
           "echo": {
-            "delay": 0.4000000059604645,
+            "delay": 0.4,
             "feedback": 0.5,
-            "mix": 0.3499999940395355,
+            "mix": 0.35,
             "on": true
           },
           "fadeDistance": 3.0,
@@ -544,7 +544,7 @@
             "on": true
           },
           "size": [12.0, 6.0, 12.0],
-          "volume": 0.699999988079071
+          "volume": 0.7
         },
         "spline": {
           "closed": true,

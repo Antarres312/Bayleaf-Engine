@@ -87,6 +87,17 @@ fn save_and_load_round_trip_keeps_hierarchy_order_and_values() {
 }
 
 #[test]
+fn f32_numbers_are_written_short_and_read_back_the_same() {
+    let (mut scene, [a, ..]) = tree();
+    scene.set_component(a, "transform", json!({"position": [0.1, 2.5, -3.0], "rotation": [12.7, 1e-7, 0], "scale": [1.8, 0.3, 2]})).unwrap();
+    let text = scene.to_text();
+    assert!(text.contains("[12.7, 1e-7, 0.0]") && text.contains("[1.8, 0.3, 2.0]"), "f32 values are written short: {text}");
+    assert!(text.contains("[0.1, 2.5, -3.0]"), "f64 values are written as they are: {text}");
+    let read = Scene::from_text(&text).unwrap();
+    assert_eq!(read.to_doc(), scene.to_doc(), "and read back as the same numbers");
+}
+
+#[test]
 fn world_matrices_compose_parent_transforms() {
     let (mut scene, [a, child, grandchild, _]) = tree();
     scene.set_component(a, "transform", json!({"position": [10, 0, 0], "rotation": [0, 0, 0], "scale": [2, 2, 2]})).unwrap();
