@@ -69,39 +69,27 @@
       }
     },
     {
-      "id": 8,
-      "kind": "remap",
-      "position": [
-        960.0,
-        80.0
-      ],
-      "values": {
-        "fromHigh": 1.0,
-        "fromLow": 0.0,
-        "toHigh": 1.0,
-        "toLow": 0.35
-      }
-    },
-    {
-      "id": 15,
-      "kind": "remap",
-      "position": [
-        960.0,
-        -120.0
-      ],
-      "values": {
-        "fromHigh": 1.0,
-        "fromLow": 0.0,
-        "toHigh": 1.0,
-        "toLow": 0.6
-      }
-    },
-    {
       "id": 6,
       "kind": "multiply",
       "position": [
-        1200.0,
+        960.0,
         0.0
+      ]
+    },
+    {
+      "id": 25,
+      "kind": "ambientLight",
+      "position": [
+        960.0,
+        -160.0
+      ]
+    },
+    {
+      "id": 26,
+      "kind": "blend",
+      "position": [
+        1200.0,
+        -40.0
       ]
     },
     {
@@ -278,8 +266,8 @@
         "pin": "result"
       },
       "to": {
-        "node": 8,
-        "pin": "value"
+        "node": 6,
+        "pin": "a"
       }
     },
     {
@@ -288,28 +276,28 @@
         "pin": "shadow"
       },
       "to": {
-        "node": 15,
-        "pin": "value"
+        "node": 6,
+        "pin": "b"
       }
     },
     {
       "from": {
-        "node": 8,
-        "pin": "result"
+        "node": 25,
+        "pin": "color"
       },
       "to": {
-        "node": 6,
+        "node": 26,
         "pin": "a"
       }
     },
     {
       "from": {
-        "node": 15,
+        "node": 6,
         "pin": "result"
       },
       "to": {
-        "node": 6,
-        "pin": "b"
+        "node": 26,
+        "pin": "factor"
       }
     },
     {
@@ -324,7 +312,7 @@
     },
     {
       "from": {
-        "node": 6,
+        "node": 26,
         "pin": "result"
       },
       "to": {

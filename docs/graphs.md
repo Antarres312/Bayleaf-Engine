@@ -113,7 +113,7 @@ and what both shaders compile against is in `crates/render/src/shaders/material.
 **Object Color** reads the sprite's colour times its image, **Texture Coordinates** run across the
 sprite, and the base colour takes the light of 2D lights as a plain sprite's colour does, with the
 emission added; metallic and roughness do nothing, and Custom Lighting Output shows its colour as
-it is. **Main Light**, **Other Lights**, **All Lights** and **Each Light Sum** read 3D lights, which
+it is. **Main Light**, **Other Lights**, **All Lights**, **Each Light Sum** and **Ambient Light** read 3D lights, which
 sprites do not take: a sprite whose material uses them is drawn without it, and the Inspector and
 `scene.render` say why.
 The **Image** node reads a PNG or JPEG file (relative to the project folder) by the surface's texture
@@ -171,14 +171,23 @@ For a stylised look (cel shading, say), **Main Light** gives the main light at t
 direction towards it, its colour, and how much of it the shadows let through), **Other Lights** the
 light the others give, added up (smoothly: each one's colour times N·L and its falloff, past its
 shadow), **All Lights** the same for every light, the main one included, with its Strength (its
-brightness as one number, to cut into bands), and **View Direction** and **Screen Position** where
+brightness as one number, to cut into bands), **Ambient Light** the light from all around that the
+engine's own lighting gives a matte surface there facing its normal (the sky's light, brighter from
+above, or the image of the surroundings'; inside a Baked Light Area the light baked there, which
+knows what walls and roofs hide; on a still shape with a light map its own texels), with its
+Strength, and **View Direction** and **Screen Position** where
 the point is seen from. **Dot Product**, **Normalize**, **Step**, **Smooth Step**, **Posterize** (flat bands),
 **Remap**, **Power**, **Square Root**, **Vector Length**, **Clamp 0 to 1**, **Lerp** (from A to B by a factor),
 **Inverse Lerp** (where a value lies from A to B, 0 to 1), **Split Vector** and
 **Make Vector** shape them; **Value to Color** turns the light's angle into bands of chosen
 colours, and an **Image** read at a computed coordinate (with Wrap Clamp, and Filter Nearest for hard
 bands) does the same from a picture. A **Custom Lighting Output** in place of the
-Material Output shows its colour as it is: the graph does the lighting. Either output has an outline
+Material Output shows its colour as it is: the graph does the lighting. A colour times Ambient
+Light is that colour as the engine's lighting shows it in the shade, so a shadow band made so is
+dark in a closed tunnel and bright under the open sky, where a fixed shadow colour is as bright in
+both. Ambient Light is the same for every light, so it cannot lead into an Each Light Output (the
+compiler says so on the node); add it to the Each Light Sum instead. It does not take the screen's
+ambient occlusion, which darkens only the engine's own lighting. Either output has an outline
 option (Outline Width in world units, up to 1, and Outline Color), and Outline Around says what it
 goes round:
 
@@ -219,8 +228,10 @@ All Lights, This Light and Main Light take the shadows the engine draws: the sun
 the shadow maps of the spot and point lights that cast shadows; lights past the first 8 (those
 of the clusters) cast none, as in the engine's own lighting.
 
-`examples/demo/materials/toon.bmaterial` puts them together: the main light in three bands, every
-other light in three bands of its own colour through an Each Light Output, and an outline.
+`examples/demo/materials/toon.bmaterial` puts them together: the main light in three bands that
+run, as the surface turns away from it or into its shadow, down to the object's colour times Ambient
+Light (so its shade is dark where little light comes from around), every other light in three bands
+of its own colour through an Each Light Output, and an outline.
 
 While a material is open in the graph editor, the scene view shows its unsaved changes, and a
 preview in the canvas corner shows it on a sphere (Hide puts it away; Show Preview in the toolbar
