@@ -910,7 +910,9 @@ fn object_inspect(session: &mut Session, params: &Value) -> Result<Value, Comman
         let axis = |v: bayleaf_core::math::DVec4| v.truncate().normalize_or_zero().to_array().map(|c| c + 0.0);
         json!({ "position": t.position, "rotation": t.rotation, "scale": t.scale, "right": axis(m.x_axis), "up": axis(m.y_axis), "forward": axis(-m.z_axis) })
     });
-    Ok(json!({ "id": p.id, "parent": scene.parent(p.id), "children": scene.children(Some(p.id)), "active": scene.is_active_self(p.id), "activeInWorld": scene.is_active(p.id), "components": components, "world": world }))
+    Ok(
+        json!({ "id": p.id, "parent": scene.parent(p.id), "children": scene.children(Some(p.id)), "active": scene.is_active_self(p.id), "activeInWorld": scene.is_active(p.id), "components": components, "world": world }),
+    )
 }
 
 #[derive(Deserialize)]

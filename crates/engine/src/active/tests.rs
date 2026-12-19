@@ -16,9 +16,12 @@ fn create(registry: &CommandRegistry, session: &mut Session, params: Value) -> S
     StableId::parse_hex(&id).unwrap()
 }
 
+/// An event node with its settings, and the actions it runs in order, each with its values.
+type Chain<'a> = (&'a str, Value, &'a [(&'a str, Value)]);
+
 /// A visual script: each `(event, settings)` chain runs its actions in order. Values given to an
 /// action with an `"object named"` key take that object (Find Object Named) as their target.
-fn script(file: &std::path::Path, chains: &[(&str, Value, &[(&str, Value)])]) {
+fn script(file: &std::path::Path, chains: &[Chain]) {
     let mut graph = Graph::empty(&CATALOG);
     for (event, settings, actions) in chains {
         let start = graph.add_node(&CATALOG, event, [0.0, 0.0]).unwrap();

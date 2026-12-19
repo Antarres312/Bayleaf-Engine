@@ -3902,6 +3902,12 @@ impl Compiler<'_> {
         Ok(if pin == "name" { Val::T(format!("(call $layer_text {handle})")) } else { Val::I(format!("(call $layer_of {handle})")) })
     }
 
+    /// What an Is Active node gives: the object's own switch, or whether it is on in the world.
+    fn active_value(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
+        let handle = self.target(node, Ok("(call $self_handle)"))?;
+        Ok(Val::B(format!("(call ${} {handle})", if pin == "inWorld" { "active_in_world" } else { "active_of" })))
+    }
+
     /// A Set Layer node: the layer it names, by its bit's place.
     /// Play, Stop, Pause and Move Cutscene To: a call on the linked object's Cutscene Player, else this one's.
     fn cutscene(&mut self, next: u32, kind: &str, indent: &str, code: &mut String) -> Result<(), Problem> {
@@ -5124,10 +5130,7 @@ impl Compiler<'_> {
             }
             "forEachNear" | "forEachInBox" | "forEachRayHit" => found_value(node, &n.kind, pin),
             "layerOf" => self.layer_value(node, pin)?,
-            "activeOf" => {
-                let handle = self.target(node, Ok("(call $self_handle)"))?;
-                Val::B(format!("(call ${} {handle})", if pin == "inWorld" { "active_in_world" } else { "active_of" }))
-            }
+            "activeOf" => self.active_value(node, pin)?,
             "gameText" => {
                 let key = self.input(node, "key").and_then(|v| as_text(node, v))?;
                 Val::T(format!("(call $game_text {key})"))
