@@ -114,12 +114,15 @@ pub(crate) fn show(ui: &mut egui::Ui, rect: Rect, id: egui::Id, stops: &[Stop], 
         if response.has_focus() {
             // The arrow keys move the stop rather than the focus.
             ui.memory_mut(|m| m.set_focus_lock_filter(response.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
-            let (left, right, fine, delete) = ui.input(|input| {
+            // Taken here, so the graph does not also move or delete its selected nodes with them.
+            let (left, right, fine, delete) = ui.input_mut(|input| {
+                let fine = input.modifiers.shift;
+                let mods = input.modifiers;
                 (
-                    input.key_pressed(egui::Key::ArrowLeft),
-                    input.key_pressed(egui::Key::ArrowRight),
-                    input.modifiers.shift,
-                    input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace),
+                    input.consume_key(mods, egui::Key::ArrowLeft),
+                    input.consume_key(mods, egui::Key::ArrowRight),
+                    fine,
+                    input.consume_key(mods, egui::Key::Delete) | input.consume_key(mods, egui::Key::Backspace),
                 )
             });
             let step = if fine { FINE_STEP } else { KEY_STEP };
@@ -171,28 +174,24 @@ pub(crate) fn show(ui: &mut egui::Ui, rect: Rect, id: egui::Id, stops: &[Stop], 
         ended |= field.drag_stopped() || field.lost_focus();
         left += field_width + gap;
 
-        let mut color = serde_json::json!(stop.color);
         let swatch = Rect::from_min_size(pos2(left, row.top()), vec2(color_width, row.height()));
-        let label = ui.make_persistent_id(id.with(("stop color label", chosen)));
-        let outcome = ui
-            .scope_builder(egui::UiBuilder::new().max_rect(swatch).id_salt(("stop color", chosen)), |ui| {
-                let outcome = crate::value_editor::edit_color(ui, &mut color, label, color_width);
-                (outcome, ui.min_rect())
-            })
-            .inner;
-        // The colour button is named by its stop.
-        ui.ctx().accesskit_node_builder(label, |node| {
-            node.set_role(egui::accesskit::Role::Label);
-            node.set_label(tf("Color of stop {n}", &[("n", &n)]));
+        let [r, g, b, a] = stop.color.map(|c| c.clamp(0.0, 1.0));
+        let mut rgba = egui::Rgba::from_rgba_unmultiplied(r, g, b, a);
+        let button = ui.put(swatch, |ui: &mut egui::Ui| {
+            ui.spacing_mut().interact_size = swatch.size();
+            egui::color_picker::color_edit_button_rgba(ui, &mut rgba, egui::color_picker::Alpha::OnlyBlend)
         });
-        let (outcome, _) = outcome;
-        if outcome.changed
-            && let Some(rgba) = bayleaf_engine::graph::as_stop(&serde_json::json!({ "position": stop.position, "color": color })).map(|s| s.color)
-        {
-            stop.color = rgba;
+        let button = button.on_hover_text(format!("R {:.2}  G {:.2}  B {:.2}  A {:.2}", rgba.r(), rgba.g(), rgba.b(), rgba.a()));
+        ui.ctx().accesskit_node_builder(button.id, |node| node.set_label(tf("Color of stop {n}", &[("n", &n)])));
+        crate::graph_view::screen_bounds(ui, &button);
+        // egui goes through HSV every frame, so only a real edit counts.
+        if button.changed() {
+            let alpha = rgba.a();
+            let [r, g, b] = if alpha > 0.0 { [rgba.r() / alpha, rgba.g() / alpha, rgba.b() / alpha] } else { [0.0; 3] };
+            stop.color = [r, g, b, alpha].map(|c| if c.is_finite() { c.clamp(0.0, 1.0) } else { 0.0 });
             changed = true;
         }
-        ended |= outcome.ended;
+        ended |= button.clicked_elsewhere();
         left += color_width + gap;
     }
     let side = row.height();

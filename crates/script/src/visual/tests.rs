@@ -309,6 +309,37 @@ fn branch_follows_the_key_and_sine_is_accurate() {
     assert!((after[2] - (p[2] - 1.0)).abs() < 1e-5, "W moves by the offset");
 }
 
+/// A Value to Color's colour, as a position: `value` through red at 0.2 and blue at 0.6 (given out of
+/// order) with `interpolation`.
+fn ramp_position(value: f32, interpolation: &str) -> [f64; 3] {
+    let mut b = Builder::new();
+    let start = b.node("start", json!({}));
+    let stops = json!([{ "position": 0.6, "color": [0, 0, 1, 1] }, { "position": 0.2, "color": [1, 0, 0, 0.5] }]);
+    let ramp = b.node("valueToColor", json!({ "value": value, "stops": stops, "interpolation": interpolation }));
+    let place = b.node("setPosition", json!({}));
+    b.link(start, "then", place, "run");
+    b.link(ramp, "color", place, "position");
+    let (scene, id, _) = run(&b.bytes(), &[]);
+    transform(&scene, id).position
+}
+
+#[test]
+fn value_to_color_picks_its_stops_colour_as_materials_do() {
+    let close = |got: [f64; 3], want: [f64; 3]| got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-4);
+    // Below the first stop its colour, above the last the last one's, whatever the interpolation.
+    for interpolation in ["Linear", "Constant", "Smooth"] {
+        assert!(close(ramp_position(0.0, interpolation), [1.0, 0.0, 0.0]), "{interpolation} below");
+        assert!(close(ramp_position(0.9, interpolation), [0.0, 0.0, 1.0]), "{interpolation} above");
+    }
+    // Between them: a quarter of the way is a quarter blended, eased less when smooth, none when constant.
+    let linear = ramp_position(0.3, "Linear");
+    let smooth = ramp_position(0.3, "Smooth");
+    assert!(close(linear, [0.75, 0.0, 0.25]), "{linear:?}");
+    assert!(smooth[2] > 0.0 && smooth[2] < linear[2], "{smooth:?}");
+    assert!(close(ramp_position(0.3, "Constant"), [1.0, 0.0, 0.0]));
+    assert!(close(ramp_position(0.6, "Constant"), [0.0, 0.0, 1.0]), "the next colour from its stop on");
+}
+
 #[test]
 fn every_node_kind_compiles_and_runs() {
     let mut b = Builder::new();
@@ -376,9 +407,15 @@ fn every_node_kind_compiles_and_runs() {
     b.link(total, "result", lerp, "a");
     b.link(total, "result", lerp, "b");
     b.link(unlerp, "result", lerp, "factor");
+    // Value to Color's default stops are both opaque, so its alpha leaves the total as it is.
+    let ramp = b.node("valueToColor", json!({}));
+    b.link(unlerp, "result", ramp, "value");
+    let opaque = b.node("multiply", json!({}));
+    b.link(lerp, "result", opaque, "a");
+    b.link(ramp, "alpha", opaque, "b");
     let log = b.node("log", json!({}));
     b.link(start, "then", log, "run");
-    b.link(lerp, "result", log, "value");
+    b.link(opaque, "result", log, "value");
     let mut previous = (log, "then");
     for (kind, pin) in [("setPosition", "position"), ("moveBy", "offset"), ("setRotation", "rotation"), ("rotateBy", "degrees"), ("setScale", "scale")] {
         let action = b.node(kind, json!({}));

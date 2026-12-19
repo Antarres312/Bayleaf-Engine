@@ -2113,12 +2113,7 @@ fn setting_row(
     // Colour stops: their bar across the node, and the chosen stop's row under it.
     if let SettingKind::Stops(_) = setting.kind {
         let stops = bayleaf_render::material::stops_of(lists.graph, node.id);
-        let interpolation = lists
-            .graph
-            .value(node.id, "interpolation")
-            .and_then(Value::as_str)
-            .and_then(|chosen| bayleaf_render::material::INTERPOLATIONS.iter().position(|c| *c == chosen))
-            .unwrap_or(0);
+        let interpolation = bayleaf_render::material::interpolation_of(lists.graph, node.id);
         let area = row.shrink2(vec2(0.0, (row.height() - crate::ramp_editor::height(crate::ramp_editor::ON_NODE)).max(0.0) / 2.0));
         let edited =
             crate::ramp_editor::show(ui, area, ui.scope_id().with(("node stops", node.id, setting.name)), &stops, interpolation, crate::ramp_editor::ON_NODE);

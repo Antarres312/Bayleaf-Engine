@@ -348,7 +348,9 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   direction at length 1 (a vector of length 0 stays 0), so a move made of two keys is as fast
   diagonally as straight. **Lerp** goes from A (factor 0) to B (factor 1) on a straight line, for
   numbers or each part of vectors, and **Inverse Lerp** says where a value lies from A to B (0 when
-  they are equal). Get Component and Set Component Values read and set another script's number,
+  they are equal). **Value to Color** gives a colour and an alpha for a value along its colour stops,
+  as the material node of that name does (same settings, same colours; see Materials), say for a
+  health bar's colour. Get Component and Set Component Values read and set another script's number,
   whole-number, true/false, vector and colour properties as pins of those types.
 - **Set Variable** keeps a value under a name and **Variable** reads it: one node for every type,
   whose Value takes the type of the variable it names (a number, whole number, true/false, vector,

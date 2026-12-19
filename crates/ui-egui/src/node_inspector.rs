@@ -185,11 +185,7 @@ fn stops_field(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph
     let heading = if mixed { tf("{setting}: mixed values, showing the first node's", &[("setting", name)]) } else { name.to_owned() };
     ui.label(egui::RichText::new(heading).color(if mixed { t.text_muted } else { t.text }));
     let stops = bayleaf_render::material::stops_of(graph, first);
-    let interpolation = graph
-        .value(first, "interpolation")
-        .and_then(Value::as_str)
-        .and_then(|chosen| bayleaf_render::material::INTERPOLATIONS.iter().position(|c| *c == chosen))
-        .unwrap_or(0);
+    let interpolation = bayleaf_render::material::interpolation_of(graph, first);
     let sizes = crate::ramp_editor::IN_PANEL;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), crate::ramp_editor::height(sizes)), egui::Sense::hover());
     let id = ui.make_persistent_id(("inspector stops", setting.name));

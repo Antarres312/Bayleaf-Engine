@@ -2529,6 +2529,7 @@ pub fn as_triple(value: &Value) -> Option<[f32; 3]> {
 }
 
 pub mod kinds;
+pub mod ramp;
 pub use kinds::{KindSet, check_def, check_kinds, register, registered, replace};
 
 #[cfg(test)]

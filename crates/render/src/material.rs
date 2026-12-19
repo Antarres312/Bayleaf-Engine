@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use bayleaf_graph::{Catalog, Graph, NodeDef, PinDef, PinDefault, PinType, Problem, SettingDef, SettingKind, Stop, summary};
+use bayleaf_graph::{Catalog, Graph, NodeDef, PinDef, PinDefault, PinType, Problem, SettingDef, SettingKind, summary};
 
 use PinType::{Any, Color, Float, Vec3};
 
@@ -63,59 +63,7 @@ pub const fn sampler_mode(mode: usize) -> (usize, usize) {
     (mode / IMAGE_FILTERS.len(), mode % IMAGE_FILTERS.len())
 }
 
-/// How a Value to Color goes from one stop's colour to the next.
-pub const INTERPOLATIONS: &[&str] = &["Linear", "Constant", "Smooth"];
-/// A Value to Color's stops until it is given its own: black at 0 to white at 1.
-const RAMP_STOPS: &[Stop] = &[Stop::new(0.0, [0.0, 0.0, 0.0, 1.0]), Stop::new(1.0, [1.0, 1.0, 1.0, 1.0])];
-
-/// A Value to Color's settings, as materials and visual scripts both have it.
-pub const RAMP_SETTINGS: &[SettingDef] = &[
-    SettingDef::new("stops", "Color Stops", SettingKind::Stops(RAMP_STOPS)),
-    SettingDef::new("interpolation", "Interpolation", SettingKind::Choice(INTERPOLATIONS)),
-];
-
-/// Words the node menu finds Value to Color by.
-pub const RAMP_SEARCH: &[&str] = &["ramp", "bands", "stops", "palette", "toon", "cel", "lookup"];
-
-/// What a Value to Color does, as materials and visual scripts both say it.
-pub const RAMP_DESCRIPTION: &str = "A colour for a value from 0 to 1, picked along colour stops: below the first stop its colour, above the last the last one's. Interpolation Linear blends evenly from one stop to the next, Smooth eases in and out, Constant keeps each stop's colour up to the next (hard bands, for cel shading). Up to 16 stops, each with a position and a colour with alpha.";
-
-/// A Value to Color's stops as the node keeps them (in their order there), or its defaults.
-pub fn stops_of(graph: &Graph, node: u32) -> Vec<Stop> {
-    graph.value(node, "stops").and_then(bayleaf_graph::as_stops).filter(|s| !s.is_empty()).unwrap_or_else(|| RAMP_STOPS.to_vec())
-}
-
-/// A Value to Color's stops, as [`stops_of`], in order of position (equal ones in the order given).
-pub fn ramp_stops(graph: &Graph, node: u32) -> Vec<Stop> {
-    let mut stops = stops_of(graph, node);
-    sort_stops(&mut stops);
-    stops
-}
-
-/// Puts stops in order of position, equal ones in the order given.
-pub fn sort_stops(stops: &mut [Stop]) {
-    stops.sort_by(|a, b| a.position.total_cmp(&b.position));
-}
-
-/// The colour with alpha a Value to Color gives at `value`, from `stops` in order of position and
-/// its interpolation (of [`INTERPOLATIONS`]), as its shader works it out: for editors to draw.
-pub fn ramp_color(stops: &[Stop], interpolation: usize, value: f32) -> [f32; 4] {
-    let mut color = stops.first().map_or([0.0; 4], |s| s.color);
-    for pair in stops.windows(2) {
-        let [a, b] = [pair[0], pair[1]];
-        let t = match interpolation {
-            1 => f32::from(u8::from(value >= b.position)),
-            _ => {
-                let t = ((value - a.position) / (b.position - a.position).max(1e-6)).clamp(0.0, 1.0);
-                if interpolation == 2 { t * t * (3.0 - 2.0 * t) } else { t }
-            }
-        };
-        for (c, to) in color.iter_mut().zip(b.color) {
-            *c += (to - *c) * t;
-        }
-    }
-    color
-}
+pub use bayleaf_graph::ramp::{INTERPOLATIONS, interpolation_of, ramp_color, ramp_stops, sort_stops, stops_of};
 
 /// A surface facing straight out, as a tangent-space normal: x along the image's right, y up it,
 /// z out of the surface.
@@ -239,11 +187,11 @@ pub const CATALOG: Catalog = Catalog {
             kind: "valueToColor",
             label: "Value to Color",
             category: "Math",
-            description: RAMP_DESCRIPTION,
+            description: bayleaf_graph::ramp::DESCRIPTION,
             inputs: &[number("value", "Value", Float, 0.5)],
             outputs: &[pin("color", "Color", Color), pin("alpha", "Alpha", Float)],
-            settings: RAMP_SETTINGS,
-            search: RAMP_SEARCH,
+            settings: bayleaf_graph::ramp::SETTINGS,
+            search: bayleaf_graph::ramp::SEARCH,
             ..NodeDef::BASE
         },
         NodeDef {
