@@ -27,7 +27,7 @@ fn material_shade(in: VertexOut, lit: bool) -> vec4<f32> {
     let clip = globals.view_proj * vec4<f32>(in.world_pos, 1.0);
     let screen = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
     let none = vec3<f32>(0.0);
-    let s = surface(SurfaceIn(in.world_pos, normal, view, in.color * texel, vec4<f32>(0.0, 1.0, 0.0, 1.0), globals.camera_pos.w, in.across, in.across, vec4<f32>(0.0), vec4<f32>(0.0), normal, none, 1.0, none, none, none, screen, in.local, in.object, in.rotation, in.scale));
+    let s = surface(SurfaceIn(in.world_pos, normal, view, in.color * texel, vec4<f32>(0.0, 1.0, 0.0, 1.0), globals.camera_pos.w, in.across, in.across, vec4<f32>(0.0), vec4<f32>(0.0), normal, none, 1.0, none, none, none, none, screen, in.local, in.object, in.rotation, in.scale));
     var color = max(s.base, vec3<f32>(0.0));
     // The way the material turns the pixel (its Normal), with z out of the sprite's side the
     // lights stand on: a flat one takes the light a plain sprite takes.

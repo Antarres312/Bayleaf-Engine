@@ -270,6 +270,35 @@ fn reach_of(light: Light, index: i32, world_pos: vec3<f32>, geometric: vec3<f32>
     return LightReach(l, falloff * shadow, falloff, shadow);
 }
 
+// The light from all around a point: what a matte surface there facing `n` gets (over pi), and how
+// much a Baked Light Area counts there (0 outside every one), whose light rough surfaces also
+// reflect. The even light of the sky, brighter from above (or an image of the surroundings'); a
+// Baked Light Area's in place of it inside one; a still shape's own light map in place of both.
+// The unlit view (`unlit`) has an even white light of 1 instead.
+struct Around {
+    ambient: vec3<f32>,
+    baked: f32,
+};
+
+fn light_around(world_pos: vec3<f32>, n: vec3<f32>, sides: u32, uv2: vec2<f32>, unlit: bool) -> Around {
+    if (unlit) {
+        return Around(vec3<f32>(1.0), 0.0);
+    }
+    var ambient = mix(globals.ambient_ground.rgb, globals.ambient.rgb, n.y * 0.5 + 0.5);
+    if (globals.sky_view.x > 0.5) {
+        ambient = bl_sky_light(n);
+    }
+    let baked = bl_baked(world_pos, n);
+    if (baked.w > 0.0) {
+        ambient = mix(ambient, baked.rgb, baked.w);
+    }
+    let mapped = bl_light_map(sides, uv2);
+    if (mapped.w > 0.0) {
+        ambient = mapped.rgb;
+    }
+    return Around(ambient, baked.w);
+}
+
 // @surface
 
 // A pixel of a shape: its colour, and for screen reflections (see bayleaf_render's ssr.wgsl) what
@@ -349,7 +378,7 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
     let extra = bl_cluster_count(cluster);
     // What the material reads of the pixel; its Each Light Output's function reads it too, before
     // the lights are filled in.
-    var input = SurfaceIn(in.world_pos, n, v, in.color, in.params, globals.camera_pos.w, in.uv, in.uv2, in.glow, in.look, light_dir, light_color, light_shadow, other_light, all_light, each_light, screen, in.local, in.object, in.rotation, in.scale);
+    var input = SurfaceIn(in.world_pos, n, v, in.color, in.params, globals.camera_pos.w, in.uv, in.uv2, in.glow, in.look, light_dir, light_color, light_shadow, other_light, all_light, each_light, vec3<f32>(0.0), screen, in.local, in.object, in.rotation, in.scale);
     if (USES_LIGHTS) {
         // The first lights light every point; then those of the point's cluster. Only the first
         // cast shadows.
@@ -384,6 +413,9 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
         input.other_light = other_light;
         input.all_light = all_light;
         input.each_light = each_light;
+        // The light from all around, as the engine's own lighting takes it (Ambient Light).
+        let unlit = globals.view_mode.x > 0.5 && globals.view_mode.x < 1.5;
+        input.ambient = light_around(in.world_pos, n, sides, in.uv2, unlit).ambient;
     }
     // The surface is worked out before any branch that returns, so its images can pick their
     // smaller copies from how fast the texture coordinates change across the screen.
@@ -457,8 +489,9 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
     let r = roughness + 1.0;
     let k = r * r / 8.0;
 
-    // Hemisphere ambient, brighter from above, for the diffuse part.
-    var ambient = mix(globals.ambient_ground.rgb, globals.ambient.rgb, n.y * 0.5 + 0.5);
+    // The light from all around, for the diffuse part.
+    let around_light = light_around(in.world_pos, n, sides, in.uv2, unlit_view);
+    let ambient = around_light.ambient;
     // Reflections: what lies in the mirror direction. A smooth surface sees the sky as drawn; a
     // rough one sees it blurred, which the hemisphere light stands in for. Rough surfaces also
     // brighten less at grazing angles (Fresnel with the roughness taken into account).
@@ -472,15 +505,12 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
     // An image of the surroundings lights the point from all around, and rougher surfaces reflect
     // its more blurred copies.
     if (globals.sky_view.x > 0.5) {
-        ambient = bl_sky_light(n);
         env = bl_sky_image(mirror, roughness * globals.sky_view.w);
     }
     // Inside a Baked Light Area, the light baked from all around (the sky past what hides it, and
     // light bounced off shapes) in place of the even light; rough surfaces reflect it too.
-    let baked = select(vec4<f32>(0.0), bl_baked(in.world_pos, n), !unlit_view);
-    if (baked.w > 0.0) {
-        ambient = mix(ambient, baked.rgb, baked.w);
-        env = mix(env, bl_baked(in.world_pos, mirror).rgb, baked.w * roughness);
+    if (around_light.baked > 0.0) {
+        env = mix(env, bl_baked(in.world_pos, mirror).rgb, around_light.baked * roughness);
     }
     // A shiny object with pictures of its own (Object Reflections): what they show along the ray,
     // at its true place. Else inside a Reflection Volume, what it drew around it: the shapes
@@ -500,15 +530,6 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
     // leave it alone (its weight for them is none).
     let mirrored = select(vec4<f32>(0.0), bl_mirrored((u32(in.look.x) >> 8u) & 3u, in.world_pos, n, roughness), !lighting_only);
     env = mix(env, mirrored.rgb, mirrored.w);
-    // A still shape in a light map takes the light baked for its own surface, a texel at a time,
-    // in place of the points' (sharper shadows of the sky on large surfaces).
-    let mapped = bl_light_map(sides, in.uv2);
-    if (mapped.w > 0.0) {
-        ambient = mapped.rgb;
-    }
-    if (unlit_view) {
-        ambient = vec3<f32>(1.0);
-    }
     let grazing = max(vec3<f32>(1.0 - roughness), f0) - f0;
     let ambient_f = f0 + grazing * pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 5.0);
     // Occlusion darkens only the light from all around.

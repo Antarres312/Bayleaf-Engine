@@ -5986,6 +5986,100 @@ fn light_bake_writes_each_area_s_light_beside_the_scene_names_it_and_stays_insid
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The relative path of the scene `a_scene_opened_from_its_project_folder_by_a_relative_path_bakes_where_the_editor_finds_it`
+/// has a process of its own open, bake and save, from the project folder.
+const RELATIVE_SCENE: &str = "BAYLEAF_TEST_RELATIVE_SCENE";
+
+/// Run by the test below in a process of its own whose working folder is the project's, as
+/// `bayleaf-cli batch steps.json --scene scenes/tunnel.bscene` runs there: opens the scene by its
+/// relative path, bakes its light and saves it. Alone, it does nothing.
+#[test]
+fn bake_the_scene_from_the_working_folder() {
+    let Ok(relative) = std::env::var(RELATIVE_SCENE) else { return };
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    for (id, params) in [("scene.open", json!({"path": relative})), ("light.bake", json!({})), ("scene.save", json!({}))] {
+        registry.execute(&mut session, id, &params).unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+}
+
+/// A scene opened from its project folder by a relative path belongs to the project, so its Baked
+/// Light Area's light is named from the project folder and found again when the editor opens the
+/// scene by its whole path: deep in a roofed tunnel the floor is then no brighter than the walls.
+/// Named from the scene's folder, the light was not found, and the even light of the open sky
+/// lit the floor, which faces it, more than the walls.
+#[test]
+fn a_scene_opened_from_its_project_folder_by_a_relative_path_bakes_where_the_editor_finds_it() {
+    let registry = CommandRegistry::with_builtins();
+    let base = std::env::temp_dir().join(format!("bayleaf-relative-bake-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let project = base.join("Tunnel");
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap_or_else(|e| panic!("{id}: {e}"));
+    let mut session = Session::default();
+    run(&mut session, "project.new", json!({"path": project}));
+    run(&mut session, "scene.new", json!({}));
+    let place = |at: [f32; 3], rotation: [f32; 3], scale: [f32; 3]| json!({"position": at, "rotation": rotation, "scale": scale});
+    let slab = |name: &str, at: [f32; 3], scale: [f32; 3]| {
+        let mesh = json!({"model": "shapes/Cube.glb", "color": [0.3, 0.3, 0.3, 1], "metallic": 0, "roughness": 0.85});
+        json!({"name": name, "components": {"mesh": mesh, "transform": place(at, [0.0; 3], scale)}})
+    };
+    // A tunnel open at x 0, 8 long, 2.4 wide and high inside, under a sun that casts shadows.
+    let sun = json!({"color": [1, 1, 1], "intensity": 3, "shadows": true});
+    for params in [
+        slab("Floor", [4.0, -0.1, 0.0], [8.4, 0.2, 2.8]),
+        slab("Roof", [4.0, 2.5, 0.0], [8.4, 0.2, 2.8]),
+        slab("Wall N", [4.0, 1.2, -1.3], [8.4, 2.4, 0.2]),
+        slab("Wall S", [4.0, 1.2, 1.3], [8.4, 2.4, 0.2]),
+        slab("End", [8.1, 1.2, 0.0], [0.2, 2.4, 2.8]),
+        json!({"name": "Sun", "components": {"directionalLight": sun, "transform": place([0.0, 5.0, 0.0], [-60.0, 30.0, 0.0], [1.0; 3])}}),
+    ] {
+        create(&registry, &mut session, params);
+    }
+    let area = json!({"size": [8, 2.4, 2.4], "spacing": 0.6, "bounces": 1, "rays": 64, "baked": ""});
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Tunnel Light", "components": {"bakedLightArea": area, "transform": place([4.0, 1.2, 0.0], [0.0; 3], [1.0; 3])}}),
+    );
+    let lens = json!({"projection": "perspective", "fov": 70, "size": 5, "near": 0.05, "far": 100});
+    create(&registry, &mut session, json!({"name": "Eye", "components": {"camera": lens, "transform": place([3.0, 1.2, 0.0], [-15.0, -90.0, 0.0], [1.0; 3])}}));
+    std::fs::create_dir_all(project.join("scenes")).unwrap();
+    let scene = project.join("scenes").join("tunnel.bscene");
+    run(&mut session, "scene.saveAs", json!({"path": scene}));
+
+    // Baked by a program running in the project folder, given the scene from there.
+    let test = std::env::current_exe().unwrap();
+    let baked = std::process::Command::new(test)
+        .args(["--exact", "tests::bake_the_scene_from_the_working_folder", "--test-threads=1"])
+        .current_dir(&project)
+        .env(RELATIVE_SCENE, "scenes/tunnel.bscene")
+        .output()
+        .unwrap();
+    assert!(baked.status.success(), "the bake ran: {}", String::from_utf8_lossy(&baked.stdout));
+
+    // The editor opens it by its whole path and reads that light.
+    let mut editor = Session::default();
+    run(&mut editor, "scene.open", json!({"path": scene}));
+    let area =
+        editor.scene().world_matrices().into_iter().find_map(|(id, _)| editor.scene().get::<bayleaf_scene::components::BakedLightArea>(id).cloned()).unwrap();
+    assert!(project.join(&area.baked).is_file(), "the area names its light from the project folder: {:?}", area.baked);
+    let png = base.join("tunnel.png");
+    let Ok(result) = registry.execute(&mut editor, "scene.render", &json!({"path": png, "width": 64, "height": 64, "mode": "lighting"})) else {
+        assert!(std::env::var_os("BAYLEAF_GPU_REQUIRED").is_none(), "scene.render drew nothing");
+        std::fs::remove_dir_all(&base).ok();
+        return; // no GPU here
+    };
+    assert_eq!(result["warnings"], json!([]), "the baked light is read: {result}");
+    let image = bayleaf_render::assets::load_image(&png).unwrap();
+    let brightness = |x: u32, y: u32| {
+        let at = ((y * image.width + x) * 4) as usize;
+        image.rgba[at..at + 3].iter().map(|v| u32::from(*v)).sum::<u32>()
+    };
+    let (floor, walls) = (brightness(32, 60), brightness(3, 30).max(brightness(60, 30)));
+    assert!(floor <= walls + 24, "deep in the tunnel the floor ({floor}) is no brighter than the walls ({walls})");
+    std::fs::remove_dir_all(&base).ok();
+}
+
 #[test]
 fn a_bake_with_a_light_map_lays_out_the_still_floor_counts_its_texels_and_the_views_draw_the_floor_with_it() {
     let registry = CommandRegistry::with_builtins();

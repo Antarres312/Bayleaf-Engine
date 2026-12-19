@@ -42,6 +42,10 @@ struct SurfaceIn {
     // What the material's Each Light Output gives for every light reaching the point, summed
     // (`bl_each_light`; none without one).
     each_light: vec3<f32>,
+    // The light from all around that a matte surface here facing `normal` gets (over pi), as the
+    // engine's own lighting has it: the sky's or the surroundings' image's, a Baked Light Area's,
+    // or a light map's. Filled only when the surface uses lights.
+    ambient: vec3<f32>,
     // Where the pixel is on the screen, 0 to 1 from the top left.
     screen: vec2<f32>,
     // Where the pixel is in the object's own space (from its origin, before its rotation and scale).

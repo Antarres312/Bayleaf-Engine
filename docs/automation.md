@@ -72,6 +72,13 @@ are marked read-only. A failed command returns a tool result with `isError: true
 does not fit adds nothing). Without `add` a missing component is an error, so a set aimed at the
 wrong object does not quietly give it a component.
 
+A scene's path given with no project open (`--scene`, or `scene.open` before any project) may be
+relative to the folder the program runs in, as `bayleaf-cli batch steps.json --scene
+scenes/lab.bscene` from the project folder: the scene belongs to the nearest folder above it with a
+`.bproject` file either way, and the files it names (materials, lighting, baked light) are read
+from, and baked into, that project folder, as when the editor opens it. With a project open,
+relative paths start at the project folder, as above.
+
 Merging scenes and prefabs and mending their conflicts are commands too (`merge.files`,
 `merge.conflicts`, `merge.resolve`; `docs/version-control.md`), so an agent can finish a merge.
 

@@ -330,7 +330,7 @@ fn the_each_light_part_reads_only_this_light_and_the_rest_only_its_sum() {
     assert!(problems.iter().any(|p| p.node == Some(light) && p.message.contains("Each Light Output")), "{problems:?}");
 
     // An image, or another Lights node, in the part run for each light: refused, naming it.
-    for kind in ["texture", "mainLight", "allLights"] {
+    for kind in ["texture", "mainLight", "allLights", "ambientLight"] {
         let mut inside = g.clone();
         inside.links.retain(|l| l.to.node != each);
         let node = inside.add_node(&CATALOG, kind, [0.0, 0.0]).unwrap();
