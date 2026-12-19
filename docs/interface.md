@@ -129,10 +129,53 @@ parent's inner size along the same axis) or `auto` (what the content needs). Sha
 | `slices` | an image's borders in its own pixels, one, two or four as `padding` (layout and style version 3): the image is cut in nine, its corners drawn that many pixels wide (scaled with the layout) and its edges and middle stretched between them; borders wider than the box shrink alike. A file that uses it is written as version 3 |
 | `mirrorInRtl` | `true` or `false` (the usual): an image that points one way (an arrow, a hand) is drawn as in a mirror while the game plays in a language read from right to left, as the interface around it is. A file that uses it is written as version 6 |
 | `pointer` | `block` or `pass`: whether it takes the pointer, so a click on it does not also reach the game. By default controls, elements with `onClick` and boxes with a background take it; text, images and empty boxes let it through |
+| `wrap` | `true` or `false` (the usual): a row or column whose children go on to the next line when one is full (version 8) |
+| `columns` | a whole number from 0 (the usual: no grid) to 64: the box lays its children in a grid of that many columns, left to right and then down (version 8) |
+| `lineGap` | a length in `px` between the lines of a wrapping box and between a grid's rows; `gap` when left out (version 8) |
+| `position` | `flow` (the usual) or `overlay`: out of its parent's line, lying over the parent's inner box (version 8) |
+| `anchor` | where an overlay sits in its parent's inner box: `topLeft` (the usual), `top`, `topRight`, `left`, `center`, `right`, `bottomLeft`, `bottom` or `bottomRight` (version 8) |
+| `offset` | one or two lengths in `px`, across (right) then down, that move an overlay from its anchor; they may be below 0, and one sets both (version 8) |
+| `layer` | a whole number from -100 to 100 (0 by default): the draw order among its siblings, higher over lower (version 8) |
+| `aspectRatio` | `auto` (the usual), or width over height: a number (`1`, `1.5`) or a share (`16/9`), from 0.01 to 100 (version 8) |
 
-Layout is flexible boxes only, one line each, so a layout reads the same way every time: a box lays
-its children along its direction with its gap, gives the room left over to those that grow (or
-takes it from those that shrink), and places them across by `alignItems`.
+A value is written as text in the files; a plain number or `true`/`false` (`"grow": 1`) reads as the
+text it is written as, and is written back as text. A file that uses any property marked version 8
+is written as layout (or style) version 8; older files still read.
+
+Layout is flexible boxes, so a layout reads the same way every time: a box lays its children along
+its direction with its gap, gives the room left over to those that grow (or takes it from those
+that shrink), and places them across by `alignItems`.
+
+- **Wrapping.** A row or column with `wrap: true` breaks its children into lines: a child that does
+  not fit in what is left of a line starts the next one (one too long for any line has one of its
+  own). Each line is laid out as a box of one line is, with its own grow, shrink and `justify`; the
+  lines follow one another across, `lineGap` apart, each as thick as its thickest child (a single
+  line is as thick as the box, as without wrapping). A list never wraps: it scrolls.
+- **Grids.** A box with `columns` lays its children in a grid: every column is as wide as the
+  others (the box's inner width less the gaps, shared out), each row as tall as its tallest child,
+  `gap` between columns and `lineGap` between rows. A child's `alignSelf` (or the box's
+  `alignItems`) places it in its cell both ways; with `stretch` (the usual) it fills its cell. `%`
+  widths are of the cell. A grid that is not stretched and has no width of its own is as wide as
+  its columns need (its widest child's width, once per column) when there is room for that. More children than fit make more rows, so twelve slots in four columns are three
+  rows, and a fifth row comes with the seventeenth. A list with `columns` is a grid that scrolls
+  down.
+- **Overlays.** A child with `position: overlay` takes no room in its parent's flow: it lies over
+  the parent's inner box (inside its padding), as big as its own size says (`%` of that box;
+  `auto` is what its content needs), placed at its `anchor` and moved by its `offset`. It is cut
+  off at the parent's edges, does not scroll with a list, and is drawn over the parent's other
+  children, so a menu can lie over the display without hiding it.
+- **Layers.** Siblings are drawn by `layer`, lowest first, and those drawn later take the pointer
+  where they overlap; at the same layer, the children in the flow come first and then the
+  overlays, each in the order the file lists them.
+- **Aspect ratio.** An element with `aspectRatio` keeps its width over its height as its box
+  changes: its width is worked out first (fixed, a share, stretched across a column or a grid
+  cell, grown along a row, or its content) and its height follows, unless only its height is set,
+  when its width follows the height. It does not stretch across a row, and does not grow down a
+  column. `min`/`max` sizes still apply after it.
+
+For a language read from right to left every one of them is mirrored with the rest of the
+interface: a grid starts on the right, a wrapping row's lines start on the right, and an overlay's
+`left` anchors and offsets change sides.
 
 ## Editing a layout
 
@@ -143,8 +186,12 @@ In (into the element above it) rearrange; Delete on a focused row removes it. In
 layout shows as a game would at the chosen screen size, and a click picks the element under the
 pointer. On the right are the picked element's fields and its own style: a field is written when
 you leave it, Add Property lists every style property with a value to start from, and a value that
-does not read is refused with the reason in the status bar. Undo puts back the layout as it was
-before the last change. Every change is a `ui.element.*` command, written at once.
+does not read is refused with the reason in the status bar. Between them, **Arrangement** sets how
+a panel, row, column or list lays its children (**Children**: In One Line, Wrapping, or In a Grid
+with its **Columns**) and whether an element lies in its parent's flow or over it (**Position**: In
+the Flow or Over the Parent, with its **Anchor**); each writes the style properties above, which the
+Style section shows too. Undo puts back the layout as it was before the last change. Every change
+is a `ui.element.*` command, written at once.
 
 ## Editing a style file
 
@@ -200,12 +247,24 @@ object that has the Interface:
   share one handler: On Message or On Event (when it names an event a script declares; the Interface
   panel's On Click offers them) in a visual script, `Script::message` in Rust;
 - `changed:<name>` when a toggle, slider or text field changes, with the new value (a text field's
-  value is its length in characters).
+  value is its length in characters);
+- `focused:<name>` when the keyboard and gamepad focus moves to a named control (a button, toggle,
+  slider, text field, on-screen control or element with `onClick`): by the player with Tab or the
+  D-pad, by a script, or by `play.ui.focus` (value 0). So a selection can follow the
+  D-pad, not only presses.
 
 While the pointer is over an element that takes it, the game does not get its clicks: scripts read
 no mouse button (`mouse_down`, actions bound to the mouse), and `pointer_over_interface` (Rust:
 `pointer_over_interface()`; visual scripts: Pointer Position's Over the Interface) says so.
 
+Scripts change an element's look with `ui_set_style` (one style property over what the files say,
+such as `background` or `borderColor`; an empty value puts back what they say) and its classes with
+`ui_class` (add one, take one off, or make one its only class), so a selected slot can be marked by
+a class rule; and move the focus with `ui_focus` (the scripts then hear `focused:<name>` with the
+next messages). In the Rust SDK, `Object::set_interface_style`, `add_interface_class`,
+`remove_interface_class`, `set_interface_class` and `focus_interface`; in visual scripts **Set
+Interface Style**, **Set Interface Class** (its Change: Add, Remove or Only This), **Focus Interface
+Element** and **On Interface Focused**.
 Scripts change elements with `ui_set_text`, `ui_set_value` and `ui_show`, and build the interface
 while the game plays with `ui_add` (a new element of a kind, or a part from a layout file, into a
 named element) and `ui_remove` (`docs/script-abi.md`); in the Rust SDK, `Object::set_interface_text`,
@@ -213,8 +272,8 @@ named element) and `ui_remove` (`docs/script-abi.md`); in the Rust SDK, `Object:
 They read an element as it shows (what scripts and the player changed, bound values, what was
 typed into a text field) with `ui_value` and `ui_text` (Rust: `Object::interface_value` and
 `interface_text`; visual scripts: **Interface Value**, its Type Number or Text).
-Visual scripts have the same in the Interface category: **On Interface Pressed** and **On Interface
-Changed** (Value is the new value), **Set Interface Value** (a number or, when its Type is Text, a text), **Show
+Visual scripts have the same in the Interface category: **On Interface Pressed**, **On Interface
+Changed** (Value is the new value) and **On Interface Focused**, **Set Interface Value** (a number or, when its Type is Text, a text), **Show
 Interface**, **Add Interface Element** (What is a kind or a `.bui` file; the new element is named by
 the Name input, so a list of slots can be built in a loop) and **Remove Interface Element**.
 Stopping play puts every interface back as its files say.
@@ -272,8 +331,11 @@ would not read. `ui.element.saveAsPart` (`{path, at, to}`) writes an element to 
 own and puts a part in its place. While playing, `play.ui.state`
 (`{id}`) gives an interface as it shows, `play.ui.press` (`{id, element}`) presses a button or flips a
 toggle, and `play.ui.change` (`{id, element, value | text}`) moves a slider or types into a text
-field, as the player would. `asset.create` makes a layout (`interface`) or a style file
-(`interfaceStyle`).
+field, as the player would. `play.ui.focus` (`{id, element}`) moves the focus as the player would,
+`play.ui.style` (`{id, element, property, value}`) and `play.ui.class` (`{id, element, class,
+change: add | remove | only}`) change an element as a script would, and `play.ui.state` says which
+element has the focus (`focused`) and each element's `classes` and own `style` as they are now.
+`asset.create` makes a layout (`interface`) or a style file (`interfaceStyle`).
 
 ## Not yet
 

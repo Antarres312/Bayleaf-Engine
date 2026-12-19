@@ -1109,9 +1109,12 @@ style}`) read and write them, checked first; `ui.element.add`, `ui.element.remov
 `ui.element.move` and `ui.element.set` (a part's `texts` among its fields) change one element, named by its place in the tree (child
 indices from the root), and `ui.element.saveAsPart` (`{path, at, to}`) makes an element a part of
 its own, used in its place; `asset.create` makes them (kinds `interface` and `interfaceStyle`). While the game plays, `play.ui.state` (`{id}`) gives an object's interface as it
-shows (`{visible, elements: [{name, kind, text, value, visible}]}`), `play.ui.press` (`{id,
-element}`) presses a button or flips a toggle, and `play.ui.change` (`{id, element, value | text}`)
-moves a slider or types into a text field, as the player would; the object's scripts hear it.
+shows (`{visible, focused, elements: [{name, kind, text, value, visible, classes, style}]}`),
+`play.ui.press` (`{id, element}`) presses a button or flips a toggle, `play.ui.change` (`{id,
+element, value | text}`) moves a slider or types into a text field, and `play.ui.focus` (`{id,
+element}`) moves the focus, as the player would; the object's scripts hear it (`focused:<name>` for
+the focus). `play.ui.style` (`{id, element, property, value}`) and `play.ui.class` (`{id, element,
+class, change: add | remove | only}`) restyle an element as a script would.
 An element whose `bind` is `text:<key>` shows that game text in the language the game plays in,
 and `text:<key>#<value name>` a counted text in the form the language uses for that game value's
 number (rounded; 0 while not set), with `{count}` filled; one that holds others bound to
