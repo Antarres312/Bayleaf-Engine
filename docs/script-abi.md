@@ -648,6 +648,15 @@ project); right-click the folder, Build Script, to build again. Building needs R
 `rustup target add wasm32-unknown-unknown`. A script that is already running reloads when its
 `.wasm` changes.
 
+The new crate names the SDK by its folder (in the project's `Cargo.toml` when it joins the project's
+workspace): `BAYLEAF_SDK_DIR` when it is set and holds the SDK, else a `script-sdk` folder beside
+the program (as an installed engine ships it), else `crates/script-sdk` in the engine's source named
+by `BAYLEAF_SOURCE_DIR`, and only last the source folder the program was built from. When the folder
+looks temporary (inside the system's temporary folder, a tool's worktree such as
+`.claude/worktrees`, or a linked git worktree), `script.new` warns in its `warnings` and the console:
+the project's scripts stop building once that folder goes. A workspace whose SDK path no longer
+holds the SDK gets the folder chosen now when the next script joins it.
+
 Two parts of `Script` are there for speed when a script runs on many objects. `read_properties`
 reads the properties the script uses into its own fields: it runs before `init`, and again before
 the script next runs whenever they may have changed (set in the Inspector during play, by another
