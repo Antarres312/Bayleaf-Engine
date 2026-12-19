@@ -1290,11 +1290,19 @@ built.
 
 Asked for or left open while building the Escape Room game; not started.
 
-- **A lit surface into Custom Lighting Output.** Its Color takes a plain colour now; it should
-  take a surface (a shader: base colour, a Normal that a Normal Map bends, roughness and the
-  rest), so a toon material shades bumps. Every light node (Main Light, All Lights, Other Lights,
-  Ambient Light, This Light's N·L) then reads the bent normal, and an image property taking the
-  model's own normal map lets one toon material serve every model. The outline stays on the shape.
+- **A standard-lit node for custom lighting.** Custom Lighting Output keeps taking a colour. What
+  is missing is a node that shades a surface the standard way (base colour, a Normal that a Normal
+  Map bends, roughness, metallic and the rest) and gives its colour, and its light, to work on,
+  so a toon material can band a normal-mapped surface; the light nodes there (Main Light, All
+  Lights, Other Lights, Ambient Light, This Light's N·L) should read the same bent normal. An image
+  property taking the model's own normal map then lets one toon material serve every model. The
+  outline stays on the shape.
+- **Stopped unfinished on 2026-12-19, not merged or checked** (each on its own branch):
+  `fix/reflection-artefacts` (combs, dotted horizons and texel steps in Object Reflections; more
+  than 8 shiny objects no longer taking turns; the flaky test and the kept-pictures cache were not
+  done), `feature/hide-in-scene-view` (Hidden in Scene View: `scene.view.hide`, `.hidden`,
+  `.showAll`, an eye in each Hierarchy row; golden files and checks not finished) and
+  `fix/variant-double-click` (double-clicking a material variant selects its base; a WIP commit).
 - **Material variants:** a change to a variant's values has no undo step; the variant's Inspector
   edits only values, its base graph needs Open Base.
 - **`scene.component.get`**: no command reads one component; agents use `scene.object.inspect`.
