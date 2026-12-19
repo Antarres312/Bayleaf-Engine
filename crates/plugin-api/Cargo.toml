@@ -2,7 +2,7 @@
 name = "bayleaf-plugin-api"
 description = "L3: the API third-party plugins are written against (docs/plugins.md): components, systems and commands, run built in or isolated as WebAssembly."
 # The API has a version of its own (Semantic Versioning), which plugins' manifests name.
-version = "0.1.2"
+version = "0.1.7"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

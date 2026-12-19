@@ -96,10 +96,18 @@ fn take_back(session: &mut Session, step: HistoryStep) -> Result<HistoryStep, Co
         }
     }
     files.reverse();
-    if !files.is_empty() {
+    let mut kept = Vec::with_capacity(step.kept.len());
+    for (path, before) in step.kept.into_iter().rev() {
+        match crate::plugins::held::put_back(session, &path, before) {
+            Ok(now) => kept.push((path, now)),
+            Err(why) => session.log(crate::Level::Error, why),
+        }
+    }
+    kept.reverse();
+    if !files.is_empty() || !kept.is_empty() {
         session.plugins.geometry.stale_all();
     }
-    Ok(HistoryStep { command: step.command, before: current, merge_key: None, serial: step.serial, files })
+    Ok(HistoryStep { command: step.command, before: current, merge_key: None, serial: step.serial, files, kept })
 }
 
 /// The steps that can be undone (oldest first) and redone (next first), each with the command,

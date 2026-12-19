@@ -40,6 +40,8 @@ pub(crate) struct Files {
     /// Where a command that is an undo step keeps each file it writes as it was before (`None`:
     /// there was none), the first time it writes it; `None` for a call that is no undo step.
     pub kept: Option<Kept>,
+    /// The files plugins keep until the scene is saved (`super::held`), which reads see.
+    pub held: super::held::Shared,
 }
 
 /// Files as they were before a command wrote them, each by its full path, for its undo step.
@@ -69,6 +71,9 @@ impl Files {
             return Err("the plugin was not granted the project's files (Project Settings > Modules)".to_owned());
         }
         let full = self.full(path, Access::Read)?;
+        if let Some(kept) = super::held::lock(&self.held).files.get(&full) {
+            return kept.clone().ok_or_else(|| format!("cannot read {path}: it is not there (until the scene is saved)"));
+        }
         let size = bayleaf_core::files::len(&full).map_err(|e| format!("cannot read {path}: {e}"))?;
         if size > MAX_BYTES as u64 {
             return Err(format!("{path} is larger than {} MB", MAX_BYTES >> 20));
@@ -80,6 +85,56 @@ impl Files {
     /// making its folders, when granted. Never a hidden file or folder (the project's builds) or
     /// the project file.
     pub fn write(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        let full = self.writable(path, bytes)?;
+        if super::held::lock(&self.held).files.contains_key(&full) {
+            return Err(format!("{path} has changes kept until the scene is saved: keep it again, or save the scene first"));
+        }
+        if let Some(kept) = &self.kept {
+            let mut kept = kept.lock().map_err(|_| format!("cannot keep {path} for undo"))?;
+            if !kept.iter().any(|(p, _)| *p == full) {
+                kept.push((full.clone(), before(path, &full)?));
+            }
+        }
+        if let Some(parent) = full.parent() {
+            bayleaf_core::files::create_dir_all(parent).map_err(|e| format!("cannot make the folder of {path}: {e}"))?;
+        }
+        bayleaf_core::files::write(&full, bytes).map_err(|e| format!("cannot write {path}: {e}"))
+    }
+
+    /// Keeps `bytes` as the project file `path` until the scene is saved (`super::held`), checked
+    /// as [`Self::write`] checks; only while a command that changes the scene runs.
+    pub fn keep(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        let full = self.writable(path, bytes)?;
+        let mut held = super::held::lock(&self.held);
+        let was = held.files.get(&full).cloned();
+        let total = held.bytes() - was.as_ref().and_then(Option::as_ref).map_or(0, Vec::len) + bytes.len();
+        if total > super::held::MAX_KEPT_BYTES {
+            return Err(format!(
+                "{path}: plugins keep at most {} MB of files until the scene is saved; save the scene first",
+                super::held::MAX_KEPT_BYTES >> 20
+            ));
+        }
+        let first = held
+            .before
+            .as_ref()
+            .ok_or("only a command that changes the scene, outside play mode, keeps files until the scene is saved")?
+            .iter()
+            .all(|(p, ..)| *p != full);
+        if first {
+            let before = match &was {
+                Some(kept) => (kept.clone(), true),
+                None => (before(path, &full)?, false),
+            };
+            if let Some(list) = held.before.as_mut() {
+                list.push((full.clone(), before.0, before.1));
+            }
+        }
+        held.files.insert(full, Some(bytes.to_vec()));
+        Ok(())
+    }
+
+    /// The full path of the project file `path` when the plugin may write `bytes` there.
+    fn writable(&self, path: &str, bytes: &[u8]) -> Result<PathBuf, String> {
         if !self.write {
             return Err("the plugin was not granted writing the project's files (Project Settings > Modules)".to_owned());
         }
@@ -96,16 +151,7 @@ impl Files {
         if bayleaf_core::files::is_dir(&full) {
             return Err(format!("{path} is a folder"));
         }
-        if let Some(kept) = &self.kept {
-            let mut kept = kept.lock().map_err(|_| format!("cannot keep {path} for undo"))?;
-            if !kept.iter().any(|(p, _)| *p == full) {
-                kept.push((full.clone(), before(path, &full)?));
-            }
-        }
-        if let Some(parent) = full.parent() {
-            bayleaf_core::files::create_dir_all(parent).map_err(|e| format!("cannot make the folder of {path}: {e}"))?;
-        }
-        bayleaf_core::files::write(&full, bytes).map_err(|e| format!("cannot write {path}: {e}"))
+        Ok(full)
     }
 }
 
@@ -121,6 +167,34 @@ fn before(path: &str, full: &Path) -> Result<Option<Vec<u8>>, String> {
         return Err(format!("{path} is larger than {} MB, so writing it could not be undone", MAX_BYTES >> 20));
     }
     bayleaf_core::files::read(full).map(Some).map_err(|e| format!("cannot read {path}: {e}"))
+}
+
+/// The sandbox's write_file (or keep_file, with `keep`): the path at `at` (`len` bytes) and the
+/// bytes at `from` (`count`) in the plugin's memory; answers 0, or minus how long the reason it
+/// failed is, which it takes with take_file.
+fn file_call(mut caller: Caller<'_, State>, [at, len, from, count]: [i32; 4], keep: bool) -> i64 {
+    let result = (|| -> Result<(), String> {
+        let memory = memory_of(&caller).ok_or("no memory")?;
+        let mut path = vec![0; usize::try_from(len).unwrap_or(0).min(4096)];
+        memory.read(&caller, at as u32 as usize, &mut path).map_err(|_| "the path is outside its memory")?;
+        let path = String::from_utf8(path).map_err(|_| "the path is not UTF-8")?;
+        let count = usize::try_from(count).unwrap_or(0);
+        if count > MAX_BYTES {
+            return Err(format!("{path}: a plugin writes at most {} MB at once", MAX_BYTES >> 20));
+        }
+        let mut bytes = vec![0; count];
+        memory.read(&caller, from as u32 as usize, &mut bytes).map_err(|_| "the bytes are outside its memory")?;
+        if keep { caller.data().files.keep(&path, &bytes) } else { caller.data().files.write(&path, &bytes) }
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(why) => {
+            let why = why.into_bytes();
+            let len = why.len() as i64;
+            caller.data_mut().pending = why;
+            -len.max(1)
+        }
+    }
 }
 
 struct State {
@@ -193,29 +267,13 @@ impl Instance {
             })
             .map_err(|e| e.to_string())?;
         linker
-            .func_wrap("bayleaf_plugin", "write_file", |mut caller: Caller<'_, State>, at: i32, len: i32, from: i32, count: i32| -> i64 {
-                let result = (|| -> Result<(), String> {
-                    let memory = memory_of(&caller).ok_or("no memory")?;
-                    let mut path = vec![0; usize::try_from(len).unwrap_or(0).min(4096)];
-                    memory.read(&caller, at as u32 as usize, &mut path).map_err(|_| "the path is outside its memory")?;
-                    let path = String::from_utf8(path).map_err(|_| "the path is not UTF-8")?;
-                    let count = usize::try_from(count).unwrap_or(0);
-                    if count > MAX_BYTES {
-                        return Err(format!("{path}: a plugin writes at most {} MB at once", MAX_BYTES >> 20));
-                    }
-                    let mut bytes = vec![0; count];
-                    memory.read(&caller, from as u32 as usize, &mut bytes).map_err(|_| "the bytes are outside its memory")?;
-                    caller.data().files.write(&path, &bytes)
-                })();
-                match result {
-                    Ok(()) => 0,
-                    Err(why) => {
-                        let why = why.into_bytes();
-                        let len = why.len() as i64;
-                        caller.data_mut().pending = why;
-                        -len.max(1)
-                    }
-                }
+            .func_wrap("bayleaf_plugin", "write_file", |caller: Caller<'_, State>, at: i32, len: i32, from: i32, count: i32| -> i64 {
+                file_call(caller, [at, len, from, count], false)
+            })
+            .map_err(|e| e.to_string())?;
+        linker
+            .func_wrap("bayleaf_plugin", "keep_file", |caller: Caller<'_, State>, at: i32, len: i32, from: i32, count: i32| -> i64 {
+                file_call(caller, [at, len, from, count], true)
             })
             .map_err(|e| e.to_string())?;
         linker

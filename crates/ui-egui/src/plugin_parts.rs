@@ -284,7 +284,10 @@ fn field_control(ui: &mut egui::Ui, desc: &Value, value: &mut Value, (salt, labe
         }
         "file" => {
             let current = value.as_str().unwrap_or_default().to_owned();
-            let (response, picked) = value_editor::file_combo(ui, ("plugin file", salt), &current, choices.files, |_| true, width);
+            // Of the field's kinds only, when it names them.
+            let kinds: Vec<String> = desc["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+            let takes = |path: &str| kinds.is_empty() || path.rsplit_once('.').is_some_and(|(_, e)| kinds.iter().any(|k| k.eq_ignore_ascii_case(e)));
+            let (response, picked) = value_editor::file_combo(ui, ("plugin file", salt), &current, choices.files, takes, width);
             with_hint(response.labelled_by(label));
             match picked {
                 Some(path) => {
@@ -294,7 +297,12 @@ fn field_control(ui: &mut egui::Ui, desc: &Value, value: &mut Value, (salt, labe
                 None => Outcome::default(),
             }
         }
-        // Text, and three numbers (a vector), edited as the Inspector edits them.
+        kind @ ("numbers" | "list") => match serde_json::from_value::<bayleaf_engine::plugin_api::manifest::FieldDesc>(desc.clone()) {
+            Ok(field) if kind == "numbers" => value_editor::entries(ui, value, &field, label, width),
+            Ok(field) => value_editor::edit_records(ui, value, &field, choices.files, label, width),
+            Err(_) => Outcome::default(),
+        },
+        // Text, and two or three numbers (a pair, a vector), edited as the Inspector edits them.
         _ => value_editor::edit(ui, value, salt, label, width),
     }
 }

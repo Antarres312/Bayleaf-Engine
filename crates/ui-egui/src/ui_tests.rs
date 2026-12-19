@@ -10236,6 +10236,60 @@ fn a_plugin_is_turned_on_in_project_settings_and_its_component_is_added_and_edit
     let spin = harness.state().session.scene().component(top, "example.spinner.spin").unwrap();
     assert_eq!(spin["axis"], "y", "added with its fields' defaults");
     assert!(harness.query_by_label("Spin").is_some(), "its card is titled by its label");
+
+    // A list of records gets Add Record, which adds one at its fields' defaults through the
+    // command; a long list of numbers shows how many entries it holds.
+    harness.get_by_label("Add Component").click();
+    harness.run();
+    harness.get_by_label("Search components").type_text("plan");
+    harness.run();
+    harness.get_by_label("Spin Plan, in Motion").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("0 entries").is_some(), "the trail is shown by its count");
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Add Record").click();
+    harness.run_steps(2);
+    let plan = harness.state().session.scene().component(top, "example.spinner.plan").unwrap();
+    assert_eq!(plan["steps"], json!([{"after": 1.0, "speed": 90.0, "axis": "y"}]), "{plan}");
+    assert!(harness.query_by_label("Record 1").is_some(), "each record is headed by its place");
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_plugins_material_field_is_picked_from_the_projects_materials_and_edit_opens_it() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-plugin-files-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    // The example plugin's manifest with a material field, described but not run.
+    let folder = dir.join("plugins").join("spinner");
+    std::fs::create_dir_all(&folder).unwrap();
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/spinner/plugin.json");
+    let mut manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(example).unwrap()).unwrap();
+    // A material and a visual script on Spin Plan, whose card shows its fields as they are.
+    let plan = manifest["components"].as_array_mut().unwrap().iter_mut().find(|c| c["name"] == "plan").unwrap();
+    let fields = plan["fields"].as_array_mut().unwrap();
+    fields.push(json!({"name": "skin", "type": "file", "files": ["bmaterial"], "default": ""}));
+    fields.push(json!({"name": "look", "type": "file", "files": ["bscript"], "default": ""}));
+    std::fs::write(folder.join("plugin.json"), manifest.to_string()).unwrap();
+    std::fs::write(folder.join("Cargo.toml"), "[package]\nname = \"spinner\"\nversion = \"0.1.0\"\nedition = \"2024\"\nlicense = \"MIT\"\n").unwrap();
+    harness.state_mut().dispatch("project.plugin.add", &json!({ "path": folder, "on": true }), None).unwrap();
+    create_named(&mut harness, "Top");
+    let top = harness.state().selected.unwrap().to_string();
+    harness.state_mut().dispatch("scene.component.add", &json!({ "id": top, "component": "example.spinner.plan" }), None).unwrap();
+    harness.state_mut().show_panel(crate::Panel::Inspector);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Edit skin").is_none() && harness.query_by_label("Edit look").is_none(), "no Edit while no file is chosen");
+    let set = json!({ "id": top, "component": "example.spinner.plan", "value": { "skin": "materials/ground.bmaterial", "look": "scripts/spin.bscript" } });
+    harness.state_mut().dispatch("scene.component.set", &set, None).unwrap();
+    harness.run_steps(3);
+    for (field, kind) in [("skin", "the material"), ("look", "the visual script")] {
+        let graphs = harness.state().session.graphs().len();
+        harness.get_by_label(&format!("Edit {field}")).click();
+        harness.run_steps(3);
+        assert!(harness.state().session.graphs().len() > graphs, "Edit opened {kind} in the graph editor");
+    }
+    harness.check_accessibility();
     std::fs::remove_dir_all(&dir).ok();
 }
 

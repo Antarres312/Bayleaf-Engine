@@ -18,6 +18,9 @@ pub const MAX_VERTICES: usize = 1 << 19;
 pub const MAX_INDICES: usize = 3 << 19;
 /// Most samples along each side of a plugin's height field.
 pub const MAX_SAMPLES: u32 = 1025;
+/// Most upright colliders one object's collider may have; a playing world takes this many in
+/// all, its objects together.
+pub const MAX_UPRIGHTS: usize = 50_000;
 /// Largest size, in metres along any axis, of a height field.
 const MAX_SIZE: f32 = 1.0e6;
 /// Longest material path.
@@ -73,6 +76,19 @@ pub enum Collider {
     Heights { heights: Vec<f32>, samples: u32, size: [f32; 3], holes: Vec<[u32; 2]> },
     /// Triangles: positions and three indices for each.
     Triangles { positions: Vec<[f32; 3]>, indices: Vec<u32> },
+    /// Upright cylinders (API 0.1.7), many for one object: the trunks and stones a plugin scatters
+    /// over its ground, each standing on its foot. An object may have these from one of its
+    /// plugin components and a height field from another.
+    Uprights(Vec<Upright>),
+}
+
+/// An upright cylinder standing on `foot` (its object's own space), `radius` wide and `height`
+/// tall, before the object's scale.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Upright {
+    pub foot: [f32; 3],
+    pub radius: f32,
+    pub height: f32,
 }
 
 fn flat<const N: usize>(items: &[[f32; N]]) -> Value {
@@ -201,13 +217,19 @@ impl Collider {
                 json!({"heights": {"heights": heights, "samples": samples, "size": size, "holes": holes}})
             }
             Collider::Triangles { positions, indices } => json!({"triangles": {"positions": flat(positions), "indices": indices}}),
+            Collider::Uprights(things) => {
+                let feet: Vec<[f32; 3]> = things.iter().map(|t| t.foot).collect();
+                let radii: Vec<f32> = things.iter().map(|t| t.radius).collect();
+                let heights: Vec<f32> = things.iter().map(|t| t.height).collect();
+                json!({"uprights": {"feet": flat(&feet), "radii": radii, "heights": heights}})
+            }
         }
     }
 
     /// The collider `value` holds, checked: a height field's heights one for each sample, kept
     /// between 0 and 1, its size finite and above 0, its holes inside it; triangles as a mesh's.
     pub fn from_json(value: &Value) -> Result<Self, String> {
-        let map = value.as_object().filter(|m| m.len() == 1).ok_or("a collider is {\"heights\": {...}} or {\"triangles\": {...}}")?;
+        let map = value.as_object().filter(|m| m.len() == 1).ok_or(KINDS)?;
         if let Some(field) = map.get("heights") {
             let inner = field.as_object().ok_or("heights takes a map of heights, samples, size and holes")?;
             known(inner, &["heights", "samples", "size", "holes"], "a height field")?;
@@ -248,9 +270,35 @@ impl Collider {
             }
             return Ok(Collider::Triangles { positions, indices });
         }
-        Err("a collider is {\"heights\": {...}} or {\"triangles\": {...}}".to_owned())
+        if let Some(field) = map.get("uprights") {
+            let inner = field.as_object().ok_or("uprights takes a map of feet, radii and heights")?;
+            known(inner, &["feet", "radii", "heights"], "upright colliders")?;
+            let feet = grouped::<3>(&field["feet"], "feet", MAX_UPRIGHTS)?;
+            let radii = numbers(&field["radii"], "radii")?;
+            let heights = numbers(&field["heights"], "heights")?;
+            if feet.is_empty() || radii.len() != feet.len() || heights.len() != feet.len() {
+                return Err(format!(
+                    "upright colliders take a foot, a radius and a height for each, at least one; it has {} feet, {} radii and {} heights",
+                    feet.len(),
+                    radii.len(),
+                    heights.len()
+                ));
+            }
+            if feet.iter().flatten().any(|v| v.abs() > MAX_SIZE) {
+                return Err(format!("an upright's foot is at most {MAX_SIZE} metres from its object"));
+            }
+            if radii.iter().chain(&heights).any(|v| *v <= 0.0 || *v > MAX_SIZE) {
+                return Err(format!("an upright's radius and height are above 0 and at most {MAX_SIZE}"));
+            }
+            let things = feet.into_iter().zip(radii).zip(heights).map(|((foot, radius), height)| Upright { foot, radius, height }).collect();
+            return Ok(Collider::Uprights(things));
+        }
+        Err(KINDS.to_owned())
     }
 }
+
+/// What a collider may be, for a refusal.
+const KINDS: &str = "a collider is {\"heights\": {...}}, {\"triangles\": {...}} or {\"uprights\": {...}}";
 
 impl Geometry {
     /// Its JSON form: `{"mesh": ..., "collider": ...}`, null for what it does not have.
@@ -278,7 +326,7 @@ impl Geometry {
 mod tests {
     use serde_json::json;
 
-    use super::{Collider, Geometry, MAX_SAMPLES, Mesh};
+    use super::{Collider, Geometry, MAX_SAMPLES, MAX_UPRIGHTS, Mesh, Upright};
 
     fn quad() -> Mesh {
         Mesh {
@@ -298,6 +346,11 @@ mod tests {
         assert_eq!(Geometry::from_json(&made.to_json()).unwrap(), made);
         let triangles = Collider::Triangles { positions: quad().positions, indices: quad().indices };
         assert_eq!(Collider::from_json(&triangles.to_json()).unwrap(), triangles);
+        let uprights = Collider::Uprights(vec![
+            Upright { foot: [1.0, 0.5, -2.0], radius: 0.25, height: 3.0 },
+            Upright { foot: [-1.0, 0.0, 2.0], radius: 1.0, height: 0.5 },
+        ]);
+        assert_eq!(Collider::from_json(&uprights.to_json()).unwrap(), uprights);
         assert_eq!(Geometry::from_json(&json!({})).unwrap(), Geometry::default());
     }
 
@@ -335,5 +388,23 @@ mod tests {
             matches!(Collider::from_json(&over).unwrap(), Collider::Heights { heights, .. } if heights == [1.0, 0.0, 0.0, 1.0]),
             "heights are kept from 0 to 1"
         );
+    }
+
+    #[test]
+    fn upright_colliders_that_do_not_fit_are_refused_with_the_reason() {
+        let uprights = |feet: serde_json::Value, radii: serde_json::Value, heights: serde_json::Value| {
+            Collider::from_json(&json!({"uprights": {"feet": feet, "radii": radii, "heights": heights}}))
+        };
+        assert!(uprights(json!([0, 0, 0]), json!([0.5]), json!([2])).is_ok());
+        assert!(uprights(json!([]), json!([]), json!([])).is_err(), "at least one");
+        assert!(uprights(json!([0, 0, 0, 1, 1, 1]), json!([0.5]), json!([2, 2])).is_err_and(|e| e.contains("radii")), "a radius for each");
+        assert!(uprights(json!([0, 0]), json!([0.5]), json!([2])).is_err_and(|e| e.contains("3 numbers")));
+        assert!(uprights(json!([0, 0, 0]), json!([0]), json!([2])).is_err_and(|e| e.contains("above 0")));
+        assert!(uprights(json!([0, 0, 0]), json!([0.5]), json!([-1])).is_err_and(|e| e.contains("above 0")));
+        assert!(uprights(json!([0, 1.0e7, 0]), json!([0.5]), json!([2])).is_err_and(|e| e.contains("foot")));
+        assert!(uprights(json!([0, 0, "x"]), json!([0.5]), json!([2])).is_err());
+        let many = MAX_UPRIGHTS + 1;
+        assert!(uprights(json!(vec![0; many * 3]), json!(vec![1; many]), json!(vec![1; many])).is_err_and(|e| e.contains("at most")));
+        assert!(Collider::from_json(&json!({"uprights": {"feet": [0, 0, 0], "radii": [1], "heights": [1], "tilt": 1}})).is_err());
     }
 }

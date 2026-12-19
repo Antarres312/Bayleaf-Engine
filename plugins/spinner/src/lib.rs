@@ -10,8 +10,8 @@
 //! a Spinners panel listing the scene's spinners with a button that sets every speed, and a Give
 //! Spin tool that gives the objects the pointer clicks or drags over a Spin.
 
-use bayleaf_plugin_api::ui::{Draw, Phase, ToolEvent};
 use bayleaf_plugin_api::net::Request;
+use bayleaf_plugin_api::ui::{Draw, Phase, ToolEvent};
 use bayleaf_plugin_api::{Compile, Component, Ctx, Import, Object, Plugin, Value, json};
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +32,60 @@ impl Default for Spin {
 
 impl Component for Spin {
     const NAME: &'static str = "spin";
+}
+
+/// One change of speed in a Spin Plan: `after` seconds into play, `speed` about `axis`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Step {
+    pub after: f64,
+    pub speed: f64,
+    pub axis: String,
+}
+
+impl Default for Step {
+    fn default() -> Self {
+        Self { after: 1.0, speed: 90.0, axis: "y".to_owned() }
+    }
+}
+
+/// The speeds a Spin changes to over time (a list of records), the slowest and fastest it keeps to
+/// (a pair), and the points its object passed (a long list of numbers, three each), for the field
+/// types a terrain's layers, sizes and painted things need.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Plan {
+    pub steps: Vec<Step>,
+    pub limits: [f64; 2],
+    pub trail: Vec<[f64; 3]>,
+}
+
+impl Default for Plan {
+    fn default() -> Self {
+        Self { steps: Vec::new(), limits: [-720.0, 720.0], trail: Vec::new() }
+    }
+}
+
+impl Component for Plan {
+    const NAME: &'static str = "plan";
+}
+
+/// `{id}`: adds where the object stands to its plan's trail; returns {points}.
+fn trace(ctx: &mut Ctx<'_>, params: &Value) -> Result<Value, String> {
+    let object = id(params)?;
+    let at = ctx.transform(object).ok_or("no such object")?.position;
+    let plan = ctx.get_mut::<Plan>(object).ok_or("the object has no Spin Plan")?;
+    plan.trail.push(at);
+    Ok(json!({ "points": plan.trail.len() }))
+}
+
+/// `{id, at}`: the speed and axis the plan gives `at` seconds into play, kept within its limits.
+fn planned(ctx: &mut Ctx<'_>, params: &Value) -> Result<Value, String> {
+    let at = params["at"].as_f64().filter(|a| a.is_finite()).ok_or("give at: seconds into play")?;
+    let plan = ctx.get::<Plan>(id(params)?).ok_or("the object has no Spin Plan")?;
+    let step = plan.steps.iter().filter(|s| s.after <= at).max_by(|a, b| a.after.total_cmp(&b.after));
+    let (speed, axis) = step.map_or((0.0, "y"), |s| (s.speed, s.axis.as_str()));
+    Ok(json!({ "speed": speed.clamp(plan.limits[0], plan.limits[1]), "axis": axis, "points": plan.trail.len() }))
 }
 
 /// Each frame: every Spin turns its object, in place.
@@ -232,6 +286,9 @@ fn give(ctx: &mut Ctx<'_>, params: &Value) -> Result<Value, String> {
 pub fn plugin() -> Plugin {
     Plugin::new("example.spinner")
         .component::<Spin>()
+        .component::<Plan>()
+        .command("trace", "Trace Spin Path", "{id}; returns {points}: adds where the object stands to its Spin Plan's trail", true, trace)
+        .command("planned", "Planned Spin", "{id, at}; returns {speed, axis, points}: what the object's Spin Plan gives at seconds into play", false, planned)
         .system("spin", spin)
         .command("setSpeed", "Set Spin Speed", "{ids: [object id], speed: degrees a second}", true, set_speed)
         .command(

@@ -220,10 +220,31 @@ pub fn register_native(kind: ComponentKind) -> Result<(), String> {
     if !is_plugin_key(kind.name) {
         return Err(format!("{:?} is not a plugin component's key (author.plugin.component)", kind.name));
     }
+    put_native(kind);
+    Ok(())
+}
+
+/// Registers the component type of a plugin the engine ships as one of its modules under a key it
+/// claims, without the plugin's id (`terrain`): a name the scene's own types do not have. Which
+/// plugin may claim which key is the engine's to check.
+pub fn register_claimed(kind: ComponentKind) -> Result<(), String> {
+    if !is_id_part(kind.name) || kind.name.len() > 64 || ComponentRegistry::without_native().find(kind.name).is_some() {
+        return Err(format!("{:?} is not a key a plugin may claim: one name, which none of the scene's own components has", kind.name));
+    }
+    put_native(kind);
+    Ok(())
+}
+
+fn put_native(kind: ComponentKind) {
     let mut native = NATIVE.write().unwrap_or_else(std::sync::PoisonError::into_inner);
     native.retain(|k| k.name != kind.name);
     native.push(kind);
-    Ok(())
+}
+
+/// Takes away the component type of a plugin built into the program registered under `name`, for
+/// every scene made from now on: a plugin registered again under other keys leaves none behind.
+pub fn unregister_native(name: &str) {
+    NATIVE.write().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|k| k.name != name);
 }
 
 /// Every component type the scene can store, in inspector order.
@@ -233,7 +254,15 @@ pub struct ComponentRegistry {
 }
 
 impl ComponentRegistry {
+    /// The scene's own types, then those of plugins built into the program.
     pub fn builtin() -> Self {
+        let mut all = Self::without_native();
+        all.kinds.extend(NATIVE.read().map(|native| native.clone()).unwrap_or_default());
+        all
+    }
+
+    /// The scene's own types alone, without plugins'.
+    pub fn without_native() -> Self {
         Self {
             kinds: vec![
                 ComponentKind::of::<Name>(),
@@ -297,10 +326,7 @@ impl ComponentRegistry {
                 ComponentKind::of::<Scripts>(),
                 ComponentKind::of::<Tags>(),
                 ComponentKind::of::<Prefab>(),
-            ]
-            .into_iter()
-            .chain(NATIVE.read().map(|native| native.clone()).unwrap_or_default())
-            .collect(),
+            ],
         }
     }
 

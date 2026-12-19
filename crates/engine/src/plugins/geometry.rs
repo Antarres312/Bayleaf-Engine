@@ -35,6 +35,8 @@ pub enum Shape {
     Heights { heights: Arc<Vec<f32>>, samples: u32, size: [f32; 3], holes: Vec<[u32; 2]> },
     /// Triangles, made into a collider surface.
     Triangles(Arc<ColliderMesh>),
+    /// Upright cylinders, many for the object.
+    Uprights(Arc<Vec<bayleaf_plugin_api::geometry::Upright>>),
 }
 
 /// What one object's plugin component made.
@@ -111,7 +113,12 @@ pub(crate) fn follow(session: &mut Session) {
         .iter()
         .enumerate()
         .filter(|(_, p)| p.running())
-        .flat_map(|(i, p)| p.parts.geometry.iter().map(move |name| (i, format!("{}.{name}", p.entry.id), name.clone())))
+        .flat_map(|(i, p)| {
+            p.parts.geometry.iter().map(move |name| {
+                let key = p.manifest.as_ref().map_or_else(|_| format!("{}.{name}", p.entry.id), |m| m.key(name));
+                (i, key, name.clone())
+            })
+        })
         .collect();
     if makers.is_empty() && session.plugins.geometry.built.is_empty() {
         return;
@@ -209,6 +216,7 @@ fn keep(plugin: &str, value: Value, id: StableId, key: &str, geometry: &Geometry
                 None
             }
         },
+        Some(Collider::Uprights(things)) => Some(Shape::Uprights(Arc::new(things.clone()))),
         None => None,
     };
     let mesh = geometry.mesh.as_ref().filter(|m| !m.indices.is_empty()).map(|m| Arc::new(given(m, id, key)));
@@ -307,6 +315,7 @@ pub(crate) fn list(session: &mut Session, params: &Value) -> Result<Value, Comma
                     json!({"kind": "heights", "samples": samples, "size": size, "holes": holes.len(), "lowest": low, "highest": high})
                 }
                 Shape::Triangles(mesh) => json!({"kind": "triangles", "triangles": mesh.triangles.len(), "min": mesh.min, "max": mesh.max}),
+                Shape::Uprights(things) => json!({"kind": "uprights", "uprights": things.len()}),
             });
             json!({
                 "object": id, "name": session.scene.name(id), "plugin": built.plugin, "component": key,

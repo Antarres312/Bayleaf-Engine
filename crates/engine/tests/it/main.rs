@@ -3,7 +3,14 @@
 //! what other tests see.
 
 mod editor_build;
+mod fields;
 mod ground;
+#[cfg(feature = "physics")]
+mod joined;
+mod kept;
+mod shipped;
+#[cfg(feature = "navigation")]
+mod walked;
 mod web_export;
 
 use std::path::{Path, PathBuf};

@@ -352,11 +352,40 @@ mod imp {
 
     /// What baking reads besides the scene: collider models, the Tile Maps' tile sets when the
     /// project uses tile maps, and what physics builds for the optional modules: Terrains' ground,
-    /// scattered things that collide and bent models that collide.
+    /// scattered things that collide and bent models that collide; and the colliders plugins made.
     fn sources_of(session: &Session) -> gather::Sources {
         let tile_sets = if crate::modules::is_on(session, "tilemap") { crate::tile_cmds::tile_sets(session) } else { Default::default() };
-        let (grounds, uprights) = grounds_of(session);
-        gather::Sources { models: crate::play::collider_models(session).0, tile_sets, grounds, uprights, surfaces: bent_of(session) }
+        let (mut grounds, mut uprights) = grounds_of(session);
+        let mut surfaces = bent_of(session);
+        plugin_grounds(session, &mut grounds, &mut surfaces, &mut uprights);
+        gather::Sources { models: crate::play::collider_models(session).0, tile_sets, grounds, uprights, surfaces }
+    }
+
+    /// The colliders plugins made for objects (`plugins::geometry`), as physics takes them: height
+    /// fields as ground, triangles in place of the object's own Collider, upright cylinders.
+    fn plugin_grounds(
+        session: &Session,
+        grounds: &mut HashMap<StableId, Arc<gather::Ground>>,
+        surfaces: &mut HashMap<StableId, Arc<bayleaf_render::assets::collision::ColliderMesh>>,
+        uprights: &mut HashMap<StableId, Arc<Vec<gather::Upright>>>,
+    ) {
+        use crate::plugins::geometry::Shape;
+        for (id, _, built) in session.plugins().geometry().all() {
+            match &built.collider {
+                Some(Shape::Heights { heights, samples, size, holes }) => {
+                    let ground = gather::Ground { heights: heights.to_vec(), samples: *samples, size: *size, holes: holes.clone() };
+                    grounds.entry(id).or_insert_with(|| Arc::new(ground));
+                }
+                Some(Shape::Triangles(mesh)) => {
+                    surfaces.entry(id).or_insert_with(|| Arc::clone(mesh));
+                }
+                Some(Shape::Uprights(things)) => {
+                    let things = || Arc::new(things.iter().map(|t| gather::Upright { foot: t.foot, radius: t.radius, height: t.height }).collect());
+                    uprights.entry(id).or_insert_with(things);
+                }
+                None => {}
+            }
+        }
     }
 
     type Grounds = (HashMap<StableId, Arc<gather::Ground>>, HashMap<StableId, Arc<Vec<gather::Upright>>>);

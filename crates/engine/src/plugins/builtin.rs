@@ -9,8 +9,8 @@ use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bayleaf_plugin_api::Plugin;
-use bayleaf_plugin_api::manifest::Manifest;
-use bayleaf_scene::registry::{intern, register_native};
+use bayleaf_plugin_api::manifest::{Claims, Manifest};
+use bayleaf_scene::registry::{intern, register_claimed, register_native};
 
 /// A plugin built into this program, with its manifest.
 pub struct Builtin {
@@ -21,9 +21,83 @@ pub struct Builtin {
 static BUILTIN: RwLock<Vec<&'static Builtin>> = RwLock::new(Vec::new());
 static SAFE_START: AtomicBool = AtomicBool::new(false);
 
+/// A plugin the engine ships as one of its own modules, and what it may keep of the names it had as
+/// a module ([`Claims`]): only such a plugin, built in, may claim keys and command ids outside its
+/// id, and the module's entry in a project's `modules` turns it on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shipped {
+    /// The plugin's id.
+    pub id: String,
+    /// What it may claim; its module is one of the engine's ([`crate::modules::MODULES`]).
+    pub claims: Claims,
+}
+
+/// The plugins the engine ships as modules. Terrain is the first to move onto the plugin API
+/// (`docs/plugins.md`, "Terrain on the API"); until it does, none is compiled in.
+fn shipped_by_engine() -> Vec<Shipped> {
+    let names = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    vec![Shipped {
+        id: "bayleaf.terrain".to_owned(),
+        claims: Claims { module: "terrain".to_owned(), components: names(&["terrain", "scatter"]), commands: names(&["terrain", "scatter"]) },
+    }]
+}
+
+/// The plugins a program named as shipped beside the engine's own ([`name_shipped`]).
+static NAMED: RwLock<Vec<Shipped>> = RwLock::new(Vec::new());
+
+/// Names a plugin this program ships as one of its modules, before registering it: what a program
+/// that compiles in a module of its own does (a test among them). Its module must be one of the
+/// engine's. Never from a manifest or a project: what data says cannot make a plugin shipped.
+pub fn name_shipped(shipped: Shipped) -> Result<(), String> {
+    if crate::modules::module(&shipped.claims.module).is_none() {
+        return Err(format!("{} is not one of the engine's modules", shipped.claims.module));
+    }
+    let mut named = NAMED.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    named.retain(|s| s.id != shipped.id);
+    named.push(shipped);
+    Ok(())
+}
+
+/// What the engine lets the plugin `id` claim, if it ships it.
+pub fn shipped(id: &str) -> Option<Shipped> {
+    let named = NAMED.read().map(|n| n.clone()).unwrap_or_default();
+    named.into_iter().chain(shipped_by_engine()).find(|s| s.id == id)
+}
+
+/// Checks what the plugin `manifest` claims: allowed by the engine for it, its module one the
+/// engine knows, and no key or command prefix the engine's own parts or another plugin built in
+/// already have.
+fn check_claims(manifest: &Manifest) -> Result<(), String> {
+    let claims = &manifest.claims;
+    if claims.is_empty() {
+        return Ok(());
+    }
+    let allowed = shipped(&manifest.id)
+        .ok_or_else(|| format!("{} claims keys or command ids outside its id, which only a plugin the engine ships as one of its modules may", manifest.id))?;
+    if !claims.within(&allowed.claims) {
+        return Err(format!("{} claims more than the engine allows it ({})", manifest.id, serde_json::to_string(&allowed.claims).unwrap_or_default()));
+    }
+    let own = bayleaf_scene::registry::ComponentRegistry::without_native();
+    let others: Vec<&'static Builtin> = registered().into_iter().filter(|b| b.manifest.id != manifest.id).collect();
+    for key in &claims.components {
+        if own.find(key).is_some() || others.iter().any(|b| b.manifest.component(key).is_some()) {
+            return Err(format!("{} claims the key {key}, which the engine or another plugin has already", manifest.id));
+        }
+    }
+    let engine = crate::CommandRegistry::with_builtins();
+    for prefix in &claims.commands {
+        let start = format!("{prefix}.");
+        if engine.commands.iter().any(|c| c.id.starts_with(&start)) || others.iter().any(|b| b.manifest.claims.commands.contains(prefix)) {
+            return Err(format!("{} claims the command prefix {prefix}, which the engine's commands or another plugin use", manifest.id));
+        }
+    }
+    Ok(())
+}
+
 /// Registers a plugin built into this program: what its crate's `bayleaf_plugin()` gives (the
 /// plugin and its manifest's text). Its components become types every scene stores. Refuses a
-/// plugin whose manifest does not read, is for another API, or does not match its code.
+/// plugin whose manifest does not read, is for another API, does not match its code, or claims
+/// what the engine does not allow it ([`Shipped`]).
 pub fn register((plugin, manifest): (Plugin, &str)) -> Result<(), String> {
     let manifest = Manifest::parse(manifest)?;
     if manifest.id != plugin.id {
@@ -33,9 +107,20 @@ pub fn register((plugin, manifest): (Plugin, &str)) -> Result<(), String> {
         return Err(format!("{} is for bayleaf-plugin-api {}; this program has {}", manifest.id, manifest.api.join(", "), bayleaf_plugin_api::API_VERSION));
     }
     super::matches(&manifest, &plugin.describe())?;
+    check_claims(&manifest)?;
+    let plugin = plugin.with_claimed_keys(&manifest.claims.components);
+    // Registered again (under other keys, say): its types leave their old keys first, as one type
+    // under two keys would be both in every scene.
+    if let Some(before) = find(&manifest.id) {
+        for component in &before.manifest.components {
+            bayleaf_scene::registry::unregister_native(&before.manifest.key(&component.name));
+        }
+    }
     for kind in plugin.components() {
         let Some(desc) = manifest.components.iter().find(|c| c.name == kind.name) else { continue };
-        register_native(kind.scene_kind(intern(&manifest.key(kind.name)), intern(&desc.label), intern(&desc.menu)))?;
+        let scene_kind = kind.scene_kind(intern(&manifest.key(kind.name)), intern(&desc.label), intern(&desc.menu));
+        // Claims were checked above against what the engine allows this plugin.
+        if manifest.claims.components.iter().any(|c| c == kind.name) { register_claimed(scene_kind) } else { register_native(scene_kind) }?;
     }
     let leaked: &'static Builtin = Box::leak(Box::new(Builtin { plugin, manifest }));
     let mut all = BUILTIN.write().unwrap_or_else(std::sync::PoisonError::into_inner);

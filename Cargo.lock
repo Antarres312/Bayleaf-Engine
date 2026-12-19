@@ -770,7 +770,7 @@ dependencies = [
 
 [[package]]
 name = "bayleaf-plugin-api"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "bayleaf-core",
  "bayleaf-ecs",

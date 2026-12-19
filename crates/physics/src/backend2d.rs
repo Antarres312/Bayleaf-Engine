@@ -126,6 +126,9 @@ impl World {
     /// Height fields are ground for the 3D world only: the 2D one takes none.
     pub(crate) fn add_grounds(&mut self, _: crate::HeightFields, _: crate::Uprights) {}
 
+    /// Surfaces of triangles are for the 3D world only.
+    pub(crate) fn add_surfaces(&mut self, _: crate::Surfaces) {}
+
     pub(crate) fn uprights_given(&self) -> usize {
         0
     }

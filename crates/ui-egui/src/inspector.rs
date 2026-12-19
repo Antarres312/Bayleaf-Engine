@@ -212,6 +212,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         if described.is_empty() { Default::default() } else { (crate::plugin_parts::scene_objects(editor), editor.project.all_files()) };
     let part_choices = crate::plugin_parts::Choices { objects: &part_objects, files: &part_files, selected: Some(id) };
     let plugin_cards = plugin_cards(&editor.session, &components);
+    // The project's files, for the plugin components' file fields, and the graph one's Edit opened.
+    let plugin_files = if plugin_cards.is_empty() { Vec::new() } else { editor.project.all_files() };
+    let mut plugin_opened: Option<String> = None;
     let plugin_menu = plugin_menu(&editor.session, &components, &kinds);
     // Where a card's Reset takes its values from, read only while its menu is open.
     let session = &editor.session;
@@ -366,6 +369,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     keyed: recorded_part.map(|_| &mut keyed),
                     link_scale: link,
                     marks: (!changed_fields.is_empty()).then_some(&mut marks),
+                    described: plugin.map_or(&[], |p| p.fields.as_slice()),
+                    files: &plugin_files,
+                    opened: Some(&mut plugin_opened),
                 };
                 let outcome = value_editor::edit_fields(ui, &mut edited, kind.name, &|field| kind.options(field), &named, extras);
                 if let Some(asked) = field_asks(ui, marks, (id, kind.name)) {
@@ -479,7 +485,13 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 }
                 let mut edited = plugin.value.clone();
                 let named = |field: &str| plugin.choices.iter().find(|(f, _)| f == field).map(|(_, c)| c.as_slice());
-                let outcome = value_editor::edit_fields(ui, &mut edited, plugin.key, &|_| &[], &named, value_editor::RowExtras::default());
+                let extras = value_editor::RowExtras {
+                    described: &plugin.fields,
+                    files: &plugin_files,
+                    opened: Some(&mut plugin_opened),
+                    ..value_editor::RowExtras::default()
+                };
+                let outcome = value_editor::edit_fields(ui, &mut edited, plugin.key, &|_| &[], &named, extras);
                 gesture_ended |= outcome.ended;
                 if outcome.changed {
                     pending = Some(Pending::Set { component: plugin.key, value: edited });
@@ -593,6 +605,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         }
     }
 
+    if let Some(relative) = plugin_opened {
+        open_material = Some(script_dir.join(relative));
+    }
     if let Some(path) = open_material {
         // A graph opens in the graph editor; an Input Map in the Inspector's editor.
         if path.extension().is_some_and(|e| e == bayleaf_engine::input_cmds::INPUT_EXTENSION) {
@@ -907,23 +922,26 @@ struct PluginCard {
     off: Option<String>,
     value: Value,
     choices: Vec<(String, Vec<String>)>,
+    /// Its fields as its manifest describes them.
+    fields: Vec<bayleaf_engine::plugin_api::manifest::FieldDesc>,
 }
 
 fn plugin_cards(session: &bayleaf_engine::Session, components: &[(&'static str, Value)]) -> Vec<PluginCard> {
-    use bayleaf_engine::scene::registry::is_plugin_key;
     components
         .iter()
-        .filter(|(key, _)| is_plugin_key(key))
+        .filter(|(key, _)| bayleaf_engine::plugins::is_plugin_component(session, key))
         .map(|(key, value)| {
             let desc = session.plugins().of_component(key).and_then(|p| p.component(key));
             PluginCard {
                 key,
                 label: desc.map_or_else(|| (*key).to_owned(), |d| d.label.clone()),
                 off: bayleaf_engine::plugins::component_off(session, key),
-                value: value.clone(),
+                // Filled in as its description says: a field saved before it was added shows its default.
+                value: desc.and_then(|d| d.check(value).ok()).unwrap_or_else(|| value.clone()),
                 choices: desc
                     .map(|d| d.fields.iter().filter(|f| !f.choices.is_empty()).map(|f| (f.name.clone(), f.choices.clone())).collect())
                     .unwrap_or_default(),
+                fields: desc.map(|d| d.fields.clone()).unwrap_or_default(),
             }
         })
         .collect()

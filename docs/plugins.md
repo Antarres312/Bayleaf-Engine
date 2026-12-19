@@ -160,13 +160,32 @@ The crate is a plain library depending on `bayleaf-plugin-api`, by path to the e
   with the `hosts` it asks for, if it names them; see "The network"), `components` (other
   modules' components by key, read and changed).
 - Manifest version 2 added `nodes`, `importers` and `writeProjectFiles`, version 3 a tool's
-  `surface`, version 4 a node kind's `upgrades` and the network's `hosts`; older manifests
-  still read.
+  `surface`, version 4 a node kind's `upgrades` and the network's `hosts`, version 5 `claims`
+  (below), version 6 the `list`, `pair` and `numbers` field types, version 7 a file field's
+  `files`; older manifests still read.
 - Each component's `fields` describe its values: `type` is `number`, `whole`, `bool`, `text`,
   `choice` (with `choices`), `vector` (three numbers), `color` (four, 0 to 1), `object` (an
   object's id) or `file` (a path in the project); `min` and `max` clamp numbers. The editor shows,
   checks, saves and undoes the component from these alone, so its values must match the crate's
   type field by field.
+- Three more types hold what a terrain's components do (manifest version 6): `pair` is two
+  numbers (`ordered`: the first never more than the second, as a smallest and largest size);
+  `list` is records, each a map of the list's own `fields` (which hold no lists), with `fewest`
+  and `most` records (at most 256); `numbers` is a long list of numbers, or with `width` of
+  entries that many numbers each (`[layer, x, y, z, turn, scale]` is 6), at most `most` entries
+  and 2,000,000 numbers in all. A value outside the counts, or with an entry of the wrong width,
+  is refused with the reason, not cut; numbers are clamped to `min` and `max` as a number field's
+  are, and a record saved before a field was added reads with that field's default. The
+  Inspector edits each record's fields, with Add Record and Remove, and shows a `numbers` field
+  by its count: tools and commands change it. `plugins/spinner`'s Spin Plan has one of each.
+- A `file` field's `files` names the kinds of file it takes, by extension without the dot
+  (`["heights"]`, `["png", "jpg"]`; manifest version 7): the Inspector picks it from the project's
+  files of those kinds (a field without them offers every file), and a file of another kind is
+  refused with the reason. A field of graphs only (`bmaterial`, `bscript`, `banim`, `bbehaviour`)
+  has Edit at the end of its row, which opens the chosen one in the graph editor (in a card that
+  shows the component's fields; a field row of a card the plugin describes in `ui` has no Edit
+  yet).
+  `plugins/ground`'s patch takes a `.heights` map and a `.bmaterial` to be drawn with.
 
 **Graph nodes.** The manifest's `nodes` describe the plugin's node kinds as data, so graphs open,
 keep and edit them without its code: each has a `domain` (`material`, `script`, `animation`,
@@ -246,6 +265,20 @@ after them, as it may be made from those files. Files are bytes both ways, so bi
 `read_file` and written with `write_file` as text is, up to 64 MB a file; `plugins/ground` keeps its
 heights as 16-bit numbers in a file of its own.
 
+**Files kept until saving.** `Ctx::keep_file(path, bytes)` (API 0.1.5) keeps a file in memory
+instead, as Terrain keeps the height maps its brushes change: the same grant and checks as
+`write_file`, but nothing is written until the scene is saved (`scene.save`, `scene.saveAs`), or
+the prefab open on its own with `prefab.save`; opening a scene, a new one or the same one again,
+drops what was kept unsaved, as `prefab.close` with `discard` drops what the prefab edit kept. The
+plugin's reads, its geometry's and its systems' among them, see the kept bytes. Only a command that
+changes the scene keeps files, outside play mode; its undo step holds each file it kept as it was
+before (kept, or as on disk), so undo and redo put it back kept, and a stroke's later calls (the
+editor's merged gesture, `execute_merging` with one key) add only the files they keep for the first
+time, as a brush over the tiles beside each other does. A failed command's kept files go back at
+once. A file kept unsaved is not also written with `write_file` until it is saved (refused, with the
+reason), and plugins keep at most 1 GB unsaved at once. `plugins/ground`'s Sculpt Ground raises every
+patch its points reach and keeps their maps this way.
+
 **The network.** `reach.network` asks to make web requests (HTTP and HTTPS), and `reach.hosts` may
 name the hosts the plugin needs. The person grants it with `grant: {network: true, hosts: [...]}`
 (Project Settings > Modules > Plugins: The network (to the hosts listed), and Hosts): requests
@@ -306,12 +339,22 @@ project, `color`, `metallic`, `roughness`), which the Scene view, the Game view,
 games draw as they draw models (the render extract takes it through its asset source, so it stays
 apart from the GPU), and a `geometry::Collider`, which physics (the 3D Physics module) uses in place
 of the object's own Collider as a fixed body: `Heights` (a grid of `samples` by `samples` heights,
-0 to 1, rows along Z, centred on the object, `size` across, tall and deep, with `holes` by cell) or
-`Triangles`. The engine checks what it gives (counts, indices in range, finite numbers; at most
-524,288 vertices and 1,025 samples a side) and asks again only when the component's value changes,
+0 to 1, rows along Z, centred on the object, `size` across, tall and deep, with `holes` by cell),
+`Triangles`, or `Uprights` (API 0.1.7): upright cylinders, each standing on its `foot` in the
+object's space, `radius` wide and `height` tall, many for one object (the trunks and stones a
+terrain scatters); an object may have them from one of its plugin components and ground from
+another. A playing world takes 50,000 upright colliders in all, Terrains' scattered things first;
+an object whose uprights do not fit in what is left has none. The engine checks what it gives
+(counts, indices in range, finite numbers; at most 524,288 vertices, 1,025 samples a side and
+50,000 uprights) and asks again only when the component's value changes,
 the plugin is loaded again, or a call asks with `ctx.rebuild(object)` (after writing the files the
 geometry is made from). It asks after each command and step of play, the same way isolated and built
-in; making geometry may change nothing. A collider made during play is used from the next play.
+in; making geometry may change nothing. A collider made for an object that joins the scene while
+it plays (a scene added with `play.scene.load`, a streamed area's tiles) is used from the next step,
+as those there at the start are; one made again during play for an object already there is used
+from the next play. Navigation bakes the ground of plugins' colliders too (`navigation.bake`, and
+an area baked for play or a path), height fields, triangles and uprights alike.
+`plugins/ground`'s Ground Posts (Plant Posts, `example.ground.post`) stand on a patch as uprights.
 `plugin.geometry {id?}` lists what was made for each object and why not, where it was not.
 
 **Where the pointer meets the surface.** A tool with `"surface": true` gets a `surface` in its
@@ -436,33 +479,61 @@ Inspector's editor for a plugin import's settings (the commands set them), and a
 isolated plugins that go into a game (built-in ones are checked when they are turned on), and moving
 Terrain onto the API (below).
 
+**The engine's own modules as plugins.** A plugin the engine ships as one of its modules keeps
+the names it had as a module, through `claims` in its manifest (API 0.1.3, manifest version 5):
+
+```json
+"claims": { "module": "terrain", "components": ["terrain", "scatter"], "commands": ["terrain", "scatter"] }
+```
+
+- `components` are its components, by name, whose keys in scene files are their names alone
+  (`terrain`, not `bayleaf.terrain.terrain`); `commands` are the prefixes its commands' ids start
+  with: a command named `scatter.paint` in its code has that id, one with a plain name has the
+  first prefix (`sculpt` is `terrain.sculpt`). Its editor parts name its commands as its code does.
+- `module` is the engine's module it is: Project Settings > Modules (the project's `modules`, or
+  `project.modules.set`) turns it on and off, not its list of plugins; `project.plugins` lists it
+  with its `module`, and `project.plugin.set` and `.remove` refuse it, pointing to the modules. With
+  the module off, its components are kept as written and reported, and its commands refused, as a
+  module's are.
+- Only the engine says who may claim what: a plugin it ships, built into the program and named by
+  it (`builtin::Shipped`; `bayleaf.terrain` is named for the move, and a program that compiles in a
+  module of its own names it with `builtin::name_shipped` before registering it). Registering a
+  plugin whose claims the engine does not name, or that claims more, a key the scene's own types or
+  another built-in plugin have, or a command prefix the engine's commands use, is refused with the
+  reason. A plugin a project adds from its folder never may claim, isolated or built in: its
+  manifest is refused, saying so.
+- Games cannot carry such a plugin yet (see below): exporting a project with one on says so.
+
 **Terrain on the API** (decision 1's test, not done yet). `plugins/ground` shows the pieces the API
 has for it: binary height maps a plugin reads and writes (and undo puts back), meshes the views
 draw, height-field and triangle colliders, a tool told where the pointer meets the surface, and
 objects made and taken away. Moving `crates/terrain` and its engine and editor parts onto the API
 with no change in what they do still needs these, each to be added to the API first:
 
-- *Its own keys and ids.* A plugin's components are keyed and its commands named under its id
-  (`author.plugin.name`), but scene files store `terrain` and `scatter`, and the commands are
-  `terrain.*` and `scatter.*`. A plugin that ships with the engine needs to keep the keys and
-  command ids it had as a module, and the project's `modules` list (`terrain`) has to turn it on.
-- *Fields.* Component fields have no list of records (Terrain's and Scatter's `layers`), no pair
-  of numbers (`size`, a layer's `scale` and `fade`) and no long arrays of numbers (painted
-  things, `[layer, x, y, z, turn, scale]` each).
-- *Files kept until the scene is saved.* A plugin's writes go to disk at once; Terrain keeps the
-  height maps a brush changed in memory, saves them with the scene (and with a prefab edit, or
-  drops them with one), and its stroke's later calls only add the tiles beside it they reach to
-  the stroke's undo step.
+- *Its own keys and ids* (done: `claims`, above). A plugin the engine ships keeps `terrain` and
+  `scatter` as keys and `terrain.*` and `scatter.*` as command ids, and the project's `modules`
+  (`terrain`) turns it on. Left for the move: the Terrain and Scatter types leave `bayleaf-scene`
+  for the plugin, so a scene opened without the plugin (a safe start) keeps them as written
+  instead of failing to read.
+- *Fields* (done: `list`, `pair` and `numbers`, above). Terrain's and Scatter's `layers`, `size`, a
+  layer's `scale` and `fade` and the painted things (`[layer, x, y, z, turn, scale]` each) each
+  have a field type.
+- *Files kept until the scene is saved* (done: `Ctx::keep_file`, above). Terrain keeps the height
+  maps a brush changed in memory, saves them with the scene (and with a prefab edit, or drops them
+  with one), and its stroke's later calls only add the tiles beside it they reach to the stroke's
+  undo step; a plugin's kept files do the same.
 - *Drawing.* Geometry comes back whole in the call's answer, and is made again whole when its
   data changes. Terrain draws chunks culled and made simpler with distance, blends its layers'
   materials by the map's weights (`render/src/splat.rs`), and draws scattered models as instances
   of their own models with far cards (`terrain/src/card.rs`), none of which a given mesh can do.
 - *Physics and navigation.* Colliders for objects that join the scene during play (a streamed
-  tile) do not reach the running physics world, the upright colliders of scattered things are many
-  per object, and navigation does not take plugins' colliders as ground, while it takes
-  Terrain's.
-- *The editor.* The Inspector shows a plugin component's fields as they are; Terrain's has its
-  layer list (materials, images, tiling), a height map picker and an import. Its brushes (sculpt,
+  tile) reach the running physics world, and navigation bakes plugins' colliders as ground, as it
+  does Terrain's, and an object's collider may be many upright cylinders, as scattered things'
+  are (done: `Collider::Uprights`).
+- *The editor.* The Inspector shows a plugin component's fields as they are, its records and its
+  files picked from the project's files of their kinds, a material's (or another graph's) with
+  Edit, which opens it in the graph editor (done: `list`, `files`); Terrain's also has a picture
+  for each layer and an import. Its brushes (sculpt,
   paint, scatter) have options and a drawn circle, which plugin tools already have.
 - *Games.* Prebuilt players carry Terrain as a module; a built-in plugin goes into a game only
   through a native or web build of its own, so the players would need it built in, as the editor

@@ -448,7 +448,8 @@ pub fn wanted(session: &Session) -> Vec<Wanted> {
         .plugins
         .list()
         .iter()
-        .filter(|p| p.entry.on && p.entry.mode == Mode::Builtin && p.entry.trusted)
+        // The engine's own modules that run as plugins are compiled into every build of it.
+        .filter(|p| p.entry.on && p.entry.mode == Mode::Builtin && p.entry.trusted && p.listed())
         .filter_map(|p| {
             let manifest = p.manifest.as_ref().ok()?;
             if manifest.needs.iter().any(|m| !crate::modules::is_on(session, m)) {
