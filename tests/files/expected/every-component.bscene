@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 83,
+  "version": 84,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -595,6 +595,26 @@
           "position": [0.0, 0.0, 0.0],
           "rotation": [0.0, 0.0, 0.0],
           "scale": [1.0, 1.0, 1.0]
+        }
+      }
+    },
+    {
+      "id": "00000000000000000000000000000006",
+      "order": 2,
+      "components": {
+        "active": false,
+        "mesh": {
+          "color": [1.0, 0.0, 1.0, 1.0],
+          "metallic": 0.0,
+          "model": "shapes/Cube.glb",
+          "roughness": 0.5,
+          "shading": "asMade"
+        },
+        "name": "Switched Off",
+        "transform": {
+          "position": [0.0, 0.0, 0.0],
+          "rotation": [0.0, 0.0, 0.0],
+          "scale": [40.0, 40.0, 40.0]
         }
       }
     }
