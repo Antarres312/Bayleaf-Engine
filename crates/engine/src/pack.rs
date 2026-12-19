@@ -734,9 +734,12 @@ pub fn wait(names: &[String], timeout: std::time::Duration) -> bool {
         if !busy {
             return true;
         }
-        if deadline.is_some_and(|d| bayleaf_core::time::Instant::now() >= d) {
+        // A browser reads a pack within the frame that asks, so nothing there is still being read;
+        // it cannot sleep either.
+        if cfg!(target_arch = "wasm32") || deadline.is_some_and(|d| bayleaf_core::time::Instant::now() >= d) {
             return false;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
 }
@@ -822,6 +825,17 @@ pub fn state(name: &str) -> Option<PackState> {
     let shelf = guard.as_mut()?;
     shelf.settle();
     shelf.packs.contains_key(name).then(|| shelf.state(name))
+}
+
+/// The packs holding the file at `path`, loaded ones first; empty for a file in no named pack, or
+/// when the game has no packs offered.
+pub fn holding_file(path: &Path) -> Vec<String> {
+    let guard = shelf();
+    let Some(shelf) = guard.as_ref() else { return Vec::new() };
+    let Some(file) = relative(&shelf.game, path) else { return Vec::new() };
+    let mut holding: Vec<String> = shelf.packs.iter().filter(|(_, p)| p.files.contains(&file)).map(|(n, _)| n.clone()).collect();
+    holding.sort_by_key(|n| !shelf.loaded.contains_key(n));
+    holding
 }
 
 /// The holder name of a scene, for the packs it needs.

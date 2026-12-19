@@ -128,6 +128,14 @@ fn play_with_packs_as_exported_reads_only_what_the_loaded_packs_hold_and_a_scene
     assert_eq!(run(r, &mut session, "pack.unload", json!({"name": "Characters"}))["unloaded"], json!(["Characters"]));
     assert!(registry.execute(&mut session, "pack.load", &json!({"name": "Nowhere"})).is_err(), "a pack the game does not have");
 
+    // What a view keeps is counted by the pack holding each file, for the profiler.
+    let kept = |path: &str, bytes| crate::pack_play::Kept { path: dir.join(path), kind: "image", bytes };
+    session.report_kept(vec![kept("chars/b.bmaterial", 100), kept("forest/mover.bscript", 30), kept("forest/other.png", 7)]);
+    let memory = run(r, &mut session, "pack.status", json!({}))["memory"].clone();
+    let of = |name: Value| memory.as_array().unwrap().iter().find(|m| m["pack"] == name).cloned().unwrap_or_default();
+    assert_eq!((of(json!("Characters"))["bytes"].as_u64(), of(json!("Forest"))["images"].as_u64()), (Some(100), Some(1)), "{memory}");
+    assert_eq!(of(Value::Null)["bytes"], 7, "a file in no named pack counts in the base: {memory}");
+
     // Stopping gives every file back.
     run(r, &mut session, "play.stop", json!({}));
     assert!(bayleaf_core::files::read(dir.join("forest").join("mover.bscript")).is_ok());
@@ -205,4 +213,23 @@ fn an_exported_game_loads_packs_in_the_background_and_a_scene_starts_when_its_pa
     crate::pack::withdraw();
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&out);
+}
+
+/// Budgets above the most a project may set are refused, and a project's budgets reach play.
+#[test]
+fn memory_budgets_are_project_settings_play_reads() {
+    let _turn = SHELF_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (registry, mut session, dir) = project("budgets");
+    let r = &registry;
+    let mut settings = run(r, &mut session, "project.settings", json!({}))["settings"].clone();
+    settings["game"]["memory"] = json!({"images": crate::project_cmds::MAX_BUDGET_MB + 1});
+    assert!(registry.execute(&mut session, "project.settings.set", &json!({"settings": settings})).is_err(), "too large");
+    settings["game"]["memory"] = json!({"images": 64, "sounds": 16});
+    run(r, &mut session, "project.settings.set", json!({"settings": settings}));
+    run(r, &mut session, "play.start", json!({}));
+    let budgets = session.memory_budgets().unwrap();
+    assert!(budgets.images > budgets.sounds && budgets.models == 0, "{budgets:?}");
+    run(r, &mut session, "play.stop", json!({}));
+    assert!(session.memory_budgets().is_none(), "only while playing");
+    let _ = std::fs::remove_dir_all(&dir);
 }

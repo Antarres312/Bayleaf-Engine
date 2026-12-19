@@ -56,6 +56,11 @@ pub struct Clip {
 }
 
 impl Clip {
+    /// Its bytes in memory.
+    pub fn bytes(&self) -> u64 {
+        ((self.left.len() + self.right.len()) * std::mem::size_of::<f32>()) as u64
+    }
+
     /// Decodes a sound file's `bytes` (`extension` says which kind) to stereo at `rate`: mono
     /// plays on both sides, more than two channels keep the first two.
     pub fn decode(bytes: &[u8], extension: &str, rate: u32) -> Result<Self, String> {
@@ -371,6 +376,9 @@ pub struct Audio {
     mixer: Arc<Mutex<Mixer>>,
     rate: u32,
     clips: HashMap<PathBuf, Arc<Clip>>,
+    /// When each clip was last asked for, counting asks ([`Audio::trim`]).
+    asked: HashMap<PathBuf, u64>,
+    asks: u64,
     streams: HashMap<PathBuf, Arc<Streamed>>,
     output: Option<Output>,
     /// Why there is no output, when there is none.
@@ -389,9 +397,18 @@ impl Audio {
         match start_output(Arc::clone(&mixer)) {
             Ok((output, rate)) => {
                 lock(&mixer).rate = rate.max(1);
-                Self { mixer, rate, clips: HashMap::new(), streams: HashMap::new(), output: Some(output), silent_because: None }
+                Self { mixer, rate, clips: HashMap::new(), asked: HashMap::new(), asks: 0, streams: HashMap::new(), output: Some(output), silent_because: None }
             }
-            Err(why) => Self { mixer, rate: SILENT_RATE, clips: HashMap::new(), streams: HashMap::new(), output: None, silent_because: Some(why) },
+            Err(why) => Self {
+                mixer,
+                rate: SILENT_RATE,
+                clips: HashMap::new(),
+                asked: HashMap::new(),
+                asks: 0,
+                streams: HashMap::new(),
+                output: None,
+                silent_because: Some(why),
+            },
         }
     }
 
@@ -401,6 +418,8 @@ impl Audio {
             mixer: Arc::new(Mutex::new(Mixer::at_rate(rate))),
             rate,
             clips: HashMap::new(),
+            asked: HashMap::new(),
+            asks: 0,
             streams: HashMap::new(),
             output: None,
             silent_because: Some("silent by request".to_owned()),
@@ -420,6 +439,8 @@ impl Audio {
     /// stand-in, from the time it is given; sounds already playing go on as they are.
     pub fn clip(&mut self, path: &Path) -> Result<Arc<Clip>, String> {
         let path = &*bayleaf_core::files::stand_in(path);
+        self.asks += 1;
+        self.asked.insert(path.to_path_buf(), self.asks);
         if let Some(clip) = self.clips.get(path) {
             return Ok(Arc::clone(clip));
         }
@@ -452,6 +473,39 @@ impl Audio {
         let file = Arc::new(can_stream(path)?);
         self.streams.insert(path.to_path_buf(), Arc::clone(&file));
         Ok(Sound::Streamed(file))
+    }
+
+    /// The clips kept, each with its bytes in memory.
+    pub fn kept(&self) -> Vec<(PathBuf, u64)> {
+        self.clips.iter().map(|(path, clip)| (path.clone(), clip.bytes())).collect()
+    }
+
+    /// Lets go of the clips no sound plays now: those whose file is gone (as when its pack is
+    /// unloaded) whatever their size, then, asked for longest ago first, until those kept fit
+    /// `budget` bytes (0: no limit). Returns how many went.
+    pub fn trim(&mut self, budget: u64) -> usize {
+        let before = self.clips.len();
+        self.clips.retain(|path, clip| Arc::strong_count(clip) > 1 || bayleaf_core::files::is_file(path));
+        let mut total: u64 = self.clips.values().map(|c| c.bytes()).sum();
+        if budget > 0 && total > budget {
+            let mut oldest: Vec<(u64, PathBuf, u64)> = self
+                .clips
+                .iter()
+                .filter(|(_, clip)| Arc::strong_count(clip) == 1)
+                .map(|(path, clip)| (self.asked.get(path).copied().unwrap_or(0), path.clone(), clip.bytes()))
+                .collect();
+            oldest.sort_by_key(|(when, ..)| *when);
+            for (_, path, bytes) in oldest {
+                if total <= budget {
+                    break;
+                }
+                self.clips.remove(&path);
+                total = total.saturating_sub(bytes);
+            }
+        }
+        let clips = &self.clips;
+        self.asked.retain(|path, _| clips.contains_key(path));
+        before - self.clips.len()
     }
 
     /// Works on the mixer.

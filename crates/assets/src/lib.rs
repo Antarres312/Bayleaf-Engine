@@ -1482,6 +1482,18 @@ pub struct AssetCache {
     fallback: Option<SharedFace>,
     /// A fallback face was asked for (and baked, or found not to bake): it is not tried again.
     fallback_tried: bool,
+    /// When each image and model file was last asked for, in frames ([`AssetCache::next_frame`]).
+    used: HashMap<PathBuf, u64>,
+    frame: u64,
+}
+
+/// What the cache keeps of one file: an image or a model, and its bytes in memory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptFile {
+    pub path: PathBuf,
+    /// `image` or `model`.
+    pub kind: &'static str,
+    pub bytes: u64,
 }
 
 /// A font's face, shared by what draws with it; its glyphs grow as text needs them.
@@ -1493,7 +1505,52 @@ impl AssetCache {
     }
 
     pub fn image(&mut self, path: &Path) -> Result<Arc<Image>, String> {
+        self.used_now(path);
         cached(&mut self.images, path, |p| load_image(p).map(Arc::new))
+    }
+
+    fn used_now(&mut self, path: &Path) {
+        match self.used.get_mut(path) {
+            Some(frame) => *frame = self.frame,
+            None => {
+                self.used.insert(path.to_path_buf(), self.frame);
+            }
+        }
+    }
+
+    /// Counts a frame, for which files were asked for last ([`AssetCache::trim`]).
+    pub fn next_frame(&mut self) {
+        self.frame += 1;
+    }
+
+    /// The frames counted so far.
+    pub fn frame(&self) -> u64 {
+        self.frame
+    }
+
+    /// The images and models kept, each with its bytes in memory.
+    pub fn kept(&self) -> Vec<KeptFile> {
+        let images = self.images.iter().filter_map(|(path, (_, image))| image.as_ref().ok().map(|i| (path, "image", image_bytes(i))));
+        let models =
+            self.models.iter().chain(self.nodes.values().flatten()).filter_map(|(path, (_, mesh))| mesh.as_ref().ok().map(|m| (path, "model", mesh_bytes(m))));
+        images.chain(models).map(|(path, kind, bytes)| KeptFile { path: path.clone(), kind, bytes }).collect()
+    }
+
+    /// Lets go of the images and models nothing else holds now: those whose file is gone (as when
+    /// its pack is unloaded) whatever their size, then, least recently asked for first, until those
+    /// kept fit `images` and `models` bytes (0: no limit). One asked for in this frame stays.
+    /// Returns how many went.
+    pub fn trim(&mut self, images: u64, models: u64) -> usize {
+        let frame = self.frame;
+        let used = &self.used;
+        let mut gone = trim_map(&mut self.images, images, |path| used.get(path).copied().unwrap_or(0), frame, image_bytes);
+        let mut model_maps: Vec<&mut Cached<Arc<MeshData>>> = std::iter::once(&mut self.models).chain(self.nodes.values_mut()).collect();
+        gone += trim_maps(&mut model_maps, models, |path| used.get(path).copied().unwrap_or(0), frame, mesh_bytes);
+        let images = &self.images;
+        let models = &self.models;
+        let nodes = &self.nodes;
+        self.used.retain(|path, _| images.contains_key(path) || models.contains_key(path) || nodes.values().any(|n| n.contains_key(path)));
+        gone
     }
 
     /// The Camera Picture at `path`: its size.
@@ -1549,6 +1606,7 @@ impl AssetCache {
     }
 
     pub fn model(&mut self, path: &Path) -> Result<Arc<MeshData>, String> {
+        self.used_now(path);
         cached(&mut self.models, path, |p| load_model(p).map(Arc::new))
     }
 
@@ -1558,6 +1616,7 @@ impl AssetCache {
         if node.is_empty() {
             return self.model(path);
         }
+        self.used_now(path);
         let by_file = self.nodes.entry(node.to_owned()).or_default();
         cached(by_file, path, |p| load_model_node(p, node).map(Arc::new))
     }
@@ -1601,6 +1660,58 @@ impl AssetCache {
 /// How many meshes with their normals made again the cache keeps.
 const MAX_SHADED: usize = 512;
 
+/// An image's bytes in memory: its pixels, and its blocks when it has them.
+fn image_bytes(image: &Image) -> u64 {
+    let blocks: usize = image.blocks.as_ref().map_or(0, |b| b.levels.iter().map(Vec::len).sum());
+    (image.rgba.len() + blocks) as u64
+}
+
+/// A mesh's bytes in memory: its vertices' parts and its indices.
+fn mesh_bytes(mesh: &MeshData) -> u64 {
+    let three = (mesh.positions.len() + mesh.normals.len() + mesh.bound_positions.len()) * 12;
+    let two = (mesh.uvs.len() + mesh.uvs2.len()) * 8;
+    (three + two + mesh.colors.len() * 16 + mesh.indices.len() * 4) as u64
+}
+
+fn trim_map<T>(map: &mut Cached<Arc<T>>, budget: u64, used: impl Fn(&Path) -> u64, frame: u64, bytes: impl Fn(&T) -> u64) -> usize {
+    trim_maps(&mut [map], budget, used, frame, bytes)
+}
+
+/// [`AssetCache::trim`] over maps that share one budget.
+fn trim_maps<T>(maps: &mut [&mut Cached<Arc<T>>], budget: u64, used: impl Fn(&Path) -> u64, frame: u64, bytes: impl Fn(&T) -> u64) -> usize {
+    let mut gone = 0;
+    // Only the cache holds it, and it was not asked for in this frame.
+    let free = |value: &Result<Arc<T>, String>, path: &Path| value.as_ref().is_ok_and(|v| Arc::strong_count(v) == 1) && used(path) < frame;
+    for map in maps.iter_mut() {
+        let before = map.len();
+        map.retain(|path, (_, value)| !(free(value, path) && !bayleaf_core::files::is_file(path)));
+        gone += before - map.len();
+    }
+    if budget == 0 {
+        return gone;
+    }
+    let mut total: u64 = maps.iter().flat_map(|m| m.values()).filter_map(|(_, v)| v.as_ref().ok()).map(|v| bytes(v)).sum();
+    if total <= budget {
+        return gone;
+    }
+    let mut oldest: Vec<(u64, usize, PathBuf, u64)> = maps
+        .iter()
+        .enumerate()
+        .flat_map(|(n, m)| m.iter().filter(|(path, (_, v))| free(v, path)).map(move |(path, (_, v))| (n, path, v)))
+        .filter_map(|(n, path, v)| v.as_ref().ok().map(|v| (used(path), n, path.clone(), bytes(v))))
+        .collect();
+    oldest.sort_by_key(|(when, ..)| *when);
+    for (_, n, path, size) in oldest {
+        if total <= budget {
+            break;
+        }
+        maps[n].remove(&path);
+        total = total.saturating_sub(size);
+        gone += 1;
+    }
+    gone
+}
+
 fn cached<T: Clone>(map: &mut Cached<T>, path: &Path, load: impl Fn(&Path) -> Result<T, String>) -> Result<T, String> {
     // The file read (a stand-in when the game's language gives it one) and its import settings:
     // any of them changing loads it again.
@@ -1609,7 +1720,8 @@ fn cached<T: Clone>(map: &mut Cached<T>, path: &Path, load: impl Fn(&Path) -> Re
     if let Some(((seen_read, seen_file, seen_settings), result)) = map.get(path)
         && *seen_read == *read
         && (*seen_file, *seen_settings) == modified
-        && modified.0.is_some()
+        // A file of a pack has no time and never changes while it is there.
+        && (modified.0.is_some() || bayleaf_core::files::is_file(&*read))
     {
         return result.clone();
     }

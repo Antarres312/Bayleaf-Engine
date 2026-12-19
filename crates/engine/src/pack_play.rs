@@ -5,7 +5,9 @@
 //! packs loaded hold, and a file asked for from a pack not loaded is an error in the console that
 //! names the file and the packs holding it.
 
-use serde::Deserialize;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::play::playing;
@@ -19,6 +21,47 @@ pub(crate) struct Waiting {
     pub(crate) scene: String,
     pub(crate) additive: bool,
     pub(crate) packs: Vec<String>,
+}
+
+/// A file the game keeps in memory: an image, a model or a sound, and its bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    pub path: PathBuf,
+    /// `image`, `model` or `sound`.
+    pub kind: &'static str,
+    pub bytes: u64,
+}
+
+/// What the game keeps in memory of one pack's files.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackMemory {
+    /// The pack; `None` for files in no named pack (the base pack), and for every file when the
+    /// game has no packs offered (in the editor without Play with Packs as Exported).
+    pub pack: Option<String>,
+    pub images: usize,
+    pub models: usize,
+    pub sounds: usize,
+    pub bytes: u64,
+}
+
+/// What the playing game keeps in memory, by pack: the images and models the views said they
+/// keep, and the sounds; the base pack's first, then by name.
+pub(crate) fn memory(session: &Session) -> Vec<PackMemory> {
+    let Some(play) = session.play.as_ref() else { return Vec::new() };
+    let sounds = crate::sound::kept(session).into_iter().map(|(path, bytes)| Kept { path, kind: "sound", bytes });
+    let mut by_pack: std::collections::BTreeMap<Option<String>, PackMemory> = std::collections::BTreeMap::new();
+    for kept in play.kept.iter().cloned().chain(sounds) {
+        let pack = crate::pack::holding_file(&kept.path).into_iter().next();
+        let entry = by_pack.entry(pack.clone()).or_insert_with(|| PackMemory { pack, ..PackMemory::default() });
+        match kept.kind {
+            "image" => entry.images += 1,
+            "model" => entry.models += 1,
+            _ => entry.sounds += 1,
+        }
+        entry.bytes += kept.bytes;
+    }
+    by_pack.into_values().collect()
 }
 
 /// Most seconds `pack.wait` waits.
@@ -174,7 +217,8 @@ fn status(session: &Session, name: Option<&str>) -> Result<Value, CommandError> 
                 .collect()
         })
         .unwrap_or_default();
-    Ok(json!({ "offered": offered, "asExported": crate::pack::as_exported(), "packs": packs, "waiting": waiting }))
+    let memory = serde_json::to_value(memory(session)).unwrap_or_default();
+    Ok(json!({ "offered": offered, "asExported": crate::pack::as_exported(), "packs": packs, "waiting": waiting, "memory": memory }))
 }
 
 #[derive(Deserialize)]

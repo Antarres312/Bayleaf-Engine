@@ -99,6 +99,10 @@ pub(crate) struct Play {
     pub(crate) project_packs: Vec<String>,
     /// Whether play mode already said packs do not load here.
     pub(crate) told_packs: bool,
+    /// How much of the files it has read the game keeps (`settings.game.memory`).
+    pub(crate) memory: crate::project_cmds::MemoryBudgets,
+    /// The images and models the views keep, as they last said ([`Session::report_kept`]).
+    pub(crate) kept: Vec<crate::pack_play::Kept>,
 }
 
 /// A gamepad vibration the game asked for: the strong (low) and weak (high) motors, each 0 to 1,
@@ -483,6 +487,8 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         waiting: Vec::new(),
         project_packs,
         told_packs: false,
+        memory: crate::project_cmds::settings_of(session).game.memory,
+        kept: Vec::new(),
     });
     crate::script_debug::play_started(session);
     #[cfg(feature = "audio")]

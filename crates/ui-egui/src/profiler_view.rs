@@ -102,7 +102,39 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         let newest = frames.len() - 1;
         let chosen = &frames[newest - editor.profiler_view.back.unwrap_or(0).min(newest)];
         details(ui, chosen, &colors, editor.session.profiler().gpu_timed());
+        loaded_by_pack(ui, &editor.session.memory_by_pack());
     });
+}
+
+/// What the playing game keeps in memory now, by content pack: its images, models and sounds, and
+/// their size.
+fn loaded_by_pack(ui: &mut egui::Ui, memory: &[bayleaf_engine::pack_play::PackMemory]) {
+    if memory.is_empty() {
+        return;
+    }
+    let t = theme::tokens(ui);
+    ui.add_space(theme::SECTION_GAP);
+    theme::headed(t, "Loaded by Pack")
+        .about(tl(
+            "What the playing game keeps in memory now, by the pack holding each file. Without Play with Packs as Exported every file counts as in no pack.",
+        ))
+        .show(ui, |ui| {
+            for pack in memory {
+                let name = pack.pack.as_deref().unwrap_or(tl("In no pack (Base)"));
+                let counts = tf(
+                    "{size}: {images} images, {models} models, {sounds} sounds",
+                    &[
+                        ("size", &megabytes(pack.bytes)),
+                        ("images", &pack.images.to_string()),
+                        ("models", &pack.models.to_string()),
+                        ("sounds", &pack.sounds.to_string()),
+                    ],
+                );
+                crate::value_editor::row(ui, t, name, |ui, _, _| {
+                    ui.label(counts);
+                });
+            }
+        });
 }
 
 /// The last frames as stacked bars, a line at 60 frames a second. A click pauses on a frame.

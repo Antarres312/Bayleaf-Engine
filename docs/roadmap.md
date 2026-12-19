@@ -1180,8 +1180,13 @@ Y, while the characters share a folder and the sounds another.
   (Done: Scene Settings lists them (scene format 53, `settings.packs`, also through
   `scene.settings.set`), renaming or deleting a pack follows into every scene, and in an exported
   game loading a scene (as the game starts, and from scripts) first loads the pack holding the scene
-  and those it lists, and loading another in its place or unloading it lets them go. Still to come:
-  loading on worker threads with progress for a loading screen, and Streamed Areas loading packs.)
+  and those it lists, and loading another in its place or unloading it lets them go; the packs load
+  on a worker thread while the scene playing goes on, and the scene starts once they have arrived,
+  how far they are read by scripts for a loading screen (Scene Load Progress, `scene_load_progress`)
+  and by agents (`pack.status`, `play.scene.load`'s `waiting` and `progress`, `pack.wait`); a
+  Streamed Area asks for its scene's packs before reading the scene, and lets them go when it goes.
+  A browser game runs no worker threads: there a pack loads within the frame that asks for it, and a
+  web export has no named packs yet, its files all in `game.pack`.)
 - **Loading and unloading by hand.** Scripts (SDK calls and visual script nodes) and agents load a
   pack ahead (before a level, behind a menu), read its progress, wait for it, and unload it. A pack
   stays while anything holds it (a scene, a script's load); when the last lets go, its files are
@@ -1189,7 +1194,16 @@ Y, while the characters share a folder and the sounds another.
   refused, saying which scene. Within a loaded pack, files still load when first needed and are freed
   when nothing uses them, within memory budgets for images, models and sounds, the profiler showing
   what is loaded, by pack, and its size.
-  (Still to come: all of it; the engine keeps who holds each loaded pack, which this builds on.)
+  (Done: `pack.load`, `pack.unload`, `pack.status`, `pack.wait` for agents; `pack_load`,
+  `pack_unload`, `pack_progress` and the `packLoaded` message for scripts, with the Load Pack, Unload
+  Pack, Pack Progress and On Pack Loaded nodes; a pack stays while a scene or a load by hand holds
+  it, and unloading one a loaded scene uses is refused, naming the scene; memory budgets for images,
+  models and sounds (Project Settings > Game > Memory, project format 28, `settings.game.memory`),
+  above which the files used longest ago that nothing draws or plays are let go, and a file whose
+  pack is unloaded is let go whatever the budget; the profiler's Loaded by Pack and `pack.status`'s
+  `memory`; a loaded pack's files are read from it when first asked for. Loading a pack reads its
+  file through once on the worker thread, so the files then come from the system's file cache; the
+  bytes are not kept by the engine.)
 - **Checking what scenes use.** The editor works out every file a scene uses: through its objects,
   prefabs, materials, models, interfaces, animations, data files, script properties and visual
   script nodes that name a file. A check (a panel, `pack.check` for agents, and part of the export
@@ -1201,8 +1215,10 @@ Y, while the characters share a folder and the sounds another.
   (Done: `asset.uses` and the walk behind it, following materials, models (glTF, OBJ and its
   materials), prefabs, interfaces, data files, visual scripts and import settings; the export check
   names a missing file and what it is used through; `pack.check`, also in the export check and
-  Project Settings > Packs, with a way to tag the file. Still to come: the play-as-exported toggle and
-  the console error naming the packs that hold a file.)
+  Project Settings > Packs, with a way to tag the file; Play with Packs as Exported (the Play menu,
+  `play.packsAsExported`), where Play reads only what the base and the packs loaded hold, and a file
+  asked for from a pack not loaded is an error in the console naming the file and the packs holding
+  it, in exported games too.)
 - **Packs on disk.** Each pack exports to its own file, with a table of contents at its start and
   each file compressed on its own, read in parts and never whole (the web reads them by range). A
   file in several packs goes once into a shared pack that they build on, or is copied into each,

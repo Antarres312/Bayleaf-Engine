@@ -41,7 +41,7 @@ pub mod native_export;
 pub mod navigation;
 pub mod outside_files;
 pub mod pack;
-mod pack_play;
+pub mod pack_play;
 pub mod packs;
 mod picture_cmds;
 mod placing;
@@ -314,6 +314,9 @@ pub enum Mutates {
     /// scene is marked modified (saving it writes the map).
     Terrain,
 }
+
+/// Frames between trims of the images and models a view keeps ([`Session::keep_within_budgets`]).
+const TRIM_EVERY_FRAMES: u64 = 30;
 
 /// State that commands read and change: the open scene, its file, the undo history and play mode.
 #[derive(Default)]
@@ -643,6 +646,40 @@ impl Session {
     /// (the player) turns it off, and its scripts then carry none.
     pub fn set_script_tracing(&mut self, on: bool) {
         self.plain_scripts = !on;
+    }
+
+    /// The images and models a view keeps in memory while the game plays, for the profiler and
+    /// `pack.status`; the last view to say is the one counted. Does nothing outside play mode.
+    pub fn report_kept(&mut self, kept: Vec<pack_play::Kept>) {
+        if let Some(play) = self.play.as_mut() {
+            play.kept = kept;
+        }
+    }
+
+    /// After a view drew a frame of the playing game from `cache`: now and then lets go of the
+    /// images and models past the project's memory budgets or whose pack is unloaded, and says
+    /// what the cache keeps ([`Session::report_kept`]). Does nothing outside play mode.
+    pub fn keep_within_budgets(&mut self, cache: &mut bayleaf_render::assets::AssetCache) {
+        let Some(budgets) = self.memory_budgets() else { return };
+        cache.next_frame();
+        // Checking every kept file each frame would cost more than it saves.
+        if !cache.frame().is_multiple_of(TRIM_EVERY_FRAMES) {
+            return;
+        }
+        let bytes = project_cmds::MemoryBudgets::bytes;
+        cache.trim(bytes(budgets.images), bytes(budgets.models));
+        let kept = cache.kept().into_iter().map(|k| pack_play::Kept { path: k.path, kind: k.kind, bytes: k.bytes }).collect();
+        self.report_kept(kept);
+    }
+
+    /// What the playing game keeps in memory, by content pack; empty outside play mode.
+    pub fn memory_by_pack(&self) -> Vec<pack_play::PackMemory> {
+        pack_play::memory(self)
+    }
+
+    /// How much of the files it read the playing game keeps (`settings.game.memory`), while it plays.
+    pub fn memory_budgets(&self) -> Option<project_cmds::MemoryBudgets> {
+        self.play.as_ref().map(|p| p.memory)
     }
 
     /// Whether Play reads only what the content packs loaded hold, as the exported game does
