@@ -23,6 +23,25 @@ fn new_objects_have_the_required_components() {
 }
 
 #[test]
+fn an_object_switched_off_leaves_out_everything_under_it_and_its_file_keeps_only_the_off() {
+    let (mut scene, [a, child, grandchild, b]) = tree();
+    let all = scene.active_world_matrices().len();
+    assert!(scene.set_active(child, false).unwrap(), "switching off changes the object");
+    assert!(!scene.set_active(child, false).unwrap(), "and again changes nothing");
+    // The grandchild keeps its own switch on, but is off in the world under its parent.
+    assert!(scene.is_active_self(grandchild) && !scene.is_active(grandchild) && !scene.is_shown(grandchild));
+    assert!(scene.is_active(a) && scene.is_active(b));
+    let on: Vec<_> = scene.active_world_matrices().into_iter().map(|(id, _)| id).collect();
+    assert!(on.len() < all && !on.contains(&child) && !on.contains(&grandchild) && on.contains(&b));
+    assert_eq!(scene.world_matrices().len(), all, "every object is still in the scene");
+    let reloaded = Scene::from_text(&scene.to_text()).unwrap();
+    assert!(!reloaded.is_active_self(child) && reloaded.is_active_self(grandchild));
+    assert!(scene.set_active(child, true).unwrap());
+    assert!(scene.is_active(grandchild));
+    assert!(scene.component(child, "active").is_err(), "an object switched on keeps no Active component");
+}
+
+#[test]
 fn deleting_an_object_deletes_its_descendants_and_their_entities() {
     let (mut scene, [a, child, grandchild, b]) = tree();
     assert_eq!(scene.delete_object(a).unwrap(), 3);

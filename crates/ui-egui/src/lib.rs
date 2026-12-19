@@ -128,6 +128,8 @@ pub struct Editor {
     registry: CommandRegistry,
     session: Session,
     status: String,
+    /// A status line read out when shown, for a change away from the focus (an Active switch's).
+    said: Option<String>,
     /// The primary selection: the object the Inspector shows and the handles act from.
     selected: Option<StableId>,
     /// The other selected objects (Ctrl or Shift + click), in the order they were added.
@@ -281,6 +283,7 @@ impl Default for Editor {
             registry: CommandRegistry::with_builtins(),
             session: with_interface_pictures(Session::default()),
             status: String::new(),
+            said: None,
             selected: None,
             also_selected: Vec::new(),
             gesture: 0,
@@ -417,9 +420,9 @@ impl Editor {
                 bake_progress::status_indicator(self, ui);
                 rebuild_view::status_indicator(self, ui);
                 let status = ui.label(egui::RichText::new(&self.status).color(t.text_muted));
-                // How a bake went, and a file read again, are read out: they happen away from
-                // where the person works.
-                if self.bakes.said.as_ref() == Some(&self.status) || self.disk.said.as_ref() == Some(&self.status) {
+                // How a bake went, a file read again, and what a switch did to the objects under
+                // it are read out: they happen away from where the person works.
+                if self.bakes.said.as_ref() == Some(&self.status) || self.disk.said.as_ref() == Some(&self.status) || self.said.as_ref() == Some(&self.status) {
                     ui.ctx().accesskit_node_builder(status.id, |node| node.set_live(egui::accesskit::Live::Polite));
                 }
             });

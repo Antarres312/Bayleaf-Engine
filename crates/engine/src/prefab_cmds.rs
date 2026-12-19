@@ -772,8 +772,9 @@ fn refuse_self_copy(session: &Session, id: StableId, source: &str) -> Result<(),
     Ok(())
 }
 
-/// Components a copy's own root keeps from the scene, not the file.
-const KEPT: [&str; 3] = ["name", "transform", "prefab"];
+/// Components a copy's own root keeps from the scene, not the file: its name, its place, its link
+/// and whether it is switched on.
+const KEPT: [&str; 4] = ["name", "transform", "prefab", "active"];
 
 /// `root` and everything below it, in hierarchy order.
 fn order(scene: &Scene, root: StableId) -> Vec<StableId> {

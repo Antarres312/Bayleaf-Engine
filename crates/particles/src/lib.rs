@@ -395,11 +395,12 @@ impl Particles {
     }
 
     /// Moves every emitter's particles on by `dt` seconds and starts new ones. Emitters new to the
-    /// scene start as their `playing` says; emitters gone from it take their particles with them.
+    /// scene start as their `playing` says; emitters gone from it, or switched off, take their
+    /// particles with them (one switched on again starts afresh).
     pub fn step(&mut self, scene: &Scene, dt: f32) {
         let dt = if dt.is_finite() { dt.clamp(0.0, 0.25) } else { 0.0 };
         let mut seen = Vec::new();
-        for (id, world) in scene.world_matrices() {
+        for (id, world) in scene.active_world_matrices() {
             let Some(e) = scene.get::<ParticleEmitter>(id) else { continue };
             seen.push(id);
             let surface = self.surface(scene, id, e);
@@ -489,7 +490,7 @@ impl Particles {
         let up = Vec3::new(view.x_axis.y, view.y_axis.y, view.z_axis.y);
         let back = Vec3::new(view.x_axis.z, view.y_axis.z, view.z_axis.z);
         for (id, emitter) in &self.emitters {
-            let (Some(e), Some(world)) = (scene.get::<ParticleEmitter>(*id), scene.world_matrix(*id)) else { continue };
+            let (Some(e), Some(world)) = (scene.get::<ParticleEmitter>(*id), scene.world_matrix(*id).filter(|_| scene.is_active(*id))) else { continue };
             let image = if e.image.is_empty() { Some(soft_dot()) } else { assets.image(&e.image) };
             let material = Some(e.material.as_str()).filter(|m| !m.is_empty()).and_then(|m| assets.material(m));
             let frames = (e.flipbook_columns.max(1), e.flipbook_rows.max(1));
@@ -574,7 +575,7 @@ impl Particles {
         }
         let mut systems = Vec::new();
         for (id, emitter) in &self.emitters {
-            let (Some(e), Some(world)) = (scene.get::<ParticleEmitter>(*id), scene.world_matrix(*id)) else { continue };
+            let (Some(e), Some(world)) = (scene.get::<ParticleEmitter>(*id), scene.world_matrix(*id).filter(|_| scene.is_active(*id))) else { continue };
             let Some(ring) = emitter.ring.as_ref().filter(|_| e.runs_on_gpu()) else { continue };
             let model = if e.space == "local" { camera.relative(world) } else { Mat4::from_translation((ring.anchor - camera.origin).as_vec3()) };
             let steps = OVER_LIFE_STEPS;

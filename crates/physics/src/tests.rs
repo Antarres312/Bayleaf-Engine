@@ -1323,3 +1323,27 @@ fn a_limited_ball_joint_holds_its_turn_and_a_joint_takes_the_one_of_its_name_bes
         assert!((anchor.x - f64::from(x)).abs() < 0.1 && (anchor.y - 5.0).abs() < 0.1, "held by its own leader at x = {x}: {anchor}");
     }
 }
+
+#[test]
+fn a_floor_under_an_object_switched_off_loses_its_body_and_gets_it_back_where_it_is() {
+    let mut scene = Scene::new();
+    let room = scene.create_object(None, "Room").unwrap();
+    let floor = floor(&mut scene);
+    scene.reparent(floor, Some(room), None).unwrap();
+    let crate_id = crate_box(&mut scene, "Crate", 1.0);
+    let mut physics = Physics::build(&scene, GRAVITY, Precision::Single);
+    let down = bayleaf_core::math::DVec3::NEG_Y;
+    let from = bayleaf_core::math::DVec3::new(5.0, 10.0, 5.0);
+    assert!(physics.raycast(from, down, 100.0, super::Filter::ALL).is_some_and(|hit| hit.object == floor));
+    scene.set_active(room, false).unwrap();
+    physics.sync(&scene);
+    assert!(physics.raycast(from, down, 100.0, super::Filter::ALL).is_none(), "a ray passes where the floor was, before any step");
+    for _ in 0..60 {
+        physics.step(&mut scene, STEP);
+    }
+    assert!(y(&scene, crate_id) < -0.5, "the crate fell through: y = {}", y(&scene, crate_id));
+    scene.set_active(room, true).unwrap();
+    physics.sync(&scene);
+    let hit = physics.raycast(from, down, 100.0, super::Filter::ALL);
+    assert!(hit.as_ref().is_some_and(|hit| hit.object == floor), "the floor is back: {hit:?} {} bodies", physics.len());
+}

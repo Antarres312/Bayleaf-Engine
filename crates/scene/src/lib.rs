@@ -219,19 +219,83 @@ impl Scene {
         self.off.contains(&id)
     }
 
-    /// Whether `id` is drawn: neither it nor any object above it is turned off.
+    /// Whether `id` is drawn: it is on in the world ([`Scene::is_active`]) and neither it nor any
+    /// object above it was turned off by a cutscene.
     pub fn is_shown(&self, id: StableId) -> bool {
         if self.off.is_empty() {
-            return true;
+            return self.is_active(id);
         }
         let mut at = Some(id);
         while let Some(object) = at {
-            if self.off.contains(&object) {
+            if self.off.contains(&object) || !self.is_active_self(object) {
                 return false;
             }
             at = self.parent(object);
         }
         true
+    }
+
+    /// Whether `id` itself is switched on (its Active component), whatever the objects above it
+    /// are. An object without the component is on; so is one not in the scene.
+    pub fn is_active_self(&self, id: StableId) -> bool {
+        self.get::<components::Active>(id).is_none_or(|a| a.0)
+    }
+
+    /// Whether `id` is on in the world: it and every object above it are switched on. An object
+    /// switched off leaves out of the game everything under it too.
+    pub fn is_active(&self, id: StableId) -> bool {
+        let mut at = Some(id);
+        while let Some(object) = at {
+            if !self.is_active_self(object) {
+                return false;
+            }
+            at = self.parent(object);
+        }
+        true
+    }
+
+    /// Switches `id` on or off. Off gives it an Active component of `false`; on takes the component
+    /// away, so a scene file keeps it only on objects switched off. Returns whether the object's own
+    /// switch changed.
+    pub fn set_active(&mut self, id: StableId, active: bool) -> Result<bool, SceneError> {
+        self.entity(id)?;
+        let was = self.is_active_self(id);
+        if active {
+            if self.get::<components::Active>(id).is_some() {
+                self.remove_component(id, <components::Active as components::SceneComponent>::NAME)?;
+            }
+        } else if was {
+            self.set(id, components::Active(false))?;
+        }
+        Ok(was != active)
+    }
+
+    /// Local-to-world matrix of every object that is on in the world ([`Scene::is_active`]),
+    /// parents before children in hierarchy order: [`Scene::world_matrices`] without the objects
+    /// switched off and everything under them. What runs the game goes through these.
+    pub fn active_world_matrices(&self) -> Vec<(StableId, DMat4)> {
+        self.world_matrices_where(|id| self.is_active_self(id))
+    }
+
+    /// The same for the objects drawn ([`Scene::is_shown`]): also without what a cutscene turned
+    /// off.
+    pub fn shown_world_matrices(&self) -> Vec<(StableId, DMat4)> {
+        self.world_matrices_where(|id| self.is_active_self(id) && !self.off.contains(&id))
+    }
+
+    /// World matrices of the objects `keep` keeps, leaving out with each object it does not keep
+    /// everything under it.
+    fn world_matrices_where(&self, keep: impl Fn(StableId) -> bool) -> Vec<(StableId, DMat4)> {
+        let mut out = Vec::with_capacity(self.entities.len());
+        let on = |id: &&StableId| keep(**id);
+        let mut stack: Vec<(StableId, DMat4)> = self.children(None).iter().rev().filter(on).map(|id| (*id, DMat4::IDENTITY)).collect();
+        while let Some((id, parent_matrix)) = stack.pop() {
+            let local = self.get::<Transform>(id).map_or(DMat4::IDENTITY, Transform::matrix);
+            let world = parent_matrix * local;
+            out.push((id, world));
+            stack.extend(self.children(Some(id)).iter().rev().filter(on).map(|child| (*child, world)));
+        }
+        out
     }
 }
 

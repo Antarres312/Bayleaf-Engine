@@ -234,6 +234,8 @@ fn contact_message(kind: &str) -> Option<&'static str> {
         "collisionStarted" => Some("collision"),
         "collisionEnded" => Some("collisionEnd"),
         "gameLoaded" => Some(crate::LOADED_MESSAGE),
+        "activated" => Some(crate::ACTIVATED_MESSAGE),
+        "deactivated" => Some(crate::DEACTIVATED_MESSAGE),
         "packLoaded" => Some(crate::PACK_LOADED_MESSAGE),
         _ => None,
     }
@@ -1460,6 +1462,28 @@ pub const CATALOG: Catalog = Catalog {
             ..NodeDef::BASE
         },
         NodeDef {
+            kind: "activated",
+            label: "On Activated",
+            category: "Events",
+            description: "Runs when this object comes on in the world during play (it, or an object above it, was switched on), before its next update. An object off when play starts runs On Start when it first comes on, then this.",
+            inputs: &[],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "deactivated",
+            label: "On Deactivated",
+            category: "Events",
+            description: "Runs when this object goes off in the world during play (it, or an object above it, was switched off), at the start of the next step: the last thing its scripts do until it comes on again.",
+            inputs: &[],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
             kind: "gameLoaded",
             label: "On Loaded",
             category: "Events",
@@ -2054,6 +2078,28 @@ pub const CATALOG: Catalog = Catalog {
             description: "The layer the linked object (else this object) is on, as the step began: its name (empty for a layer the project has not named) and its number, 0 to 31.",
             inputs: &[TARGET],
             outputs: &[pin("name", "Layer", PinType::Text), pin("number", "Layer Number", PinType::Int)],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "activeOf",
+            label: "Is Active",
+            category: "Object",
+            description: "Whether the linked object (else this object) is switched on itself, and whether it is on in the world: it and every object above it switched on, as the step began. Only objects on in the world are drawn, have physics and run their scripts.",
+            inputs: &[TARGET],
+            outputs: &[pin("active", "Active", Bool), pin("inWorld", "Active in World", Bool)],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "setActive",
+            label: "Set Active",
+            category: "Actions",
+            description: "Switches the linked object (else this object) on or off after this step, and everything under it with it. An object switched off is not drawn or heard, has no physics and its scripts wait; one switched on again starts its scripts (they get On Activated). Link an object that is off (from Find Object, or an object property) to switch it on.",
+            inputs: &[RUN, TARGET, PinDef::with("active", "Active", Bool, PinDefault::Bool(true))],
+            outputs: &[THEN],
             settings: &[],
             unique: false,
             ..NodeDef::BASE
@@ -3918,6 +3964,12 @@ impl Compiler<'_> {
         Ok(if pin == "name" { Val::T(format!("(call $layer_text {handle})")) } else { Val::I(format!("(call $layer_of {handle})")) })
     }
 
+    /// What an Is Active node gives: the object's own switch, or whether it is on in the world.
+    fn active_value(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
+        let handle = self.target(node, Ok("(call $self_handle)"))?;
+        Ok(Val::B(format!("(call ${} {handle})", if pin == "inWorld" { "active_in_world" } else { "active_of" })))
+    }
+
     /// A Set Layer node: the layer it names, by its bit's place.
     /// Play, Stop, Pause and Move Cutscene To: a call on the linked object's Cutscene Player, else this one's.
     fn cutscene(&mut self, next: u32, kind: &str, indent: &str, code: &mut String) -> Result<(), Problem> {
@@ -4158,6 +4210,11 @@ impl Compiler<'_> {
             }
             "forEachNear" | "forEachInBox" | "forEachRayHit" => self.found_loop(next, &n.kind, depth, &indent, &mut code)?,
             "setLayer" => self.set_layer(next, &indent, &mut code)?,
+            "setActive" => {
+                let handle = self.target(next, Ok("(call $self_handle)"))?;
+                let on = self.input(next, "active").and_then(|v| as_bool(next, v))?;
+                let _ = writeln!(code, "{indent}(drop (call $active_set {handle} {on}))");
+            }
             "setSpriteImage" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 let fits = |path: &str| {
@@ -5180,6 +5237,7 @@ impl Compiler<'_> {
             }
             "forEachNear" | "forEachInBox" | "forEachRayHit" => found_value(node, &n.kind, pin),
             "layerOf" => self.layer_value(node, pin)?,
+            "activeOf" => self.active_value(node, pin)?,
             "gameText" => {
                 let key = self.input(node, "key").and_then(|v| as_text(node, v))?;
                 Val::T(format!("(call $game_text {key})"))
@@ -5977,6 +6035,9 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "raycast_all" (func $raycast_all (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "layer_of" (func $layer_of (param i32) (result i32)))
   (import "bayleaf" "layer_set" (func $layer_set (param i32 i32) (result i32)))
+  (import "bayleaf" "active_of" (func $active_of (param i32) (result i32)))
+  (import "bayleaf" "active_in_world" (func $active_in_world (param i32) (result i32)))
+  (import "bayleaf" "active_set" (func $active_set (param i32 i32) (result i32)))
   (import "bayleaf" "sprite_image" (func $sprite_image (param i32 i32 i32) (result i32)))
   (import "bayleaf" "picture_refresh" (func $picture_refresh (param i32) (result i32)))
   (import "bayleaf" "layer_name" (func $layer_name (param i32 i32 i32) (result i32)))

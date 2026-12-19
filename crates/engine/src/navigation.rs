@@ -498,10 +498,11 @@ mod imp {
         }
     }
 
-    /// Adds the objects that are agents to the crowd and drops those that are no longer.
+    /// Adds the objects that are agents to the crowd and drops those that are no longer, or were
+    /// switched off (one switched on again joins where it is, standing).
     fn sync_agents(scene: &Scene, runtime: &mut Runtime) {
         let mut seen = Vec::new();
-        for (id, world) in scene.world_matrices() {
+        for (id, world) in scene.active_world_matrices() {
             if let Some(agent) = scene.get::<NavigationAgent>(id) {
                 runtime.crowd.place(id, params(agent, runtime.speeds.get(&id).copied()), world.transform_point3(DVec3::ZERO));
                 seen.push(id);

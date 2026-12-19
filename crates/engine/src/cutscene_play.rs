@@ -277,11 +277,12 @@ fn player_mut(session: &mut Session, index: usize) -> Option<&mut Player> {
 }
 
 /// Reads the Cutscene Players of `roots` and everything under them (the whole scene for `None`)
-/// and, when `starting`, starts those that play on start. Returns what could not be read.
+/// and, when `starting`, starts those that play on start. Returns what could not be read. Those of
+/// objects switched off are left out: they do not start when switched on later.
 pub(crate) fn start_under(session: &mut Session, roots: Option<&[StableId]>, starting: bool) -> Vec<crate::Message> {
     let found: Vec<(StableId, CutscenePlayer)> = session
         .scene
-        .world_matrices()
+        .active_world_matrices()
         .into_iter()
         .map(|(id, _)| id)
         .filter(|id| roots.is_none_or(|roots| roots.iter().any(|r| r == id || session.scene.is_inside(*id, *r))))

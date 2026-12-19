@@ -90,11 +90,12 @@ pub(crate) fn set_playing(session: &mut Session, object: StableId, play: bool) -
 }
 
 /// Reads the Keyframe Animations of `roots` and everything under them (the whole scene for
-/// `None`), and starts those that play on start. Returns what could not be read.
+/// `None`), and starts those that play on start. Returns what could not be read. Those of objects
+/// switched off are left out: they do not start when switched on later.
 pub(crate) fn start_under(session: &mut Session, roots: Option<&[StableId]>) -> Vec<crate::Message> {
     let found: Vec<(StableId, KeyframeAnimation)> = session
         .scene
-        .world_matrices()
+        .active_world_matrices()
         .into_iter()
         .map(|(id, _)| id)
         .filter(|id| roots.is_none_or(|roots| roots.iter().any(|r| r == id || session.scene.is_inside(*id, *r))))

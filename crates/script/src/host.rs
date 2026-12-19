@@ -427,6 +427,10 @@ pub struct ScriptHost {
     debug: Vec<(PathBuf, crate::DebugWatch)>,
     /// The running scripts `call_function` can call, as of `version` (see [`Callees`]).
     callees: (u64, Arc<dyn std::any::Any + Send + Sync>),
+    /// Objects with scripts that were off in the world (switched off, or under an object switched
+    /// off) when the host last looked: their scripts wait, and get [`crate::ACTIVATED_MESSAGE`]
+    /// when they come on.
+    off: HashSet<StableId>,
 }
 
 impl ScriptHost {
@@ -452,6 +456,7 @@ impl ScriptHost {
             requests: Vec::new(),
             messages: Vec::new(),
             subscriptions: Vec::new(),
+            off: HashSet::new(),
             velocities: Arc::new(Velocities::new()),
             grounded: Arc::new(HashSet::new()),
             cutscenes: Arc::new(HashSet::new()),
@@ -984,6 +989,11 @@ impl ScriptHost {
         let mut failed = Vec::new();
         let mut logs = Vec::new();
         for entry in self.instances.iter_mut().filter(|e| !e.stopped) {
+            // The scripts of an object that is off wait to init and start until it comes on.
+            if !world.is_on(entry.object) {
+                self.off.insert(entry.object);
+                continue;
+            }
             let Some(phase) = take(entry) else { continue };
             let mut store = entry.store();
             {
@@ -1023,6 +1033,7 @@ impl ScriptHost {
         // A step's drawings last until the next step.
         self.sweep_drawings(false);
         self.step_drawn.clear();
+        self.follow_switches(scene, time, input);
         // Every script sees the objects as the step began; what scripts set during it goes to the
         // poses, which later scripts of the step read, and reaches the scene once per object.
         let world = self.world_view(scene);
@@ -1100,6 +1111,54 @@ impl ScriptHost {
         self.apply_property_writes();
     }
 
+    /// Follows objects coming on and going off in the world since the host last looked: the scripts
+    /// of one that came on run the init and start they waited for, then get
+    /// [`crate::ACTIVATED_MESSAGE`]; those of one that went off get [`crate::DEACTIVATED_MESSAGE`]
+    /// and then nothing until it comes on again.
+    fn follow_switches(&mut self, scene: &mut Scene, time: f64, input: &Arc<Input>) {
+        let world = self.world_view(scene);
+        let mut objects: Vec<StableId> = self.instances.iter().filter(|i| !i.stopped).map(|i| i.object).collect();
+        objects.sort_unstable();
+        objects.dedup();
+        let (mut came_on, mut went_off) = (Vec::new(), Vec::new());
+        for object in objects {
+            let on = world.is_on(object);
+            if on && self.off.remove(&object) {
+                came_on.push(object);
+            } else if !on && self.off.insert(object) {
+                went_off.push(object);
+            }
+        }
+        drop(world);
+        // What is gone stops being followed.
+        self.off.retain(|object| scene.contains(*object));
+        if came_on.is_empty() && went_off.is_empty() {
+            return;
+        }
+        if !came_on.is_empty() {
+            for (object, index, error) in self.run_starts(scene, time, input) {
+                let script = scene.get::<Scripts>(object).and_then(|s| s.0.get(index).map(ScriptRef::display_name)).unwrap_or_default();
+                self.faults.push(ScriptFault { object, script, error });
+            }
+        }
+        let say = |object: StableId, name: &str, to_off: bool| Message {
+            to: Some(object),
+            name: name.to_owned(),
+            value: 0.0,
+            args: Arc::from([]),
+            script: None,
+            from: None,
+            to_off,
+        };
+        // Messages waiting for after this step keep waiting; these go now, before the updates.
+        let waiting = std::mem::take(&mut self.messages);
+        self.messages.extend(went_off.into_iter().map(|o| say(o, crate::DEACTIVATED_MESSAGE, true)));
+        self.messages.extend(came_on.into_iter().map(|o| say(o, crate::ACTIVATED_MESSAGE, false)));
+        self.deliver(scene, time, input);
+        let answers = std::mem::replace(&mut self.messages, waiting);
+        self.messages.extend(answers);
+    }
+
     /// How many instructions each call of the scripts loaded from now on may run before it is
     /// stopped, kept between [`MIN_FUEL_PER_CALL`] and [`MAX_FUEL_PER_CALL`]; [`FUEL_PER_CALL`]
     /// unless set. A module that runs many objects gets this much for each of them a step. The
@@ -1136,6 +1195,10 @@ impl ScriptHost {
                 };
                 entry.view_index = *index;
                 entry.view_structure = layout.structure;
+            }
+            // An object off in the world does not update.
+            if !layout.on.get(entry.view_index).copied().unwrap_or(true) {
+                continue;
             }
             match &entry.calls {
                 Calls::Own { update: Some(_), .. } => groups.own.push(place),
@@ -1302,7 +1365,13 @@ impl ScriptHost {
         // subscribers of their own, so nothing loops.
         let mut queue: std::collections::VecDeque<Message> = messages.into();
         while let Some(message) = queue.pop_front() {
-            let reaches = |i: &Instance| !i.stopped && message.to.is_none_or(|to| to == i.object) && message.script.is_none_or(|s| s == i.index);
+            // Objects off in the world hear nothing but the message they get as they go off.
+            let reaches = |i: &Instance| {
+                !i.stopped
+                    && message.to.is_none_or(|to| to == i.object)
+                    && message.script.is_none_or(|s| s == i.index)
+                    && (message.to_off || world.is_on(i.object))
+            };
             if message.from.is_none() {
                 for entry in self.instances.iter().filter(|i| reaches(i)) {
                     for sub in self.subscriptions.iter().filter(|s| s.publisher == (entry.object, entry.index) && s.event == message.name) {
@@ -1313,6 +1382,7 @@ impl ScriptHost {
                             args: Arc::clone(&message.args),
                             script: Some(sub.subscriber.1),
                             from: Some(sub.publisher),
+                            to_off: message.to_off,
                         });
                     }
                 }
@@ -1452,13 +1522,13 @@ impl ScriptHost {
 
     /// Sends the scripts of `to` a message now (a button of the Inspector, `play.message`).
     pub fn send(&mut self, scene: &mut Scene, to: StableId, name: &str, value: f32, time: f64, input: &Arc<Input>) {
-        self.messages.push(Message { to: Some(to), name: name.to_owned(), value, args: Arc::from([]), script: None, from: None });
+        self.messages.push(Message { to: Some(to), name: name.to_owned(), value, args: Arc::from([]), script: None, from: None, to_off: false });
         self.deliver(scene, time, input);
     }
 
     /// Sends a message to every script now, as `notify` does for one object.
     pub fn broadcast(&mut self, scene: &mut Scene, name: &str, value: f32, time: f64, input: &Arc<Input>) {
-        self.messages.push(Message { to: None, name: name.to_owned(), value, args: Arc::from([]), script: None, from: None });
+        self.messages.push(Message { to: None, name: name.to_owned(), value, args: Arc::from([]), script: None, from: None, to_off: false });
         self.deliver(scene, time, input);
     }
 
@@ -1470,7 +1540,7 @@ impl ScriptHost {
         }
         for (object, name) in events {
             let args: Arc<[EventArg]> = Arc::from([EventArg::Object(Some(*object))]);
-            self.messages.push(Message { to: Some(*object), name: name.clone(), value: 0.0, args, script: None, from: None });
+            self.messages.push(Message { to: Some(*object), name: name.clone(), value: 0.0, args, script: None, from: None, to_off: false });
         }
         self.deliver(scene, time, input);
     }
@@ -1641,6 +1711,7 @@ impl ScriptHost {
                 args: Arc::from([]),
                 script: None,
                 from: None,
+                to_off: false,
             });
         }
         self.deliver(scene, time, input);
@@ -1726,6 +1797,7 @@ impl ScriptHost {
         self.shared.clear();
         self.subscriptions.clear();
         self.step_drawn.clear();
+        self.off.clear();
         self.version += 1;
     }
 
@@ -1752,7 +1824,8 @@ impl ScriptHost {
         let mut stopped = Vec::new();
         let mut faults = Vec::new();
         for &place in &self.drawers.1 {
-            let Some(entry) = self.instances.get(place).filter(|e| !e.stopped) else { continue };
+            // An object off in the world draws nothing.
+            let Some(entry) = self.instances.get(place).filter(|e| !e.stopped && world.is_on(e.object)) else { continue };
             let chosen = selected.contains(&entry.object);
             let calls: Vec<&Phase> = entry.draw.iter().chain(entry.draw_selected.iter().filter(|_| chosen)).collect();
             for phase in calls {
@@ -2252,7 +2325,7 @@ fn link_components(linker: &mut Linker<HostState>) -> Result<(), LinkError> {
             if state.outbox.len() >= MAX_MESSAGES_PER_CALL {
                 return Ok(0);
             }
-            state.outbox.push(Message { to: Some(object), name, value: 0.0, args: Arc::from(values), script: Some(script), from: None });
+            state.outbox.push(Message { to: Some(object), name, value: 0.0, args: Arc::from(values), script: Some(script), from: None, to_off: false });
             Ok(1)
         },
     )?;
@@ -2575,7 +2648,7 @@ fn link_events(linker: &mut Linker<HostState>) -> Result<(), LinkError> {
             if state.outbox.len() >= MAX_MESSAGES_PER_CALL {
                 return Ok(0);
             }
-            state.outbox.push(Message { to, name, value: 0.0, args: Arc::from(values), script: None, from: None });
+            state.outbox.push(Message { to, name, value: 0.0, args: Arc::from(values), script: None, from: None, to_off: false });
             Ok(1)
         },
     )?;
@@ -3751,6 +3824,30 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             state.requests.push(Request::SetLayer { by, object, layer });
             Ok(1)
         })?;
+        linker.func_wrap("bayleaf", "active_of", |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
+            let Some((_, index)) = caller.data().world.object(handle) else {
+                return Err(fault(&mut caller, format!("active_of: there is no object with handle {handle}")));
+            };
+            Ok(i32::from(caller.data().world.active(index, true)))
+        })?;
+        linker.func_wrap("bayleaf", "active_in_world", |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
+            let Some((_, index)) = caller.data().world.object(handle) else {
+                return Err(fault(&mut caller, format!("active_in_world: there is no object with handle {handle}")));
+            };
+            Ok(i32::from(caller.data().world.active(index, false)))
+        })?;
+        linker.func_wrap("bayleaf", "active_set", |mut caller: Caller<'_, HostState>, handle: i32, on: i32| -> Result<i32, Error> {
+            let Some((object, _)) = caller.data().world.object(handle) else {
+                return Err(fault(&mut caller, format!("active_set: there is no object with handle {handle}")));
+            };
+            let state = caller.data_mut();
+            if state.requests.len() >= MAX_REQUESTS_PER_CALL {
+                return Ok(0);
+            }
+            let by = state.object;
+            state.requests.push(Request::SetActive { by, object, active: on != 0 });
+            Ok(1)
+        })?;
         linker.func_wrap("bayleaf", "sprite_image", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32| -> Result<i32, Error> {
             let image = read_text(&mut caller, ptr, len, 512).map_err(|m| fault(&mut caller, format!("sprite_image: {m}")))?.replace('\\', "/");
             let lower = image.to_ascii_lowercase();
@@ -4773,7 +4870,7 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             if state.outbox.len() >= MAX_MESSAGES_PER_CALL {
                 return Ok(0);
             }
-            state.outbox.push(Message { to, name, value, args: Arc::from([]), script: None, from: None });
+            state.outbox.push(Message { to, name, value, args: Arc::from([]), script: None, from: None, to_off: false });
             Ok(1)
         })?;
         linker.func_wrap("bayleaf", "message_is", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {

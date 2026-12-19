@@ -349,7 +349,7 @@ pub(crate) fn panel_points(component: &Interface) -> [u32; 2] {
 pub(crate) fn shown(session: &Session) -> Vec<(StableId, Interface, DMat4)> {
     let scene = session.scene();
     scene
-        .world_matrices()
+        .active_world_matrices()
         .into_iter()
         .filter_map(|(id, world)| scene.get::<Interface>(id).filter(|c| c.space == "world" && !c.layout.is_empty()).map(|c| (id, c.clone(), world)))
         .filter(|(id, c, _)| session.interface_state(*id).and_then(|s| s.visible).unwrap_or(c.visible))

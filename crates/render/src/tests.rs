@@ -98,6 +98,31 @@ fn a_cutscene_s_live_camera_shows_blending_from_the_one_before_and_objects_turne
 }
 
 #[test]
+fn an_object_switched_off_is_not_drawn_nor_lights_nor_shows_the_game_through_its_camera() {
+    let mut scene = Scene::new();
+    let lens = json!({"projection": "perspective", "fov": 60, "size": 5, "near": 0.1, "far": 100});
+    let first = object(&mut scene, "camera", lens.clone(), [0.0, 0.0, 0.0], [0.0; 3]);
+    let second = object(&mut scene, "camera", lens, [10.0, 0.0, 0.0], [0.0; 3]);
+    let room = mesh(&mut scene, "cube", [3.0, 0.0, -3.0]);
+    let inside = scene.create_object(Some(room), "Lamp").unwrap();
+    scene.add_component(inside, "mesh").unwrap();
+    scene.add_component(inside, "pointLight").unwrap();
+    // A light of its own, so the scene never falls back to a light made up for it.
+    let sun = scene.create_object(None, "Sun").unwrap();
+    scene.add_component(sun, "directionalLight").unwrap();
+    let frame = |scene: &Scene| extract(scene, CameraView::framing(DVec3::ZERO, 5.0, 1.0), OPTIONS);
+    let (items, lights) = (frame(&scene).items.len(), frame(&scene).lights.len());
+    scene.set_active(room, false).unwrap();
+    let off = frame(&scene);
+    assert!(off.items.len() < items && !off.items.iter().any(|i| i.object == inside), "the room and what is in it are not drawn");
+    assert!(off.lights.len() < lights, "a light under an object switched off lights nothing");
+    scene.set_active(room, true).unwrap();
+    assert_eq!(frame(&scene).items.len(), items);
+    scene.set_active(first, false).unwrap();
+    assert_eq!(crate::camera_object(&scene), Some(second), "the game shows the first camera switched on");
+}
+
+#[test]
 fn a_camera_with_pixels_per_unit_shows_whole_screen_pixels_and_moves_by_them() {
     use bayleaf_core::math::DMat4;
     use bayleaf_scene::components::{Camera, Projection};

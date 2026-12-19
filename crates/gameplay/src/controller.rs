@@ -52,7 +52,7 @@ pub fn body(scene: &Scene, object: StableId) -> Option<Body> {
     if scene.get::<CharacterBody2d>(object).is_some() { Some(Body::Flat) } else { scene.get::<CharacterBody>(object).map(|_| Body::Ground) }
 }
 
-/// Commands for every object with Player Control. `value` gives an action's value (0 to 1) for an
+/// Commands for every object switched on with Player Control. `value` gives an action's value (0 to 1) for an
 /// object and `pressed` whether it went down this step: each player may read its own Input Map.
 /// `heading` is the following camera's (degrees about Y, 0 looking down -Z); without one,
 /// directions follow where the scene's first camera looks, flattened onto the ground, and without
@@ -61,7 +61,7 @@ pub fn drive(scene: &Scene, heading: Option<f32>, dt: f32, value: &dyn Fn(Stable
     let forward = heading.map_or_else(|| camera_forward(scene), heading_forward);
     let right = Vec3::new(-forward.z, 0.0, forward.x);
     scene
-        .world_matrices()
+        .active_world_matrices()
         .into_iter()
         .filter_map(|(id, _)| {
             let control = scene.get::<PlayerControl>(id)?;
@@ -100,22 +100,22 @@ fn heading_forward(heading: f32) -> Vec3 {
     Vec3::new(-h.sin(), 0.0, -h.cos())
 }
 
-/// Where the scene's first camera (not one drawing into a Camera Picture) looks, on the ground plane (unit length).
+/// Where the scene's first camera switched on (not one drawing into a Camera Picture) looks, on the ground plane (unit length).
 fn camera_forward(scene: &Scene) -> Vec3 {
-    let world = scene.world_matrices().into_iter().find(|(id, _)| bayleaf_scene::components::screen_camera(scene, *id)).map(|(_, m)| m);
+    let world = scene.active_world_matrices().into_iter().find(|(id, _)| bayleaf_scene::components::screen_camera(scene, *id)).map(|(_, m)| m);
     let forward = world.map_or(DVec3::NEG_Z, |m| m.transform_vector3(DVec3::NEG_Z)).as_vec3();
     Vec3::new(forward.x, 0.0, forward.z).try_normalize().unwrap_or(Vec3::NEG_Z)
 }
 
-/// The first object with Player Control set to have the camera follow it.
+/// The first object switched on with Player Control set to have the camera follow it.
 pub fn followed(scene: &Scene) -> Option<StableId> {
-    scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.get::<PlayerControl>(*id).is_some_and(|c| c.camera == CameraFollow::Follow))
+    scene.active_world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.get::<PlayerControl>(*id).is_some_and(|c| c.camera == CameraFollow::Follow))
 }
 
 /// The heading a following camera starts with: looking from where the scene's first camera is
 /// toward the followed object, or where that camera looks when it stands right above it.
 pub fn start_heading(scene: &Scene) -> f32 {
-    let all = scene.world_matrices();
+    let all = scene.active_world_matrices();
     let camera = all.iter().find(|(id, _)| bayleaf_scene::components::screen_camera(scene, *id)).map(|(_, m)| *m);
     let target = followed(scene).and_then(|id| all.iter().find(|(o, _)| *o == id)).map(|(_, m)| m.w_axis.truncate());
     let away = match (camera, target) {
@@ -147,7 +147,7 @@ pub fn follow_camera(scene: &Scene, heading: f32) -> Option<(StableId, Transform
     let target_id = followed(scene)?;
     let control = scene.get::<PlayerControl>(target_id)?.clone();
     let target = scene.world_matrix(target_id)?.w_axis.truncate();
-    let camera = scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| bayleaf_scene::components::screen_camera(scene, *id))?;
+    let camera = scene.active_world_matrices().into_iter().map(|(id, _)| id).find(|id| bayleaf_scene::components::screen_camera(scene, *id))?;
     if scene.parent(camera).is_some() {
         return None;
     }
