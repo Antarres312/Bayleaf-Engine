@@ -384,6 +384,25 @@ fn a_streamed_area_loads_its_scenes_packs_before_reading_it_and_lets_them_go_whe
     let _ = std::fs::remove_dir_all(&out);
 }
 
+/// A visual script that, as it starts, logs how many scenes the packs added later hold, the first
+/// one and its pack (Added Scenes).
+fn added_scenes_script(file: &Path) {
+    use bayleaf_graph::{Graph, Link, PinRef};
+    let catalog = &bayleaf_script::visual::CATALOG;
+    let mut graph = Graph::empty(catalog);
+    let start = graph.add_node(catalog, "start", [0.0, 0.0]).unwrap();
+    let added = graph.add_node(catalog, "addedScenes", [0.0, 0.0]).unwrap();
+    let mut after = PinRef::new(start, "then");
+    for (message, pin, into) in [("first added", "scene", "text"), ("added count", "count", "value"), ("added pack", "pack", "text")] {
+        let log = graph.add_node(catalog, "log", [0.0, 0.0]).unwrap();
+        graph.set_value(catalog, log, "message", json!(message)).unwrap();
+        graph.connect(catalog, Link { from: after, to: PinRef::new(log, "run") }).unwrap();
+        graph.connect(catalog, Link { from: PinRef::new(added, pin), to: PinRef::new(log, into) }).unwrap();
+        after = PinRef::new(log, "then");
+    }
+    std::fs::write(file, graph.to_json()).unwrap();
+}
+
 /// A game exported without named packs whose scenes list packs (which the export ignores) still
 /// starts and loads them once a packs folder of packs added later is beside it; a scene of an added
 /// pack that needs a pack the game does not have says which.
@@ -403,6 +422,10 @@ fn a_game_without_named_packs_that_gains_added_packs_ignores_its_own_scenes_list
         std::fs::write(&scene, serde_json::to_vec(&doc).unwrap()).unwrap();
     }
     run(r, &mut session, "scene.open", json!({"path": main}));
+    // The start scene lists the scenes of packs added later, as a menu of extra levels would.
+    added_scenes_script(&dir.join("menu.bscript"));
+    run(r, &mut session, "scene.object.create", json!({"name": "Menu", "components": {"scripts": [{"module": "menu.bscript"}]}}));
+    run(r, &mut session, "scene.save", json!({}));
     let (out, program) = export(r, &mut session, &dir);
     let game_dir = program.parent().unwrap().to_path_buf();
     // The project then stops listing it, as its export check asks once it names packs.
@@ -431,6 +454,8 @@ fn a_game_without_named_packs_that_gains_added_packs_ignores_its_own_scenes_list
     // The game starts: its own scenes' lists are ignored, as they were before the packs came.
     let (mut game, _) = open_game(r, &program);
     run(r, &mut game, "play.start", json!({}));
+    let listed = |part: &str| game.console().iter().any(|l| l.text.contains(part));
+    assert!(listed("first added levels/bonus.bscene") && listed("added count 2") && listed("added pack Bonus"), "{:?}", game.console());
     let two = run(r, &mut game, "play.scene.load", json!({"path": "levels/two.bscene", "additive": true}));
     assert_eq!(two["waiting"], false, "{two}");
     let bonus = run(r, &mut game, "play.scene.load", json!({"path": "levels/bonus.bscene", "additive": true}));

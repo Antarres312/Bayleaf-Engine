@@ -591,6 +591,23 @@ pub fn pack_loaded(name: &str) -> bool {
     pack_progress(name).is_some_and(|p| p >= 1.0)
 }
 
+/// A scene of a content pack installed after the game, as [`added_scenes`] lists them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddedScene {
+    /// The scene's path in the game, for [`load_scene`].
+    pub scene: String,
+    /// The pack holding it, which loads with it.
+    pub pack: String,
+}
+
+/// The scenes of the content packs installed after the game (extra content, or a newer version
+/// of a pack it came with), as the game found them as it started, to offer them in a menu and load
+/// one with [`load_scene`] by its path (its pack loads with it). None in the editor, and in a
+/// browser, which does not look for packs added later.
+pub fn added_scenes() -> Vec<AddedScene> {
+    abi::added_scenes().into_iter().map(|[scene, pack]| AddedScene { scene, pack }).collect()
+}
+
 /// How far a scene load that waits for its packs is, from 0 to 1, for a loading screen; `None`
 /// while no scene load waits. The scene that asked keeps playing until the new one starts.
 pub fn scene_load_progress() -> Option<f32> {

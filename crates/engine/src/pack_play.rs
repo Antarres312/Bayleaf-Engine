@@ -382,6 +382,20 @@ pub(crate) fn give_scripts(session: &Session, host: &bayleaf_script::ScriptHost,
     let wanted: Vec<String> = waiting.iter().flat_map(|w| w.packs.iter().cloned()).collect();
     let scene = (!waiting.is_empty()).then(|| crate::pack::progress(&wanted));
     host.packs().set(list, scene);
+    host.packs().set_added(added_scenes());
+}
+
+/// The scenes of the packs the game found installed after it (added, or newer versions of packs
+/// it was exported with), each with its pack, in the order the game found them; none outside an
+/// exported game with packs.
+pub(crate) fn added_scenes() -> Vec<bayleaf_script::AddedScene> {
+    let Some(survey) = crate::installed::kept() else { return Vec::new() };
+    survey
+        .found
+        .iter()
+        .filter(|p| p.added || p.updated)
+        .flat_map(|p| p.scenes.iter().map(|scene| bayleaf_script::AddedScene { scene: scene.clone(), pack: p.name.clone() }))
+        .collect()
 }
 
 /// After a step: says which packs arrived (every script hears `packLoaded`), starts the scene

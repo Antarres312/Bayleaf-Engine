@@ -805,12 +805,22 @@ pub struct PackInfo {
     pub loaded: bool,
 }
 
+/// A scene of a content pack installed after the game (added, or a newer version of one it was
+/// exported with), as scripts list them (`added_scene`): the scene, relative to the game, and its
+/// pack.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AddedScene {
+    pub scene: String,
+    pub pack: String,
+}
+
 /// The game's content packs as scripts see them, as of the step's start, and how far a scene
 /// load that waits for its packs is (`None` while none waits). The engine sets them before each
-/// step.
+/// step; the scenes of the packs installed after the game, as play starts.
 #[derive(Debug, Default)]
 pub struct GamePacks {
     now: std::sync::Mutex<(Vec<PackInfo>, Option<f32>)>,
+    added: std::sync::Mutex<Vec<AddedScene>>,
 }
 
 impl GamePacks {
@@ -830,6 +840,20 @@ impl GamePacks {
     /// How far the scene load waiting for its packs is, from 0 to 1; `None` while none waits.
     pub fn scene(&self) -> Option<f32> {
         self.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1
+    }
+
+    /// The scenes of the packs installed after the game, in the order the game found them.
+    pub fn set_added(&self, scenes: Vec<AddedScene>) {
+        *self.added.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = scenes;
+    }
+
+    pub fn added(&self) -> Vec<AddedScene> {
+        self.added.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// The scene at `index` of those [`GamePacks::added`] lists.
+    pub fn added_at(&self, index: usize) -> Option<AddedScene> {
+        self.added.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(index).cloned()
     }
 }
 

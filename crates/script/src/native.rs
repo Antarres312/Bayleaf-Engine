@@ -117,6 +117,7 @@ const HOST_FUNCTIONS: &[(&str, &str, &str)] = &[
     ("pack_unload", "i32 i32", "i32"),
     ("pack_progress", "i32 i32", "f32"),
     ("scene_load_progress", "", "f32"),
+    ("added_scene", "i32 i32 i32 i32", "i32"),
     ("object_of", "i32", "i32"),
     ("component_get", "i32 i32 i32 i32 i32 i32", "i32"),
     ("component_set", "i32 i32 i32 i32 i32 i32", "i32"),

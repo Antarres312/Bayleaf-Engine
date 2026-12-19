@@ -1043,6 +1043,17 @@ fn every_node_kind_compiles_and_runs() {
     let scene_gate = b.node("branch", json!({}));
     b.link(said_scene, "then", scene_gate, "run");
     b.link(scene_progress, "waiting", scene_gate, "condition");
+    // The scenes of packs added later: none here, so a count of 0 and an empty scene and pack.
+    let added = b.node("addedScenes", json!({ "index": 0 }));
+    let said_added = b.node("log", json!({ "message": "added" }));
+    b.link(scene_gate, "false", said_added, "run");
+    b.link(added, "scene", said_added, "text");
+    let added_count = b.node("log", json!({ "message": "" }));
+    b.link(said_added, "then", added_count, "run");
+    b.link(added, "count", added_count, "value");
+    let added_pack = b.node("log", json!({ "message": "" }));
+    b.link(added_count, "then", added_pack, "run");
+    b.link(added, "pack", added_pack, "text");
     let pack_arrived = b.node("packLoaded", json!({}));
     let said_arrived = b.node("log", json!({ "message": "pack" }));
     b.link(pack_arrived, "then", said_arrived, "run");
