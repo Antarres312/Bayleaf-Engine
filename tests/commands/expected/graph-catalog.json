@@ -8039,6 +8039,80 @@
         },
         {
           "category": "Math",
+          "description": "A colour for a value from 0 to 1, picked along colour stops: below the first stop its colour, above the last the last one's. Interpolation Linear blends evenly from one stop to the next, Smooth eases in and out, Constant keeps each stop's colour up to the next (hard bands, for cel shading). Up to 16 stops, each with a position and a colour with alpha.",
+          "inputs": [
+            {
+              "label": "Value",
+              "name": "value",
+              "type": "float"
+            }
+          ],
+          "kind": "valueToColor",
+          "label": "Value to Color",
+          "outputs": [
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            },
+            {
+              "label": "Alpha",
+              "name": "alpha",
+              "type": "float"
+            }
+          ],
+          "search": [
+            "ramp",
+            "bands",
+            "stops",
+            "palette",
+            "toon",
+            "cel",
+            "lookup"
+          ],
+          "settings": [
+            {
+              "kind": {
+                "stops": [
+                  {
+                    "color": [
+                      0.0,
+                      0.0,
+                      0.0,
+                      1.0
+                    ],
+                    "position": 0.0
+                  },
+                  {
+                    "color": [
+                      1.0,
+                      1.0,
+                      1.0,
+                      1.0
+                    ],
+                    "position": 1.0
+                  }
+                ]
+              },
+              "label": "Color Stops",
+              "name": "stops"
+            },
+            {
+              "kind": {
+                "choice": [
+                  "Linear",
+                  "Constant",
+                  "Smooth"
+                ]
+              },
+              "label": "Interpolation",
+              "name": "interpolation"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Math",
           "description": "Where the value lies from A to B: 0 at A, 1 at B, 0.5 halfway, and past 0 or 1 beyond them; 0 when A and B are equal.",
           "inputs": [
             {
