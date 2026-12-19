@@ -9,6 +9,10 @@
 //! A right-click on the empty space below the tree, or on the scene's row, opens the Add menu for
 //! a new top object; a row's context menu has the same list under Add, for a new child. The menu
 //! key or Shift+F10 opens the context menu of the focused row.
+//!
+//! Each row starts with its object's Active switch (a check box, so Tab reaches it and Space flips
+//! it). An object switched off, and everything under it, is drawn dimmed and says so after its
+//! name ("off", or "parent off" for one whose own switch is on), in words, not only by colour.
 
 use crate::i18n::tl;
 use bayleaf_core::StableId;
@@ -82,6 +86,28 @@ struct RowState {
     /// An object chosen from an Add menu: its parent (`None` for the top) and its
     /// `scene.object.create` params.
     add: Option<(Option<StableId>, Value)>,
+    /// An object's Active switch flipped: the object and its new state.
+    switch: Option<(StableId, bool)>,
+}
+
+/// Whether a row's object is on: its own switch, and whether an object above it is off.
+#[derive(Clone, Copy, PartialEq)]
+enum Shown {
+    On,
+    Off,
+    ParentOff,
+}
+
+impl Shown {
+    fn of(scene: &Scene, id: StableId) -> Self {
+        if !scene.is_active_self(id) {
+            Self::Off
+        } else if !scene.is_active(id) {
+            Self::ParentOff
+        } else {
+            Self::On
+        }
+    }
 }
 
 /// An in-place rename: started by a double-click, F2, or the context menu.
@@ -154,7 +180,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 inspector::empty_state(ui, "No matches", "No object name contains the filter text.");
             }
             for id in matches {
-                draggable_row(ui, id, scene.name(id).unwrap_or("Object"), is_prefab(scene, id), &mut state);
+                ui.horizontal(|ui| draggable_row(ui, id, scene.name(id).unwrap_or("Object"), (is_prefab(scene, id), Shown::of(scene, id)), &mut state));
             }
             theme::stripes(ui, stripe_slot, state.rows.iter().map(|(_, r)| *r), full_width);
             empty_space(ui, &mut state);
@@ -201,6 +227,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             }
         }
         editor.gesture += 1;
+    }
+    if let Some((id, on)) = state.switch {
+        set_active(editor, &[id], on);
     }
     if let Some((id, module)) = script_dropped {
         editor.dispatch("scene.script.add", &json!({ "id": id, "module": module }), None);
@@ -370,22 +399,51 @@ fn rename_field(ui: &mut egui::Ui, id: StableId, current: &str, width: f32, stat
     state.rows.push((id, response.rect));
 }
 
+/// An object's Active switch at the start of its row.
+fn active_switch(ui: &mut egui::Ui, id: StableId, name: &str, shown: Shown, state: &mut RowState) {
+    let mut on = shown != Shown::Off;
+    let response = ui.add(egui::Checkbox::without_text(&mut on));
+    // No visible label: the accessible name says which object it switches.
+    let label = crate::i18n::tf("Active: {name}", &[("name", name)]);
+    ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label.as_str()));
+    let hint = match shown {
+        Shown::ParentOff => tl("Switched on, but an object above it is off, so it is off too"),
+        _ => tl("Switched on: drawn, has physics and runs its scripts. Switched off, it and everything under it are left out"),
+    };
+    if response.on_hover_text(hint).changed() {
+        state.switch = Some((id, on));
+    }
+}
+
 /// A row that can also be dragged with the primary button. Records its rectangle for drop targeting.
-/// The secondary button stays free for the context menu.
-fn draggable_row(ui: &mut egui::Ui, id: StableId, name: &str, prefab: bool, state: &mut RowState) {
+/// The secondary button stays free for the context menu. `(prefab, shown)`: whether it is a placed
+/// prefab, and whether it is on.
+fn draggable_row(ui: &mut egui::Ui, id: StableId, name: &str, (prefab, shown): (bool, Shown), state: &mut RowState) {
+    active_switch(ui, id, name, shown, state);
     let width = ui.available_width();
     if state.renaming.as_ref().is_some_and(|r| r.id == id) {
         rename_field(ui, id, name, width, state);
         return;
     }
     let is_selected = state.selected == Some(id) || state.also.contains(&id);
-    // A placed prefab says so after its name, in words, not only by colour.
+    // A placed prefab and an object off say so after the name, in words, not only by colour.
     let t = theme::tokens(ui);
+    let mut tags = Vec::new();
+    if prefab {
+        tags.push(tl("prefab"));
+    }
+    match shown {
+        Shown::On => {}
+        Shown::Off => tags.push(tl("off")),
+        Shown::ParentOff => tags.push(tl("parent off")),
+    }
+    // Dimmed while off; the selected row keeps its colours, which contrast with its fill.
+    let text = if shown == Shown::On || is_selected { egui::RichText::new(name) } else { egui::RichText::new(name).color(t.text_muted) };
     // No empty marker on other rows: it would add a space to their accessible name.
-    let button = if prefab {
-        egui::Button::selectable(is_selected, (name, egui::Atom::grow(), egui::RichText::new(tl("prefab")).small().color(t.text_muted)))
+    let button = if tags.is_empty() {
+        egui::Button::selectable(is_selected, (text, egui::Atom::grow()))
     } else {
-        egui::Button::selectable(is_selected, (name, egui::Atom::grow()))
+        egui::Button::selectable(is_selected, (text, egui::Atom::grow(), egui::RichText::new(tags.join(" · ")).small().color(t.text_muted)))
     };
     let button = button.truncate().min_size(egui::vec2(width, LIST_ROW)).sense(egui::Sense::click_and_drag());
     let response = ui.add(button);
@@ -478,7 +536,7 @@ fn tree(ui: &mut egui::Ui, scene: &Scene, parent: Option<StableId>, state: &mut 
         if leaf {
             ui.horizontal(|ui| {
                 ui.add_space(ARROW_WIDTH);
-                draggable_row(ui, id, &name, is_prefab(scene, id), state);
+                draggable_row(ui, id, &name, (is_prefab(scene, id), Shown::of(scene, id)), state);
             });
         } else {
             let state_id = ui.make_persistent_id(("hierarchy", id.as_u128()));
@@ -487,7 +545,7 @@ fn tree(ui: &mut egui::Ui, scene: &Scene, parent: Option<StableId>, state: &mut 
                 collapsing.set_open(true);
             }
             let icon = ui.spacing().icon_width;
-            let header = collapsing.show_header(ui, |ui| draggable_row(ui, id, &name, is_prefab(scene, id), state));
+            let header = collapsing.show_header(ui, |ui| draggable_row(ui, id, &name, (is_prefab(scene, id), Shown::of(scene, id)), state));
             // The children's lines start under this row's arrow, which ends where the row begins.
             let below = state.rows.get(first_row).map(|(_, row)| Guide { x: row.left() - icon / 2.0, top: row.bottom() });
             header.body(|ui| tree(ui, scene, Some(id), state, below));
@@ -693,6 +751,26 @@ fn presets() -> Vec<(&'static str, Value)> {
             json!({"name": "Spot Light", "components": {"spotLight": null, "transform": {"position": [0.0, 4.0, 0.0], "rotation": [-90.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0]}}}),
         ),
     ]
+}
+
+/// Switches `ids` on or off as one undo step, and says what it did in the status bar, read out:
+/// what is under them changes away from the switch that has the focus.
+pub(crate) fn set_active(editor: &mut Editor, ids: &[StableId], on: bool) {
+    if editor.dispatch("scene.object.setActive", &json!({ "ids": ids, "active": on }), None).is_none() {
+        return;
+    }
+    let name = match ids {
+        [one] => editor.session.scene().name(*one).unwrap_or("Object").to_owned(),
+        _ => String::new(),
+    };
+    let said = match (ids.len(), on) {
+        (1, true) => crate::i18n::tf("{name} switched on, with what is under it", &[("name", &name)]),
+        (1, false) => crate::i18n::tf("{name} switched off, with what is under it", &[("name", &name)]),
+        (n, true) => crate::i18n::tn(n as u64, "1 object switched on", "{n} objects switched on"),
+        (n, false) => crate::i18n::tn(n as u64, "1 object switched off", "{n} objects switched off"),
+    };
+    editor.status = said.clone();
+    editor.said = Some(said);
 }
 
 /// A small Add button (empty object and ready-made objects) followed by the search field.

@@ -887,7 +887,8 @@ fn a_model_placed_as_objects_offers_reading_its_file_again_and_follows_it_when_e
     std::fs::write(&file, gltf.to_string()).unwrap();
     harness.state_mut().model_copies.next = 0.0;
     harness.run();
-    assert!(harness.query_by_label_contains("Shed").is_some(), "the new node is an object in the hierarchy");
+    // Its row, and its row's Active switch, name it.
+    assert!(harness.query_by_label("Shed").is_some(), "the new node is an object in the hierarchy");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -10714,4 +10715,46 @@ fn the_play_menu_turns_play_with_packs_as_exported_on_as_a_checkbox() {
     }
     let toggle = harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Play with Packs as Exported");
     assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&toggle).toggled(), Some(egui::accesskit::Toggled::True));
+}
+
+/// The Active switch: in each Hierarchy row, and before the name in the Inspector. Flipped from the
+/// keyboard, it switches the object and dims what is under it, which says so in words; the status
+/// bar reads the change out, and one undo puts it back.
+#[test]
+fn the_active_switch_in_the_hierarchy_and_the_inspector_turns_an_object_and_what_is_under_it_off() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+    let mut harness = harness();
+    create_named(&mut harness, "Room");
+    let room = harness.state().selected.unwrap();
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Lamp", "parent": room }), None);
+    harness.state_mut().select_only(Some(room));
+    harness.run_steps(2);
+    let toggled = |harness: &Harness<'static, Editor>, label: &str| harness.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled();
+    assert_eq!(toggled(&harness, "Active: Room"), Some(Toggled::True));
+
+    // The Hierarchy's switch, by the keyboard.
+    harness.get_by_role_and_label(Role::CheckBox, "Active: Room").focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    assert!(!harness.state().session.scene().is_active(room), "Space switches the Room off");
+    assert_eq!(toggled(&harness, "Active: Room"), Some(Toggled::False));
+    assert_eq!(toggled(&harness, "Active: Lamp"), Some(Toggled::True), "the Lamp's own switch stays on");
+    assert!(harness.query_by_label("Room off").is_some(), "the Room's row says it is off");
+    assert!(harness.query_by_label("Lamp parent off").is_some(), "and the Lamp's, that it is off by its parent");
+    let said = harness.get_by_label("Room switched off, with what is under it");
+    assert_eq!(said.accesskit_node().live(), egui::accesskit::Live::Polite, "the change is read out");
+    assert_eq!(toggled(&harness, "Active"), Some(Toggled::False), "the Inspector's switch shows it off");
+    harness.check_accessibility();
+
+    // The Inspector's switch puts it back on; one undo switches it off again.
+    harness.get_by_role_and_label(Role::CheckBox, "Active").click();
+    harness.run_steps(2);
+    assert!(harness.state().session.scene().is_active(room));
+    assert!(harness.query_by_label("Lamp").is_some(), "the Lamp's row is plain again");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run_steps(2);
+    assert!(!harness.state().session.scene().is_active(room), "undo switches it off again");
+    harness.check_accessibility();
 }

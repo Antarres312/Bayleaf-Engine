@@ -45,6 +45,8 @@ enum Pending {
     /// An animation preview command (`animation.preview` or `animation.preview.stop`) for this object,
     /// with its params but the id.
     Preview(&'static str, Value),
+    /// Switch the object on or off (its Active switch), read out in the status bar.
+    SetActive(bool),
     /// A command run as given.
     Command(&'static str, Value),
     /// A command run as given, a step of a drag: the steps of one drag undo together.
@@ -204,6 +206,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     // The layer the object is on, and the project's named layers to choose from.
     let layer = bayleaf_engine::scene::components::Layer::of(editor.session.scene(), id);
     let layers = crate::project_settings::current(editor).layers.named();
+    // Its own Active switch, and whether it is on in the world (an object above it may be off).
+    let (active, active_in_world) = (editor.session.scene().is_active_self(id), editor.session.scene().is_active(id));
     let mut open_material: Option<std::path::PathBuf> = None;
     let mut pending = None;
     let mut gesture_ended = false;
@@ -231,17 +235,36 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         if let Some((_, Value::String(name))) = components.iter().find(|(n, _)| *n == "name") {
             let mut edited = name.clone();
             let label = ui.label(egui::RichText::new(tl("Name")).small().color(t.text_muted));
+            // The Active switch comes before the name: off, the object and everything under it
+            // are not drawn, have no physics and their scripts wait.
             let response = ui
-                .add_sized(
-                    [ui.available_width(), ROW_HEIGHT + 4.0],
-                    egui::TextEdit::singleline(&mut edited).font(egui::TextStyle::Heading).align(egui::Align2::LEFT_CENTER),
-                )
-                .labelled_by(label.id);
+                .horizontal(|ui| {
+                    let mut on = active;
+                    let switch = ui.add(egui::Checkbox::without_text(&mut on));
+                    ui.ctx().accesskit_node_builder(switch.id, |node| node.set_label(tl("Active")));
+                    if switch
+                        .on_hover_text(tl("Active: switched off, this object and everything under it are not drawn, have no physics and their scripts wait"))
+                        .changed()
+                    {
+                        pending = Some(Pending::SetActive(on));
+                    }
+                    ui.add_sized(
+                        [ui.available_width(), ROW_HEIGHT + 4.0],
+                        egui::TextEdit::singleline(&mut edited).font(egui::TextStyle::Heading).align(egui::Align2::LEFT_CENTER),
+                    )
+                    .labelled_by(label.id)
+                })
+                .inner;
             gesture_ended |= response.lost_focus();
             if response.changed() {
                 pending = Some(Pending::Set { component: "name", value: Value::String(edited) });
             }
             ui.label(egui::RichText::new(crate::i18n::tf("ID {id}", &[("id", &id.to_hex()[..8])])).small().color(t.text_muted)).on_hover_text(id.to_hex());
+            if !active {
+                ui.label(egui::RichText::new(tl("Switched off: not drawn, no physics, its scripts wait")).small().color(t.text));
+            } else if !active_in_world {
+                ui.label(egui::RichText::new(tl("Off, as an object above it is switched off")).small().color(t.text));
+            }
             if selected_count > 1 {
                 // How many, and (behind an "i") what applies to all and what only to the object shown.
                 ui.horizontal(|ui| {
@@ -326,7 +349,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         }
 
         let saved_choices = saved_choices(&components, &kinds, &cards);
-        for (name, value) in components.iter().filter(|(n, _)| !matches!(*n, "name" | "layer" | "prefab") && *n != Scripts::NAME) {
+        for (name, value) in components.iter().filter(|(n, _)| !matches!(*n, "name" | "layer" | "prefab" | "active") && *n != Scripts::NAME) {
             let Some(kind) = kinds.iter().find(|k| k.name == *name) else { continue };
             let source = reset_source(kind.name, None);
             let menu = CardMenu { removable: kind.removable, script: None, reset: Some(&source) };
@@ -1465,6 +1488,7 @@ fn apply(editor: &mut Editor, id: bayleaf_core::StableId, pending: Option<Pendin
         Some(Pending::Command(command, params)) => {
             editor.dispatch(command, &params, None);
         }
+        Some(Pending::SetActive(on)) => crate::hierarchy::set_active(editor, &[id], on),
         Some(Pending::PluginCommand(command, params)) => crate::plugin_parts::run(editor, &command, &params),
         Some(Pending::Select(object)) => editor.select_only(Some(object)),
         Some(Pending::Drag(command, params)) => {
