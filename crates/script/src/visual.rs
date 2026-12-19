@@ -3425,6 +3425,25 @@ impl Compiler<'_> {
         (at, len)
     }
 
+    /// A Value to Color's colour or alpha: each channel from the first stop's, each next stop's
+    /// blended in as far as the value has gone towards it (`bayleaf_graph::ramp::ramp_color`).
+    fn value_to_color(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
+        let value = self.input(node, "value").and_then(|v| as_float(node, v))?;
+        let stops = bayleaf_graph::ramp::ramp_stops(self.graph, node);
+        let mode = bayleaf_graph::ramp::interpolation_of(self.graph, node);
+        let channel = |c: usize| {
+            let mut code = lit(stops.first().map_or(0.0, |s| s.color[c]));
+            for pair in stops.windows(2) {
+                if let [a, b] = pair {
+                    let t = format!("(call $ramp_step {value} {} {} (i32.const {mode}))", lit(a.position), lit(b.position));
+                    code = format!("(call $lerp {code} {} {t})", lit(b.color[c]));
+                }
+            }
+            code
+        };
+        Ok(if pin == "alpha" { Val::F(channel(3)) } else { Val::V([channel(0), channel(1), channel(2)]) })
+    }
+
     fn setting_text(&self, node: u32, name: &str, default: &str) -> String {
         self.graph.value(node, name).and_then(|v| v.as_str()).unwrap_or(default).to_owned()
     }
@@ -5119,24 +5138,7 @@ impl Compiler<'_> {
                 let factor = self.input(node, "factor").and_then(|v| as_float(node, v))?;
                 zip(node, a, b, |a, b| format!("(call $lerp {a} {b} {factor})"))?
             }
-            "valueToColor" => {
-                // Each channel from the first stop's, each next stop's blended in as far as the
-                // value has gone towards it (`bayleaf_graph::ramp::ramp_color`).
-                let value = self.input(node, "value").and_then(|v| as_float(node, v))?;
-                let stops = bayleaf_graph::ramp::ramp_stops(self.graph, node);
-                let mode = bayleaf_graph::ramp::interpolation_of(self.graph, node);
-                let channel = |c: usize| {
-                    let mut code = lit(stops.first().map_or(0.0, |s| s.color[c]));
-                    for pair in stops.windows(2) {
-                        if let [a, b] = pair {
-                            let t = format!("(call $ramp_step {value} {} {} (i32.const {mode}))", lit(a.position), lit(b.position));
-                            code = format!("(call $lerp {code} {} {t})", lit(b.color[c]));
-                        }
-                    }
-                    code
-                };
-                if pin == "alpha" { Val::F(channel(3)) } else { Val::V([channel(0), channel(1), channel(2)]) }
-            }
+            "valueToColor" => self.value_to_color(node, pin)?,
             "inverseLerp" => {
                 let a = self.input(node, "a").and_then(|v| as_float(node, v))?;
                 let b = self.input(node, "b").and_then(|v| as_float(node, v))?;
