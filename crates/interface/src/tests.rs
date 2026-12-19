@@ -590,3 +590,162 @@ fn a_pointing_image_mirrors_its_parts_and_the_style_writes_version_6() {
     layout.root.children.push(arrow);
     assert_eq!(Layout::from_text(&layout.to_text()).unwrap().version, 6);
 }
+
+/// Twelve slots in a grid of four columns: three rows of four, read left to right, then down.
+fn inventory(slots: usize, panel: &[(&str, &str)]) -> Element {
+    let mut grid = element(Kind::Panel, "Slots", panel);
+    grid.children = (0..slots).map(|i| element(Kind::Button, &format!("Slot{i}"), &[])).collect();
+    grid
+}
+
+#[test]
+fn a_grid_of_four_columns_lays_twelve_slots_in_three_rows_of_four() {
+    let root = inventory(12, &[("width", "400px"), ("columns", "4"), ("gap", "8px"), ("lineGap", "4px")]);
+    let all = layout(&root, &[], [800.0, 600.0], 1.0, &Monospace);
+    let grid = placed(&all, "Slots").rect;
+    let slots: Vec<Rect> = (0..12).map(|i| placed(&all, &format!("Slot{i}")).rect).collect();
+    let mut rows: Vec<f32> = slots.iter().map(|r| r.y).collect();
+    rows.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+    assert_eq!(rows.len(), 3, "three rows: {rows:?}");
+    for row in slots.chunks(4) {
+        assert!(row.windows(2).all(|p| p[1].x > p[0].right() && (p[1].y - p[0].y).abs() < 0.01), "each row reads left to right");
+        assert!(row.windows(2).all(|p| (p[1].w - p[0].w).abs() < 0.01), "the columns are as wide as one another");
+    }
+    assert!(slots[4].y >= slots[0].bottom() && (slots[4].x - slots[0].x).abs() < 0.01, "the fifth slot starts the second row under the first");
+    assert!(slots.iter().all(|s| inside(*s, grid)), "every slot is inside the grid");
+    assert!(slots[3].right() > grid.right() - 1.0, "four columns fill the grid's width");
+    assert!(grid.h >= slots[11].bottom() - grid.y - 0.01, "the grid is as tall as its rows");
+
+    // More slots than fit make more rows, with nothing else to change.
+    let more = inventory(14, &[("width", "400px"), ("columns", "4")]);
+    let all = layout(&more, &[], [800.0, 600.0], 1.0, &Monospace);
+    assert!(placed(&all, "Slot13").rect.y > placed(&all, "Slot11").rect.y, "a fourth row");
+    assert!(placed(&all, "Slots").rect.h > grid.h, "and a taller grid");
+}
+
+#[test]
+fn a_wrapping_row_moves_what_does_not_fit_to_the_next_line() {
+    let mut row = element(Kind::Row, "Tags", &[("width", "100px"), ("wrap", "true"), ("gap", "5px"), ("lineGap", "3px")]);
+    row.children = (0..5).map(|i| element(Kind::Panel, &format!("Tag{i}"), &[("width", "30px"), ("height", "20px")])).collect();
+    let all = layout(&row, &[], [800.0, 600.0], 1.0, &Monospace);
+    let tags: Vec<Rect> = (0..5).map(|i| placed(&all, &format!("Tag{i}")).rect).collect();
+    let tags_box = placed(&all, "Tags").rect;
+    assert!((tags[2].y - tags[0].y).abs() < 0.01, "three fit on the first line");
+    assert!(tags[3].y >= tags[0].bottom() && (tags[3].x - tags[0].x).abs() < 0.01, "the fourth starts the next line under the first");
+    assert!(tags.iter().all(|t| inside(*t, tags_box)), "every one stays inside the row");
+    assert!(tags_box.h >= tags[4].bottom() - tags_box.y - 0.01, "the row is as tall as its lines");
+
+    // Without wrapping, they stay on one line and run past the box.
+    row.style.remove("wrap");
+    let all = layout(&row, &[], [800.0, 600.0], 1.0, &Monospace);
+    let (first, last) = (placed(&all, "Tag0").rect, placed(&all, "Tag4").rect);
+    assert!((first.y - last.y).abs() < 0.01 && last.right() > placed(&all, "Tags").rect.right(), "one line, past its end");
+}
+
+#[test]
+fn an_overlay_lies_over_its_parent_and_its_siblings_without_moving_them() {
+    let mut screen = element(Kind::Panel, "Screen", &[("width", "100%"), ("height", "100%"), ("padding", "10px")]);
+    let hud = element(Kind::Panel, "Hud", &[("height", "80px"), ("background", "#000000ff")]);
+    let menu = element(Kind::Panel, "Menu", &[("position", "overlay"), ("anchor", "center"), ("width", "50%"), ("height", "200px")]);
+    screen.children = vec![menu.clone(), hud.clone()];
+    let all = layout(&screen, &[], [800.0, 600.0], 1.0, &Monospace);
+    let index = |name: &str| all.iter().position(|p| p.element.name == name).unwrap_or(usize::MAX);
+    let (screen_box, hud_box, menu_box) = (placed(&all, "Screen").rect, placed(&all, "Hud").rect, placed(&all, "Menu").rect);
+    assert!(inside(menu_box, screen_box), "the menu is inside the screen");
+    let middle = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let (mx, my) = middle(menu_box);
+    assert!((mx - 400.0).abs() < 0.5 && (my - 300.0).abs() < 0.5, "anchored at the middle: {mx}, {my}");
+    assert!(index("Menu") > index("Hud"), "drawn after the HUD, though written before it, so it lies over it");
+    let alone = Element { children: vec![hud], ..screen.clone() };
+    let all_alone = layout(&alone, &[], [800.0, 600.0], 1.0, &Monospace);
+    assert_eq!(placed(&all_alone, "Hud").rect, hud_box, "the HUD keeps its place: the overlay takes no room in the flow");
+
+    // An offset moves it from its anchor; a lower layer draws it under its siblings.
+    screen.children[0].style.insert("anchor".to_owned(), "topLeft".to_owned());
+    screen.children[0].style.insert("offset".to_owned(), "20px 30px".to_owned());
+    screen.children[0].style.insert("layer".to_owned(), "-1".to_owned());
+    let all = layout(&screen, &[], [800.0, 600.0], 1.0, &Monospace);
+    let menu_box = placed(&all, "Menu").rect;
+    assert!((menu_box.x - 30.0).abs() < 0.01 && (menu_box.y - 40.0).abs() < 0.01, "its offset from the top left of the inner box");
+    let index = |name: &str| all.iter().position(|p| p.element.name == name).unwrap_or(usize::MAX);
+    assert!(index("Menu") < index("Hud"), "a lower layer draws first, under the HUD");
+}
+
+#[test]
+fn an_aspect_ratio_keeps_width_over_height_as_the_box_changes() {
+    let mut column = element(Kind::Column, "Screen", &[("width", "100%"), ("height", "100%"), ("alignItems", "start")]);
+    let mut preview = element(Kind::Image, "Preview", &[("width", "50%"), ("aspectRatio", "1")]);
+    preview.image = "ui/preview.png".to_owned();
+    let wide = element(Kind::Panel, "Wide", &[("aspectRatio", "16/9"), ("alignSelf", "stretch")]);
+    column.children = vec![preview, wide];
+    let mut widths = Vec::new();
+    for screen in [[400.0, 900.0], [800.0, 900.0]] {
+        let all = layout(&column, &[], screen, 1.0, &Monospace);
+        let (preview, wide) = (placed(&all, "Preview").rect, placed(&all, "Wide").rect);
+        assert!((preview.w - preview.h).abs() < 0.01, "1:1 at {screen:?}: {preview:?}");
+        assert!((wide.w / wide.h - 16.0 / 9.0).abs() < 0.01 && (wide.w - screen[0]).abs() < 0.01, "16:9 across the column at {screen:?}");
+        widths.push(preview.w);
+    }
+    assert!(widths[1] > widths[0], "the box changed size with the screen");
+
+    // In a row, a growing slot's height follows the width it grows to; set only the height and the
+    // width follows it.
+    let mut row = element(Kind::Row, "Bar", &[("width", "300px")]);
+    row.children = vec![
+        element(Kind::Panel, "Grows", &[("grow", "1"), ("aspectRatio", "2")]),
+        element(Kind::Panel, "Tall", &[("height", "40px"), ("aspectRatio", "0.5")]),
+    ];
+    let all = layout(&row, &[], [800.0, 600.0], 1.0, &Monospace);
+    let (grows, tall) = (placed(&all, "Grows").rect, placed(&all, "Tall").rect);
+    assert!((grows.w / grows.h - 2.0).abs() < 0.01 && grows.w > 200.0, "grown, and half as tall: {grows:?}");
+    assert!((tall.w - 20.0).abs() < 0.01 && (tall.h - 40.0).abs() < 0.01, "its width from its height: {tall:?}");
+}
+
+#[test]
+fn a_mirrored_grid_starts_on_the_right_and_an_overlay_changes_sides() {
+    let mut screen = element(Kind::Panel, "Screen", &[("width", "100%"), ("height", "100%")]);
+    screen.children.push(inventory(8, &[("width", "200px"), ("columns", "4")]));
+    screen.children.push(element(Kind::Panel, "Badge", &[("position", "overlay"), ("anchor", "topLeft"), ("width", "20px"), ("height", "20px")]));
+    let mut all = layout(&screen, &[], [400.0, 300.0], 1.0, &Monospace);
+    assert!(placed(&all, "Slot0").rect.x < placed(&all, "Slot1").rect.x, "left to right at first");
+    mirror(&mut all, 400.0);
+    let (first, second, fifth) = (placed(&all, "Slot0").rect, placed(&all, "Slot1").rect, placed(&all, "Slot4").rect);
+    assert!(first.x > second.x, "the first slot is on the right");
+    assert!((fifth.x - first.x).abs() < 0.01 && fifth.y > first.y, "the second row starts under the first slot, on the right");
+    assert!(placed(&all, "Badge").rect.x > 300.0, "an overlay at the start sits at the right");
+}
+
+#[test]
+fn arranging_past_one_line_writes_version_8_and_style_values_may_be_plain_numbers() {
+    let old = Layout::starter();
+    assert!(Layout::from_text(&old.to_text().replace("\"version\": 8", "\"version\": 7")).is_ok(), "a version 7 file still reads");
+    let mut grid = Layout { version: 1, ..Layout::starter() };
+    grid.root.style.insert("columns".to_owned(), "3".to_owned());
+    assert!(grid.to_text().contains("\"version\": 8"), "a grid is written as version 8");
+    let sheet = StyleSheet {
+        version: 1,
+        rules: vec![Rule { kind: None, class: Some("menu".to_owned()), name: None, set: [("position".to_owned(), "overlay".to_owned())].into() }],
+        ..StyleSheet::new()
+    };
+    assert!(sheet.to_text().contains("\"version\": 8"), "a style setting an overlay is too");
+
+    let numbers = r#"{"format": "bayleaf.interface", "version": 1, "root": {"kind": "panel", "style": {"grow": 1, "opacity": 0.5, "wrap": true}}}"#;
+    let read = Layout::from_text(numbers).unwrap();
+    assert_eq!(read.root.style.get("grow").map(String::as_str), Some("1"), "a number reads as the text it is written as");
+    assert_eq!(read.root.style.get("wrap").map(String::as_str), Some("true"));
+    assert!(read.to_text().contains("\"grow\": \"1\""), "and is written back as text");
+    let listed = r#"{"format": "bayleaf.interface", "version": 1, "root": {"kind": "panel", "style": {"grow": [1]}}}"#;
+    assert!(Layout::from_text(listed).is_err(), "a list is not a style value");
+    for (property, value) in [
+        ("columns", "65"),
+        ("columns", "-1"),
+        ("anchor", "middle"),
+        ("offset", "10"),
+        ("layer", "101"),
+        ("aspectRatio", "0"),
+        ("aspectRatio", "1/0"),
+        ("position", "absolute"),
+    ] {
+        assert!(check_property(property, value).is_err(), "{property}: {value} is refused");
+    }
+}

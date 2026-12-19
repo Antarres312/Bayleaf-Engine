@@ -1,0 +1,30 @@
+{
+  "format": "bayleaf.style",
+  "version": 8,
+  "rules": [
+    {
+      "class": "slot",
+      "set": {
+        "aspectRatio": "1",
+        "grow": "1"
+      }
+    },
+    {
+      "name": "Menu",
+      "set": {
+        "anchor": "bottomRight",
+        "layer": "-3",
+        "offset": "8px",
+        "position": "overlay"
+      }
+    },
+    {
+      "kind": "list",
+      "set": {
+        "columns": "0",
+        "lineGap": "0px",
+        "wrap": "false"
+      }
+    }
+  ]
+}
