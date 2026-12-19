@@ -817,7 +817,7 @@ fn material_preview(editor: &mut Editor, ui: &egui::Ui, graph: &Graph, gpu: Opti
             Some(material) => {
                 let base = editor.session.script_dir();
                 let cache = &mut editor.scene_view.assets;
-                let textures = material.textures.iter().map(|path| cache.image(&base.join(path)).ok()).collect();
+                let textures = bayleaf_render::material_images_from(&material, &Default::default(), None, &mut |path| cache.image(&base.join(path)).ok());
                 if material.animated {
                     ui.ctx().request_repaint();
                 }

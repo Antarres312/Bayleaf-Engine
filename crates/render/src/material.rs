@@ -11,11 +11,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use bayleaf_graph::{Catalog, Graph, NodeDef, PinDef, PinDefault, PinType, Problem, SettingDef, SettingKind, summary};
+use bayleaf_graph::{Catalog, Graph, ModelMap, NodeDef, PinDef, PinDefault, PinType, Problem, SettingDef, SettingKind, VariableType, summary};
 
 use PinType::{Any, Color, Float, Vec3};
 
 mod registered;
+pub mod variant;
 
 pub use registered::{Expr, KindCompiler, KindStep, ValueStep};
 
@@ -110,6 +111,70 @@ pub use bayleaf_graph::ramp::{INTERPOLATIONS, interpolation_of, ramp_color, ramp
 /// A surface facing straight out, as a tangent-space normal: x along the image's right, y up it,
 /// z out of the surface.
 const FLAT_NORMAL: [f32; 3] = [0.0, 0.0, 1.0];
+
+/// The property a Property node reads, by name (declared in the graph's `properties`).
+const PROPERTY_NAME: SettingDef = SettingDef::new("name", "Property", SettingKind::Name(""));
+/// The type of the property a Property node names (`["color"]`; a number when left out), which its
+/// pins follow; kept in step with the declaration by the `graph.*` commands, and not shown.
+const PROPERTY_ITEM: SettingDef = SettingDef::new("item", "Type", SettingKind::Names);
+
+/// The Property node as the catalog lists it: of a number, until it names a property.
+const PROPERTY_NODE: NodeDef = NodeDef {
+    kind: "property",
+    label: "Property",
+    category: "Inputs",
+    description: "A property of this material: a number, vector, colour or image each object (and each material variant) may set, else the default in the material's panel. An image property reads its image by Coordinates, as an Image node does, and may take each model's own map.",
+    inputs: &[],
+    outputs: &[pin("value", "Value", Float)],
+    settings: &[PROPERTY_NAME, PROPERTY_ITEM],
+    unique: false,
+    search: &["parameter", "per object", "override", "exposed"],
+    variant: Some(property_variant),
+    ..NodeDef::BASE
+};
+
+/// A Property node of a vector, a colour or an image.
+const PROPERTY_VECTOR: NodeDef = NodeDef { outputs: &[pin("value", "Value", Vec3)], variant: None, ..PROPERTY_NODE };
+const PROPERTY_COLOR: NodeDef = NodeDef { outputs: &[pin("value", "Value", Color)], variant: None, ..PROPERTY_NODE };
+const PROPERTY_IMAGE: NodeDef = NodeDef {
+    inputs: &[PinDef::with("uv", "Coordinates", Vec3, PinDefault::Implicit("uv"))],
+    outputs: &[pin("color", "Color", Color), pin("alpha", "Alpha", Float)],
+    settings: &[
+        PROPERTY_NAME,
+        PROPERTY_ITEM,
+        SettingDef::new("wrap", "Wrap", SettingKind::Choice(IMAGE_WRAPS)),
+        SettingDef::new("filter", "Filter", SettingKind::Choice(IMAGE_FILTERS)),
+    ],
+    variant: None,
+    ..PROPERTY_NODE
+};
+
+/// The types a material's properties may be.
+pub const PROPERTY_TYPES: [VariableType; 4] = [VariableType::Number, VariableType::Vector, VariableType::Color, VariableType::Image];
+
+/// The type a Property node holds (its `item`): a number when it says none.
+pub fn property_item(node: &bayleaf_graph::Node) -> VariableType {
+    node.values
+        .get("item")
+        .and_then(|v| v.as_array()?.first()?.as_str().and_then(VariableType::from_code))
+        .filter(|t| PROPERTY_TYPES.contains(t))
+        .unwrap_or(VariableType::Number)
+}
+
+/// The `item` value of a Property node of `ty`.
+pub fn property_item_value(ty: VariableType) -> serde_json::Value {
+    serde_json::json!([ty.code()])
+}
+
+/// A Property node's pins, by the type it holds.
+fn property_variant(node: &bayleaf_graph::Node) -> Option<&'static NodeDef> {
+    match property_item(node) {
+        VariableType::Vector => Some(&PROPERTY_VECTOR),
+        VariableType::Color => Some(&PROPERTY_COLOR),
+        VariableType::Image => Some(&PROPERTY_IMAGE),
+        _ => None,
+    }
+}
 
 /// The node kinds of material graphs.
 pub const CATALOG: Catalog = Catalog {
@@ -359,6 +424,7 @@ pub const CATALOG: Catalog = Catalog {
             &[],
             &[pin("uv", "Coordinates", Vec3)],
         ),
+        PROPERTY_NODE,
         NodeDef {
             kind: "texture",
             label: "Image",
@@ -562,6 +628,71 @@ pub struct CompiledMaterial {
     /// ([`crate::reflections`]); `None` when it is worked out for each pixel or the material lights
     /// itself.
     pub roughness: Option<f32>,
+    /// The properties the graph declares, in order: what each object (and each variant) may set.
+    pub properties: Vec<MaterialProperty>,
+}
+
+/// A property of a compiled material: its name and type, what it is unless something sets it, and
+/// where the shader reads it (a slot of the values, or the texture slots of an image).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaterialProperty {
+    pub name: String,
+    /// A number, vector, colour or image ([`PROPERTY_TYPES`]).
+    pub ty: VariableType,
+    /// Its value where nothing else sets it: the graph's default, or the variant's value. A number,
+    /// three numbers, or an image's path (`""` for none).
+    pub default: serde_json::Value,
+    /// For a number: the range the Inspector keeps to, and whether a value typed in may go past it.
+    pub range: Option<[f64; 2]>,
+    pub overridable: bool,
+    /// An image property's map from the model the material is drawn on, used before its default.
+    pub from_model: Option<ModelMap>,
+    /// The slot of `values` the shader reads a number, vector or colour from; `None` when no node
+    /// reads it.
+    pub slot: Option<usize>,
+    /// The texture slots an image property's image fills (one for each way its nodes read it).
+    pub textures: Vec<usize>,
+    /// The texture slots whose image a material variant chose (taking the place of the model's map).
+    pub chosen: bool,
+}
+
+/// What a value set for a property is: a number, three numbers, or text (an image's path).
+fn fits_property(ty: VariableType, value: &serde_json::Value) -> bool {
+    ty.fits(value)
+}
+
+impl MaterialProperty {
+    /// The four numbers of the values slot that hold `value`, when it fits the property.
+    fn packed(&self, value: &serde_json::Value) -> Option<[f32; 4]> {
+        if !fits_property(self.ty, value) {
+            return None;
+        }
+        match self.ty {
+            VariableType::Number => Some([value.as_f64()? as f32, 0.0, 0.0, 0.0]),
+            VariableType::Vector | VariableType::Color => {
+                let [x, y, z] = bayleaf_graph::as_triple(value)?;
+                Some([x, y, z, 0.0])
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Values set for a material's properties, by name, as a mesh or a variant keeps them.
+pub type PropertyValues = std::collections::BTreeMap<String, serde_json::Value>;
+
+/// What [`CompiledMaterial::set_values`] could not use: names the material does not declare, and
+/// values not of their property's type.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Unused {
+    pub unknown: Vec<String>,
+    pub mistyped: Vec<String>,
+}
+
+impl Unused {
+    pub fn is_empty(&self) -> bool {
+        self.unknown.is_empty() && self.mistyped.is_empty()
+    }
 }
 
 /// How many numbers and colours a material's shader reads from its values; past these, the rest
@@ -588,6 +719,77 @@ pub fn values_key(values: &[[f32; 4]]) -> u64 {
 pub const SURFACE_WGSL: &str = include_str!("shaders/material.wgsl");
 
 impl CompiledMaterial {
+    /// A property by name.
+    pub fn property(&self, name: &str) -> Option<&MaterialProperty> {
+        self.properties.iter().find(|p| p.name == name)
+    }
+
+    /// Whether an image property takes a map from the model it is drawn on (so each part of a
+    /// model draws with its own maps).
+    pub fn from_model(&self) -> bool {
+        self.properties.iter().any(|p| p.from_model.is_some() && !p.chosen)
+    }
+
+    /// Sets the properties `values` names, as a variant does: each value becomes the property's
+    /// default (an image's path takes the place of the model's map). Values of a property it does
+    /// not declare, or not of its type, are left out and said.
+    pub fn set_values(&mut self, values: &PropertyValues) -> Unused {
+        let mut unused = Unused::default();
+        for (name, value) in values {
+            let Some(index) = self.properties.iter().position(|p| p.name == *name) else {
+                unused.unknown.push(name.clone());
+                continue;
+            };
+            let property = &self.properties[index];
+            if !fits_property(property.ty, value) {
+                unused.mistyped.push(name.clone());
+                continue;
+            }
+            if property.ty == VariableType::Image {
+                let path = value.as_str().unwrap_or_default().trim().to_owned();
+                for slot in property.textures.clone() {
+                    if let Some(texture) = self.textures.get_mut(slot) {
+                        texture.clone_from(&path);
+                    }
+                }
+                let property = &mut self.properties[index];
+                property.default = serde_json::Value::from(path);
+                property.chosen = true;
+                continue;
+            }
+            if let (Some(slot), Some(packed)) = (property.slot, property.packed(value))
+                && let Some(kept) = self.values.get_mut(slot)
+            {
+                *kept = packed;
+            }
+            self.properties[index].default = value.clone();
+        }
+        self.values_key = values_key(&self.values);
+        unused
+    }
+
+    /// The values the shader reads with an object's own `values` set over the material's (images
+    /// left out: [`CompiledMaterial::image_values`] gives those); `None` when they change nothing.
+    pub fn object_values(&self, values: &PropertyValues) -> Option<Vec<[f32; 4]>> {
+        let mut made = self.values.clone();
+        let mut changed = false;
+        for (name, value) in values {
+            let Some(property) = self.property(name).filter(|p| p.ty != VariableType::Image) else { continue };
+            if let (Some(slot), Some(packed)) = (property.slot, property.packed(value))
+                && made.get(slot).is_some_and(|kept| *kept != packed)
+            {
+                made[slot] = packed;
+                changed = true;
+            }
+        }
+        changed.then_some(made)
+    }
+
+    /// This material with other values in its slots (one object's): the same shader and images.
+    pub fn with_slot_values(&self, values: Vec<[f32; 4]>) -> Self {
+        Self { values_key: values_key(&values), values, ..self.clone() }
+    }
+
     /// Whether the 2D path can draw this material on sprites, and why not.
     pub fn in_2d(&self) -> Result<(), String> {
         if self.lights {
@@ -625,6 +827,10 @@ struct Compiler<'g> {
     /// Which part of the graph is being compiled: the surface, or what leads into the Each Light
     /// Output, which the shader runs once for each light.
     part: Part,
+    /// The graph's properties, with the slots their nodes read them from as they are compiled.
+    properties: Vec<MaterialProperty>,
+    /// For each texture slot, the image property that fills it (`None`: an Image node's file).
+    owners: Vec<Option<String>>,
 }
 
 /// A part of a material graph, compiled into a function of its own.
@@ -669,7 +875,29 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
         reads_each_light: false,
         values: Vec::new(),
         part: Part::Surface,
+        properties: Vec::new(),
+        owners: Vec::new(),
     };
+    for declared in &graph.properties {
+        if !PROPERTY_TYPES.contains(&declared.ty) || !declared.shape.is_single() {
+            return Err(vec![Problem::graph(format!(
+                "property {} is a {}: a material's properties are numbers, vectors, colours or images",
+                declared.name,
+                declared.ty.label()
+            ))]);
+        }
+        compiler.properties.push(MaterialProperty {
+            name: declared.name.clone(),
+            ty: declared.ty,
+            default: declared.default.clone(),
+            range: declared.inspector.range,
+            overridable: declared.inspector.overridable,
+            from_model: declared.from_model,
+            slot: None,
+            textures: Vec::new(),
+            chosen: false,
+        });
+    }
     let mut problems = Vec::new();
     let mut fields = Vec::new();
     // Custom lighting: its colour goes out as emission, which the shader shows as it is.
@@ -759,6 +987,7 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
         values: compiler.values,
         values_key,
         roughness,
+        properties: compiler.properties,
     })
 }
 
@@ -799,9 +1028,12 @@ fn each_light(graph: &Graph, surface: &mut Compiler<'_>) -> Result<String, Vec<P
         reads_each_light: false,
         values: std::mem::take(&mut surface.values),
         part: Part::EachLight,
+        properties: std::mem::take(&mut surface.properties),
+        owners: Vec::new(),
     };
     let color = part.input_as(output, "color", Ty::V);
     surface.values = std::mem::take(&mut part.values);
+    surface.properties = std::mem::take(&mut part.properties);
     surface.animated |= part.animated;
     let color = color.map_err(|p| vec![p])?;
     let mut code = String::from("const EACH_LIGHT: bool = true;\nfn bl_each_light(s: SurfaceIn, light: LightIn) -> vec3<f32> {\n");
@@ -819,7 +1051,7 @@ fn refused_in(part: Part, kind: &str, label: &str) -> Option<String> {
             "This Light gives one light at a time, so it only works in what leads into the Each Light Output; read the sum of what that gives with Each Light Sum"
                 .to_owned(),
         ),
-        (Part::EachLight, "texture") => Some(
+        (Part::EachLight, "texture" | "propertyImage") => Some(
             "an Image cannot lead into the Each Light Output, which runs once for each light; read images in the rest of the graph".to_owned(),
         ),
         (Part::EachLight, "mainLight" | "otherLights" | "allLights") => Some(format!(
@@ -1069,11 +1301,12 @@ impl Compiler<'_> {
                         return Err(problem(node, "choose a PNG image for this Image node"));
                     }
                     let mode = self.choice(node, "wrap", IMAGE_WRAPS) * IMAGE_FILTERS.len() + self.choice(node, "filter", IMAGE_FILTERS);
-                    let slot = match self.textures.iter().zip(&self.modes).position(|(t, m)| *t == image && *m == mode) {
+                    let slot = match (0..self.textures.len()).find(|&i| self.textures[i] == image && self.modes[i] == mode && self.owners[i].is_none()) {
                         Some(slot) => slot,
                         None if self.textures.len() < MAX_TEXTURES => {
                             self.textures.push(image);
                             self.modes.push(mode);
+                            self.owners.push(None);
                             self.textures.len() - 1
                         }
                         None => {
@@ -1089,6 +1322,7 @@ impl Compiler<'_> {
                 }
                 if pin == "alpha" { (format!("{sample}.a"), Ty::F) } else { (format!("{sample}.rgb"), Ty::V) }
             }
+            "property" => self.property(node, pin)?,
             "normal" => ("s.normal".to_owned(), Ty::V),
             "normalMap" => {
                 let color = self.input_as(node, "color", Ty::V)?;
@@ -1250,6 +1484,72 @@ impl Compiler<'_> {
         Ok((variable, ty))
     }
 
+    /// A Property node's output: its number, vector or colour from its slot of the values (one
+    /// slot for the property, whichever nodes read it), or its image read like an Image node's
+    /// from texture slots of its own, whose image each object may choose.
+    fn property(&mut self, node: u32, pin: &str) -> Result<Code, Problem> {
+        let graph = self.graph;
+        let name = graph.value(node, "name").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+        if name.is_empty() {
+            return Err(problem(node, "choose the property this node reads, or declare one in the material's Properties"));
+        }
+        let Some(index) = self.properties.iter().position(|p| p.name == name) else {
+            return Err(problem(node, &format!("the material declares no property {name}: add it under Properties")));
+        };
+        let ty = self.properties[index].ty;
+        let held = graph.nodes.iter().find(|n| n.id == node).map_or(VariableType::Number, property_item);
+        if held != ty {
+            return Err(problem(node, &format!("{name} is a {} property, but this node reads a {}: choose it again", ty.label(), held.label())));
+        }
+        if ty != VariableType::Image {
+            let slot = match self.properties[index].slot {
+                Some(slot) => slot,
+                None if self.values.len() < MAX_VALUES => {
+                    let default = self.properties[index].default.clone();
+                    let packed = self.properties[index].packed(&default).unwrap_or_default();
+                    self.values.push(packed);
+                    self.properties[index].slot = Some(self.values.len() - 1);
+                    self.values.len() - 1
+                }
+                None => {
+                    return Err(problem(node, &format!("a material holds at most {MAX_VALUES} numbers and colours: use fewer, or fewer properties")));
+                }
+            };
+            return Ok(if ty == VariableType::Number { (format!("material_values[{slot}].x"), Ty::F) } else { (format!("material_values[{slot}].xyz"), Ty::V) });
+        }
+        if let Some(why) = refused_in(self.part, "propertyImage", "") {
+            return Err(problem(node, &why));
+        }
+        let sample = format!("n{node}_sample");
+        if self.sampled.insert(node) {
+            let mode = self.choice(node, "wrap", IMAGE_WRAPS) * IMAGE_FILTERS.len() + self.choice(node, "filter", IMAGE_FILTERS);
+            let owner = Some(name.clone());
+            let slot = match (0..self.textures.len()).find(|&i| self.owners[i] == owner && self.modes[i] == mode) {
+                Some(slot) => slot,
+                None if self.textures.len() < MAX_TEXTURES => {
+                    let default = self.properties[index].default.as_str().unwrap_or_default().trim().to_owned();
+                    self.textures.push(default);
+                    self.modes.push(mode);
+                    self.owners.push(owner);
+                    self.properties[index].textures.push(self.textures.len() - 1);
+                    self.textures.len() - 1
+                }
+                None => {
+                    return Err(problem(
+                        node,
+                        &format!(
+                            "a material may use at most {MAX_TEXTURES} images, image properties included (one read with two Wrap or Filter settings counts twice)"
+                        ),
+                    ));
+                }
+            };
+            let uv = self.input_as(node, "uv", Ty::V)?;
+            let sampler = if mode == 0 { "material_sampler".to_owned() } else { format!("bl_sampler_{mode}") };
+            self.lines.push(format!("let {sample} = textureSample(t{slot}, {sampler}, ({uv}).xy);"));
+        }
+        Ok(if pin == "alpha" { (format!("{sample}.a"), Ty::F) } else { (format!("{sample}.rgb"), Ty::V) })
+    }
+
     /// Two inputs brought to the same type: a number next to a vector becomes a vector.
     fn pair(&mut self, node: u32, a: &str, b: &str) -> Result<(Code, Code), Problem> {
         let a = self.input(node, a)?;
@@ -1285,6 +1585,9 @@ pub struct MaterialLibrary {
     light_mapped: HashMap<(u64, u64, bayleaf_core::StableId), LightMappedEntry>,
     /// Shapes draw without light maps (for a bake, which lays out the shapes' own meshes).
     no_light_maps: bool,
+    /// Materials with one object's own values, by the material they were made from (its address
+    /// and values) and their values' key: each with that material, kept while it lasts.
+    with_values: HashMap<(usize, u64, u64), (Arc<CompiledMaterial>, Arc<CompiledMaterial>)>,
 }
 
 /// A baked light file as last read: when it changed, and what it held or why it did not read.
@@ -1302,6 +1605,9 @@ type LightingEntry = (Option<SystemTime>, Result<Arc<bayleaf_scene::lighting::Li
 struct Entry {
     modified: Option<SystemTime>,
     result: Result<Arc<CompiledMaterial>, String>,
+    /// For a variant: its base's file and the base as it was when the variant was made from it
+    /// (made again when that changes).
+    base: Option<(PathBuf, Arc<CompiledMaterial>)>,
 }
 
 impl MaterialLibrary {
@@ -1402,6 +1708,23 @@ impl MaterialLibrary {
         result
     }
 
+    /// `material` reading `values` (one object's own), made once while they stay the same.
+    pub fn with_values(&mut self, material: &Arc<CompiledMaterial>, values: Vec<[f32; 4]>) -> Arc<CompiledMaterial> {
+        let key = (Arc::as_ptr(material) as usize, material.values_key, values_key(&values));
+        if let Some((from, made)) = self.with_values.get(&key)
+            && Arc::ptr_eq(from, material)
+        {
+            return made.clone();
+        }
+        // Values no longer drawn (a value dragged through many) are let go now and then.
+        if self.with_values.len() >= 4096 {
+            self.with_values.clear();
+        }
+        let made = Arc::new(material.with_slot_values(values));
+        self.with_values.insert(key, (material.clone(), made.clone()));
+        made
+    }
+
     /// Uses `graph` for `path` instead of the file, or stops with `None`.
     pub fn set_live(&mut self, live: Option<(&Path, &Graph)>) {
         self.set_lives(live.into_iter().collect());
@@ -1420,25 +1743,70 @@ impl MaterialLibrary {
         }
     }
 
-    /// The compiled material at `path`, reading and compiling the file if it is new or changed.
+    /// The compiled material at `path`, reading and compiling the file if it is new or changed. A
+    /// variant's base is found from the variant's folder; [`MaterialLibrary::get_in`] names the
+    /// project folder its base is relative to.
     pub fn get(&mut self, path: &Path) -> Result<Arc<CompiledMaterial>, String> {
+        let root = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        self.get_in(path, &root)
+    }
+
+    /// The compiled material at `path`, as [`MaterialLibrary::get`]; a material variant is its base
+    /// (found relative to `root`, the project folder) with the variant's values set.
+    pub fn get_in(&mut self, path: &Path, root: &Path) -> Result<Arc<CompiledMaterial>, String> {
+        self.resolve(path, root, 0)
+    }
+
+    fn resolve(&mut self, path: &Path, root: &Path, depth: usize) -> Result<Arc<CompiledMaterial>, String> {
         let key = normalize(path);
         if let Some((_, result)) = self.live.get(&key) {
             return result.clone();
         }
         let modified = bayleaf_core::files::modified(path);
-        if let Some(entry) = self.entries.get(&key)
-            && entry.modified == modified
-            && modified.is_some()
-        {
-            return entry.result.clone();
+        let cached = self.entries.get(&key).filter(|entry| entry.modified == modified && modified.is_some());
+        if let Some(entry) = cached {
+            let Some((base_path, was)) = entry.base.clone() else { return entry.result.clone() };
+            let kept = entry.result.clone();
+            // A variant stays as made while its base does.
+            if depth < variant::MAX_DEPTH && self.resolve(&base_path, root, depth + 1).is_ok_and(|now| Arc::ptr_eq(&now, &was)) {
+                return kept;
+            }
         }
-        let result = bayleaf_core::files::read_to_string(path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))
-            .and_then(|text| Graph::from_json(&text, catalog()).map_err(|e| format!("{}: {e}", path.display())))
-            .and_then(|graph| compile(&graph).map(Arc::new).map_err(|p| format!("{}: {}", path.display(), summary(&p))));
-        self.entries.insert(key, Entry { modified, result: result.clone() });
+        let text = bayleaf_core::files::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()));
+        let (result, base) = match text {
+            Ok(text) if variant::MaterialVariant::is_variant(&text) => match self.variant_base(path, root, depth) {
+                Ok((made, base)) => (Ok(Arc::new(made)), Some(base)),
+                Err(e) => (Err(e), None),
+            },
+            Ok(text) => (
+                Graph::from_json(&text, catalog())
+                    .map_err(|e| format!("{}: {e}", path.display()))
+                    .and_then(|graph| compile(&graph).map(Arc::new).map_err(|p| format!("{}: {}", path.display(), summary(&p)))),
+                None,
+            ),
+            Err(e) => (Err(e), None),
+        };
+        self.entries.insert(key, Entry { modified, result: result.clone(), base });
         result
+    }
+
+    /// The variant at `path` made from its base: the base's compiled material with the variant's
+    /// values set, and the base as it is now.
+    fn variant_base(&mut self, path: &Path, root: &Path, depth: usize) -> Result<(CompiledMaterial, (PathBuf, Arc<CompiledMaterial>)), String> {
+        let text = bayleaf_core::files::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let read = variant::MaterialVariant::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        if depth >= variant::MAX_DEPTH {
+            return Err(format!(
+                "{} is made from itself, or variants are made one from another more than {} deep",
+                path.display(),
+                variant::MAX_DEPTH
+            ));
+        }
+        let base_path = root.join(&read.base);
+        let base = self.resolve(&base_path, root, depth + 1).map_err(|e| format!("{}: its base {}: {e}", path.display(), read.base))?;
+        let mut made = (*base).clone();
+        made.set_values(&read.values);
+        Ok((made, (base_path, base)))
     }
 }
 

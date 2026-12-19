@@ -27,6 +27,11 @@ pub trait AssetSource {
         self.material(path).filter(|m| m.in_2d().is_ok())
     }
     fn image(&mut self, path: &str) -> Option<Arc<Image>>;
+    /// `material` reading other `values` (one object's own): the same shader and images. A source
+    /// with a cache keeps what it made while they stay; this one makes it each time.
+    fn with_values(&mut self, material: &Arc<CompiledMaterial>, values: Vec<[f32; 4]>) -> Arc<CompiledMaterial> {
+        Arc::new(material.with_slot_values(values))
+    }
     /// The Camera Picture (`.bpicture`) at `path`: its size. Its pixels come from the camera that
     /// draws it; [`AssetSource::image`] gives its stand-in.
     fn picture(&mut self, _path: &str) -> Option<bayleaf_assets::picture::PictureFile> {
@@ -204,9 +209,13 @@ impl AssetSource for FileAssets<'_> {
         if let Some(known) = self.asked.materials.get(path) {
             return known.clone();
         }
-        let found = self.load(path, |s, full| s.materials.get(full));
+        let base = self.base.clone();
+        let found = self.load(path, |s, full| s.materials.get_in(full, &base));
         self.asked.materials.insert(path.to_owned(), found.clone());
         found
+    }
+    fn with_values(&mut self, material: &Arc<CompiledMaterial>, values: Vec<[f32; 4]>) -> Arc<CompiledMaterial> {
+        self.materials.with_values(material, values)
     }
     fn sprite_material(&mut self, path: &str) -> Option<Arc<CompiledMaterial>> {
         let material = self.material(path)?;
@@ -708,7 +717,7 @@ fn sprite_material(sprite: &Sprite, own: Vec<Option<Arc<Image>>>, assets: &mut d
     let Some(material) = (!sprite.material.is_empty()).then(|| assets.sprite_material(&sprite.material)).flatten() else {
         return (None, own);
     };
-    let mut slots: Vec<Option<Arc<Image>>> = material.textures.iter().map(|path| assets.image(path)).collect();
+    let mut slots: Vec<Option<Arc<Image>>> = material_images(&material, &Default::default(), None, assets);
     slots.resize(crate::material::MAX_TEXTURES, None);
     slots.push(own.into_iter().next().flatten());
     (Some(material), slots)
@@ -1561,6 +1570,101 @@ pub fn push_parts(items: &mut Vec<DrawItem>, mut item: DrawItem, model: Option<&
     }
 }
 
+/// Adds a mesh's item drawn with a material whose image properties take the model's maps: one item
+/// for each part of a model with several, each with the images `images` gives for that part's own
+/// material (`None` when the part has none).
+fn push_model_parts(
+    items: &mut Vec<DrawItem>,
+    mut item: DrawItem,
+    model: &Arc<bayleaf_assets::MeshData>,
+    mut images: impl FnMut(Option<&bayleaf_assets::ModelMaterial>) -> Vec<Option<Arc<Image>>>,
+) {
+    if model.parts.len() > 1 {
+        for part in &model.parts {
+            let mut piece = item.clone();
+            piece.part = Some((part.first, part.count));
+            piece.textures = images(part.material.as_ref());
+            items.push(piece);
+        }
+    } else {
+        item.textures = images(model.material.as_ref());
+        items.push(item);
+    }
+}
+
+/// A material's images by texture slot for one object: its Image nodes' files, and for each image
+/// property the object's own image (`values`), else the map of the model's own material (`own`,
+/// for a property that takes it from the model; `Some(None)` for a part without one), else its
+/// default, else a neutral image (white; a flat normal or black for a model's normal or emission
+/// map).
+pub fn material_images(
+    material: &CompiledMaterial,
+    values: &crate::material::PropertyValues,
+    own: Option<Option<&bayleaf_assets::ModelMaterial>>,
+    assets: &mut dyn AssetSource,
+) -> Vec<Option<Arc<Image>>> {
+    material_images_from(material, values, own, &mut |path| assets.image(path))
+}
+
+/// [`material_images`] with the images read by `image` (a path as the material names it).
+pub fn material_images_from(
+    material: &CompiledMaterial,
+    values: &crate::material::PropertyValues,
+    own: Option<Option<&bayleaf_assets::ModelMaterial>>,
+    image: &mut dyn FnMut(&str) -> Option<Arc<Image>>,
+) -> Vec<Option<Arc<Image>>> {
+    let mut images: Vec<Option<Arc<Image>>> = material.textures.iter().map(|path| if path.is_empty() { None } else { image(path) }).collect();
+    for property in material.properties.iter().filter(|p| p.ty == bayleaf_graph::VariableType::Image && !p.textures.is_empty()) {
+        let neutral = || neutral_image(property.from_model);
+        let default = || property.default.as_str().map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned);
+        let chosen = match values.get(&property.name).filter(|v| property.ty.fits(v)).and_then(|v| v.as_str()) {
+            Some(path) if path.trim().is_empty() => neutral(),
+            Some(path) => image(path.trim()),
+            None => match (property.from_model.filter(|_| !property.chosen), own) {
+                (Some(map), Some(own)) => match own.and_then(|own| model_map(own, map)) {
+                    Some(found) => Some(found),
+                    None => default().map_or_else(neutral, |path| image(&path)),
+                },
+                _ => default().map_or_else(neutral, |path| image(&path)),
+            },
+        };
+        for slot in &property.textures {
+            if let Some(image) = images.get_mut(*slot) {
+                image.clone_from(&chosen);
+            }
+        }
+    }
+    images
+}
+
+/// The map of kind `map` a model's own material has.
+fn model_map(own: &bayleaf_assets::ModelMaterial, map: bayleaf_graph::ModelMap) -> Option<Arc<Image>> {
+    use bayleaf_graph::ModelMap;
+    match map {
+        ModelMap::BaseColor => own.image.clone(),
+        ModelMap::Normal => own.normal.clone(),
+        ModelMap::MetallicRoughness => own.metal_roughness.clone(),
+        ModelMap::Emission => own.emissive_image.clone(),
+    }
+}
+
+/// What an image property reads where it has no image: white (`None`), or for a model's normal map
+/// a flat normal and for its emission black, so a model without that map looks as without it.
+fn neutral_image(map: Option<bayleaf_graph::ModelMap>) -> Option<Arc<Image>> {
+    static FLAT: std::sync::OnceLock<Arc<Image>> = std::sync::OnceLock::new();
+    static BLACK: std::sync::OnceLock<Arc<Image>> = std::sync::OnceLock::new();
+    let one = |id: u64, rgba: [u8; 4], data: bool| Arc::new(Image { mipmaps: false, data, ..Image::new(id, 1, 1, rgba.to_vec()) });
+    match map {
+        // The renderer's own flat normal (image id 2; ids from files are odd).
+        Some(bayleaf_graph::ModelMap::Normal) => Some(FLAT.get_or_init(|| one(2, [128, 128, 255, 255], true)).clone()),
+        Some(bayleaf_graph::ModelMap::Emission) => Some(BLACK.get_or_init(|| one(NEUTRAL_BLACK, [0, 0, 0, 255], false)).clone()),
+        _ => None,
+    }
+}
+
+/// The image id of the one black pixel neutral emission reads (even: no file's).
+const NEUTRAL_BLACK: u64 = 0x4E55_5452_414C_0004;
+
 /// Whether a mesh's shapes draw merged ([`Frame::still`]): a still one, unless it changes with
 /// distance (levels of detail) or is posed (morphs, a skeleton).
 fn merges(mesh: &Mesh, model: Option<&Arc<bayleaf_assets::MeshData>>) -> bool {
@@ -1608,13 +1712,19 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         if let Some(mesh) = scene.get::<Mesh>(id) {
             mesh_worlds.insert(id, scene_world);
             let material = if mesh.material.is_empty() { None } else { assets.material(&mesh.material) };
+            // The object's own values of the material's numbers, vectors and colours: the same
+            // shader reading other values.
+            let material = material.map(|m| match m.object_values(&mesh.material_values) {
+                Some(values) => assets.with_values(&m, values),
+                None => m,
+            });
             let model = if mesh.model.is_empty() { None } else { assets.model_node(&mesh.model, &mesh.node) };
             if merges(mesh, model.as_ref()) {
                 still.insert(id, scene_world);
             }
             // Far away, a simpler level of the model; just past a switch, the fuller one too, the
             // two dithered so each shows where the other does not.
-            let textures: Vec<_> = material.as_ref().map(|m| m.textures.iter().map(|path| assets.image(path)).collect()).unwrap_or_default();
+            let textures: Vec<_> = material.as_ref().map(|m| material_images(m, &mesh.material_values, None, assets)).unwrap_or_default();
             for (model, fade) in detail_levels(model, world, &camera) {
                 let model = shaded_as(mesh, model, assets);
                 let model = model.map(|model| with_morphs(scene, id, mesh, model, options.time, assets));
@@ -1639,7 +1749,13 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                     fade,
                     text: None,
                 };
-                push_parts(&mut items, item, model.as_ref());
+                match (&material, &model) {
+                    // Image properties that take the model's maps: each part with its own.
+                    (Some(m), Some(made)) if m.from_model() => {
+                        push_model_parts(&mut items, item, made, |own| material_images(m, &mesh.material_values, Some(own), assets));
+                    }
+                    _ => push_parts(&mut items, item, model.as_ref()),
+                }
             }
         }
         given_items(id, world, assets, &mut items);
@@ -2070,7 +2186,7 @@ fn unit_box_corners() -> impl Iterator<Item = Vec3> {
 fn given_items(object: StableId, world: Mat4, assets: &mut dyn AssetSource, items: &mut Vec<DrawItem>) {
     for given in assets.given_meshes(object) {
         let material = given.material.as_deref().and_then(|path| assets.material(path));
-        let textures: Vec<_> = material.as_ref().map(|m| m.textures.iter().map(|path| assets.image(path)).collect()).unwrap_or_default();
+        let textures: Vec<_> = material.as_ref().map(|m| material_images(m, &Default::default(), None, assets)).unwrap_or_default();
         items.push(DrawItem {
             object,
             shape: Shape::Cube,
