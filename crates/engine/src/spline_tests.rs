@@ -191,8 +191,7 @@ fn drawn_items(session: &Session, id: &str, camera: bayleaf_render::CameraView) 
     let mut materials = session.material_library();
     let mut cache = bayleaf_render::assets::AssetCache::new();
     let allow = |path: &std::path::Path| Ok(path.to_path_buf());
-    let mut files =
-        bayleaf_render::FileAssets { base: session.script_dir(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+    let mut files = bayleaf_render::FileAssets::new(session.script_dir(), &mut materials, &mut cache, &allow);
     let graphics = crate::project_cmds::settings_of(session).graphics;
     let effects = bayleaf_render::Effects { show: false, allowed: graphics.effects.render(), camera: None };
     let options = bayleaf_render::FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: graphics.shadows(), effects };

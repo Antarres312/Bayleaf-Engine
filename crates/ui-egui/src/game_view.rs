@@ -185,7 +185,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     // The scene view's caches: both views draw the same files.
     let shared = &mut editor.scene_view;
     crate::game_fonts::give_fallback(ui.ctx(), &mut shared.assets);
-    let mut assets = bayleaf_render::FileAssets { base, materials: &mut shared.materials, cache: &mut shared.assets, allow: &allow, warnings: Vec::new() };
+    let mut assets = bayleaf_render::FileAssets::new(base, &mut shared.materials, &mut shared.assets, &allow);
     let options = FrameOptions { show_grid: false, selected: None, time: editor.session.play_time() as f32, shadows, effects };
     let gathering = std::time::Instant::now();
     let mut frame = {

@@ -719,7 +719,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     let base = editor.session.script_dir();
     let allow = |path: &std::path::Path| Ok(path.to_path_buf());
     crate::game_fonts::give_fallback(ui.ctx(), &mut view.assets);
-    let mut assets = bayleaf_render::FileAssets { base, materials: &mut view.materials, cache: &mut view.assets, allow: &allow, warnings: Vec::new() };
+    let mut assets = bayleaf_render::FileAssets::new(base, &mut view.materials, &mut view.assets, &allow);
     let mut skeletons = Vec::new();
     let mut frame = {
         let mut posed = bayleaf_engine::animation::Posed::new(&mut assets, &editor.session);

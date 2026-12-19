@@ -574,7 +574,7 @@ fn draw_scene_from(session: &mut Session, p: &RenderParams, cache: &mut bayleaf_
         cache.set_fallback_face(face);
     }
     let allow = |path: &std::path::Path| session.allowed(path, crate::confine::Access::Read).map_err(|e| e.to_string());
-    let mut assets = bayleaf_render::FileAssets { base: session.script_dir(), materials: &mut materials, cache, allow: &allow, warnings: Vec::new() };
+    let mut assets = bayleaf_render::FileAssets::new(session.script_dir(), &mut materials, cache, &allow);
     let graphics = crate::project_cmds::settings_of(session).graphics;
     // Through a camera object, its own post-processing first; the scene's otherwise.
     let camera_object = match p.camera {

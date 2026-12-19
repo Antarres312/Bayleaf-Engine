@@ -183,13 +183,7 @@ impl Player {
         let camera = render::game_camera(scene, render::Viewport::new(width as f32, height as f32));
         let allow = |path: &Path| Ok(path.to_path_buf());
         bayleaf_ui_egui::game_fonts::give_fallback(ui.ctx(), &mut self.assets);
-        let mut assets = render::FileAssets {
-            base: self.session.script_dir(),
-            materials: &mut self.materials,
-            cache: &mut self.assets,
-            allow: &allow,
-            warnings: Vec::new(),
-        };
+        let mut assets = render::FileAssets::new(self.session.script_dir(), &mut self.materials, &mut self.assets, &allow);
         // The game camera's own post-processing, else the scene's, as the project allows.
         let effects = render::Effects { show: true, allowed: self.effects, camera: render::camera_object(scene) };
         let options = FrameOptions { show_grid: false, selected: None, time: self.session.play_time() as f32, shadows: self.shadows, effects };

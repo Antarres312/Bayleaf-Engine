@@ -101,7 +101,7 @@ fn frame_summary(path: &Path) -> String {
     let mut materials = crate::MaterialLibrary::new();
     let mut cache = bayleaf_assets::AssetCache::new();
     let allow = |p: &Path| Ok(p.to_path_buf());
-    let mut assets = crate::FileAssets { base: asset_base(path), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+    let mut assets = crate::FileAssets::new(asset_base(path), &mut materials, &mut cache, &allow);
     let effects = crate::Effects { show: true, allowed: crate::EffectsAllowed::ALL, camera: crate::camera_object(&scene) };
     let options = crate::FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: crate::ShadowSettings::DEFAULT, effects };
     let frame = crate::extract_with(&scene, camera, options, &mut assets);

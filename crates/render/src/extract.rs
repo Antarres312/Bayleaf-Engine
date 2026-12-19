@@ -147,13 +147,35 @@ pub struct GivenMesh {
 
 /// Reads materials, images and models from files, relative to `base`, through caches that
 /// notice when a file changes. Every path passes `allow` first (the automation folders).
-/// Problems are kept in `warnings`, once each.
+/// Problems are kept in `warnings`, once each. Make one for each frame: a file many objects use
+/// is looked up once while it lasts (its path checked, its time on disk read), not once an object.
 pub struct FileAssets<'a> {
     pub base: std::path::PathBuf,
     pub materials: &'a mut crate::MaterialLibrary,
     pub cache: &'a mut bayleaf_assets::AssetCache,
     pub allow: &'a dyn Fn(&std::path::Path) -> Result<std::path::PathBuf, String>,
     pub warnings: Vec<String>,
+    asked: Asked,
+}
+
+/// What a [`FileAssets`] was already asked for, by the path as the scene names it.
+#[derive(Default)]
+struct Asked {
+    materials: std::collections::HashMap<String, Option<Arc<CompiledMaterial>>>,
+    images: std::collections::HashMap<String, Option<Arc<Image>>>,
+    models: std::collections::HashMap<String, Option<Arc<MeshData>>>,
+    nodes: std::collections::HashMap<(String, String), Option<Arc<MeshData>>>,
+}
+
+impl<'a> FileAssets<'a> {
+    pub fn new(
+        base: std::path::PathBuf,
+        materials: &'a mut crate::MaterialLibrary,
+        cache: &'a mut bayleaf_assets::AssetCache,
+        allow: &'a dyn Fn(&std::path::Path) -> Result<std::path::PathBuf, String>,
+    ) -> Self {
+        Self { base, materials, cache, allow, warnings: Vec::new(), asked: Asked::default() }
+    }
 }
 
 impl FileAssets<'_> {
@@ -179,7 +201,12 @@ impl FileAssets<'_> {
 
 impl AssetSource for FileAssets<'_> {
     fn material(&mut self, path: &str) -> Option<Arc<CompiledMaterial>> {
-        self.load(path, |s, full| s.materials.get(full))
+        if let Some(known) = self.asked.materials.get(path) {
+            return known.clone();
+        }
+        let found = self.load(path, |s, full| s.materials.get(full));
+        self.asked.materials.insert(path.to_owned(), found.clone());
+        found
     }
     fn sprite_material(&mut self, path: &str) -> Option<Arc<CompiledMaterial>> {
         let material = self.material(path)?;
@@ -195,16 +222,32 @@ impl AssetSource for FileAssets<'_> {
         }
     }
     fn image(&mut self, path: &str) -> Option<Arc<Image>> {
-        self.load(path, |s, full| s.cache.image(full))
+        if let Some(known) = self.asked.images.get(path) {
+            return known.clone();
+        }
+        let found = self.load(path, |s, full| s.cache.image(full));
+        self.asked.images.insert(path.to_owned(), found.clone());
+        found
     }
     fn picture(&mut self, path: &str) -> Option<bayleaf_assets::picture::PictureFile> {
         self.load(path, |s, full| s.cache.picture(full))
     }
     fn model(&mut self, path: &str) -> Option<Arc<MeshData>> {
-        self.load(path, |s, full| s.cache.model(full))
+        if let Some(known) = self.asked.models.get(path) {
+            return known.clone();
+        }
+        let found = self.load(path, |s, full| s.cache.model(full));
+        self.asked.models.insert(path.to_owned(), found.clone());
+        found
     }
     fn model_node(&mut self, path: &str, node: &str) -> Option<Arc<MeshData>> {
-        self.load(path, |s, full| s.cache.model_node(full, node))
+        let key = (path.to_owned(), node.to_owned());
+        if let Some(known) = self.asked.nodes.get(&key) {
+            return known.clone();
+        }
+        let found = self.load(path, |s, full| s.cache.model_node(full, node));
+        self.asked.nodes.insert(key, found.clone());
+        found
     }
     fn shaded(&mut self, mesh: &Arc<MeshData>, normals: Normals) -> Arc<MeshData> {
         self.cache.shaded(mesh, normals)

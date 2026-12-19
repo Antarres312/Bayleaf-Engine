@@ -214,8 +214,7 @@ fn scene_frame(session: &Session, camera: bayleaf_render::CameraView) -> bayleaf
     materials.set_no_light_maps();
     let mut cache = bayleaf_render::assets::AssetCache::new();
     let allow = |path: &Path| session.allowed(path, Access::Read).map_err(|e| e.to_string());
-    let mut assets =
-        bayleaf_render::FileAssets { base: session.script_dir(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+    let mut assets = bayleaf_render::FileAssets::new(session.script_dir(), &mut materials, &mut cache, &allow);
     let graphics = crate::project_cmds::settings_of(session).graphics;
     let effects = bayleaf_render::Effects { show: false, allowed: graphics.effects.render(), camera: None };
     let options = bayleaf_render::FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: graphics.shadows(), effects };

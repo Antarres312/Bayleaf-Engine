@@ -121,8 +121,7 @@ fn boxes(session: &Session, ids: &[StableId]) -> Vec<(DVec3, DVec3)> {
     let mut materials = session.material_library();
     let mut cache = bayleaf_render::assets::AssetCache::new();
     let allow = |path: &std::path::Path| session.allowed(path, crate::confine::Access::Read).map_err(|e| e.to_string());
-    let mut assets =
-        bayleaf_render::FileAssets { base: session.script_dir(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+    let mut assets = bayleaf_render::FileAssets::new(session.script_dir(), &mut materials, &mut cache, &allow);
     let origin = scene.world_matrices().first().map_or(DVec3::ZERO, |(_, m)| m.w_axis.truncate());
     let camera = bayleaf_render::CameraView { origin, ..bayleaf_render::CameraView::look_at(Vec3::ONE, Vec3::ZERO, 60.0, 1.0) };
     let options = bayleaf_render::FrameOptions {

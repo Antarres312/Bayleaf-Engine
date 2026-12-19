@@ -591,7 +591,7 @@ fn render_with_files(
 fn frame_with_files(scene: &Scene, dir: &std::path::Path, materials: &mut bayleaf_render::MaterialLibrary, camera: CameraView) -> bayleaf_render::Frame {
     let mut cache = bayleaf_assets::AssetCache::new();
     let allow = |p: &std::path::Path| Ok(p.to_path_buf());
-    let mut assets = bayleaf_render::FileAssets { base: dir.to_path_buf(), materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+    let mut assets = bayleaf_render::FileAssets::new(dir.to_path_buf(), materials, &mut cache, &allow);
     let frame = extract_with(scene, camera, OPTIONS, &mut assets);
     assert!(assets.warnings.is_empty(), "{:?}", assets.warnings);
     frame
@@ -654,7 +654,7 @@ fn meshes_draw_their_model_and_are_picked_by_its_box() {
     let mut cache = bayleaf_assets::AssetCache::new();
     let allow = |p: &std::path::Path| Ok(p.to_path_buf());
     let mut materials = bayleaf_render::MaterialLibrary::new();
-    let mut assets = bayleaf_render::FileAssets { base: dir.clone(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+    let mut assets = bayleaf_render::FileAssets::new(dir.clone(), &mut materials, &mut cache, &allow);
     let frame = extract_with(&scene, camera, OPTIONS, &mut assets);
     assert_eq!(pick(&frame, Vec2::new(0.45, 0.0)), Some(wall), "picked by the model's box, past the unit cube");
 
@@ -1577,7 +1577,7 @@ fn a_model_animation_moves_the_model_from_frame_to_frame() {
     let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
     let target = bayleaf_render::RenderTarget::new(&gpu.device, 64, 64);
     let mut lit_columns = |time: f32| {
-        let mut assets = bayleaf_render::FileAssets { base: dir.clone(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+        let mut assets = bayleaf_render::FileAssets::new(dir.clone(), &mut materials, &mut cache, &allow);
         let frame = extract_with(&scene, camera, FrameOptions { time, ..OPTIONS }, &mut assets);
         renderer.render(&gpu.device, &gpu.queue, &target, &frame);
         let image = gpu.read_back(&target).unwrap();
@@ -1654,7 +1654,7 @@ fn a_skinned_model_bends_on_the_gpu_as_on_the_cpu() {
     let mut materials = bayleaf_render::MaterialLibrary::new();
     let allow = |p: &std::path::Path| Ok(p.to_path_buf());
     let mut frame_at = |time: f32| {
-        let mut assets = bayleaf_render::FileAssets { base: dir.clone(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+        let mut assets = bayleaf_render::FileAssets::new(dir.clone(), &mut materials, &mut cache, &allow);
         let frame = extract_with(&scene, camera, FrameOptions { time, ..OPTIONS }, &mut assets);
         assert!(assets.warnings.is_empty(), "{:?}", assets.warnings);
         frame
@@ -1801,7 +1801,7 @@ fn an_object_following_a_joint_moves_with_it_and_the_skeleton_can_be_drawn() {
     let allow = |p: &std::path::Path| Ok(p.to_path_buf());
     let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, 60.0, 1.0);
     let mut sword_at = |scene: &Scene, time: f32| {
-        let mut assets = bayleaf_render::FileAssets { base: dir.clone(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+        let mut assets = bayleaf_render::FileAssets::new(dir.clone(), &mut materials, &mut cache, &allow);
         let frame = extract_with(scene, camera, FrameOptions { time, ..OPTIONS }, &mut assets);
         let lines = bayleaf_render::skeleton_lines(scene, arm, time, &mut assets).expect("the arm has a skeleton");
         (frame.items.iter().find(|i| i.object == sword).expect("the sword is drawn").model.w_axis.truncate(), lines)

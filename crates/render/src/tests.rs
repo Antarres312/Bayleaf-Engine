@@ -365,7 +365,7 @@ fn a_shape_s_file_the_project_lacks_draws_as_the_engine_s_own_shape_and_says_so(
     let ball = mesh(&mut scene, "sphere", [0.0; 3]);
     let camera = CameraView::framing(DVec3::ZERO, 4.0, 1.0);
     let mut drawn = |scene: &Scene| {
-        let mut assets = crate::FileAssets { base: dir.clone(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+        let mut assets = crate::FileAssets::new(dir.clone(), &mut materials, &mut cache, &allow);
         let frame = crate::extract_with(scene, camera, OPTIONS, &mut assets);
         let item = frame.items.iter().find(|i| i.object == ball).cloned().unwrap();
         (item, assets.warnings)
@@ -389,7 +389,7 @@ fn a_model_s_morphs_are_drawn_as_its_animation_and_its_mesh_s_own_weights_set_th
     let mut materials = crate::MaterialLibrary::new();
     let mut cache = bayleaf_assets::AssetCache::new();
     let allow = |p: &std::path::Path| Ok(p.to_path_buf());
-    let mut assets = crate::FileAssets { base: files.clone(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+    let mut assets = crate::FileAssets::new(files.clone(), &mut materials, &mut cache, &allow);
     let made = bayleaf_assets::load_model(&files.join("gltf-morph.gltf")).unwrap();
     let mut scene = Scene::new();
     let face = object(&mut scene, "mesh", json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "gltf-morph.gltf"}), [0.0; 3], [0.0; 3]);
@@ -748,7 +748,7 @@ fn a_sprite_s_material_is_drawn_unless_it_reads_3d_lights_which_is_said_and_left
         scene.set_component(id, "sprite", json!({"color": [1, 1, 1, 1], "size": [1, 1], "material": material})).unwrap();
         let (mut materials, mut cache) = (crate::MaterialLibrary::new(), bayleaf_assets::AssetCache::new());
         let allow = |p: &std::path::Path| Ok(p.to_path_buf());
-        let mut assets = crate::FileAssets { base: dir.clone(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+        let mut assets = crate::FileAssets::new(dir.clone(), &mut materials, &mut cache, &allow);
         let options = FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT };
         let frame = crate::extract_with(&scene, CameraView::flat(DVec3::new(0.0, 0.0, 0.0), 4.0, 1.0), options, &mut assets);
         let item = frame.items.iter().find(|i| i.sprite.is_some()).unwrap();
@@ -779,7 +779,7 @@ fn label_glyphs(dir: &std::path::Path, label: serde_json::Value, position: [f32;
     object(&mut scene, "textLabel", label, position, [0.0, 0.0, 0.0]);
     let (mut materials, mut cache) = (crate::MaterialLibrary::new(), bayleaf_assets::AssetCache::new());
     let allow = |p: &std::path::Path| Ok(p.to_path_buf());
-    let mut assets = crate::FileAssets { base: dir.to_path_buf(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+    let mut assets = crate::FileAssets::new(dir.to_path_buf(), &mut materials, &mut cache, &allow);
     let options = FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT };
     let frame = crate::extract_with(&scene, camera, options, &mut assets);
     (frame.items.into_iter().filter(|i| i.text.is_some()).collect(), assets.warnings)
