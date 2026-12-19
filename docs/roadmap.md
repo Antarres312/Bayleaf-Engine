@@ -1286,6 +1286,32 @@ Y, while the characters share a folder and the sounds another.
 The feature's user-visible names are checked and recorded in `docs/feature-names.md` before it is
 built.
 
+## To do (noted 2026-12-19)
+
+Asked for or left open while building the Escape Room game; not started.
+
+- **A lit surface into Custom Lighting Output.** Its Color takes a plain colour now; it should
+  take a surface (a shader: base colour, a Normal that a Normal Map bends, roughness and the
+  rest), so a toon material shades bumps. Every light node (Main Light, All Lights, Other Lights,
+  Ambient Light, This Light's N·L) then reads the bent normal, and an image property taking the
+  model's own normal map lets one toon material serve every model. The outline stays on the shape.
+- **Material variants:** a change to a variant's values has no undo step; the variant's Inspector
+  edits only values, its base graph needs Open Base.
+- **`scene.component.get`**: no command reads one component; agents use `scene.object.inspect`.
+- **Images in materials** ignore a model's glTF texture transform and second UV set.
+- **Game interfaces:** focus sync for interfaces standing in the world is untested; `aspectRatio`
+  cannot take the image's own proportions.
+- **Active switch:** Cutscene Players and Keyframe Animations of objects off when play starts do
+  not start when switched on later.
+- **Files changed on disk:** terrain height maps and plugin files saved with the scene, and
+  intermediate nested prefabs, are not checked.
+- **Script cost:** a field change, spawn or destroy every step still rebuilds the scripts' whole
+  view (needs a per-object component-change log); `raycast` tests every collider (needs a spatial
+  index); other play systems still walk every object each step.
+- **Baked light:** a scene naming its bake file from the wrong folder (baked before the
+  relative-path fix) is not found; it needs a rebake or a rename. Ambient Light is not darkened by
+  screen-space ambient occlusion.
+
 ## Later
 
 Large enough to need their own design before they are planned:
