@@ -798,6 +798,16 @@ impl Object {
         abi::sprite_image(self.0, image)
     }
 
+    /// Asks the camera on this object to draw its Camera Picture again at the next frame drawn, as
+    /// `picture.refresh` does: for a picture drawn When Asked (others are drawn again anyway). Its
+    /// Camera Picture must be on and name a picture file, else the console says why. Switch the
+    /// picture on or off, or change when it is drawn, with
+    /// `set_field("Camera Picture", "on" / "refresh" / "every", …)`. False when there were too many
+    /// requests.
+    pub fn refresh_picture(self) -> bool {
+        abi::picture_refresh(self.0)
+    }
+
     /// The first object with this name, in hierarchy order.
     pub fn find(name: &str) -> Option<Self> {
         Some(abi::find(name)).filter(|h| *h != 0).map(Self)
@@ -1118,7 +1128,8 @@ impl Object {
 
     /// A field of one of its components (`"Point Light"`, `"intensity"`), or a property of a script on
     /// it by the script's name (`"Bob"`, `"speed"`), as the step began: a
-    /// number in the first part, true/false as 1 or 0, a vector or colour in all three.
+    /// number in the first part, true/false as 1 or 0, a vector or colour in all three, a choice as
+    /// its place (a Camera Picture's `refresh`: 0 Every Frame, 1 Every Few Frames, 2 When Asked).
     pub fn field(self, component: &str, field: &str) -> Option<[f32; 3]> {
         abi::component_get(self.0, component, field)
     }

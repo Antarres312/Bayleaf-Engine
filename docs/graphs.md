@@ -500,7 +500,8 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   Values** sets the values of the fields that have a link (the component itself stays), after the step; the others are left unchanged. Changing
   Component changes the pins and drops links to fields the node no longer has. The components are
   Transform, Mesh, Sprite, Camera, the lights, Environment, Rigid Body, Collider, Character, Player
-  Control, Game Rules and Joint (its motor and limits), with their number, vector, colour and true/false fields. Physics reads
+  Control, Game Rules, Joint (its motor and limits) and Camera Picture (On; Refresh as a whole
+  number, 0 Every Frame, 1 Every Few Frames, 2 When Asked; Every), with their number, vector, colour and true/false fields. Physics reads
   Rigid Body, Collider and Character when play starts, so Set Component Values refuses them.
   A script is a component too: pick it from the Scripts in the list, or drag it from the Project
   panel onto Component, and its properties become number pins (the node keeps their names in its
@@ -628,7 +629,8 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   type's (`Point Light Intensity`, `Set Point Light Intensity`, `Mover Speed`); and its actions,
   the nodes that work on such a component through their Object input (a Character's Walk, Jump, On
   Ground, Character Velocity, Set Character Velocity, Push Character and Drop Through; a Rigid
-  Body's Add Impulse, Set Velocity and Velocity; a Sprite's Set Sprite Image). A field node's
+  Body's Add Impulse, Set Velocity and Velocity; a Sprite's Set Sprite Image; a Camera Picture's
+  Draw Camera Picture Again, which asks a picture drawn When Asked to draw again at the next frame). A field node's
   Component input takes a component of its type or of a type derived from it, and means this
   object's when nothing is linked; a script answers for the scripts it derives from, so Mover Speed
   reads the speed of a Spin that derives from Mover (Get Component naming Mover finds it too). Set

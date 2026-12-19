@@ -252,6 +252,13 @@ pub const COMPONENTS: &[ComponentNodes] = &[
         "Game Rules",
         [("respawn", "Respawn", Bool), ("respawnHeight", "Respawn Height", Float), ("timeLimit", "Time Limit", Float)]
     ),
+    // Refresh is a choice: 0 Every Frame, 1 Every Few Frames, 2 When Asked (`crate::CHOICE_FIELDS`).
+    component!(
+        "cameraPicture",
+        "CameraPicture",
+        "Camera Picture",
+        [("on", "On", Bool), ("refresh", "Refresh", PinType::Int), ("every", "Every", PinType::Int)]
+    ),
 ];
 
 /// The built-in component `named` names (by its name, label or type id; case and spaces do not

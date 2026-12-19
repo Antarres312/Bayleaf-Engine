@@ -145,3 +145,90 @@ fn a_camera_picture_of_a_red_cube_shows_on_a_plane_by_command_alone() {
     assert!(!outside.exists());
     std::fs::remove_dir_all(&base).ok();
 }
+
+/// A script switches a Camera Picture off and on, sets when it is drawn, and asks one drawn When
+/// Asked to draw again, built and checked with commands alone (no GPU: what decides a drawing is
+/// the scene's, which the renderer follows).
+#[test]
+fn a_script_switches_a_camera_picture_off_and_asks_one_drawn_when_asked_to_draw_again() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-scripted-pictures-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let project = base.join("Scripted");
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap_or_else(|e| panic!("{id}: {e}"));
+    run(&mut session, "project.new", json!({"path": project}));
+    run(&mut session, "scene.new", json!({}));
+    run(&mut session, "asset.create", json!({"kind": "cameraPicture", "folder": project, "name": "map"}));
+
+    // Two visual scripts, each one On Start chain on its own object: one asks for the picture
+    // again, the other switches it off and has it drawn every frame.
+    let add = |session: &mut Session, kind: &str| run(session, "graph.node.add", json!({"kind": kind, "position": [0, 0]}))["node"].as_u64().unwrap();
+    let start = |session: &Session| u64::from(session.graph().unwrap().graph.nodes.iter().find(|n| n.kind == "start").unwrap().id);
+    let link = |session: &mut Session, from: u64, pin: &str, to: u64, into: &str| {
+        run(session, "graph.link.add", json!({"from": {"node": from, "pin": pin}, "to": {"node": to, "pin": into}}));
+    };
+    run(&mut session, "graph.new", json!({"domain": "script"}));
+    let redraw = add(&mut session, "refreshPicture");
+    let first = start(&session);
+    link(&mut session, first, "then", redraw, "run");
+    run(&mut session, "graph.save", json!({"path": project.join("redraw.bscript")}));
+    run(&mut session, "graph.new", json!({"domain": "script"}));
+    let set = add(&mut session, "setComponent");
+    run(&mut session, "graph.node.set", json!({"node": set, "name": "component", "value": "Camera Picture"}));
+    let off = add(&mut session, "and"); // false, with nothing linked
+    let every_frame = add(&mut session, "wholeNumber");
+    let first = start(&session);
+    link(&mut session, first, "then", set, "run");
+    link(&mut session, off, "result", set, "on");
+    link(&mut session, every_frame, "result", set, "refresh");
+    run(&mut session, "graph.save", json!({"path": project.join("off.bscript")}));
+
+    let lens = json!({"projection": "perspective", "fov": 40, "size": 5, "near": 0.1, "far": 200});
+    let asked = json!({"on": true, "picture": "map.bpicture", "refresh": "whenAsked", "every": 2});
+    let scripted = |module: &str| json!([{"module": module}]);
+    let made = run(
+        &mut session,
+        "scene.object.create",
+        json!({"name": "Map Camera", "components": {"camera": lens, "cameraPicture": asked, "scripts": scripted("redraw.bscript")}}),
+    );
+    let camera = StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    let asks = |session: &Session| session.scene().picture_refreshes(camera);
+
+    // Asked once at the start, the picture is asked for once, not again each step.
+    run(&mut session, "play.start", json!({}));
+    let started = asks(&session);
+    run(&mut session, "play.step", json!({"seconds": 0.1}));
+    let once = asks(&session);
+    assert_eq!(once.1, started.1 + 1, "the script's request asks this camera's picture again, once");
+    run(&mut session, "play.step", json!({"seconds": 0.1, "steps": 3}));
+    assert_eq!(asks(&session), once, "nothing asks again, so the picture keeps what it drew");
+    assert!(!session.console().iter().any(|l| l.text.contains("Camera Picture")), "nothing went wrong");
+    run(&mut session, "play.stop", json!({}));
+
+    // A script switches it off: it draws no picture, and is the game's camera again.
+    let picture = |session: &Session| session.scene().component(camera, "cameraPicture").unwrap();
+    run(&mut session, "scene.component.set", json!({"id": camera, "component": "scripts", "value": scripted("off.bscript")}));
+    run(&mut session, "play.start", json!({}));
+    run(&mut session, "play.step", json!({"seconds": 0.1, "steps": 2}));
+    assert_eq!(picture(&session)["on"], json!(false), "{}", picture(&session));
+    assert_eq!(picture(&session)["refresh"], json!("everyFrame"), "a choice set by its place");
+    assert!(!bayleaf_scene::components::draws_picture(session.scene(), camera), "off, it is no longer drawn");
+    assert_eq!(bayleaf_render::camera_object(session.scene()), Some(camera), "the game's camera again");
+    assert!(registry.execute(&mut session, "picture.refresh", &json!({"id": camera})).is_err(), "an off picture is not drawn again");
+    run(&mut session, "play.stop", json!({}));
+    assert_eq!(picture(&session)["on"], json!(true), "stopping play puts it back");
+
+    // Asking a picture that is off is said in the console, as `picture.refresh` refuses it.
+    run(
+        &mut session,
+        "scene.component.set",
+        json!({"id": camera, "component": "cameraPicture", "value": {"on": false, "picture": "map.bpicture", "refresh": "whenAsked", "every": 2}}),
+    );
+    run(&mut session, "scene.component.set", json!({"id": camera, "component": "scripts", "value": scripted("redraw.bscript")}));
+    run(&mut session, "play.start", json!({}));
+    run(&mut session, "play.step", json!({"seconds": 0.1}));
+    assert!(session.console().iter().any(|l| l.text.contains("could not draw a Camera Picture again") && l.text.contains("is off")), "{:?}", session.console());
+    run(&mut session, "play.stop", json!({}));
+    std::fs::remove_dir_all(&base).ok();
+}

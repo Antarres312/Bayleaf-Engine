@@ -156,6 +156,7 @@ const HOST_FUNCTIONS: &[(&str, &str, &str)] = &[
     ("layer_of", "i32", "i32"),
     ("layer_set", "i32 i32", "i32"),
     ("sprite_image", "i32 i32 i32", "i32"),
+    ("picture_refresh", "i32", "i32"),
     ("layer_named", "i32 i32", "i32"),
     ("layer_name", "i32 i32 i32", "i32"),
     ("layer_mask", "i32 i32", "i32"),

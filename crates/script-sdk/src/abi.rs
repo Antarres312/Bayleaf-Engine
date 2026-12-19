@@ -177,6 +177,7 @@ mod raw {
         pub fn script_component(handle: i32, name_ptr: *const u8, name_len: usize) -> i32;
         pub fn component_is(handle: i32, script: i32, name_ptr: *const u8, name_len: usize) -> i32;
         pub fn component_count(handle: i32) -> i32;
+        pub fn picture_refresh(handle: i32) -> i32;
         pub fn self_component() -> i32;
         pub fn event_send_to(handle: i32, script: i32, name_ptr: *const u8, name_len: usize, values: *const u8, count: i32) -> i32;
         pub fn event_subscribe(handle: i32, script: i32, name_ptr: *const u8, name_len: usize) -> i32;
@@ -1446,6 +1447,9 @@ mod raw {
     }
     pub unsafe fn component_count(handle: i32) -> i32 {
         plain("component_count", &[I32(handle)])
+    }
+    pub unsafe fn picture_refresh(handle: i32) -> i32 {
+        plain("picture_refresh", &[I32(handle)])
     }
     pub unsafe fn self_component() -> i32 {
         plain("self_component", &[])
@@ -3146,6 +3150,12 @@ pub(crate) fn component_is(handle: i32, script: i32, name: &str) -> bool {
     crate::batch::sync();
     // SAFETY: the pointer and length describe `name`; the host only reads.
     unsafe { raw::component_is(handle, script, name.as_ptr(), name.len()) == 1 }
+}
+
+pub(crate) fn picture_refresh(handle: i32) -> bool {
+    crate::batch::sync();
+    // SAFETY: a number in, a number out.
+    unsafe { raw::picture_refresh(handle) == 1 }
 }
 
 pub(crate) fn component_count(handle: i32) -> i32 {

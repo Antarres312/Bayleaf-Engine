@@ -511,6 +511,9 @@ pub enum Request {
     /// Show another image (relative to the project folder; `/` between folders; empty for none) on
     /// the object's Sprite, all of it; an exported game's packed image shows from its sheet.
     SpriteImage { by: StableId, object: StableId, image: String },
+    /// Ask the camera on the object, whose Camera Picture is on, to draw its picture again at the
+    /// next frame drawn, as `picture.refresh` does (for a picture drawn When Asked).
+    RefreshPicture { by: StableId, object: StableId },
     /// Set a value of the scene's lighting (one of [`LIGHTING_FIELDS`]), the way `SetField` sets a
     /// component's field.
     SetLighting { by: StableId, field: String, value: [f32; 3] },
@@ -1454,12 +1457,44 @@ fn field_numbers(value: &serde_json::Value) -> Option<[f32; 3]> {
     }
 }
 
+/// The fields of readable components that hold one of a few names: scripts read and set each as
+/// its name's place in the list, from 0.
+pub const CHOICE_FIELDS: &[(&str, &str, &[&str])] = &[("cameraPicture", "refresh", bayleaf_scene::components::PictureRefresh::NAMES)];
+
+/// The names field `field` of component `component` chooses from, when it is a choice.
+pub fn field_choices(component: &str, field: &str) -> Option<&'static [&'static str]> {
+    CHOICE_FIELDS.iter().find(|(c, f, _)| *c == component && *f == field).map(|(_, _, names)| *names)
+}
+
+/// A component's field as up to three numbers, as [`field_numbers`] reads it; a choice is its
+/// name's place.
+fn component_field_numbers(component: &str, field: &str, value: &serde_json::Value) -> Option<[f32; 3]> {
+    match (field_choices(component, field), value) {
+        (Some(names), serde_json::Value::String(name)) => names.iter().position(|n| n == name).map(|place| [place as f32, 0.0, 0.0]),
+        _ => field_numbers(value),
+    }
+}
+
+/// A component's field set to `numbers`, as [`with_field`] sets it; a choice takes the name at the
+/// place `numbers[0]` rounds to, and is `None` past the last.
+pub fn with_component_field(component: &str, field: &str, value: &serde_json::Value, numbers: [f32; 3]) -> Option<serde_json::Value> {
+    match (field_choices(component, field), value) {
+        (Some(names), serde_json::Value::String(_)) => {
+            let place = numbers[0].round();
+            (place >= 0.0).then(|| names.get(place as usize)).flatten().map(|name| serde_json::json!(name))
+        }
+        _ => with_field(value, numbers),
+    }
+}
+
 /// A field set to `numbers` the way `field_numbers` reads it, keeping its shape (a colour keeps its
-/// alpha). `None` for a field that is not a number, true/false, vector or colour.
+/// alpha, a whole number stays whole). `None` for a field that is not a number, true/false, vector
+/// or colour.
 pub fn with_field(value: &serde_json::Value, numbers: [f32; 3]) -> Option<serde_json::Value> {
     field_numbers(value)?;
     Some(match value {
         serde_json::Value::Bool(_) => serde_json::json!(numbers[0] != 0.0),
+        serde_json::Value::Number(n) if n.is_i64() || n.is_u64() => serde_json::json!(numbers[0].round() as i64),
         serde_json::Value::Array(parts) => {
             serde_json::Value::Array(parts.iter().enumerate().map(|(i, part)| numbers.get(i).map_or_else(|| part.clone(), |n| serde_json::json!(n))).collect())
         }

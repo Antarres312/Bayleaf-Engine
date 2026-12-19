@@ -7378,6 +7378,33 @@
           "version": 1
         },
         {
+          "category": "Actions",
+          "description": "Asks the camera on the linked object (else this object) to draw its Camera Picture again at the next frame, for a picture drawn When Asked; pictures drawn every frame or every few frames are drawn then anyway. Its Camera Picture must be on and name a picture file, else the console says why. Set Component Values on Camera Picture switches it on or off and sets when it is drawn.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
+          "kind": "refreshPicture",
+          "label": "Draw Camera Picture Again",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
           "category": "Find",
           "description": "The scene's lighting as the step began: the sky, the light around everything, fog and the sun (its rotation in degrees, as an object's).",
           "inputs": [],

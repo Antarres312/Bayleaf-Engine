@@ -39,6 +39,7 @@ pub const ACTIONS: &[(&str, &[&str])] = &[
     ("RigidBody", &["addImpulse", "setVelocity", "velocity"]),
     ("RigidBody2D", &["addImpulse", "setVelocity", "velocity"]),
     ("Sprite", &["setSpriteImage"]),
+    ("CameraPicture", &["refreshPicture"]),
 ];
 
 /// Field node pin sets made so far, by kind, type and field.
