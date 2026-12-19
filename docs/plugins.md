@@ -156,10 +156,12 @@ The crate is a plain library depending on `bayleaf-plugin-api`, by path to the e
 - `needs` names modules (`docs/modules.md`) that must be on; `editor` is `wasm` or `builtin`, the
   way it suggests running in the editor.
 - `reach` is what it asks to reach when isolated beyond its own components: `projectFiles`
-  (reading the project's files), `writeProjectFiles` (writing them), `components` (other modules'
-  components by key, read and changed). `network` is accepted but cannot be granted yet.
+  (reading the project's files), `writeProjectFiles` (writing them), `network` (web requests,
+  with the `hosts` it asks for, if it names them; see "The network"), `components` (other
+  modules' components by key, read and changed).
 - Manifest version 2 added `nodes`, `importers` and `writeProjectFiles`, version 3 a tool's
-  `surface`, version 4 a node kind's `upgrades`; older manifests still read.
+  `surface`, version 4 a node kind's `upgrades` and the network's `hosts`; older manifests
+  still read.
 - Each component's `fields` describe its values: `type` is `number`, `whole`, `bool`, `text`,
   `choice` (with `choices`), `vector` (three numbers), `color` (four, 0 to 1), `object` (an
   object's id) or `file` (a path in the project); `min` and `max` clamp numbers. The editor shows,
@@ -236,8 +238,34 @@ command's are (inside the project, and inside the write roots of an agent's requ
 hidden file or folder or over the project file, and is logged. Written files are not undone with
 the scene's edits. Files are bytes both ways, so binary data (a height map, say) is read with
 `read_file` and written with `write_file` as text is, up to 64 MB a file; `plugins/ground` keeps its
-heights as 16-bit numbers in a file of its own. The network cannot be granted yet: no part of the engine passes plugins a way to
-it, and `project.plugin.set` refuses it, saying so.
+heights as 16-bit numbers in a file of its own.
+
+**The network.** `reach.network` asks to make web requests (HTTP and HTTPS), and `reach.hosts` may
+name the hosts the plugin needs. The person grants it with `grant: {network: true, hosts: [...]}`
+(Project Settings > Modules > Plugins: The network (to the hosts listed), and Hosts): requests
+go only to the hosts the project lists for it, as `api.example.com` (its usual port),
+`api.example.com:8443` (that port) or `*.example.com` (its subdomains), and only to those the
+manifest names when it names any; none listed, every request is refused, saying so. The code asks
+with `ctx.fetch(&net::Request::get(url).header("accept", "application/json"))` (or `post`,
+`method`, `body`) and gets a `net::Response` (`status`, `headers`, `body`, `text()`), or why not:
+not granted, a host the project does not list, an address that is not `http://` or `https://`
+(no user name or password in it, no IPv6 address yet), a header the client sets itself (`Host`,
+`Content-Length` and such), a body over 16 MB or an answer over 32 MB. The engine checks it all
+the same way isolated and built in, as the call goes through the API; a built-in plugin's own
+crates could still reach the network, which is why built in asks for trust. Redirects are not
+followed (the answer comes back with its `location`), so a request never ends at a host the
+project does not list; a request takes at most 30 seconds. Each request is noted in the plugin's
+log by its method and address without the query, so what a query carries (a key, say) does not go
+into the log; keys belong in the project's settings or the person's own files, never in the
+plugin's code.
+
+Commands and importers reach the network; systems and geometry do not, as a frame would wait for
+the answer, and a game (desktop or web) has no part that can wait for it, so a game's plugins do not
+reach the network: exporting a game with a plugin granted the network says so. The requests are
+made by the engine's `network` feature (ureq over rustls with the Mozilla roots, no system TLS
+library),
+which the editor and the command line have; `project.plugins` says in `network` whether this
+program can make them.
 
 **The code.** Each component is a `serde` type with `Default` that implements
 `bayleaf_plugin_api::Component` (`const NAME: &str = "spin"`). A system is a `fn(&mut Ctx)` run each
@@ -392,11 +420,12 @@ beside `index.html`:
   asks for the build. A failure says which plugin did not compile, with cargo's last lines. It needs
   Rust, `rustup target add wasm32-unknown-unknown` and `wasm-bindgen-cli` at the engine's version;
   without them the check says so, and the plugins can run isolated instead.
-- A plugin that asks for the network is refused for the web, saying why: no part of the engine can
-  give it the network yet. A built-in plugin whose crate does not build for WebAssembly fails the
-  build with cargo's reason.
+- A plugin granted the network goes into the game, which says that its systems do not reach the
+  network there (they do not in any game; see "The network"). A built-in plugin whose crate does
+  not build for WebAssembly fails the build with cargo's reason.
 
-**Not yet** (later parts of M17): the network, the
+**Not yet** (later parts of M17): requests from systems while a game plays (an answer that
+comes in a later frame), and so the network in games and in browsers, the
 Inspector's editor for a plugin import's settings (the commands set them), and a licence check of
 isolated plugins that go into a game (built-in ones are checked when they are turned on). Terrain
 has what it needs to move onto the API (the example `plugins/ground` uses each piece: binary height

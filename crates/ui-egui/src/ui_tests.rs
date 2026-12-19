@@ -10181,6 +10181,20 @@ fn a_plugin_is_turned_on_in_project_settings_and_its_component_is_added_and_edit
     assert!(harness.query_by_label_contains("Trust it only if you trust who made it").is_some(), "built in asks for trust first");
     assert!(harness.query_by_label("Rebuild the editor with this project's plugins?").is_none(), "nothing asks to rebuild before it is trusted");
 
+    // The network it asks for: granted by its switch, then the hosts typed in, through the command.
+    harness.get_by_label("The network (to the hosts listed): Spinner").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("No hosts are listed").is_some(), "it says requests are refused until hosts are listed");
+    harness.get_by_label("Hosts Spinner may reach, separated by commas").click();
+    harness.run();
+    harness.get_by_label("Hosts Spinner may reach, separated by commas").type_text("API.example.com, *.tiles.example.org");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let listed = harness.state_mut().dispatch("project.plugins", &json!({}), None).unwrap();
+    let granted = &listed["plugins"][0]["granted"];
+    assert_eq!((granted["network"].clone(), granted["hosts"].clone()), (json!(true), json!(["api.example.com", "*.tiles.example.org"])), "{listed}");
+
     // Its component, from its description: offered in Add Component, then edited in its card.
     create_named(&mut harness, "Top");
     harness.state_mut().show_panel(crate::Panel::Inspector);

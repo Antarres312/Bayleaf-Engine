@@ -39,9 +39,10 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// how it runs in the editor and what it was granted (`plugins`, see `crate::plugins`); version 26
 /// a plugin granted writing the project's files (`writeProjectFiles`); version 27 Scene Reflections
 /// turned off or drawn at another size (`settings.graphics.sceneReflections` and
-/// `sceneReflectionSize`, each written only when not as it starts).
+/// `sceneReflectionSize`, each written only when not as it starts); version 28 a plugin granted the
+/// network, with the hosts its requests may go to (`network`, `hosts`).
 /// Older files still open; opening one moves its actions and writes the shapes' files it lacks.
-pub(crate) const PROJECT_VERSION: u32 = 27;
+pub(crate) const PROJECT_VERSION: u32 = 28;
 /// The first project version whose projects hold the basic shapes' files.
 const SHAPES_SINCE: u32 = 20;
 /// The modules a list written before they existed gains, as what they hold was always on then:

@@ -20,6 +20,7 @@ mod cmds;
 pub mod editor_parts;
 pub mod geometry;
 pub mod importers;
+pub(crate) mod net;
 pub mod nodes;
 pub mod notice;
 pub mod rebuild;
@@ -318,6 +319,11 @@ pub(crate) fn entries(project: Option<&Path>) -> Vec<Entry> {
         .unwrap_or_default()
 }
 
+/// Whether this program makes the HTTP requests of plugins granted the network, and why not.
+pub fn network_available() -> Result<(), &'static str> {
+    net::available()
+}
+
 /// What an isolated plugin of `session`'s project may reach of the files.
 fn files(session: &Session, entry: &Entry) -> wasm::Files {
     wasm::Files {
@@ -326,6 +332,8 @@ fn files(session: &Session, entry: &Entry) -> wasm::Files {
         project: session.project_dir().map(Path::to_path_buf),
         confinement: session.confinement.clone(),
         source: None,
+        // Open only for a call that may wait for an answer (`call`).
+        net: net::Net { granted: entry.granted.network, hosts: entry.granted.hosts.clone(), closed: Some(net::CLOSED_IN_FRAMES) },
     }
 }
 
@@ -609,6 +617,15 @@ pub fn export_findings(session: &Session, web: Option<&web::WebNeed>, native: bo
     } else {
         found.push((Severity::Note, format!("The plugins {} are built into the game's player; NOTICE.txt beside it lists their licences.", names.join(", "))));
     }
+    for plugin in on.iter().filter(|p| p.entry.granted.network) {
+        found.push((
+            Severity::Note,
+            format!(
+                "The plugin {} is granted the network, which it reaches from its commands and importers in the editor; in the game its systems do not reach it (a frame would wait for it).",
+                plugin.name()
+            ),
+        ));
+    }
     for plugin in on {
         // A web game takes an isolated plugin's WebAssembly, not its crate.
         let crate_needed = web.is_none() || plugin.entry.mode == Mode::Builtin;
@@ -636,6 +653,10 @@ impl Host for NativeHost<'_> {
 
     fn write_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
         self.files.write(path, bytes)
+    }
+
+    fn fetch(&mut self, request: &bayleaf_plugin_api::net::Request) -> Result<bayleaf_plugin_api::net::Response, String> {
+        self.files.net.fetch(request)
     }
 
     fn other(&self, world: &World, entity: Entity, key: &str) -> Option<Value> {
@@ -1002,12 +1023,18 @@ pub(crate) fn command_infos(session: &Session) -> Vec<crate::CommandInfo> {
 /// importer); answers what it gave back, or why it failed. Logs the files it wrote.
 fn call(session: &mut Session, index: usize, input: &Value, source: Option<String>) -> Result<Value, String> {
     let plain = files(session, &session.plugins.loaded[index].entry);
-    let files = wasm::Files { source, ..plain.clone() };
+    let mut files = wasm::Files { source, ..plain.clone() };
+    // A command or an import may wait for the network; geometry, as a system, may not.
+    if matches!(input["call"].as_str(), Some("command" | "import")) {
+        files.net.closed = None;
+    }
     let answer = match &mut session.plugins.loaded[index].run {
         Run::Builtin(found) => {
             let plugin = &found.plugin;
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                guest::call_with(plugin, input, &mut |path| files.read(path), &mut |path, bytes| files.write(path, bytes))
+                guest::call_net(plugin, input, &mut |path| files.read(path), &mut |path, bytes| files.write(path, bytes), &mut |request| {
+                    files.net.fetch(request)
+                })
             }))
             .map_err(|_| "it panicked".to_owned())
         }

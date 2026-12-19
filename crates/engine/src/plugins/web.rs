@@ -168,14 +168,6 @@ pub(crate) fn findings(session: &Session, need: &WebNeed) -> Vec<(Severity, Stri
     for plugin in session.plugins.list().iter().filter(|p| p.entry.on) {
         let Ok(manifest) = &plugin.manifest else { continue };
         let name = plugin.name();
-        if manifest.reach.network {
-            found.push((
-                Severity::Error,
-                format!(
-                    "The plugin {name} asks to reach the network, which no part of the engine can give plugins yet, in the editor or in a game; a web game with it is refused rather than shipped without what it asks. Turn it off to export for the web."
-                ),
-            ));
-        }
         if let Some(off) = manifest.needs.iter().find(|m| !crate::modules::is_on(session, m)) {
             found.push((
                 Severity::Error,

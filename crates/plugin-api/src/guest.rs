@@ -31,13 +31,19 @@ pub type ReadFn<'a> = &'a mut dyn FnMut(&str) -> Result<Vec<u8>, String>;
 /// Writes a project file for a call: the path from the project folder and the bytes, or why not.
 pub type WriteFn<'a> = &'a mut dyn FnMut(&str, &[u8]) -> Result<(), String>;
 
+/// Makes an HTTP request for a call: the answer, or why not.
+pub type FetchFn<'a> = &'a mut dyn FnMut(&crate::net::Request) -> Result<crate::net::Response, String>;
+
 /// Why a call without a way to write files cannot.
 const NO_WRITES: &str = "this call cannot write files";
+/// Why a call without a way to the network cannot reach it.
+const NO_NETWORK: &str = "this call cannot reach the network";
 
 struct GuestHost<'a> {
     granted: &'a [String],
     read: ReadFn<'a>,
     write: WriteFn<'a>,
+    fetch: FetchFn<'a>,
 }
 
 impl Host for GuestHost<'_> {
@@ -47,6 +53,10 @@ impl Host for GuestHost<'_> {
 
     fn write_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
         (self.write)(path, bytes)
+    }
+
+    fn fetch(&mut self, request: &crate::net::Request) -> Result<crate::net::Response, String> {
+        (self.fetch)(request)
     }
 
     fn other(&self, world: &World, entity: Entity, key: &str) -> Option<Value> {
@@ -79,7 +89,13 @@ pub fn call(plugin: &Plugin, input: &Value, read: ReadFn<'_>) -> Value {
 /// Runs the call `input` describes on `plugin`, reading and writing project files with `read` and
 /// `write`, and answers what it did (see the module).
 pub fn call_with(plugin: &Plugin, input: &Value, read: ReadFn<'_>, write: WriteFn<'_>) -> Value {
-    match run(plugin, input, read, write) {
+    call_net(plugin, input, read, write, &mut |_| Err(NO_NETWORK.to_owned()))
+}
+
+/// Runs the call `input` describes on `plugin`, reading and writing project files with `read` and
+/// `write` and making HTTP requests with `fetch`, and answers what it did (see the module).
+pub fn call_net(plugin: &Plugin, input: &Value, read: ReadFn<'_>, write: WriteFn<'_>, fetch: FetchFn<'_>) -> Value {
+    match run(plugin, input, read, write, fetch) {
         Ok(answer) => answer,
         Err(error) => failed(&error),
     }
@@ -90,7 +106,7 @@ fn failed(error: &str) -> Value {
     json!({"ok": false, "error": error, "changes": [], "log": [], "written": [], "made": [], "removed": [], "rebuild": []})
 }
 
-fn run(plugin: &Plugin, input: &Value, read: ReadFn<'_>, write: WriteFn<'_>) -> Result<Value, String> {
+fn run(plugin: &Plugin, input: &Value, read: ReadFn<'_>, write: WriteFn<'_>, fetch: FetchFn<'_>) -> Result<Value, String> {
     let granted: Vec<String> = input["granted"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     let mut world = World::new();
     let mut sent = Vec::new();
@@ -117,7 +133,7 @@ fn run(plugin: &Plugin, input: &Value, read: ReadFn<'_>, write: WriteFn<'_>) -> 
     }
     let name = input["name"].as_str().unwrap_or_default();
     let (delta, time) = (input["delta"].as_f64().unwrap_or(0.0), input["time"].as_f64().unwrap_or(0.0));
-    let mut host = GuestHost { granted: &granted, read, write };
+    let mut host = GuestHost { granted: &granted, read, write, fetch };
     let mut ctx = Ctx::new(&mut world, &mut host, delta, time);
     if let Some(fresh) = input["fresh"].as_str().and_then(|hex| Object::parse_hex(hex).ok()) {
         ctx = ctx.with_ids(fresh);
@@ -237,12 +253,25 @@ pub fn call_buffer(plugin: &Plugin, len: i32, read: fn(&str) -> Result<Vec<u8>, 
 /// Runs the call the engine wrote in the buffer (`len` bytes of it), reading and writing files
 /// with `read` and `write`, and answers (packed as [`answer`] does).
 pub fn call_buffer_with(plugin: &Plugin, len: i32, read: fn(&str) -> Result<Vec<u8>, String>, write: fn(&str, &[u8]) -> Result<(), String>) -> i64 {
+    call_buffer_net(plugin, len, read, write, |_| Err(NO_NETWORK.to_owned()))
+}
+
+/// Runs the call the engine wrote in the buffer (`len` bytes of it), reading and writing files
+/// with `read` and `write` and making HTTP requests with `fetch`, and answers (packed as
+/// [`answer`] does).
+pub fn call_buffer_net(
+    plugin: &Plugin,
+    len: i32,
+    read: fn(&str) -> Result<Vec<u8>, String>,
+    write: fn(&str, &[u8]) -> Result<(), String>,
+    fetch: fn(&crate::net::Request) -> Result<crate::net::Response, String>,
+) -> i64 {
     let bytes = {
         let input = INPUT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         input.get(..usize::try_from(len).unwrap_or(0)).map(<[u8]>::to_vec).unwrap_or_default()
     };
     let out = match wire::decode(&bytes) {
-        Ok(input) => call_with(plugin, &input, &mut |path| read(path), &mut |path, bytes| write(path, bytes)),
+        Ok(input) => call_net(plugin, &input, &mut |path| read(path), &mut |path, bytes| write(path, bytes), &mut |request| fetch(request)),
         Err(error) => failed(&format!("the call does not read: {error}")),
     };
     answer(wire::encode(&out))

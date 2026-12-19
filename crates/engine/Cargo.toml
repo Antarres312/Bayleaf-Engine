@@ -39,6 +39,10 @@ compiled-scripts = ["bayleaf-script/compiled"]
 # A step's script updates on a thread pool when the project asks for it (`game.scriptThreads`).
 # Without it the same stages run on one thread, with the same results.
 script-threads = ["bayleaf-script/parallel"]
+# HTTP requests for plugins granted the network (docs/plugins.md), from their commands and
+# importers. The editor and the command line have it; games leave it off, as their plugins' systems
+# never reach the network.
+network = ["dep:ureq"]
 
 [dependencies]
 bayleaf-core = { workspace = true }
@@ -74,6 +78,7 @@ sys-locale = { workspace = true }
 # The Recycle Bin, for deleting assets; a browser has none.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 trash = { workspace = true }
+ureq = { workspace = true, optional = true }
 
 [lints]
 workspace = true

@@ -1,7 +1,8 @@
 //! An example plugin (`docs/plugins.md`): the Spin component turns its object about an axis while
 //! the game plays, and counts how far it turned. Its commands set the speed of objects, read speeds
 //! from a project file and write them to one (when the person grants reading and writing the
-//! project's files), and count the spinners. It adds graph nodes to materials, visual scripts,
+//! project's files), fetch them from the network (when the person grants it and lists the host),
+//! and count the spinners. It adds graph nodes to materials, visual scripts,
 //! animation states and behaviour trees, and imports `.spins` files (lines of an object's id and a
 //! speed) as the JSON map Load Spin Speeds reads.
 //!
@@ -10,6 +11,7 @@
 //! Spin tool that gives the objects the pointer clicks or drags over a Spin.
 
 use bayleaf_plugin_api::ui::{Draw, Phase, ToolEvent};
+use bayleaf_plugin_api::net::Request;
 use bayleaf_plugin_api::{Compile, Component, Ctx, Import, Object, Plugin, Value, json};
 use serde::{Deserialize, Serialize};
 
@@ -102,6 +104,28 @@ fn save_speeds(ctx: &mut Ctx<'_>, params: &Value) -> Result<Value, String> {
     let text = bayleaf_plugin_api::serde_json::to_string_pretty(&Value::Object(speeds)).map_err(|e| e.to_string())?;
     ctx.write_file(path, text.as_bytes())?;
     Ok(json!({ "saved": count, "path": path }))
+}
+
+/// `{url}`: fetches a JSON map of objects' ids to speeds from the network (when the person grants
+/// the plugin the network and lists the host) and sets them, as Load Spin Speeds does from a file.
+fn fetch_speeds(ctx: &mut Ctx<'_>, params: &Value) -> Result<Value, String> {
+    let url = params["url"].as_str().ok_or("give url: an http:// or https:// address")?;
+    let answer = ctx.fetch(&Request::get(url).header("accept", "application/json"))?;
+    if !answer.ok() {
+        return Err(format!("{url} answered {}", answer.status));
+    }
+    let speeds: Value = bayleaf_plugin_api::serde_json::from_str(answer.text()?).map_err(|e| format!("{url} gave no JSON: {e}"))?;
+    let speeds = speeds.as_object().ok_or_else(|| format!("{url} gave no map of ids to speeds"))?;
+    let mut changed = 0;
+    for (id, speed) in speeds {
+        let object = Object::parse_hex(id).map_err(|_| format!("{id} is not an object's id"))?;
+        let speed = speed_of(speed)?;
+        if let Some(spin) = ctx.get_mut::<Spin>(object) {
+            spin.speed = speed;
+            changed += 1;
+        }
+    }
+    Ok(json!({ "changed": changed }))
 }
 
 /// Imports a `.spins` file: each line an object's id and a speed (`#` starts a comment), written
@@ -223,6 +247,13 @@ pub fn plugin() -> Plugin {
             "{path}: writes every Spin's speed to a JSON file of the project, a map of objects' ids to speeds (needs writing the project's files)",
             false,
             save_speeds,
+        )
+        .command(
+            "fetchSpeeds",
+            "Fetch Spin Speeds",
+            "{url}: fetches a JSON map of objects' ids to speeds from the network and sets them (needs the network, to a host the project lists)",
+            true,
+            fetch_speeds,
         )
         .command("count", "Count Spinners", "none; returns {spinners, turned}", false, count)
         .node("pulse", Compile::material().value("value", "mix({setting:low}, {setting:high}, 0.5 + 0.5 * sin({time} * {in:rate} * 6.2831853))"))

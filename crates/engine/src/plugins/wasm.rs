@@ -1,7 +1,7 @@
 //! Plugins run isolated: their WebAssembly in a sandbox of its own (wasmi, metered with fuel and
 //! held to a memory limit), reached only through the calls of `bayleaf_plugin_api::guest`. The only
-//! ways out are reading and writing project files, which [`Files`] allows as far as the person
-//! granted. Files go through the game's files (`bayleaf_core::files`), so a web game's plugins read
+//! ways out are reading and writing project files and HTTP requests to the hosts the project lists,
+//! which [`Files`] allows as far as the person granted. Files go through the game's files (`bayleaf_core::files`), so a web game's plugins read
 //! its pack.
 
 use std::path::{Path, PathBuf};
@@ -18,6 +18,8 @@ const MEMORY_LIMIT: usize = 256 << 20;
 const FUEL_PER_CALL: u64 = 4_000_000_000;
 /// Largest answer, description or file read a call may carry.
 const MAX_BYTES: usize = 64 << 20;
+/// Largest request a plugin sends apart from its body: its method, address and headers.
+const MAX_REQUEST_HEAD: usize = 1 << 20;
 
 /// How a plugin may reach the project's files, isolated or built in.
 #[derive(Clone, Debug, Default)]
@@ -33,6 +35,8 @@ pub(crate) struct Files {
     pub confinement: Option<Confinement>,
     /// A file it may read whatever it was granted: the file its importer is importing.
     pub source: Option<String>,
+    /// How it may reach the network in this call.
+    pub net: super::net::Net,
 }
 
 /// Extensions of files a plugin may not write: the project's own file.
@@ -186,6 +190,34 @@ impl Instance {
                         -len.max(1)
                     }
                 }
+            })
+            .map_err(|e| e.to_string())?;
+        linker
+            .func_wrap("bayleaf_plugin", "fetch", |mut caller: Caller<'_, State>, at: i32, len: i32, from: i32, count: i32| -> i64 {
+                let result = (|| -> Result<Vec<u8>, String> {
+                    let memory = memory_of(&caller).ok_or("no memory")?;
+                    let len = usize::try_from(len).unwrap_or(0);
+                    if len > MAX_REQUEST_HEAD {
+                        return Err(format!("a request's address and headers take at most {} KB", MAX_REQUEST_HEAD >> 10));
+                    }
+                    let mut head = vec![0; len];
+                    memory.read(&caller, at as u32 as usize, &mut head).map_err(|_| "the request is outside its memory")?;
+                    let count = usize::try_from(count).unwrap_or(0);
+                    if count > bayleaf_plugin_api::net::MAX_SEND {
+                        return Err(format!("a request sends at most {} MB", bayleaf_plugin_api::net::MAX_SEND >> 20));
+                    }
+                    let mut body = vec![0; count];
+                    memory.read(&caller, from as u32 as usize, &mut body).map_err(|_| "the request's body is outside its memory")?;
+                    let request = bayleaf_plugin_api::net::request_from(&head, body)?;
+                    caller.data().files.net.fetch(&request).map(|answer| bayleaf_plugin_api::net::pack(&answer))
+                })();
+                let (bytes, ok) = match result {
+                    Ok(bytes) => (bytes, true),
+                    Err(why) => (why.into_bytes(), false),
+                };
+                let len = bytes.len() as i64;
+                caller.data_mut().pending = bytes;
+                if ok { len } else { -len.max(1) }
             })
             .map_err(|e| e.to_string())?;
         // What else it imports (the WebAssembly bindings a dependency brings, say) it may not use:
