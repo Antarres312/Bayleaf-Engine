@@ -127,10 +127,21 @@ pub const CATALOG: Catalog = Catalog {
             kind: "customLighting",
             label: "Custom Lighting Output",
             category: "Output",
-            description: "The colour the surface shows, worked out by the graph itself (with Main Light and Other Lights) instead of the engine's lighting.",
+            description: "The colour the surface shows, worked out by the graph itself (with the Lights nodes) instead of the engine's lighting.",
             inputs: &[PinDef::with("color", "Color", Color, PinDefault::Color([0.8, 0.8, 0.8])), number("alpha", "Opacity", Float, 1.0)],
             outputs: &[],
             settings: OUTLINE_SETTINGS,
+            unique: true,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "eachLightOutput",
+            label: "Each Light Output",
+            category: "Output",
+            description: "How one light becomes colour, worked out again for every light that reaches the pixel (the main light and the others) from what This Light gives; an Each Light Sum in the rest of the graph reads their sum. What leads into it reads This Light and the pixel, not images or the other Lights nodes. Meshes only.",
+            inputs: &[PinDef::with("color", "Color", Color, PinDefault::Color([0.0, 0.0, 0.0]))],
+            outputs: &[],
+            settings: &[],
             unique: true,
             ..NodeDef::BASE
         },
@@ -149,6 +160,37 @@ pub const CATALOG: Catalog = Catalog {
             "The light every other light gives this point, added up (facing them, past shadows).",
             &[],
             &[pin("color", "Color", Color)],
+        ),
+        node(
+            "allLights",
+            "All Lights",
+            "Lights",
+            "The light every light gives this point, main light included, added up: each one's colour times how much the surface faces it, its falloff and its shadow; and how bright that is as one number, to cut into bands.",
+            &[],
+            &[pin("color", "Color", Color), pin("strength", "Strength", Float)],
+        ),
+        node(
+            "thisLight",
+            "This Light",
+            "Lights",
+            "One light, for what leads into the Each Light Output, which runs for each light in turn: N·L (how much the surface faces it, −1 to 1), its falloff with distance and cone (0 to 1), how much of it the shadows let through (1 lit), its colour and strength, the direction towards it, and 1 when it is the main light (0 for the others).",
+            &[],
+            &[
+                pin("nDotL", "N·L", Float),
+                pin("falloff", "Falloff", Float),
+                pin("shadow", "Shadow", Float),
+                pin("color", "Color", Color),
+                pin("direction", "Direction", Vec3),
+                pin("main", "Main Light", Float),
+            ],
+        ),
+        node(
+            "eachLightSum",
+            "Each Light Sum",
+            "Lights",
+            "What the Each Light Output gives for every light reaching this point, added up; and how bright that is as one number.",
+            &[],
+            &[pin("color", "Color", Color), pin("strength", "Strength", Float)],
         ),
         node("viewDirection", "View Direction", "Inputs", "From the point towards the camera.", &[], &[pin("direction", "Direction", Vec3)]),
         node(
@@ -473,7 +515,8 @@ pub struct CompiledMaterial {
     pub animated: bool,
     /// An outline around the shape.
     pub outline: Option<Outline>,
-    /// Reads the 3D lights (Main Light, Other Lights), which sprites do not take.
+    /// Reads the 3D lights (Main Light, Other Lights, All Lights, Each Light Sum), which sprites do
+    /// not take.
     pub lights: bool,
     /// The numbers and colours set in the graph, which the shader reads from `material_values`
     /// (each in its own slot), so changing one needs no new shader: only these differ.
@@ -509,7 +552,7 @@ impl CompiledMaterial {
     /// Whether the 2D path can draw this material on sprites, and why not.
     pub fn in_2d(&self) -> Result<(), String> {
         if self.lights {
-            return Err("its Main Light or Other Lights node reads the 3D lights, which sprites do not take (they take the light of Lights 2D)".to_owned());
+            return Err("its Main Light, Other Lights, All Lights or Each Light Sum node reads the 3D lights, which sprites do not take (they take the light of Lights 2D)".to_owned());
         }
         Ok(())
     }
@@ -531,11 +574,34 @@ struct Compiler<'g> {
     sampled: std::collections::HashSet<u32>,
     done: HashMap<(u32, &'static str), Code>,
     animated: bool,
-    /// Reads Main Light or Other Lights, so the shader works them out first.
+    /// Reads Main Light, Other Lights, All Lights or Each Light Sum, so the shader works them out first.
     uses_lights: bool,
+    /// Reads Each Light Sum: the sum of what the Each Light Output gives for each light.
+    reads_each_light: bool,
     /// The numbers and colours set in the graph, read from `material_values`.
     values: Vec<[f32; 4]>,
+    /// Which part of the graph is being compiled: the surface, or what leads into the Each Light
+    /// Output, which the shader runs once for each light.
+    part: Part,
 }
+
+/// A part of a material graph, compiled into a function of its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Part {
+    /// What leads into the Material Output or Custom Lighting Output: `surface`, run once a pixel.
+    Surface,
+    /// What leads into the Each Light Output: `bl_each_light`, run for each light in the light loop.
+    EachLight,
+}
+
+/// The per-light function of a material without an Each Light Output: it gives no light, and the
+/// light loop does not call it. Every surface a mesh shader draws with ends with it (the compiled
+/// ones write their own).
+pub const NO_EACH_LIGHT: &str = "const EACH_LIGHT: bool = false;
+fn bl_each_light(s: SurfaceIn, light: LightIn) -> vec3<f32> {
+    return vec3<f32>(0.0);
+}
+";
 
 /// Compiles a material graph. Problems name the node they are on.
 pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
@@ -557,7 +623,9 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
         done: HashMap::new(),
         animated: false,
         uses_lights: false,
+        reads_each_light: false,
         values: Vec::new(),
+        part: Part::Surface,
     };
     let mut problems = Vec::new();
     let mut fields = Vec::new();
@@ -576,6 +644,7 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
     if !problems.is_empty() {
         return Err(problems);
     }
+    let each_light = each_light(graph, &mut compiler)?;
     if custom {
         let (color, alpha) = (fields[0].clone(), fields[1].clone());
         fields = vec!["vec3<f32>(0.0)".to_owned(), "0.0".to_owned(), "1.0".to_owned(), color, alpha];
@@ -613,6 +682,7 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
     }
     let _ = writeln!(surface, "    return Surface({});\n}}", fields.join(", "));
     let (outline_color, outline_width) = outline.map_or(([0.0; 3], 0.0), |o| (o.color, o.width));
+    surface.push_str(&each_light);
     let _ = writeln!(surface, "const USES_LIGHTS: bool = {};", compiler.uses_lights);
     let _ = writeln!(surface, "const CUSTOM_LIGHTING: bool = {custom};");
     let _ = writeln!(surface, "const OUTLINE: vec4<f32> = vec4<f32>({}, {});", vec_lit(outline_color), lit(outline_width));
@@ -636,6 +706,71 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
         values: compiler.values,
         values_key,
     })
+}
+
+/// The per-light function: what leads into the graph's Each Light Output as `bl_each_light`, or
+/// [`NO_EACH_LIGHT`] without one. Compiled after the surface, with its numbers and colours in the
+/// same values; it may read only what is there for each light (This Light) and the pixel.
+fn each_light(graph: &Graph, surface: &mut Compiler<'_>) -> Result<String, Vec<Problem>> {
+    let outputs: Vec<u32> = graph.nodes.iter().filter(|n| n.kind == "eachLightOutput").map(|n| n.id).collect();
+    let output = match outputs.as_slice() {
+        [] => {
+            if let Some(sum) = graph.nodes.iter().find(|n| n.kind == "eachLightSum").filter(|_| surface.reads_each_light) {
+                return Err(vec![problem(sum.id, "add an Each Light Output: Each Light Sum adds up what it gives for each light")]);
+            }
+            return Ok(NO_EACH_LIGHT.to_owned());
+        }
+        [one] => *one,
+        [_, second, ..] => return Err(vec![problem(*second, "a material has one Each Light Output: remove this one")]),
+    };
+    if !surface.reads_each_light {
+        return Err(vec![problem(
+            output,
+            "nothing reads this Each Light Output: link an Each Light Sum into the material's output to show the sum of what it gives",
+        )]);
+    }
+    let mut part = Compiler {
+        graph,
+        lines: Vec::new(),
+        textures: Vec::new(),
+        sampled: Default::default(),
+        done: HashMap::new(),
+        animated: false,
+        uses_lights: false,
+        reads_each_light: false,
+        values: std::mem::take(&mut surface.values),
+        part: Part::EachLight,
+    };
+    let color = part.input_as(output, "color", Ty::V);
+    surface.values = std::mem::take(&mut part.values);
+    surface.animated |= part.animated;
+    let color = color.map_err(|p| vec![p])?;
+    let mut code = String::from("const EACH_LIGHT: bool = true;\nfn bl_each_light(s: SurfaceIn, light: LightIn) -> vec3<f32> {\n");
+    for line in &part.lines {
+        let _ = writeln!(code, "    {line}");
+    }
+    let _ = writeln!(code, "    return {color};\n}}");
+    Ok(code)
+}
+
+/// Why a node cannot be in `part` of the graph, if it cannot.
+fn refused_in(part: Part, kind: &str, label: &str) -> Option<String> {
+    match (part, kind) {
+        (Part::Surface, "thisLight") => Some(
+            "This Light gives one light at a time, so it only works in what leads into the Each Light Output; read the sum of what that gives with Each Light Sum"
+                .to_owned(),
+        ),
+        (Part::EachLight, "texture") => Some(
+            "an Image cannot lead into the Each Light Output, which runs once for each light; read images in the rest of the graph".to_owned(),
+        ),
+        (Part::EachLight, "mainLight" | "otherLights" | "allLights") => Some(format!(
+            "{label} cannot lead into the Each Light Output, which runs once for each light; use This Light's outputs there"
+        )),
+        (Part::EachLight, "eachLightSum") => {
+            Some("Each Light Sum cannot lead into the Each Light Output: it adds up what that output gives".to_owned())
+        }
+        _ => None,
+    }
 }
 
 /// Widest outline, in world units.
@@ -787,6 +922,9 @@ impl Compiler<'_> {
         if let Some(done) = self.done.get(&(node, pin_def.name)) {
             return Ok(done.clone());
         }
+        if let Some(why) = refused_in(self.part, &n.kind, def.label) {
+            return Err(problem(node, &why));
+        }
         let name = |p: &str| format!("n{node}_{p}");
         let (code, ty): Code = match n.kind.as_str() {
             "number" => (self.number(self.graph.value(node, "value").and_then(bayleaf_graph::as_f32).unwrap_or(1.0)), Ty::F),
@@ -925,6 +1063,22 @@ impl Compiler<'_> {
                 self.uses_lights = true;
                 ("s.other_light".to_owned(), Ty::V)
             }
+            "allLights" | "eachLightSum" => {
+                self.uses_lights = true;
+                let field = if n.kind == "allLights" { "s.all_light" } else { "s.each_light" };
+                if n.kind == "eachLightSum" {
+                    self.reads_each_light = true;
+                }
+                if pin == "strength" { (format!("dot({field}, vec3<f32>(0.2126, 0.7152, 0.0722))"), Ty::F) } else { (field.to_owned(), Ty::V) }
+            }
+            "thisLight" => match pin {
+                "nDotL" => ("light.n_dot_l".to_owned(), Ty::F),
+                "falloff" => ("light.falloff".to_owned(), Ty::F),
+                "shadow" => ("light.shadow".to_owned(), Ty::F),
+                "color" => ("light.color".to_owned(), Ty::V),
+                "direction" => ("light.direction".to_owned(), Ty::V),
+                _ => ("light.main".to_owned(), Ty::F),
+            },
             "viewDirection" => ("s.view".to_owned(), Ty::V),
             "screenPosition" => ("vec3<f32>(s.screen, 0.0)".to_owned(), Ty::V),
             "dot" => {

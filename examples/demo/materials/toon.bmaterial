@@ -14,10 +14,19 @@
     { "id": 6, "kind": "multiply", "position": [1200.0, 0.0] },
     { "id": 9, "kind": "objectColor", "position": [960.0, 300.0] },
     { "id": 10, "kind": "multiply", "position": [1440.0, 80.0] },
-    { "id": 11, "kind": "otherLights", "position": [960.0, 440.0] },
-    { "id": 12, "kind": "multiply", "position": [1200.0, 400.0], "values": { "b": 0.5 } },
+    { "id": 11, "kind": "eachLightSum", "position": [960.0, 440.0] },
+    { "id": 12, "kind": "multiply", "position": [1200.0, 400.0], "values": { "b": 0.8 } },
     { "id": 13, "kind": "multiply", "position": [1440.0, 400.0] },
-    { "id": 14, "kind": "add", "position": [1560.0, 240.0] }
+    { "id": 14, "kind": "add", "position": [1560.0, 240.0] },
+    { "id": 16, "kind": "eachLightOutput", "position": [1440.0, 720.0] },
+    { "id": 17, "kind": "thisLight", "position": [0.0, 720.0] },
+    { "id": 18, "kind": "clamp", "position": [240.0, 640.0] },
+    { "id": 19, "kind": "multiply", "position": [480.0, 640.0] },
+    { "id": 20, "kind": "posterize", "position": [720.0, 640.0], "values": { "steps": 3.0 } },
+    { "id": 21, "kind": "oneMinus", "position": [720.0, 800.0] },
+    { "id": 22, "kind": "multiply", "position": [960.0, 680.0] },
+    { "id": 23, "kind": "multiply", "position": [960.0, 880.0] },
+    { "id": 24, "kind": "multiply", "position": [1200.0, 760.0] }
   ],
   "links": [
     { "from": { "node": 3, "pin": "normal" }, "to": { "node": 4, "pin": "a" } },
@@ -35,6 +44,18 @@
     { "from": { "node": 9, "pin": "color" }, "to": { "node": 13, "pin": "b" } },
     { "from": { "node": 10, "pin": "result" }, "to": { "node": 14, "pin": "a" } },
     { "from": { "node": 13, "pin": "result" }, "to": { "node": 14, "pin": "b" } },
-    { "from": { "node": 14, "pin": "result" }, "to": { "node": 1, "pin": "color" } }
+    { "from": { "node": 14, "pin": "result" }, "to": { "node": 1, "pin": "color" } },
+    { "from": { "node": 17, "pin": "nDotL" }, "to": { "node": 18, "pin": "value" } },
+    { "from": { "node": 18, "pin": "result" }, "to": { "node": 19, "pin": "a" } },
+    { "from": { "node": 17, "pin": "shadow" }, "to": { "node": 19, "pin": "b" } },
+    { "from": { "node": 19, "pin": "result" }, "to": { "node": 20, "pin": "value" } },
+    { "from": { "node": 17, "pin": "main" }, "to": { "node": 21, "pin": "value" } },
+    { "from": { "node": 20, "pin": "result" }, "to": { "node": 22, "pin": "a" } },
+    { "from": { "node": 21, "pin": "result" }, "to": { "node": 22, "pin": "b" } },
+    { "from": { "node": 17, "pin": "color" }, "to": { "node": 23, "pin": "a" } },
+    { "from": { "node": 17, "pin": "falloff" }, "to": { "node": 23, "pin": "b" } },
+    { "from": { "node": 23, "pin": "result" }, "to": { "node": 24, "pin": "a" } },
+    { "from": { "node": 22, "pin": "result" }, "to": { "node": 24, "pin": "b" } },
+    { "from": { "node": 24, "pin": "result" }, "to": { "node": 16, "pin": "color" } }
   ]
 }
