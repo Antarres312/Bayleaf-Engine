@@ -1225,11 +1225,11 @@ pub fn skeleton_lines(scene: &Scene, id: StableId, time: f32, assets: &mut dyn A
     (!lines.is_empty()).then_some(lines)
 }
 
-/// Every object's world matrix in hierarchy order, as [`Scene::world_matrices`] gives them, with
-/// each object that follows a joint (Follow Joint) and the objects under it placed on that joint of
+/// Every drawn object's world matrix in hierarchy order, as [`Scene::shown_world_matrices`] gives
+/// them (without what is switched off, or turned off by a cutscene), with each object that follows a joint (Follow Joint) and the objects under it placed on that joint of
 /// its parent's model as the model stands now.
 pub fn followed_worlds(scene: &Scene, time: f32, assets: &mut dyn AssetSource) -> Vec<(StableId, DMat4)> {
-    let worlds = scene.world_matrices();
+    let worlds = scene.shown_world_matrices();
     if !worlds.iter().any(|(id, _)| scene.get::<FollowJoint>(*id).is_some()) {
         return worlds;
     }
@@ -1317,7 +1317,7 @@ fn frame_post(scene: &Scene, options: &FrameOptions, assets: &mut dyn AssetSourc
     let path = camera.or_else(|| Some(scene.settings().post_processing.clone()).filter(|p| !p.is_empty()));
     let mut post = path.and_then(|p| settings_of(&p, assets)).unwrap_or_default();
     let mut areas: Vec<(i32, f32, String)> = scene
-        .world_matrices()
+        .active_world_matrices()
         .into_iter()
         .filter_map(|(id, world)| {
             let area = scene.get::<bayleaf_scene::components::EffectsArea>(id).filter(|a| !a.post_processing.is_empty())?;
@@ -1587,8 +1587,8 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     let mut still = std::collections::HashMap::new();
     // Cameras that draw into pictures, in hierarchy order.
     let mut picture_cameras = Vec::new();
-    // What a cutscene turned off is not drawn.
-    for (id, scene_world) in followed_worlds(scene, options.time, assets).into_iter().filter(|(id, _)| scene.is_shown(*id)) {
+    // What is switched off, or a cutscene turned off, is not drawn.
+    for (id, scene_world) in followed_worlds(scene, options.time, assets) {
         let world = camera.relative(scene_world);
         if let Some(decal) = scene.get::<Decal>(id) {
             decals.push(crate::decal::Placed { id, world: scene_world, decal });
@@ -1961,24 +1961,24 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
 }
 
 /// The camera object the game shows: the one a cutscene cut to ([`Scene::live_camera`]), else the
-/// first camera object in hierarchy order that does not draw into a Camera Picture, if the scene
+/// first camera object switched on, in hierarchy order, that does not draw into a Camera Picture, if the scene
 /// has one.
 pub fn camera_object(scene: &Scene) -> Option<StableId> {
     if let Some(live) = scene.live_camera().filter(|live| scene.get::<Camera>(live.camera).is_some()) {
         return Some(live.camera);
     }
-    scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| bayleaf_scene::components::screen_camera(scene, *id))
+    scene.active_world_matrices().into_iter().map(|(id, _)| id).find(|id| bayleaf_scene::components::screen_camera(scene, *id))
 }
 
 /// The view the game shows: a cutscene's camera (part of the way from the camera before while a
-/// blend runs), else the first camera object's in hierarchy order that does not draw into a Camera
+/// blend runs), else the first camera object's switched on, in hierarchy order, that does not draw into a Camera
 /// Picture, if the scene has one.
 pub fn scene_camera(scene: &Scene, viewport: Viewport) -> Option<CameraView> {
     if let Some(view) = scene.live_camera().and_then(|live| live_view(scene, live, viewport)) {
         return Some(view);
     }
     scene
-        .world_matrices()
+        .active_world_matrices()
         .into_iter()
         .filter(|(id, _)| bayleaf_scene::components::screen_camera(scene, *id))
         .find_map(|(id, world)| scene.get::<Camera>(id).map(|camera| CameraView::from_camera(world, camera, viewport)))

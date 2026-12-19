@@ -508,6 +508,8 @@ pub enum Request {
     SetField { by: StableId, object: StableId, component: &'static str, field: String, value: [f32; 3] },
     /// Put an object on a layer, 0 to 31.
     SetLayer { by: StableId, object: StableId, layer: u8 },
+    /// Switch an object on or off (its Active component).
+    SetActive { by: StableId, object: StableId, active: bool },
     /// Show another image (relative to the project folder; `/` between folders; empty for none) on
     /// the object's Sprite, all of it; an exported game's packed image shows from its sheet.
     SpriteImage { by: StableId, object: StableId, image: String },
@@ -867,6 +869,16 @@ pub const PACK_LOADED_MESSAGE: &str = "packLoaded";
 /// The message every script gets after a save is loaded (value 0).
 pub const LOADED_MESSAGE: &str = "gameLoaded";
 
+/// The message an object's scripts get when the object comes on in the world during play (it, or
+/// an object above it, was switched on), before its next update (value 0). Scripts of an object
+/// that is off when play starts wait: they run their init and start when it first comes on, then
+/// get this.
+pub const ACTIVATED_MESSAGE: &str = "activated";
+
+/// The message an object's scripts get when the object goes off in the world during play, at the
+/// start of the next step (value 0): the last call they get until it comes on again.
+pub const DEACTIVATED_MESSAGE: &str = "deactivated";
+
 /// The state shared by every script of a play session.
 pub type SharedState = Arc<std::sync::Mutex<GameState>>;
 
@@ -1025,6 +1037,9 @@ struct Message {
     script: Option<usize>,
     /// The component an event happened on, when this is a subscriber's copy of it.
     from: Option<(StableId, usize)>,
+    /// It reaches the object's scripts also while the object is off in the world: the
+    /// [`DEACTIVATED_MESSAGE`] it gets as it goes off.
+    to_off: bool,
 }
 
 /// A script's subscription to an event of another component: when `event` happens on `publisher`
@@ -1061,6 +1076,11 @@ struct Layout {
     shapes: Vec<Option<ShapeSpec>>,
     /// Each object's layer.
     layers: Vec<u8>,
+    /// Whether each object itself is switched on (its Active component), and whether it is on in
+    /// the world: it and every object above it switched on. Only objects on in the world run their
+    /// scripts and meet rays and areas.
+    active: Vec<bool>,
+    on: Vec<bool>,
 }
 
 impl Layout {
@@ -1084,15 +1104,29 @@ impl Layout {
             by_name.entry(Arc::clone(name)).or_insert(i);
         }
         let index: bayleaf_core::hash::IdMap<StableId, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        let parents: Vec<Option<usize>> = ids.iter().map(|id| scene.parent(*id).and_then(|p| index.get(&p).copied())).collect();
+        let active: Vec<bool> = ids.iter().map(|id| scene.is_active_self(*id)).collect();
+        // Parents come before their children, so each parent's answer is there first.
+        let mut on: Vec<bool> = Vec::with_capacity(ids.len());
+        for (i, own) in active.iter().enumerate() {
+            let above = parents[i].and_then(|p| on.get(p).copied()).unwrap_or(true);
+            on.push(*own && above);
+        }
+        let on_at = |i: usize| on.get(i).copied().unwrap_or(true);
         Self {
             structure: scene.structure(),
             keys: ids.iter().map(|id| scene.key(*id)).collect(),
-            parents: ids.iter().map(|id| scene.parent(*id).and_then(|p| index.get(&p).copied())).collect(),
+            parents,
             index,
             by_name,
             names,
             kinds: ids.iter().map(|id| object_kinds(scene, *id)).collect(),
-            players: ids.iter().copied().filter(|id| scene.get::<bayleaf_scene::components::PlayerControl>(*id).is_some()).collect(),
+            players: ids
+                .iter()
+                .enumerate()
+                .filter(|(i, id)| on_at(*i) && scene.get::<bayleaf_scene::components::PlayerControl>(**id).is_some())
+                .map(|(_, id)| *id)
+                .collect(),
             script_names: ids
                 .iter()
                 .map(|id| {
@@ -1102,9 +1136,12 @@ impl Layout {
                         .unwrap_or_default()
                 })
                 .collect(),
-            shapes: ids.iter().map(|id| shape_spec(scene, *id, files)).collect(),
+            // What is off in the world has no shape for rays and areas to meet.
+            shapes: ids.iter().enumerate().map(|(i, id)| if on_at(i) { shape_spec(scene, *id, files) } else { None }).collect(),
             layers: ids.iter().map(|id| bayleaf_scene::components::Layer::of(scene, *id)).collect(),
             ids,
+            active,
+            on,
         }
     }
 }
@@ -1268,6 +1305,12 @@ impl WorldView {
         hits
     }
 
+    /// Whether the object at `index` is switched on itself (`own`), or on in the world: it and every
+    /// object above it switched on.
+    fn active(&self, index: usize, own: bool) -> bool {
+        self.layout().and_then(|l| if own { l.active.get(index) } else { l.on.get(index) }).copied().unwrap_or(true)
+    }
+
     /// The layer of the object at `index`.
     fn layer(&self, index: usize) -> u8 {
         self.layout().and_then(|l| l.layers.get(index)).copied().unwrap_or(0)
@@ -1289,6 +1332,12 @@ impl WorldView {
             .flat_map(|l| l.kinds.iter().enumerate())
             .filter(move |(_, kinds)| !key.is_empty() && kinds.contains(&key))
             .map(|(i, _)| i as i32 + 1)
+    }
+
+    /// Whether the object `id` is on in the world (as the step began); an object the view does not
+    /// hold counts as on.
+    fn is_on(&self, id: StableId) -> bool {
+        self.layout().and_then(|l| l.on.get(*l.index.get(&id)?).copied()).unwrap_or(true)
     }
 
     fn handle_of(&self, id: StableId) -> i32 {

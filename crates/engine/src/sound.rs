@@ -223,19 +223,28 @@ mod imp {
     }
 
     /// Starts the Audio Sources that play on start: the whole scene's (`roots` `None`), or those of
-    /// objects under `roots`. Returns what could not play.
+    /// objects under `roots`. One off in the world waits, and starts when its object comes on.
+    /// Returns what could not play.
     pub(crate) fn start_sources(session: &mut Session, roots: Option<&[StableId]>) -> Vec<crate::Message> {
         if !crate::modules::is_on(session, "audio") {
             return Vec::new();
         }
-        let starting: Vec<StableId> = session
+        let (starting, waiting): (Vec<StableId>, Vec<StableId>) = session
             .scene
             .world_matrices()
             .into_iter()
             .map(|(id, _)| id)
             .filter(|id| roots.is_none_or(|roots| roots.iter().any(|r| r == id || session.scene.is_inside(*id, *r))))
             .filter(|id| session.scene.get::<AudioSource>(*id).is_some_and(|s| s.play_on_start && !s.clip.is_empty()))
-            .collect();
+            .partition(|id| session.scene.is_active(*id));
+        if let Some(play) = session.play.as_mut() {
+            play.sounds_waiting.extend(waiting);
+        }
+        start_now(session, starting)
+    }
+
+    /// Plays the sounds of these objects' Audio Sources; returns what could not play.
+    fn start_now(session: &mut Session, starting: Vec<StableId>) -> Vec<crate::Message> {
         let mut problems = Vec::new();
         for id in starting {
             if let Err(why) = play_object(session, id) {
@@ -247,13 +256,23 @@ mod imp {
     }
 
     /// Moves the listener (the first camera) and the sounds of objects, drops the sounds of objects
-    /// that are gone, gives the groups what the Sound Areas around the listener do to them, and,
-    /// where play is silent, moves the sounds on by `seconds`.
+    /// that are gone or off in the world, starts those waiting for their object to come on, gives
+    /// the groups what the Sound Areas around the listener do to them, and, where play is silent,
+    /// moves the sounds on by `seconds`.
     pub(crate) fn update(session: &mut Session, seconds: f64) {
+        let Some(play) = session.play.as_mut() else { return };
+        if !play.sounds_waiting.is_empty() {
+            let came_on: Vec<StableId> = play.sounds_waiting.iter().copied().filter(|id| session.scene.is_active(*id)).collect();
+            play.sounds_waiting.retain(|id| session.scene.contains(*id) && !came_on.contains(id));
+            for problem in start_now(session, came_on) {
+                session.say(crate::Level::Error, problem);
+            }
+        }
         let Some(play) = session.play.as_ref() else { return };
         let Some(audio) = play.audio.as_ref() else { return };
         let scene = &session.scene;
-        let matrices = scene.world_matrices();
+        // Only what is on in the world is heard, hears or changes the sound around it.
+        let matrices = scene.active_world_matrices();
         // The camera the game shows hears: a cutscene's, else the first.
         let live = bayleaf_render::camera_object(scene).and_then(|id| scene.world_matrix(id));
         let listener = live
@@ -261,7 +280,8 @@ mod imp {
             .map_or_else(Listener::default, |m| Listener { at: m.w_axis.truncate(), right: m.x_axis.truncate() });
         let owners: Vec<StableId> = audio.with(|mixer| mixer.voices().iter().filter_map(|v| v.owner).collect());
         let places: HashMap<StableId, DVec3> = matrices.iter().filter(|(id, _)| owners.contains(id)).map(|(id, m)| (*id, m.w_axis.truncate())).collect();
-        audio.with(|mixer| mixer.place(listener, &places, |id| !scene.contains(id)));
+        let on: std::collections::HashSet<StableId> = matrices.iter().map(|(id, _)| *id).collect();
+        audio.with(|mixer| mixer.place(listener, &places, |id| !on.contains(&id)));
         let areas: Vec<(AreaEffect, f32)> = matrices
             .iter()
             .filter_map(|(id, m)| scene.get::<SoundArea>(*id).map(|area| (area_effect(area), area_reach(area, *m, listener.at))))

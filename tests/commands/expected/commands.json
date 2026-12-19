@@ -88,7 +88,7 @@
     "label": "List Objects",
     "menu": "",
     "shortcut": "",
-    "params": "none; returns the object tree",
+    "params": "none; returns the object tree: {id, name, children}, and active: false on an object switched off",
     "prompt": "none",
     "enabled": true
   },
@@ -223,7 +223,7 @@
     "label": "Inspect Object",
     "menu": "",
     "shortcut": "",
-    "params": "{id}; returns {id, parent, children, components}",
+    "params": "{id}; returns {id, parent, children, active: its own switch, activeInWorld: it and every object above it switched on, components}",
     "prompt": "selectedObject",
     "enabled": true
   },
@@ -3019,6 +3019,15 @@
     "menu": "",
     "shortcut": "",
     "params": "{ids: [id], layer: name | number}: puts the objects on a layer of the project (Project Settings > Layers; 0 \"Default\", 1 \"Player\", 2 \"Triggers\", others as the project names them, by name or number 0 to 31). Physics meets only the layers the project's table says meet, and queries take the layers they look on. On Default an object needs no layer component, and it loses its own",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "scene.object.setActive",
+    "label": "Set Active",
+    "menu": "",
+    "shortcut": "",
+    "params": "{ids: [id], active: true | false}: switches the objects on or off, as one undo step. An object switched off, and everything under it, is left out of the game: it is not drawn or heard, has no physics body, is not met by rays and areas, navigation and behaviour trees skip it, and its scripts wait (they get the message \"deactivated\" as it goes off and \"activated\" as it comes back). scene.object.inspect says {active, activeInWorld}. While the game plays it lasts until play stops. Returns {changed: how many objects' own switch changed}",
     "prompt": "none",
     "enabled": true
   },

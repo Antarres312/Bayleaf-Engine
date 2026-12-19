@@ -5,9 +5,9 @@ use bayleaf_core::math::DMat4;
 use bayleaf_scene::Scene;
 use bayleaf_scene::components::{GameRules, PlayerControl, PlayerStart, Transform};
 
-/// The scene's Game Rules: those of the first object in the hierarchy that has them.
+/// The scene's Game Rules: those of the first object switched on in the hierarchy that has them.
 pub fn rules(scene: &Scene) -> Option<GameRules> {
-    scene.world_matrices().into_iter().find_map(|(id, _)| scene.get::<GameRules>(id).cloned())
+    scene.active_world_matrices().into_iter().find_map(|(id, _)| scene.get::<GameRules>(id).cloned())
 }
 
 /// Objects with Player Control, in hierarchy order.
@@ -15,9 +15,9 @@ pub fn players(scene: &Scene) -> Vec<StableId> {
     scene.world_matrices().into_iter().map(|(id, _)| id).filter(|id| scene.get::<PlayerControl>(*id).is_some()).collect()
 }
 
-/// The first Player Start's world matrix, else the world's centre.
+/// The first Player Start switched on: its world matrix, else the world's centre.
 pub fn start(scene: &Scene) -> DMat4 {
-    scene.world_matrices().into_iter().find(|(id, _)| scene.get::<PlayerStart>(*id).is_some()).map_or(DMat4::IDENTITY, |(_, m)| m)
+    scene.active_world_matrices().into_iter().find(|(id, _)| scene.get::<PlayerStart>(*id).is_some()).map_or(DMat4::IDENTITY, |(_, m)| m)
 }
 
 /// The local transform that puts `object` at the Player Start, keeping its own scale.

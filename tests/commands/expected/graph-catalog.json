@@ -5439,6 +5439,38 @@
         },
         {
           "category": "Events",
+          "description": "Runs when this object comes on in the world during play (it, or an object above it, was switched on), before its next update. An object off when play starts runs On Start when it first comes on, then this.",
+          "inputs": [],
+          "kind": "activated",
+          "label": "On Activated",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Events",
+          "description": "Runs when this object goes off in the world during play (it, or an object above it, was switched off), at the start of the next step: the last thing its scripts do until it comes on again.",
+          "inputs": [],
+          "kind": "deactivated",
+          "label": "On Deactivated",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Events",
           "description": "Runs when a save was loaded, after the objects took the state it kept, in every script.",
           "inputs": [],
           "kind": "gameLoaded",
@@ -7291,6 +7323,65 @@
               "label": "Layer Number",
               "name": "number",
               "type": "int"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Object",
+          "description": "Whether the linked object (else this object) is switched on itself, and whether it is on in the world: it and every object above it switched on, as the step began. Only objects on in the world are drawn, have physics and run their scripts.",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
+          "kind": "activeOf",
+          "label": "Is Active",
+          "outputs": [
+            {
+              "label": "Active",
+              "name": "active",
+              "type": "bool"
+            },
+            {
+              "label": "Active in World",
+              "name": "inWorld",
+              "type": "bool"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Actions",
+          "description": "Switches the linked object (else this object) on or off after this step, and everything under it with it. An object switched off is not drawn or heard, has no physics and its scripts wait; one switched on again starts its scripts (they get On Activated). Link an object that is off (from Find Object, or an object property) to switch it on.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Active",
+              "name": "active",
+              "type": "bool"
+            }
+          ],
+          "kind": "setActive",
+          "label": "Set Active",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
             }
           ],
           "settings": [],

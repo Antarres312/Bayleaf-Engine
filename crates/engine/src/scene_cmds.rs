@@ -85,7 +85,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "List Objects",
             menu: "",
             shortcut: "",
-            params: "none; returns the object tree",
+            params: "none; returns the object tree: {id, name, children}, and active: false on an object switched off",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -250,7 +250,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Inspect Object",
             menu: "",
             shortcut: "",
-            params: "{id}; returns {id, parent, children, components}",
+            params: "{id}; returns {id, parent, children, active: its own switch, activeInWorld: it and every object above it switched on, components}",
             prompt: Prompt::SelectedObject,
             mutates: Mutates::No,
             enabled: always,
@@ -681,7 +681,7 @@ fn overlay_lines(
         Some((hi - lo, (lo + hi) * 0.5))
     };
     let mut lines = Vec::new();
-    for (id, world) in scene.world_matrices() {
+    for (id, world) in scene.active_world_matrices() {
         if let Some(wire) = collider_wire(scene, id, world, &mut model_box) {
             lines.extend(wire.overlay_lines(origin, if wire.trigger { TRIGGER_COLOR } else { COLLIDER_COLOR }, 2.0));
         }
@@ -708,7 +708,7 @@ fn particles_at(session: &Session, time: f64) -> bayleaf_particles::Particles {
 
 /// Whether any object shows an interface.
 fn has_interfaces(scene: &Scene) -> bool {
-    scene.world_matrices().into_iter().any(|(id, _)| scene.get::<bayleaf_scene::components::Interface>(id).is_some_and(|c| !c.layout.is_empty()))
+    scene.active_world_matrices().into_iter().any(|(id, _)| scene.get::<bayleaf_scene::components::Interface>(id).is_some_and(|c| !c.layout.is_empty()))
 }
 
 /// Lays `layer` (premultiplied RGBA) over `pixels` (RGBA) of the same size.
@@ -746,8 +746,19 @@ fn scene_document(session: &mut Session, params: &Value) -> Result<Value, Comman
     Ok(json!({ "path": session.scene_path, "dirty": session.dirty, "scene": session.scene.to_doc() }))
 }
 
+/// The objects under `parent` and theirs; an object switched off says `"active": false`.
 fn tree(scene: &Scene, parent: Option<StableId>) -> Vec<Value> {
-    scene.children(parent).iter().map(|id| json!({ "id": id, "name": scene.name(*id), "children": tree(scene, Some(*id)) })).collect()
+    scene
+        .children(parent)
+        .iter()
+        .map(|id| {
+            let mut node = json!({ "id": id, "name": scene.name(*id), "children": tree(scene, Some(*id)) });
+            if !scene.is_active_self(*id) {
+                node["active"] = json!(false);
+            }
+            node
+        })
+        .collect()
 }
 
 fn scene_objects(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
@@ -859,7 +870,14 @@ fn object_inspect(session: &mut Session, params: &Value) -> Result<Value, Comman
     let p: IdParams = parse(params)?;
     let scene = &session.scene;
     let components: serde_json::Map<String, Value> = scene.components(p.id)?.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
-    Ok(json!({ "id": p.id, "parent": scene.parent(p.id), "children": scene.children(Some(p.id)), "components": components }))
+    Ok(json!({
+        "id": p.id,
+        "parent": scene.parent(p.id),
+        "children": scene.children(Some(p.id)),
+        "active": scene.is_active_self(p.id),
+        "activeInWorld": scene.is_active(p.id),
+        "components": components
+    }))
 }
 
 #[derive(Deserialize)]

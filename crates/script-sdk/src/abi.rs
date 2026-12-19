@@ -136,6 +136,9 @@ mod raw {
         pub fn raycast_all(args: *const f32, layers: i32, out: *mut u8, cap: i32) -> i32;
         pub fn layer_of(handle: i32) -> i32;
         pub fn layer_set(handle: i32, layer: i32) -> i32;
+        pub fn active_of(handle: i32) -> i32;
+        pub fn active_in_world(handle: i32) -> i32;
+        pub fn active_set(handle: i32, on: i32) -> i32;
         pub fn sprite_image(handle: i32, ptr: *const u8, len: usize) -> i32;
         pub fn layer_named(name_ptr: *const u8, name_len: usize) -> i32;
         pub fn layer_name(layer: i32, out: *mut u8, cap: usize) -> i32;
@@ -1185,6 +1188,15 @@ mod raw {
     }
     pub unsafe fn layer_set(handle: i32, layer: i32) -> i32 {
         plain("layer_set", &[I32(handle), I32(layer)])
+    }
+    pub unsafe fn active_of(handle: i32) -> i32 {
+        plain("active_of", &[I32(handle)])
+    }
+    pub unsafe fn active_in_world(handle: i32) -> i32 {
+        plain("active_in_world", &[I32(handle)])
+    }
+    pub unsafe fn active_set(handle: i32, on: i32) -> i32 {
+        plain("active_set", &[I32(handle), I32(on)])
     }
     pub unsafe fn sprite_image(handle: i32, ptr: *const u8, n: usize) -> i32 {
         // SAFETY: the safe wrappers pass a live slice.
@@ -2728,6 +2740,21 @@ pub(crate) fn layer_set(handle: i32, layer: u32) -> bool {
     crate::batch::sync();
     // SAFETY: plain numbers in and out.
     unsafe { raw::layer_set(handle, i32::try_from(layer).unwrap_or(-1)) != 0 }
+}
+
+/// Whether the object with `handle` is switched on itself (`own`), or on in the world: it and every
+/// object above it switched on.
+pub(crate) fn active_of(handle: i32, own: bool) -> bool {
+    crate::batch::sync();
+    // SAFETY: plain numbers in and out.
+    (unsafe { if own { raw::active_of(handle) } else { raw::active_in_world(handle) } }) != 0
+}
+
+/// Asks to switch the object with `handle` on or off after the step.
+pub(crate) fn active_set(handle: i32, on: bool) -> bool {
+    crate::batch::sync();
+    // SAFETY: plain numbers in and out.
+    unsafe { raw::active_set(handle, i32::from(on)) != 0 }
 }
 
 pub(crate) fn sprite_image(handle: i32, image: &str) -> bool {

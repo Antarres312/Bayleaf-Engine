@@ -14,6 +14,8 @@
       "id": "<id 2>"
     },
     {
+      "active": true,
+      "activeInWorld": true,
       "children": [],
       "components": {
         "mesh": {
@@ -170,7 +172,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 83
+      "version": 85
     },
     {
       "ids": [
@@ -242,6 +244,11 @@
       {
         "label": "Layer",
         "name": "layer",
+        "removable": true
+      },
+      {
+        "label": "Active",
+        "name": "active",
         "removable": true
       },
       {
@@ -626,7 +633,7 @@
             "parent": null
           }
         ],
-        "version": 83
+        "version": 85
       }
     }
   ]

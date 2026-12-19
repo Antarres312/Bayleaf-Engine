@@ -55,6 +55,8 @@
       "time": 0.5000000223517418
     },
     {
+      "active": true,
+      "activeInWorld": true,
       "children": [],
       "components": {
         "keyframeAnimation": {
@@ -107,6 +109,8 @@
       "time": 1.5000000670552254
     },
     {
+      "active": true,
+      "activeInWorld": true,
       "children": [],
       "components": {
         "keyframeAnimation": {
@@ -159,6 +163,8 @@
       "time": 2.000000089406967
     },
     {
+      "active": true,
+      "activeInWorld": true,
       "children": [],
       "components": {
         "keyframeAnimation": {
@@ -210,6 +216,8 @@
       "time": 2.000000089406967
     },
     {
+      "active": true,
+      "activeInWorld": true,
       "children": [],
       "components": {
         "keyframeAnimation": {

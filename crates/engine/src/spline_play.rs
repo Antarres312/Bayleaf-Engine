@@ -134,6 +134,8 @@ mod imp {
         state.travel.retain(|id, _| followers.iter().any(|(f, _)| f == id));
         state.starts.retain(|id, _| followers.iter().any(|(f, _)| f == id));
         let mut problems = Vec::new();
+        // One switched off waits where it is on its way, and goes on when switched on again.
+        let followers: Vec<(StableId, FollowSpline)> = followers.into_iter().filter(|(id, _)| session.scene.is_active(*id)).collect();
         for (id, settings) in followers {
             let target = if settings.spline.trim().is_empty() { session.scene.parent(id) } else { named(&session.scene, &settings.spline) };
             let curve = match target {

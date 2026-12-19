@@ -165,6 +165,8 @@
     },
     {},
     {
+      "active": true,
+      "activeInWorld": true,
       "children": [],
       "components": {
         "name": "Box",
@@ -193,6 +195,8 @@
       "time": 1.2666667122393847
     },
     {
+      "active": true,
+      "activeInWorld": true,
       "children": [],
       "components": {
         "name": "Box",

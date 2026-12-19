@@ -701,6 +701,15 @@ pub const GAME_LOADED: &str = "gameLoaded";
 /// The message every script gets (value 0) when a content pack has arrived; see [`load_pack`].
 pub const PACK_LOADED: &str = "packLoaded";
 
+/// The message an object's scripts get (value 0) when it comes on in the world during play (it, or
+/// an object above it, was switched on), before its next update. The scripts of an object that is
+/// off when play starts wait: their `init` and `start` run when it first comes on, then this.
+pub const ACTIVATED: &str = "activated";
+
+/// The message an object's scripts get (value 0) when it goes off in the world during play, at the
+/// start of the next step: the last call they get until it comes on again.
+pub const DEACTIVATED: &str = "deactivated";
+
 /// Saves the game to the slot `name` after this step, with `label` to show in a list of saves:
 /// each object with a Saved Object keeps what it says (its components, its scripts' properties, a
 /// placed copy of a prefab), and the game's and players' values. A slot of that name is saved
@@ -773,6 +782,26 @@ impl Object {
     /// Puts the object on a layer (0 to 31) after the step; false when there were too many requests.
     pub fn set_layer(self, layer: u32) -> bool {
         abi::layer_set(self.0, layer)
+    }
+
+    /// Whether the object itself is switched on, as the step began. It may still be off in the
+    /// world, under an object switched off: [`Object::active_in_world`] tells.
+    pub fn active(self) -> bool {
+        abi::active_of(self.0, true)
+    }
+
+    /// Whether the object is on in the world, as the step began: it and every object above it are
+    /// switched on. Only such objects are drawn and heard, have physics bodies, meet rays and
+    /// areas, and run their scripts.
+    pub fn active_in_world(self) -> bool {
+        abi::active_of(self.0, false)
+    }
+
+    /// Switches the object on or off after the step; everything under it goes with it. A script
+    /// can switch on an object that is off (one it found by name, or holds in an object property):
+    /// its scripts then start, and get [`ACTIVATED`]. False when there were too many requests.
+    pub fn set_active(self, on: bool) -> bool {
+        abi::active_set(self.0, on)
     }
 
     /// Shows another image on the object's Sprite after the step, all of it: a PNG or JPEG

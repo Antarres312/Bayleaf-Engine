@@ -120,6 +120,8 @@
       }
     },
     {
+      "active": true,
+      "activeInWorld": true,
       "children": [],
       "components": {
         "mesh": {
@@ -608,7 +610,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 83
+        "version": 85
       }
     }
   ]
