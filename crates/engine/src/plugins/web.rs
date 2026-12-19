@@ -165,7 +165,7 @@ pub fn need(session: &Session) -> WebNeed {
 /// What exporting the game for the web finds of its plugins.
 pub(crate) fn findings(session: &Session, need: &WebNeed) -> Vec<(Severity, String)> {
     let mut found = Vec::new();
-    for plugin in session.plugins.list().iter().filter(|p| p.entry.on) {
+    for plugin in session.plugins.list().iter().filter(|p| p.entry.on && p.listed()) {
         let Ok(manifest) = &plugin.manifest else { continue };
         let name = plugin.name();
         if let Some(off) = manifest.needs.iter().find(|m| !crate::modules::is_on(session, m)) {

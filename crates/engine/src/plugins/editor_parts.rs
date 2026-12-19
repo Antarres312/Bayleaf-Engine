@@ -238,19 +238,19 @@ fn list(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         let id = &manifest.id;
         for card in &manifest.ui.cards {
             let label = manifest.components.iter().find(|c| c.name == card.component).map(|c| c.label.clone());
-            cards.push(json!({"plugin": id, "component": manifest.key(&card.component), "label": label, "refresh": command_id(id, &card.refresh), "rows": rows_json(id, &card.rows)}));
+            cards.push(json!({"plugin": id, "component": manifest.key(&card.component), "label": label, "refresh": command_id(manifest, &card.refresh), "rows": rows_json(manifest, &card.rows)}));
         }
         for panel in &manifest.ui.panels {
             panels.push(json!({
-                "plugin": id, "name": panel.name, "title": panel.title, "refresh": command_id(id, &panel.refresh),
-                "fields": panel.fields, "rows": rows_json(id, &panel.rows),
+                "plugin": id, "name": panel.name, "title": panel.title, "refresh": command_id(manifest, &panel.refresh),
+                "fields": panel.fields, "rows": rows_json(manifest, &panel.rows),
             }));
         }
         for tool in &manifest.ui.tools {
             tools.push(json!({
                 "plugin": id, "name": tool.name, "label": tool.label, "icon": tool.icon, "hint": tool.hint,
-                "command": command_id(id, &tool.command), "component": (!tool.component.is_empty()).then(|| manifest.key(&tool.component)),
-                "hover": tool.hover, "surface": tool.surface, "options": tool.options, "rows": rows_json(id, &tool_rows(tool)),
+                "command": command_id(manifest, &tool.command), "component": (!tool.component.is_empty()).then(|| manifest.key(&tool.component)),
+                "hover": tool.hover, "surface": tool.surface, "options": tool.options, "rows": rows_json(manifest, &tool_rows(tool)),
             }));
         }
     }
@@ -261,12 +261,12 @@ fn list(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
 }
 
 /// A command's full id from a part's name for it; null for none.
-fn command_id(plugin: &str, name: &str) -> Value {
-    if name.is_empty() { Value::Null } else { json!(format!("{plugin}.{name}")) }
+fn command_id(manifest: &Manifest, name: &str) -> Value {
+    if name.is_empty() { Value::Null } else { json!(manifest.command_id(name)) }
 }
 
 /// Rows as `plugin.parts` lists them: buttons with their commands' full ids.
-fn rows_json(plugin: &str, rows: &[Row]) -> Value {
+fn rows_json(plugin: &Manifest, rows: &[Row]) -> Value {
     Value::Array(
         rows.iter()
             .map(|row| {
@@ -342,7 +342,9 @@ impl Filling<'_> {
             Row::Button { label, command, params, hint } => {
                 let mut sent = self.params.clone();
                 sent.extend(params.iter().map(|(k, v)| (k.clone(), v.clone())));
-                json!({"row": "button", "label": label, "hint": hint, "command": format!("{}.{command}", self.plugin), "params": sent})
+                let manifest = self.session.and_then(|s| s.plugins.get(self.plugin)).and_then(|p| p.manifest.as_ref().ok());
+                let id = manifest.map_or_else(|| format!("{}.{command}", self.plugin), |m| m.command_id(command));
+                json!({"row": "button", "label": label, "hint": hint, "command": id, "params": sent})
             }
             Row::Section { title, rows, closed } => json!({"row": "section", "title": title, "closed": closed, "rows": self.rows(rows)}),
         }

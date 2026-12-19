@@ -145,6 +145,7 @@ fn described(session: &Session, plugin: &super::Loaded) -> Value {
         "trusted": plugin.entry.trusted,
         "built": super::wasm_path(&project, &plugin.entry.id).is_file(),
         "builtIn": super::builtin::find(&plugin.entry.id).is_some(),
+        "module": plugin.module,
         "components": components,
         "systems": plugin.parts.systems,
         "commands": plugin.parts.commands.iter().map(|c| json!({"id": c.id, "label": c.label, "params": c.params, "changes": c.changes})).collect::<Vec<_>>(),
@@ -262,8 +263,9 @@ fn remove(session: &mut Session, params: &Value) -> Result<Value, CommandError> 
     }
     let p: P = crate::parse(params)?;
     super::follow(session);
-    if session.plugins.get(&p.id).is_none() {
-        return Err(CommandError::Failed(format!("the project has no plugin {:?}", p.id)));
+    match session.plugins.get(&p.id) {
+        None => return Err(CommandError::Failed(format!("the project has no plugin {:?}", p.id))),
+        Some(plugin) => shipped_refused(plugin)?,
     }
     write_entries(session, |list| {
         list.retain(|e| e.id != p.id);
@@ -284,6 +286,7 @@ fn set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
 fn change(session: &mut Session, p: SetParams) -> Result<(), CommandError> {
     super::follow(session);
     let plugin = session.plugins.get(&p.id).ok_or_else(|| CommandError::Failed(format!("the project has no plugin {:?}", p.id)))?;
+    shipped_refused(plugin)?;
     let manifest: Manifest = plugin.manifest.clone().map_err(|e| CommandError::Failed(format!("the plugin {} does not read: {e}", p.id)))?;
     let folder = plugin.folder.clone();
     let mut entry = plugin.entry.clone();
@@ -361,6 +364,17 @@ fn change(session: &mut Session, p: SetParams) -> Result<(), CommandError> {
     })
 }
 
+/// Refuses to change a module the engine ships as a plugin as a project's plugin.
+fn shipped_refused(plugin: &super::Loaded) -> Result<(), CommandError> {
+    match plugin.module.as_deref().and_then(crate::modules::module) {
+        Some(module) => Err(CommandError::Failed(format!(
+            "{} is the engine's {} module, built in: turn it on or off with the project's modules (project.modules.set, Project Settings > Modules)",
+            plugin.entry.id, module.name
+        ))),
+        None => Ok(()),
+    }
+}
+
 fn build_one(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -370,6 +384,7 @@ fn build_one(session: &mut Session, params: &Value) -> Result<Value, CommandErro
     let p: P = crate::parse(params)?;
     super::follow(session);
     let plugin = session.plugins.get(&p.id).ok_or_else(|| CommandError::Failed(format!("the project has no plugin {:?}", p.id)))?;
+    shipped_refused(plugin)?;
     plugin.manifest.as_ref().map_err(|e| CommandError::Failed(format!("the plugin {} does not read: {e}", p.id)))?;
     let project = session.project_dir().map(Path::to_path_buf).ok_or_else(|| CommandError::Said(crate::msg!("open a project first")))?;
     let folder = session.allowed(&plugin.folder, Access::Read)?;
@@ -390,7 +405,7 @@ pub(crate) fn builtin_sources(session: &Session, all_on: bool) -> Vec<build::Sou
         .plugins
         .list()
         .iter()
-        .filter(|p| p.entry.on && (all_on || p.entry.mode == Mode::Builtin))
+        .filter(|p| p.entry.on && p.listed() && (all_on || p.entry.mode == Mode::Builtin))
         .filter_map(|p| Some(build::Source { id: p.entry.id.clone(), folder: p.folder.clone(), version: p.manifest.as_ref().ok()?.version.clone() }))
         .collect()
 }

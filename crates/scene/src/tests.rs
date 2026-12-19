@@ -999,3 +999,24 @@ fn a_plugin_component_of_a_registered_type_is_stored_as_that_type() {
     assert_eq!(again.get::<Spin>(a), Some(&Spin { speed: 3.0 }));
     assert!(scene.set_component(a, key, json!({"speed": "fast"})).is_err(), "a value of the wrong shape is refused");
 }
+
+#[test]
+fn a_claimed_key_is_one_name_none_of_the_scenes_own_components_has() {
+    #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(default)]
+    struct Ground {
+        size: f64,
+    }
+    let kind = |key: &'static str| crate::registry::ComponentKind::of_value::<Ground>(key, "Ground", "");
+    for taken in ["transform", "mesh", "a.b.c", "Ground", ""] {
+        assert!(crate::registry::register_claimed(kind(taken)).is_err(), "{taken:?}");
+    }
+    crate::registry::register_claimed(kind("testClaimedGround")).unwrap();
+    let mut scene = Scene::new();
+    let a = scene.create_object(None, "A").unwrap();
+    scene.add_component(a, "testClaimedGround").unwrap();
+    scene.set_component(a, "testClaimedGround", json!({"size": 3.0})).unwrap();
+    assert_eq!(scene.component(a, "testClaimedGround").unwrap(), json!({"size": 3.0}), "stored as its type, by its claimed key");
+    crate::registry::unregister_native("testClaimedGround");
+    assert!(Scene::new().registry().find("testClaimedGround").is_none(), "taken away for scenes made after");
+}

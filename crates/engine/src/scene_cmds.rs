@@ -748,7 +748,7 @@ fn object_create(session: &mut Session, params: &Value) -> Result<Value, Command
     }
     for (component, value) in p.components {
         // A plugin's component is checked against its description and filled in.
-        if bayleaf_scene::registry::is_plugin_key(&component) {
+        if crate::plugins::is_plugin_component(session, &component) {
             crate::plugins::add_component(session, id, &component, &value)?;
             continue;
         }
@@ -1010,7 +1010,7 @@ fn component_add(session: &mut Session, params: &Value) -> Result<Value, Command
     if let Some(module) = crate::modules::component_off(session, &p.component) {
         return Err(CommandError::Failed(crate::modules::off_message(&format!("The component {}", p.component), module)));
     }
-    if bayleaf_scene::registry::is_plugin_key(&p.component) {
+    if crate::plugins::is_plugin_component(session, &p.component) {
         crate::plugins::add_component(session, p.id, &p.component, &Value::Null)?;
     } else {
         session.scene.add_component(p.id, &p.component)?;
@@ -1049,7 +1049,7 @@ fn component_reset(session: &mut Session, params: &Value) -> Result<Value, Comma
     let value = match p.script {
         None => match &from_prefab {
             Some((_, theirs)) => theirs.clone(),
-            None if bayleaf_scene::registry::is_plugin_key(&p.component) => crate::plugins::describing(session, &p.component)?.default_value(),
+            None if crate::plugins::is_plugin_component(session, &p.component) => crate::plugins::describing(session, &p.component)?.default_value(),
             None => session.scene.registry().find(&p.component).map(|kind| kind.default_value()).unwrap_or_default(),
         },
         Some(index) => {

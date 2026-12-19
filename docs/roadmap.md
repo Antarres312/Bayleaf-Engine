@@ -1118,7 +1118,9 @@ What a larger 3D scene needs to stay fast and look finished.
   isolated and built in, without redirects, logged without their queries; the engine's `network`
   feature makes them. Decision: systems and geometry do not reach the network, as a frame would
   wait, so games (desktop and web) give plugins none. Files a plugin's command writes go back
-  with its undo step (and a failed command's at once). Left: Terrain on the API (the pieces it
+  with its undo step (and a failed command's at once). Terrain on the API, its pieces in turn:
+  a plugin the engine ships as a module keeps that module's component keys and command ids, and
+  the project's modules turn it on (`claims`, manifest version 5, API 0.1.3). Left: Terrain on the API (the pieces it
   still lacks are in `docs/plugins.md`, "Terrain on the API"), and requests from systems
   answered in a later frame (the network in games).)
 - **Undo for very large scenes.** Steps that store each command's inverse instead of a snapshot of the

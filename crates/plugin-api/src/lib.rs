@@ -134,11 +134,30 @@ pub struct Plugin {
     nodes: Vec<(&'static str, Compile)>,
     importers: Vec<Importer>,
     geometry: Vec<GeometryMaker>,
+    /// Its components keyed by their names alone, as its manifest claims ([`manifest::Claims`]).
+    claimed: Vec<String>,
 }
 
 impl Plugin {
     pub fn new(id: &'static str) -> Self {
-        Self { id, components: Vec::new(), systems: Vec::new(), commands: Vec::new(), nodes: Vec::new(), importers: Vec::new(), geometry: Vec::new() }
+        Self {
+            id,
+            components: Vec::new(),
+            systems: Vec::new(),
+            commands: Vec::new(),
+            nodes: Vec::new(),
+            importers: Vec::new(),
+            geometry: Vec::new(),
+            claimed: Vec::new(),
+        }
+    }
+
+    /// The same plugin with the components `names` keyed by their names alone. The engine sets it
+    /// from the manifest's claims for the plugins it ships, once it has checked them; a key the
+    /// engine did not allow is refused when the plugin's changes come back.
+    pub fn with_claimed_keys(mut self, names: &[String]) -> Self {
+        self.claimed = names.to_vec();
+        self
     }
 
     /// Adds the component type `C`.
@@ -205,15 +224,19 @@ impl Plugin {
         &self.commands
     }
 
-    /// The key in scene files of its component `name`.
+    /// The key in scene files of its component `name`: its id, a dot and the name, or the name
+    /// alone when claimed ([`Plugin::with_claimed_keys`]).
     pub fn key(&self, name: &str) -> String {
-        format!("{}.{name}", self.id)
+        if self.claimed.iter().any(|c| c == name) { name.to_owned() } else { format!("{}.{name}", self.id) }
     }
 
     /// The component type with the key `key`.
     pub fn component_type(&self, key: &str) -> Option<&ComponentType> {
+        if self.claimed.iter().any(|c| c == key) {
+            return self.components.iter().find(|c| c.name == key);
+        }
         let name = key.strip_prefix(self.id)?.strip_prefix('.')?;
-        self.components.iter().find(|c| c.name == name)
+        self.components.iter().find(|c| c.name == name && !self.claimed.iter().any(|k| k == name))
     }
 
     /// What the plugin says of itself to the engine: the API it was built with, its id, its

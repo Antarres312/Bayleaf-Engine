@@ -160,8 +160,8 @@ The crate is a plain library depending on `bayleaf-plugin-api`, by path to the e
   with the `hosts` it asks for, if it names them; see "The network"), `components` (other
   modules' components by key, read and changed).
 - Manifest version 2 added `nodes`, `importers` and `writeProjectFiles`, version 3 a tool's
-  `surface`, version 4 a node kind's `upgrades` and the network's `hosts`; older manifests
-  still read.
+  `surface`, version 4 a node kind's `upgrades` and the network's `hosts`, version 5 `claims`
+  (below); older manifests still read.
 - Each component's `fields` describe its values: `type` is `number`, `whole`, `bool`, `text`,
   `choice` (with `choices`), `vector` (three numbers), `color` (four, 0 to 1), `object` (an
   object's id) or `file` (a path in the project); `min` and `max` clamp numbers. The editor shows,
@@ -436,16 +436,42 @@ Inspector's editor for a plugin import's settings (the commands set them), and a
 isolated plugins that go into a game (built-in ones are checked when they are turned on), and moving
 Terrain onto the API (below).
 
+**The engine's own modules as plugins.** A plugin the engine ships as one of its modules keeps
+the names it had as a module, through `claims` in its manifest (API 0.1.3, manifest version 5):
+
+```json
+"claims": { "module": "terrain", "components": ["terrain", "scatter"], "commands": ["terrain", "scatter"] }
+```
+
+- `components` are its components, by name, whose keys in scene files are their names alone
+  (`terrain`, not `bayleaf.terrain.terrain`); `commands` are the prefixes its commands' ids start
+  with: a command named `scatter.paint` in its code has that id, one with a plain name has the
+  first prefix (`sculpt` is `terrain.sculpt`). Its editor parts name its commands as its code does.
+- `module` is the engine's module it is: Project Settings > Modules (the project's `modules`, or
+  `project.modules.set`) turns it on and off, not its list of plugins; `project.plugins` lists it
+  with its `module`, and `project.plugin.set` and `.remove` refuse it, pointing to the modules. With
+  the module off, its components are kept as written and reported, and its commands refused, as a
+  module's are.
+- Only the engine says who may claim what: a plugin it ships, built into the program and named by
+  it (`builtin::Shipped`; `bayleaf.terrain` is named for the move, and a program that compiles in a
+  module of its own names it with `builtin::name_shipped` before registering it). Registering a
+  plugin whose claims the engine does not name, or that claims more, a key the scene's own types or
+  another built-in plugin have, or a command prefix the engine's commands use, is refused with the
+  reason. A plugin a project adds from its folder never may claim, isolated or built in: its
+  manifest is refused, saying so.
+- Games cannot carry such a plugin yet (see below): exporting a project with one on says so.
+
 **Terrain on the API** (decision 1's test, not done yet). `plugins/ground` shows the pieces the API
 has for it: binary height maps a plugin reads and writes (and undo puts back), meshes the views
 draw, height-field and triangle colliders, a tool told where the pointer meets the surface, and
 objects made and taken away. Moving `crates/terrain` and its engine and editor parts onto the API
 with no change in what they do still needs these, each to be added to the API first:
 
-- *Its own keys and ids.* A plugin's components are keyed and its commands named under its id
-  (`author.plugin.name`), but scene files store `terrain` and `scatter`, and the commands are
-  `terrain.*` and `scatter.*`. A plugin that ships with the engine needs to keep the keys and
-  command ids it had as a module, and the project's `modules` list (`terrain`) has to turn it on.
+- *Its own keys and ids* (done: `claims`, above). A plugin the engine ships keeps `terrain` and
+  `scatter` as keys and `terrain.*` and `scatter.*` as command ids, and the project's `modules`
+  (`terrain`) turns it on. Left for the move: the Terrain and Scatter types leave `bayleaf-scene`
+  for the plugin, so a scene opened without the plugin (a safe start) keeps them as written
+  instead of failing to read.
 - *Fields.* Component fields have no list of records (Terrain's and Scatter's `layers`), no pair
   of numbers (`size`, a layer's `scale` and `fade`) and no long arrays of numbers (painted
   things, `[layer, x, y, z, turn, scale]` each).

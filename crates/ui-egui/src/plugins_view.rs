@@ -27,7 +27,8 @@ pub(crate) fn section(editor: &mut Editor, ui: &mut egui::Ui, t: &theme::Tokens)
                 muted(ui, t.text_muted, tl("Open a project to use plugins."));
                 return;
             }
-            let plugins = editor.session.plugins().list();
+            // The engine's own modules that run as plugins are turned on with the modules, not here.
+            let plugins: Vec<_> = editor.session.plugins().list().iter().filter(|p| p.listed()).collect();
             if plugins.is_empty() {
                 muted(ui, t.text_muted, tl("This project has no plugins yet. Add one by its folder, which holds plugin.json and the plugin's crate."));
             }

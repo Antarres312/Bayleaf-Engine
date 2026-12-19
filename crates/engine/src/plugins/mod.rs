@@ -155,6 +155,9 @@ pub struct Loaded {
     pub manifest: Result<Manifest, String>,
     pub(crate) run: Run,
     pub parts: Parts,
+    /// For a plugin the engine ships as one of its modules ([`builtin::Shipped`]), that module's
+    /// id: the project's `modules` turn it on, not its list of plugins.
+    pub module: Option<String>,
 }
 
 impl Loaded {
@@ -184,6 +187,33 @@ impl Loaded {
     /// Its components' keys.
     pub fn keys(&self) -> Vec<String> {
         self.manifest.as_ref().map(|m| m.components.iter().map(|c| m.key(&c.name)).collect()).unwrap_or_default()
+    }
+
+    /// Whether the project lists it among its plugins (not a module the engine ships as a plugin).
+    pub fn listed(&self) -> bool {
+        self.module.is_none()
+    }
+
+    /// Whether the component `key` would be one of its: under its id, or a key it claims.
+    fn owns_key(&self, key: &str) -> bool {
+        key.strip_prefix(self.entry.id.as_str()).is_some_and(|rest| rest.starts_with('.'))
+            || self.manifest.as_ref().is_ok_and(|m| m.claims.components.iter().any(|c| c == key))
+    }
+
+    /// Whether the command id `id` would be one of its: under its id, or a prefix it claims.
+    fn owns_command(&self, id: &str) -> bool {
+        match &self.manifest {
+            Ok(manifest) => manifest.owns_command_id(id),
+            Err(_) => id.strip_prefix(self.entry.id.as_str()).is_some_and(|rest| rest.starts_with('.')),
+        }
+    }
+
+    /// Why it is off, said for people: its module or itself turned off in the project.
+    fn off_reason(&self) -> String {
+        match self.module.as_deref().and_then(crate::modules::module) {
+            Some(module) => format!("which needs the {} module, turned off in this project", module.name),
+            None => "which this project has turned off".to_owned(),
+        }
     }
 }
 
@@ -221,9 +251,9 @@ impl Plugins {
         self.loaded.iter().find(|p| p.entry.id == id)
     }
 
-    /// The plugin that adds the component `key` (by its id, the key's start).
+    /// The plugin that adds the component `key`: by its id, the key's start, or a key it claims.
     pub fn of_component(&self, key: &str) -> Option<&Loaded> {
-        self.loaded.iter().find(|p| key.strip_prefix(p.entry.id.as_str()).is_some_and(|rest| rest.starts_with('.')))
+        self.loaded.iter().find(|p| p.owns_key(key))
     }
 
     /// The meshes and colliders the plugins made for the scene's objects.
@@ -267,9 +297,16 @@ pub fn matches(manifest: &Manifest, described: &Value) -> Result<(), String> {
     if names(&described["components"]) != listed {
         return Err(format!("its code adds the components {:?}, its manifest describes {:?}", names(&described["components"]), listed));
     }
-    for name in names(&described["systems"]).iter().chain(&names(&described["commands"])) {
-        if !bayleaf_scene::registry::is_id_part(name) {
-            return Err(format!("{name:?} is not a name for a system or command (a lowercase letter, then letters and digits)"));
+    for name in names(&described["systems"]) {
+        if !bayleaf_scene::registry::is_id_part(&name) {
+            return Err(format!("{name:?} is not a name for a system (a lowercase letter, then letters and digits)"));
+        }
+    }
+    for name in names(&described["commands"]) {
+        if !manifest.takes_command_name(&name) {
+            return Err(format!(
+                "{name:?} is not a name for a command (a lowercase letter, then letters and digits; or a prefix the plugin claims, a dot and such a name)"
+            ));
         }
     }
     let mut importers: Vec<String> = manifest.importers.iter().map(|i| i.name.clone()).collect();
@@ -291,7 +328,7 @@ pub fn matches(manifest: &Manifest, described: &Value) -> Result<(), String> {
 }
 
 /// The parts the code described as `described` adds.
-fn parts(id: &str, described: &Value) -> Parts {
+fn parts(manifest: &Manifest, described: &Value) -> Parts {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
     Parts {
         systems: described["systems"].as_array().into_iter().flatten().map(text).collect(),
@@ -300,7 +337,7 @@ fn parts(id: &str, described: &Value) -> Parts {
             .into_iter()
             .flatten()
             .map(|c| CommandPart {
-                id: format!("{id}.{}", text(&c["name"])),
+                id: manifest.command_id(&text(&c["name"])),
                 name: text(&c["name"]),
                 label: text(&c["label"]),
                 params: text(&c["params"]),
@@ -352,7 +389,7 @@ fn load_one(session: &Session, entry: Entry) -> Loaded {
     });
     let manifest = manifest
         .and_then(|m| if m.id == entry.id { Ok(m) } else { Err(format!("its manifest says it is {}, but the project lists it as {}", m.id, entry.id)) });
-    let mut loaded = Loaded { entry, folder, manifest, run: Run::Off, parts: Parts::default() };
+    let mut loaded = Loaded { entry, folder, manifest, run: Run::Off, parts: Parts::default(), module: None };
     let manifest = match &loaded.manifest {
         Ok(manifest) => manifest.clone(),
         Err(why) => {
@@ -379,7 +416,7 @@ fn load_one(session: &Session, entry: Entry) -> Loaded {
         }
         Mode::Builtin => match builtin::find(&manifest.id) {
             Some(found) if found.manifest.version == manifest.version => {
-                loaded.parts = parts(&manifest.id, &found.plugin.describe());
+                loaded.parts = parts(&manifest, &found.plugin.describe());
                 Run::Builtin(found)
             }
             Some(found) => Run::Failed(format!(
@@ -404,7 +441,7 @@ fn load_one(session: &Session, entry: Entry) -> Loaded {
                     .and_then(|instance| matches(&manifest, &instance.description).map(|()| instance));
                 match checked {
                     Ok(instance) => {
-                        loaded.parts = parts(&manifest.id, &instance.description);
+                        loaded.parts = parts(&manifest, &instance.description);
                         Run::Isolated(Box::new(instance))
                     }
                     Err(why) => Run::Failed(format!("its WebAssembly does not load: {why}")),
@@ -420,6 +457,12 @@ pub(crate) fn read_manifest(session: &Session, folder: &Path) -> Result<Manifest
     let path = session.allowed(&folder.join("plugin.json"), crate::confine::Access::Read).map_err(|e| e.to_string())?;
     let text = bayleaf_core::files::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let manifest = Manifest::parse(&text)?;
+    if !manifest.claims.is_empty() {
+        return Err(format!(
+            "it claims keys or command ids outside its id ({}), which only a plugin the engine ships as one of its modules may; a project's plugin never may, isolated or built in",
+            serde_json::to_string(&manifest.claims).unwrap_or_default()
+        ));
+    }
     if !manifest.takes_api(bayleaf_plugin_api::API_VERSION) {
         return Err(format!("it is for bayleaf-plugin-api {}; this engine has {}", manifest.api.join(", "), bayleaf_plugin_api::API_VERSION));
     }
@@ -434,11 +477,50 @@ pub(crate) fn read_manifest(session: &Session, folder: &Path) -> Result<Manifest
     Ok(manifest)
 }
 
-/// Reads the open project's plugins again, as its file says now.
+/// A plugin the engine ships as its module `module`, built into this program: on when the project
+/// has the module on, with what its manifest asks to reach, as the engine's own modules have.
+fn load_shipped(session: &Session, found: &'static builtin::Builtin, module: &str) -> Loaded {
+    let manifest = found.manifest.clone();
+    let entry = Entry {
+        id: manifest.id.clone(),
+        path: String::new(),
+        on: crate::modules::is_on(session, module),
+        mode: Mode::Builtin,
+        granted: manifest.reach.clone(),
+        trusted: true,
+    };
+    let mut loaded =
+        Loaded { entry, folder: PathBuf::new(), manifest: Ok(manifest.clone()), run: Run::Off, parts: Parts::default(), module: Some(module.to_owned()) };
+    if !loaded.entry.on {
+        return loaded;
+    }
+    loaded.run = match manifest.needs.iter().find(|m| !crate::modules::is_on(session, m)) {
+        Some(off) => Run::Failed(format!("it needs the {} module, which this project has turned off", crate::modules::names(&[off.as_str()]))),
+        None => {
+            loaded.parts = parts(&manifest, &found.plugin.describe());
+            Run::Builtin(found)
+        }
+    };
+    loaded
+}
+
+/// Reads the open project's plugins again, as its file says now, with the plugins the engine ships
+/// as modules that are built into this program.
 pub(crate) fn load(session: &mut Session) {
     let project = session.project_dir().map(Path::to_path_buf);
     let entries = entries(project.as_deref());
-    let loaded: Vec<Loaded> = entries.into_iter().map(|entry| load_one(session, entry)).collect();
+    let mut loaded: Vec<Loaded> = entries.into_iter().map(|entry| load_one(session, entry)).collect();
+    for found in builtin::registered() {
+        // Its claims were checked against what the engine allows it when it was registered.
+        let module = found.manifest.claims.module.clone();
+        if module.is_empty() {
+            continue;
+        }
+        if loaded.iter().any(|p| p.entry.id == found.manifest.id) {
+            continue;
+        }
+        loaded.push(load_shipped(session, found, &module));
+    }
     session.plugins.loaded = loaded;
     session.plugins.read_for = Some(project);
     session.plugins.checked = Some(bayleaf_core::time::Instant::now());
@@ -464,7 +546,7 @@ pub fn reload_changed(session: &mut Session) {
     let project = session.project_dir().map(Path::to_path_buf).unwrap_or_default();
     let mut changed = Vec::new();
     for (i, plugin) in session.plugins.loaded.iter().enumerate() {
-        if !plugin.entry.on || plugin.entry.mode != Mode::Isolated {
+        if !plugin.entry.on || plugin.entry.mode != Mode::Isolated || !plugin.listed() {
             continue;
         }
         let path = wasm_path(&project, &plugin.entry.id);
@@ -495,10 +577,16 @@ pub fn reload_changed(session: &mut Session) {
     }
 }
 
+/// Whether `key` is a plugin's component: a plugin key (`author.plugin.name`) or one a plugin the
+/// engine ships claims ([`builtin::Shipped`]).
+pub fn is_plugin_component(session: &Session, key: &str) -> bool {
+    is_plugin_key(key) || session.plugins.of_component(key).is_some()
+}
+
 /// The value the plugin component `key` holds as `value` would be: checked against the plugin's
 /// description and filled in. `None` for the engine's own components, which check themselves.
 pub(crate) fn checked(session: &Session, key: &str, value: &Value) -> Result<Option<Value>, CommandError> {
-    if !is_plugin_key(key) {
+    if !is_plugin_component(session, key) {
         return Ok(None);
     }
     let desc = describing(session, key)?;
@@ -528,6 +616,9 @@ pub(crate) fn add_component(session: &mut Session, id: StableId, key: &str, valu
 /// is missing or off.
 pub(crate) fn describing<'s>(session: &'s Session, key: &str) -> Result<&'s ComponentDesc, CommandError> {
     let plugin = session.plugins.of_component(key).ok_or_else(|| CommandError::Failed(format!("no plugin of this project adds the component {key}")))?;
+    if let Some(module) = plugin.module.as_deref().and_then(crate::modules::module).filter(|_| !plugin.entry.on) {
+        return Err(CommandError::Failed(crate::modules::off_message(&format!("The component {key}"), module)));
+    }
     if !plugin.entry.on {
         return Err(CommandError::Said(crate::msg!(
             "The component {key} needs the plugin {plugin}, which this project has turned off; turn it on in Project Settings > Modules",
@@ -541,11 +632,16 @@ pub(crate) fn describing<'s>(session: &'s Session, key: &str) -> Result<&'s Comp
 /// Why the plugin component `key` cannot be used now, if it cannot: its plugin is missing, off or
 /// does not run.
 pub fn component_off(session: &Session, key: &str) -> Option<String> {
-    if !is_plugin_key(key) {
+    if !is_plugin_component(session, key) {
         return None;
     }
     match session.plugins.of_component(key) {
         None => Some(format!("No plugin of this project adds {key}; it is kept as written.")),
+        Some(plugin) if !plugin.entry.on && plugin.module.is_some() => Some(format!(
+            "It is a component of the plugin {}, {}; kept as written, it does nothing until the module is on again (Project Settings > Modules).",
+            plugin.name(),
+            plugin.off_reason()
+        )),
         Some(plugin) if !plugin.entry.on => Some(format!(
             "It needs the plugin {}, which this project has turned off; kept as written, it does nothing until it is on again (Project Settings > Modules).",
             plugin.name()
@@ -565,8 +661,11 @@ pub fn problems(session: &Session) -> Vec<crate::Message> {
     let mut counts: std::collections::BTreeMap<String, (usize, Vec<String>)> = std::collections::BTreeMap::new();
     for (_, id) in scene.world().query::<StableId>() {
         let mut seen: Vec<String> = Vec::new();
-        for (key, _) in scene.component_kinds(*id).into_iter().filter(|(k, _)| is_plugin_key(k)) {
-            let owner = key.rsplit_once('.').map_or(key, |(head, _)| head).to_owned();
+        for (key, _) in scene.component_kinds(*id).into_iter().filter(|(k, _)| is_plugin_component(session, k)) {
+            let owner = match session.plugins.of_component(key) {
+                Some(plugin) => plugin.entry.id.clone(),
+                None => key.rsplit_once('.').map_or(key, |(head, _)| head).to_owned(),
+            };
             if component_off(session, key).is_none() || seen.contains(&owner) {
                 continue;
             }
@@ -583,7 +682,7 @@ pub fn problems(session: &Session) -> Vec<crate::Message> {
         .map(|(owner, (count, keys))| {
             let why = match session.plugins.get(&owner) {
                 None => "which this project does not have".to_owned(),
-                Some(p) if !p.entry.on => "which this project has turned off".to_owned(),
+                Some(p) if !p.entry.on => p.off_reason(),
                 Some(p) => format!("which does not run ({})", p.failure().unwrap_or_default()),
             };
             crate::msg!(count = count;
@@ -602,8 +701,18 @@ pub fn problems(session: &Session) -> Vec<crate::Message> {
 /// editor (`web::findings`).
 pub fn export_findings(session: &Session, web: Option<&web::WebNeed>, native: bool) -> Vec<(crate::export::Severity, String)> {
     use crate::export::Severity;
-    let on: Vec<&Loaded> = session.plugins.list().iter().filter(|p| p.entry.on).collect();
     let mut found = Vec::new();
+    // Games' players carry the engine's modules compiled in, not those it ships as plugins (yet).
+    for plugin in session.plugins.list().iter().filter(|p| p.entry.on && !p.listed()) {
+        found.push((
+            Severity::Error,
+            format!(
+                "The project uses the {} module, which this program runs as a plugin built into it; games cannot carry it yet: turn the module off to export.",
+                plugin.module.as_deref().and_then(crate::modules::module).map_or(plugin.name(), |m| m.name)
+            ),
+        ));
+    }
+    let on: Vec<&Loaded> = session.plugins.list().iter().filter(|p| p.entry.on && p.listed()).collect();
     if on.is_empty() {
         return found;
     }
@@ -802,7 +911,7 @@ fn make_objects(session: &mut Session, index: usize, made: &[Value]) -> Result<(
             .components
             .iter()
             .map(|(name, value)| {
-                let key = format!("{}.{name}", plugin.entry.id);
+                let key = plugin.manifest.as_ref().map_or_else(|_| format!("{}.{name}", plugin.entry.id), |m| m.key(name));
                 let desc = plugin.component(&key).ok_or_else(|| format!("it made an object with a component {name:?} it does not add"))?;
                 desc.check(value).map(|v| (key.clone(), v)).map_err(|e| format!("{key}: {e}"))
             })
@@ -822,7 +931,7 @@ fn make_objects(session: &mut Session, index: usize, made: &[Value]) -> Result<(
             }
         }
         for (key, value) in &new.others {
-            if is_plugin_key(key) {
+            if is_plugin_component(session, key) {
                 add_component(session, id, key, value).map_err(|e| e.to_string())?;
                 continue;
             }
@@ -950,7 +1059,8 @@ pub(crate) fn step(session: &mut Session, dt: f32) {
 
 /// The command `name` of the open project's running plugin `plugin`, with the plugin's place.
 pub(crate) fn command_named(session: &Session, plugin: &str, name: &str) -> Option<(usize, CommandPart)> {
-    command_of(session, &format!("{plugin}.{name}"))
+    let id = session.plugins.get(plugin).and_then(|p| p.manifest.as_ref().ok()).map_or_else(|| format!("{plugin}.{name}"), |m| m.command_id(name));
+    command_of(session, &id)
 }
 
 /// The plugin command `id` of the open project, with the plugin that adds it.
@@ -962,8 +1072,11 @@ fn command_of(session: &Session, id: &str) -> Option<(usize, CommandPart)> {
 /// plugin of the project has it.
 pub(crate) fn spec(session: &mut Session, id: &str) -> Result<CommandSpec, CommandError> {
     let Some((_, command)) = command_of(session, id) else {
-        if let Some(plugin) = session.plugins.loaded.iter().find(|p| id.starts_with(&format!("{}.", p.entry.id))) {
-            let reason = if plugin.entry.on {
+        if let Some(plugin) = session.plugins.loaded.iter().find(|p| p.owns_command(id)) {
+            let module = plugin.module.as_deref().and_then(crate::modules::module);
+            let reason = if let Some(module) = module.filter(|_| !plugin.entry.on) {
+                crate::msg!("This command needs the {module} module, which this project has turned off; turn it on in Window > Modules", module = module.name)
+            } else if plugin.entry.on {
                 crate::msg!(
                     "This command's plugin {plugin} does not run: {why}",
                     plugin = plugin.name(),

@@ -910,10 +910,9 @@ struct PluginCard {
 }
 
 fn plugin_cards(session: &bayleaf_engine::Session, components: &[(&'static str, Value)]) -> Vec<PluginCard> {
-    use bayleaf_engine::scene::registry::is_plugin_key;
     components
         .iter()
-        .filter(|(key, _)| is_plugin_key(key))
+        .filter(|(key, _)| bayleaf_engine::plugins::is_plugin_component(session, key))
         .map(|(key, value)| {
             let desc = session.plugins().of_component(key).and_then(|p| p.component(key));
             PluginCard {

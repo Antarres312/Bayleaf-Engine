@@ -9,8 +9,10 @@ use serde_json::{Map, Value};
 /// What a manifest's `format` says.
 pub const FORMAT: &str = "bayleaf.plugin";
 /// The manifest's own format version: 2 added `nodes`, `importers` and `writeProjectFiles`, 3 a
-/// tool's `surface`, 4 a node kind's `upgrades` and the network's `hosts`.
-pub const MANIFEST_VERSION: u32 = 4;
+/// tool's `surface`, 4 a node kind's `upgrades` and the network's `hosts`, 5 `claims`.
+pub const MANIFEST_VERSION: u32 = 5;
+/// Most command prefixes a plugin may claim.
+const MAX_CLAIMED_PREFIXES: usize = 8;
 /// Most components, fields of a component and choices of a field a manifest may list.
 const MAX_COMPONENTS: usize = 64;
 const MAX_FIELDS: usize = 64;
@@ -61,6 +63,44 @@ pub struct Manifest {
     /// Its editor parts: Inspector cards, panels and Scene view tools ([`crate::ui`]).
     #[serde(default, skip_serializing_if = "crate::ui::EditorParts::is_empty")]
     pub ui: crate::ui::EditorParts,
+    /// Keys and command ids outside its id, which only a plugin the engine ships as one of its
+    /// modules may have (manifest version 5).
+    #[serde(default, skip_serializing_if = "Claims::is_empty")]
+    pub claims: Claims,
+}
+
+/// What a plugin the engine ships as one of its own modules keeps of the names it had as a module:
+/// its components' keys without the plugin's id (`terrain`), the prefixes of its commands' ids
+/// (`terrain.sculpt`), and the module whose entry in a project's `modules` turns it on. The engine
+/// allows them only for the plugins it names, built in; a plugin added to a project from its folder
+/// (isolated or built in) never may.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Claims {
+    /// The engine's module it is, by id: on in a project's `modules`, the plugin runs.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub module: String,
+    /// Its components, by name, whose key in scene files is the name alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<String>,
+    /// The prefixes its commands' ids may start with. A command named `prefix.name` in its code has
+    /// that id; one with a plain name has the first prefix, a dot and its name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<String>,
+}
+
+impl Claims {
+    /// Whether it claims nothing.
+    pub fn is_empty(&self) -> bool {
+        self.module.is_empty() && self.components.is_empty() && self.commands.is_empty()
+    }
+
+    /// Whether everything it claims, `allowed` allows.
+    pub fn within(&self, allowed: &Claims) -> bool {
+        (self.module.is_empty() || self.module == allowed.module)
+            && self.components.iter().all(|c| allowed.components.contains(c))
+            && self.commands.iter().all(|c| allowed.commands.contains(c))
+    }
 }
 
 /// How a plugin suggests running in the editor (`"editor"` in its manifest).
@@ -327,8 +367,9 @@ impl Manifest {
             if self.components[..i].iter().any(|c| c.name == component.name) {
                 return Err(format!("component {:?} is listed twice", component.name));
             }
-            if !bayleaf_scene::registry::is_plugin_key(&self.key(&component.name)) {
-                return Err(format!("the key {:?} is too long", self.key(&component.name)));
+            let key = format!("{}.{}", self.id, component.name);
+            if !bayleaf_scene::registry::is_plugin_key(&key) {
+                return Err(format!("the key {key:?} is too long"));
             }
             text("component label", &component.label, false)?;
             text("component description", &component.description, true)?;
@@ -349,18 +390,70 @@ impl Manifest {
             return Err("the plugin lists hosts in reach without asking for the network (\"network\": true)".to_owned());
         }
         crate::net::check_hosts(&self.reach.hosts)?;
+        self.check_claims()
+    }
+
+    fn check_claims(&self) -> Result<(), String> {
+        let claims = &self.claims;
+        if !claims.module.is_empty() && !bayleaf_scene::registry::is_id_part(&claims.module) {
+            return Err(format!("the module {:?} it claims is not a module's id", claims.module));
+        }
+        for (i, name) in claims.components.iter().enumerate() {
+            if !self.components.iter().any(|c| c.name == *name) || claims.components[..i].contains(name) {
+                return Err(format!("it claims the key {name:?}, which is not one of its components' names (or is listed twice)"));
+            }
+        }
+        if claims.commands.len() > MAX_CLAIMED_PREFIXES {
+            return Err(format!("a plugin claims at most {MAX_CLAIMED_PREFIXES} command prefixes"));
+        }
+        for (i, prefix) in claims.commands.iter().enumerate() {
+            if !bayleaf_scene::registry::is_id_part(prefix) || prefix.len() > 64 || claims.commands[..i].contains(prefix) {
+                return Err(format!("the command prefix {prefix:?} it claims needs a lowercase letter, then letters and digits (once each)"));
+            }
+        }
         Ok(())
     }
 
-    /// The key in scene files of this plugin's component `name`.
+    /// The key in scene files of this plugin's component `name`: the plugin's id, a dot and the
+    /// name, or the name alone when the plugin claims it ([`Claims`]).
     pub fn key(&self, name: &str) -> String {
-        format!("{}.{name}", self.id)
+        if self.claims.components.iter().any(|c| c == name) { name.to_owned() } else { format!("{}.{name}", self.id) }
     }
 
     /// The component with the key `key`, if this plugin adds it.
     pub fn component(&self, key: &str) -> Option<&ComponentDesc> {
+        if self.claims.components.iter().any(|c| c == key) {
+            return self.components.iter().find(|c| c.name == key);
+        }
         let name = key.strip_prefix(&self.id)?.strip_prefix('.')?;
-        self.components.iter().find(|c| c.name == name)
+        self.components.iter().find(|c| c.name == name && !self.claims.components.contains(&c.name))
+    }
+
+    /// The id of this plugin's command `name` (as its code names it): the plugin's id, a dot and
+    /// the name; with claimed prefixes ([`Claims`]), a name `prefix.name` as it is and a plain name
+    /// after the first prefix.
+    pub fn command_id(&self, name: &str) -> String {
+        match self.claims.commands.first() {
+            _ if name.contains('.') => name.to_owned(),
+            Some(prefix) => format!("{prefix}.{name}"),
+            None => format!("{}.{name}", self.id),
+        }
+    }
+
+    /// Whether `name` is a name this plugin's code may give a command: a lowercase letter, then
+    /// letters and digits, or one of its claimed prefixes, a dot and such a name.
+    pub fn takes_command_name(&self, name: &str) -> bool {
+        match name.split_once('.') {
+            None => bayleaf_scene::registry::is_id_part(name),
+            Some((prefix, rest)) => self.claims.commands.iter().any(|p| p == prefix) && bayleaf_scene::registry::is_id_part(rest),
+        }
+    }
+
+    /// Whether the command id `id` is one this plugin's commands would have (its id's or a claimed
+    /// prefix's), whether or not it has that command.
+    pub fn owns_command_id(&self, id: &str) -> bool {
+        id.strip_prefix(&self.id).is_some_and(|rest| rest.starts_with('.'))
+            || id.split_once('.').is_some_and(|(prefix, _)| self.claims.commands.iter().any(|p| p == prefix))
     }
 
     /// Its node kind `kind` (the plugin's id, a dot and its name).
@@ -494,5 +587,28 @@ mod tests {
         assert!(with(&["components", "0", "fields", "1", "choices"], json!([])).is_err());
         assert!(with(&["components", "0", "fields", "1", "default"], json!("w")).is_err());
         assert!(with(&["unknown"], json!(1)).is_err(), "unknown keys are refused");
+    }
+
+    #[test]
+    fn claimed_keys_and_prefixes_name_the_plugins_parts_and_only_those() {
+        let mut m = manifest();
+        m["claims"] = json!({"module": "terrain", "components": ["spin"], "commands": ["terrain", "scatter"]});
+        let m = Manifest::parse(&m.to_string()).unwrap();
+        assert_eq!(m.key("spin"), "spin");
+        assert!(m.component("spin").is_some() && m.component("test.thing.spin").is_none(), "a claimed key has one spelling");
+        assert_eq!(m.command_id("sculpt"), "terrain.sculpt", "a plain name goes after the first prefix");
+        assert_eq!(m.command_id("scatter.paint"), "scatter.paint");
+        assert!(m.takes_command_name("scatter.paint") && !m.takes_command_name("other.paint") && !m.takes_command_name("a.b.c"));
+        assert!(m.owns_command_id("scatter.paint") && m.owns_command_id("test.thing.x") && !m.owns_command_id("scene.open"));
+        let plain = Manifest::parse(&manifest().to_string()).unwrap();
+        assert_eq!((plain.key("spin"), plain.command_id("go")), ("test.thing.spin".to_owned(), "test.thing.go".to_owned()));
+        assert!(!plain.takes_command_name("terrain.sculpt"), "without claims a command's name has no dot");
+        for bad in
+            [json!({"components": ["other"]}), json!({"commands": ["Terrain"]}), json!({"module": "a.b"}), json!({"commands": ["x", "x"]}), json!({"what": 1})]
+        {
+            let mut m = manifest();
+            m["claims"] = bad.clone();
+            assert!(Manifest::parse(&m.to_string()).is_err(), "{bad}");
+        }
     }
 }

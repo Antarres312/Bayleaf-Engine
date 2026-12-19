@@ -111,7 +111,12 @@ pub(crate) fn follow(session: &mut Session) {
         .iter()
         .enumerate()
         .filter(|(_, p)| p.running())
-        .flat_map(|(i, p)| p.parts.geometry.iter().map(move |name| (i, format!("{}.{name}", p.entry.id), name.clone())))
+        .flat_map(|(i, p)| {
+            p.parts.geometry.iter().map(move |name| {
+                let key = p.manifest.as_ref().map_or_else(|_| format!("{}.{name}", p.entry.id), |m| m.key(name));
+                (i, key, name.clone())
+            })
+        })
         .collect();
     if makers.is_empty() && session.plugins.geometry.built.is_empty() {
         return;
