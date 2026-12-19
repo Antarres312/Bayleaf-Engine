@@ -291,6 +291,36 @@ fn scripts_set_and_add_a_characters_carried_velocity_in_any_direction() {
     }
 }
 
+#[test]
+fn a_character_turned_or_flipped_every_frame_moves_as_smoothly_as_one_left_alone() {
+    for precision in [Precision::Single, Precision::Double] {
+        for two_d in [false, true] {
+            let (mut still, still_walker) = walled_character(two_d, json!({}));
+            let (mut turned, turned_walker) = walled_character(two_d, json!({}));
+            let mut still_physics = Physics::build(&still, GRAVITY, precision);
+            let mut turned_physics = Physics::build(&turned, GRAVITY, precision);
+            assert!(still_physics.walk(still_walker, [1.0, 0.0, 0.0]) && turned_physics.walk(turned_walker, [1.0, 0.0, 0.0]));
+            // Frames come more often than steps, so frames between steps show the walker between
+            // its places.
+            for frame in 0..40 {
+                // A script turns one walker every frame (a mouse look); in 2D it faces the other way.
+                let mut transform = turned.get::<Transform>(turned_walker).unwrap().clone();
+                if two_d {
+                    transform.scale[0] = if frame % 2 == 0 { -1.0 } else { 1.0 };
+                } else {
+                    transform.rotation[1] += 5.0;
+                }
+                turned.set(turned_walker, transform).unwrap();
+                still_physics.step(&mut still, STEP * 0.3);
+                turned_physics.step(&mut turned, STEP * 0.3);
+                let (a, b) = (x(&still, still_walker), x(&turned, turned_walker));
+                assert!((a - b).abs() < 1e-4, "frame {frame}: the turned walker is where the other is (2D {two_d}): {a} and {b}");
+            }
+            assert!(x(&turned, turned_walker) > 0.1, "it walked (2D {two_d})");
+        }
+    }
+}
+
 /// Steps until the character, dropped from a height, stands; and the fastest it fell.
 fn fall(two_d: bool, body: serde_json::Value, precision: Precision) -> (u32, f32) {
     let (mut scene, walker) = walled_character(two_d, body);

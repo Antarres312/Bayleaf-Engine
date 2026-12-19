@@ -849,7 +849,7 @@ struct PathParams {
 fn graph_open(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: PathParams = parse(params)?;
     let catalog = catalog_for_path(&p.path).ok_or_else(|| CommandError::BadParams("graph files end in .bmaterial or .bscript".to_owned()))?;
-    let path = session.allowed(&p.path, Access::Read)?;
+    let path = session.allowed_in_project(&p.path, Access::Read)?;
     // A graph open already is brought forward, with its changes.
     if let Some(id) = session.graphs().iter().find(|g| g.path.as_deref().is_some_and(|open| same_file(open, &path))).map(|g| g.id) {
         session.activate_graph(id)?;
@@ -902,7 +902,7 @@ fn graph_save(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     if path.extension().is_none_or(|e| e != catalog.extension) {
         return Err(CommandError::BadParams(format!("{} files end in .{}", catalog.label, catalog.extension)));
     }
-    let path = session.allowed(&path, Access::Write)?;
+    let path = session.allowed_in_project(&path, Access::Write)?;
     let own = doc.path.as_deref().is_some_and(|own| crate::disk_changes::same_file(own, &path));
     if own
         && !p.force
