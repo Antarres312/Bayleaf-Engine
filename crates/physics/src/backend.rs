@@ -140,6 +140,14 @@ impl World {
         }
     }
 
+    /// Surfaces made for objects that joined the scene after the world was built; each becomes a
+    /// fixed body at the next step. One the world has already is kept.
+    pub(crate) fn add_surfaces(&mut self, more: crate::Surfaces) {
+        for (id, surface) in more {
+            self.surfaces.entry(id).or_insert(surface);
+        }
+    }
+
     /// How many upright colliders of scattered things the world was given.
     pub(crate) fn uprights_given(&self) -> usize {
         self.uprights.values().map(|u| u.len()).sum()

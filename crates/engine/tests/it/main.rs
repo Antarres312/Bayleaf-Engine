@@ -5,6 +5,8 @@
 mod editor_build;
 mod fields;
 mod ground;
+#[cfg(feature = "physics")]
+mod joined;
 mod kept;
 mod shipped;
 mod web_export;

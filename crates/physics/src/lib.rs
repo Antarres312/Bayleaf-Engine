@@ -559,6 +559,15 @@ impl Physics {
         }
     }
 
+    /// Adds surfaces of triangles made for objects that joined the scene after the world was
+    /// built, as [`Extras::surfaces`] gives them at the start: each becomes fixed at the next step,
+    /// in place of the object's own Collider. An object the world has one for keeps its own.
+    pub fn add_surfaces(&mut self, surfaces: Surfaces) {
+        if let Some(backend) = self.three.as_mut() {
+            on!(backend, w => w.add_surfaces(surfaces));
+        }
+    }
+
     /// How many more upright colliders of scattered things the world takes: the limit for a
     /// scene, [`MAX_UPRIGHTS`], less those it was given.
     pub fn uprights_left(&self) -> usize {
