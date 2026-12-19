@@ -383,6 +383,60 @@ fn a_step_reads_the_objects_that_moved_not_the_scene() {
 }
 
 #[test]
+fn an_object_property_points_into_its_own_prefab_copy_before_the_whole_scene() {
+    // Moves the object its `target` property names 1 along X each step.
+    let json = r#"{\"properties\": [[\"target\", \"\", \"object\"]]}"#;
+    let len = json.replace("\\\"", "\"").len();
+    let text = format!(
+        r#"(module
+        (import "bayleaf" "property_object" (func $object (param i32 i32) (result i32)))
+        (import "bayleaf" "transform_get_of" (func $get_of (param i32 i32)))
+        (import "bayleaf" "transform_set_of" (func $set_of (param i32 i32)))
+        (memory (export "memory") 1)
+        (data (i32.const 100) "target")
+        (data (i32.const 400) "{json}")
+        (func (export "bayleaf_abi") (result i32) i32.const 1)
+        (func (export "bayleaf_describe") (result i64) (i64.or (i64.shl (i64.const 400) (i64.const 32)) (i64.const {len})))
+        (func (export "bayleaf_update") (param $dt f32) (local $h i32)
+          (local.set $h (call $object (i32.const 100) (i32.const 6)))
+          (if (local.get $h)
+            (then
+              (call $get_of (local.get $h) (i32.const 0))
+              (f32.store (i32.const 0) (f32.add (f32.load (i32.const 0)) (f32.const 1)))
+              (call $set_of (local.get $h) (i32.const 0))))))"#
+    );
+    let bytes = wat::parse_str(text).unwrap();
+    let mut scene = Scene::new();
+    // An object of the same name outside the copies, first in the hierarchy.
+    let outside = scene.create_object(None, "Lid").unwrap();
+    let pointing =
+        |name: &str| ScriptRef { module: "test.wasm".into(), properties: BTreeMap::from([("target".to_owned(), PropertyValue::Text(name.to_owned()))]) };
+    let mut host = super::test_host();
+    let mut lids = Vec::new();
+    for _ in 0..2 {
+        let copy = scene.create_object(None, "Crate").unwrap();
+        scene.set(copy, bayleaf_scene::components::Prefab::new("crate.bprefab")).unwrap();
+        // The script sits on the copy's root and on a child beside the lid.
+        let handle = scene.create_object(Some(copy), "Handle").unwrap();
+        lids.push(scene.create_object(Some(copy), "Lid").unwrap());
+        load(&mut host, &mut scene, copy, &pointing("Lid"), &bytes).unwrap();
+        load(&mut host, &mut scene, handle, &pointing("Lid"), &bytes).unwrap();
+    }
+    // A script outside any copy points at a name only one object has, as before.
+    let loner = scene.create_object(None, "Loner").unwrap();
+    let away = scene.create_object(None, "Away").unwrap();
+    load(&mut host, &mut scene, loner, &pointing("Away"), &bytes).unwrap();
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    assert!(host.take_faults().is_empty());
+    let x = |id: StableId| scene.get::<Transform>(id).unwrap().position[0];
+    for lid in &lids {
+        assert!(x(*lid) > 0.0, "the scripts of each copy moved that copy's own lid");
+    }
+    assert_eq!(x(outside), 0.0, "the first object of that name in the scene is not the copies' lid");
+    assert!(x(away) > 0.0, "a name only one object has still finds it");
+}
+
+#[test]
 fn bad_handles_stop_the_script_with_a_reason() {
     let text = r#"(module
         (import "bayleaf" "transform_get_of" (func $get_of (param i32 i32)))
@@ -627,8 +681,59 @@ mod natives {
         }
     }
 
+    /// Picked up; an Interactable.
+    #[derive(Default)]
+    pub struct Pickup;
+
+    impl Script for Pickup {
+        const BASE: &'static str = "Interactable";
+    }
+
+    /// Opens; an Interactable too.
+    #[derive(Default)]
+    pub struct Door;
+
+    impl Script for Door {
+        const BASE: &'static str = "Interactable";
+    }
+
+    /// Says, for each object it looks at, how many scripts it has, whether one is an Interactable,
+    /// and whether that one is a Pickup or a Door, without naming every interactable script.
+    #[derive(Default)]
+    pub struct Seeker;
+
+    impl Script for Seeker {
+        fn start(&mut self) {
+            use bayleaf_script_sdk::Object;
+            for name in ["Crate", "Gate", "Rock"] {
+                let Some(object) = Object::find(name) else { continue };
+                let found = object.component_of("Interactable");
+                let what = found.map_or("none", |c| {
+                    if c.is("Pickup") {
+                        "pickup"
+                    } else if c.is("Door") {
+                        "door"
+                    } else {
+                        "other"
+                    }
+                });
+                let interactable = object.components().filter(|c| c.is("interactable")).count();
+                log(&format!("{name} {} {what} {interactable}", object.components().count()));
+            }
+        }
+    }
+
     pub mod greeter {
         bayleaf_script_sdk::script!(super::Greeter);
+    }
+    pub mod pickup {
+        bayleaf_script_sdk::script!(super::Pickup);
+    }
+    pub mod door {
+        bayleaf_script_sdk::script!(super::Door);
+    }
+    pub mod seeker {
+        bayleaf_script_sdk::script!(super::Seeker);
     }
     pub mod visitor {
         bayleaf_script_sdk::script!(super::Visitor);
@@ -702,6 +807,40 @@ fn a_native_script_reads_and_changes_a_trees_text_lists_and_maps() {
             map(TreeMapChange::Clear),
         ]
     );
+}
+
+/// A Rust script finds the scripts of an object that derive from a base, and asks a component
+/// whether it is one, through the SDK, in the Inspector's order.
+#[test]
+fn a_native_script_finds_scripts_by_the_base_they_derive_from() {
+    let mut host = super::test_host();
+    host.set_natives(vec![
+        (std::path::PathBuf::from("scripts/pickup.wasm"), natives::pickup::bayleaf_native()),
+        (std::path::PathBuf::from("scripts/door.wasm"), natives::door::bayleaf_native()),
+        (std::path::PathBuf::from("scripts/spin.wasm"), natives::spin::bayleaf_native()),
+        (std::path::PathBuf::from("scripts/seeker.wasm"), natives::seeker::bayleaf_native()),
+    ]);
+    let mut scene = Scene::new();
+    let script = |module: &str| ScriptRef { module: module.into(), properties: Default::default() };
+    let objects = [("Crate", &["spin", "pickup"][..]), ("Gate", &["door"][..]), ("Rock", &["spin"][..])];
+    let mut placed = Vec::new();
+    for (name, scripts) in objects {
+        let id = scene.create_object(None, name).unwrap();
+        scene.set(id, Scripts(scripts.iter().map(|s| script(&format!("game/scripts/{s}.wasm"))).collect())).unwrap();
+        placed.push((id, scripts));
+    }
+    for (id, scripts) in placed {
+        for (index, name) in scripts.iter().enumerate() {
+            let path = format!("game/scripts/{name}.wasm");
+            host.load_bytes(id, index, Path::new(&path), None, b"", &script(&path), &mut scene, 0.0, &Arc::new(Input::default())).unwrap();
+        }
+    }
+    let seeker = scene.create_object(None, "Seeker").unwrap();
+    scene.set(seeker, Scripts(vec![script("game/scripts/seeker.wasm")])).unwrap();
+    load_native(&mut host, &mut scene, seeker, "game/scripts/seeker.wasm").unwrap();
+    assert!(host.take_faults().is_empty());
+    let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).filter(|l| l != "native start").collect();
+    assert_eq!(logs, ["Crate 2 pickup 1", "Gate 1 door 1", "Rock 1 none 0"], "each object's own interactable script, found by its base");
 }
 
 /// Loads the module at `path` (bytes unused when a native script stands for it) on `object`.

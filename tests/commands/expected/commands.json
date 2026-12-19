@@ -1821,7 +1821,7 @@
     "label": "New Script",
     "menu": "",
     "shortcut": "",
-    "params": "{folder, name}: makes a Rust script crate `folder/<name>/` from a template; returns {path, module}",
+    "params": "{folder, name}: makes a Rust script crate `folder/<name>/` from a template; returns {path, module, warnings} (warnings: the script SDK's folder may be temporary)",
     "prompt": "none",
     "enabled": true
   },

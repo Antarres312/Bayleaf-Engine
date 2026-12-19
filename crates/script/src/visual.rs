@@ -2081,6 +2081,17 @@ pub const CATALOG: Catalog = Catalog {
             ..NodeDef::BASE
         },
         NodeDef {
+            kind: "refreshPicture",
+            label: "Draw Camera Picture Again",
+            category: "Actions",
+            description: "Asks the camera on the linked object (else this object) to draw its Camera Picture again at the next frame, for a picture drawn When Asked; pictures drawn every frame or every few frames are drawn then anyway. Its Camera Picture must be on and name a picture file, else the console says why. Set Component Values on Camera Picture switches it on or off and sets when it is drawn.",
+            inputs: &[RUN, TARGET],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
             kind: "getLighting",
             label: "Get Lighting",
             category: "Find",
@@ -4156,6 +4167,10 @@ impl Compiler<'_> {
                 let (at, len) = self.file(next, "image", fits, "choose a PNG or JPEG image, or link one into File", &mut code, &indent)?;
                 let _ = writeln!(code, "{indent}(drop (call $sprite_image {handle} {at} {len}))");
             }
+            "refreshPicture" => {
+                let handle = self.target(next, Ok("(call $self_handle)"))?;
+                let _ = writeln!(code, "{indent}(drop (call $picture_refresh {handle}))");
+            }
             "setLighting" => self.set_lighting(next, &indent, &mut code)?,
             "spawn" => {
                 let fits = |path: &str| path.ends_with(".bprefab");
@@ -5963,6 +5978,7 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "layer_of" (func $layer_of (param i32) (result i32)))
   (import "bayleaf" "layer_set" (func $layer_set (param i32 i32) (result i32)))
   (import "bayleaf" "sprite_image" (func $sprite_image (param i32 i32 i32) (result i32)))
+  (import "bayleaf" "picture_refresh" (func $picture_refresh (param i32) (result i32)))
   (import "bayleaf" "layer_name" (func $layer_name (param i32 i32 i32) (result i32)))
   (import "bayleaf" "layer_mask" (func $layer_mask (param i32 i32) (result i32)))
   (import "bayleaf" "lighting_get" (func $lighting_get (param i32 i32 i32) (result i32)))

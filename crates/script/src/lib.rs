@@ -533,6 +533,9 @@ pub enum Request {
     /// Show another image (relative to the project folder; `/` between folders; empty for none) on
     /// the object's Sprite, all of it; an exported game's packed image shows from its sheet.
     SpriteImage { by: StableId, object: StableId, image: String },
+    /// Ask the camera on the object, whose Camera Picture is on, to draw its picture again at the
+    /// next frame drawn, as `picture.refresh` does (for a picture drawn When Asked).
+    RefreshPicture { by: StableId, object: StableId },
     /// Set a value of the scene's lighting (one of [`LIGHTING_FIELDS`]), the way `SetField` sets a
     /// component's field.
     SetLighting { by: StableId, field: String, value: [f32; 3] },
@@ -1079,6 +1082,10 @@ struct Layout {
     index: bayleaf_core::hash::IdMap<StableId, usize>,
     /// The first object of each name, in hierarchy order.
     by_name: bayleaf_core::hash::IdMap<Arc<str>, usize>,
+    /// Every object of each name more than one object has, in hierarchy order.
+    shared_names: bayleaf_core::hash::IdMap<Arc<str>, Vec<usize>>,
+    /// Whether each object is a placed copy of a prefab (it has a [`Prefab`](bayleaf_scene::components::Prefab) link).
+    prefab_copies: Vec<bool>,
     kinds: Vec<Vec<String>>,
     players: Vec<StableId>,
     script_names: Vec<Vec<String>>,
@@ -1104,8 +1111,14 @@ impl Layout {
     fn of(scene: &Scene, ids: Vec<StableId>, files: &ShapeFiles) -> Self {
         let names: Vec<Arc<str>> = ids.iter().map(|id| Arc::from(scene.name(*id).unwrap_or_default())).collect();
         let mut by_name = bayleaf_core::hash::IdMap::with_capacity_and_hasher(names.len(), Default::default());
+        let mut shared_names: bayleaf_core::hash::IdMap<Arc<str>, Vec<usize>> = Default::default();
         for (i, name) in names.iter().enumerate() {
-            by_name.entry(Arc::clone(name)).or_insert(i);
+            match by_name.entry(Arc::clone(name)) {
+                std::collections::hash_map::Entry::Vacant(free) => {
+                    free.insert(i);
+                }
+                std::collections::hash_map::Entry::Occupied(first) => shared_names.entry(Arc::clone(name)).or_insert_with(|| vec![*first.get()]).push(i),
+            }
         }
         let index: bayleaf_core::hash::IdMap<StableId, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
         let parents: Vec<Option<usize>> = ids.iter().map(|id| scene.parent(*id).and_then(|p| index.get(&p).copied())).collect();
@@ -1123,6 +1136,8 @@ impl Layout {
             children,
             index,
             by_name,
+            shared_names,
+            prefab_copies: ids.iter().map(|id| scene.get::<bayleaf_scene::components::Prefab>(*id).is_some()).collect(),
             names,
             kinds: ids.iter().map(|id| object_kinds(scene, *id)).collect(),
             players: ids.iter().copied().filter(|id| scene.get::<bayleaf_scene::components::PlayerControl>(*id).is_some()).collect(),
@@ -1251,6 +1266,35 @@ impl WorldView {
         self.layout().and_then(|l| l.by_name.get(name)).map_or(0, |i| *i as i32 + 1)
     }
 
+    /// The handle of the object named `name` nearest `owner`, as an object property names one: the
+    /// first among `owner` and its descendants, else among the copy of a prefab `owner` is part of
+    /// (the nearest copy first, for a copy inside another), else the first in the whole scene; 0 for
+    /// none. So each copy of a prefab points at its own objects.
+    fn find_near(&self, owner: StableId, name: &str) -> i32 {
+        let Some(layout) = self.layout() else { return 0 };
+        let Some(first) = layout.by_name.get(name).copied() else { return 0 };
+        let (Some(all), Some(&at)) = (layout.shared_names.get(name), layout.index.get(&owner)) else { return first as i32 + 1 };
+        let within = |mut place: usize, root: usize| loop {
+            if place == root {
+                break true;
+            }
+            match layout.parents.get(place).copied().flatten() {
+                Some(parent) => place = parent,
+                None => break false,
+            }
+        };
+        let scopes = std::iter::successors(Some(at), |place| layout.parents.get(*place).copied().flatten())
+            .enumerate()
+            .filter(|(depth, place)| *depth == 0 || layout.prefab_copies.get(*place).copied().unwrap_or(false))
+            .map(|(_, place)| place);
+        for scope in scopes {
+            if let Some(found) = all.iter().copied().find(|place| within(*place, scope)) {
+                return found as i32 + 1;
+            }
+        }
+        first as i32 + 1
+    }
+
     /// The nearest collider a ray hits within `max`, other than `skip`: its index and the distance.
     /// Rays meet colliders only (a character's capsule, a collider's shape, a Tile Map's solid
     /// tiles), not a mesh or sprite without one, as physics does.
@@ -1360,6 +1404,11 @@ impl WorldView {
         is_or_derives(&self.bases, &key, &kind_key(name))
     }
 
+    /// How many scripts the object with `handle` has; 0 for none.
+    fn script_count(&self, handle: i32) -> i32 {
+        self.object(handle).and_then(|(_, index)| self.layout()?.script_names.get(index)).map_or(0, |names| i32::try_from(names.len()).unwrap_or(0))
+    }
+
     /// The place (plus one) of the first script named `name` on the object with `handle`; 0 for none.
     fn script_on(&self, handle: i32, name: &str) -> i32 {
         let key = kind_key(name);
@@ -1458,12 +1507,44 @@ fn field_numbers(value: &serde_json::Value) -> Option<[f32; 3]> {
     }
 }
 
+/// The fields of readable components that hold one of a few names: scripts read and set each as
+/// its name's place in the list, from 0.
+pub const CHOICE_FIELDS: &[(&str, &str, &[&str])] = &[("cameraPicture", "refresh", bayleaf_scene::components::PictureRefresh::NAMES)];
+
+/// The names field `field` of component `component` chooses from, when it is a choice.
+pub fn field_choices(component: &str, field: &str) -> Option<&'static [&'static str]> {
+    CHOICE_FIELDS.iter().find(|(c, f, _)| *c == component && *f == field).map(|(_, _, names)| *names)
+}
+
+/// A component's field as up to three numbers, as [`field_numbers`] reads it; a choice is its
+/// name's place.
+fn component_field_numbers(component: &str, field: &str, value: &serde_json::Value) -> Option<[f32; 3]> {
+    match (field_choices(component, field), value) {
+        (Some(names), serde_json::Value::String(name)) => names.iter().position(|n| n == name).map(|place| [place as f32, 0.0, 0.0]),
+        _ => field_numbers(value),
+    }
+}
+
+/// A component's field set to `numbers`, as [`with_field`] sets it; a choice takes the name at the
+/// place `numbers[0]` rounds to, and is `None` past the last.
+pub fn with_component_field(component: &str, field: &str, value: &serde_json::Value, numbers: [f32; 3]) -> Option<serde_json::Value> {
+    match (field_choices(component, field), value) {
+        (Some(names), serde_json::Value::String(_)) => {
+            let place = numbers[0].round();
+            (place >= 0.0).then(|| names.get(place as usize)).flatten().map(|name| serde_json::json!(name))
+        }
+        _ => with_field(value, numbers),
+    }
+}
+
 /// A field set to `numbers` the way `field_numbers` reads it, keeping its shape (a colour keeps its
-/// alpha). `None` for a field that is not a number, true/false, vector or colour.
+/// alpha, a whole number stays whole). `None` for a field that is not a number, true/false, vector
+/// or colour.
 pub fn with_field(value: &serde_json::Value, numbers: [f32; 3]) -> Option<serde_json::Value> {
     field_numbers(value)?;
     Some(match value {
         serde_json::Value::Bool(_) => serde_json::json!(numbers[0] != 0.0),
+        serde_json::Value::Number(n) if n.is_i64() || n.is_u64() => serde_json::json!(numbers[0].round() as i64),
         serde_json::Value::Array(parts) => {
             serde_json::Value::Array(parts.iter().enumerate().map(|(i, part)| numbers.get(i).map_or_else(|| part.clone(), |n| serde_json::json!(n))).collect())
         }

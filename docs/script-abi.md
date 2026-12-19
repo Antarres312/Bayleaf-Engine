@@ -56,7 +56,7 @@ scripts set each property's options in their panel.
 | `property_text` | `(key_ptr: i32, key_len: i32, out: i32, cap: i32) -> i32` | copies at most `cap` bytes of a text or object property (the object's name) to `out` and returns its whole length; `cap` 0 only asks for the length |
 | `property_set` | `(key_ptr: i32, key_len: i32, x: f32, y: f32, z: f32) -> i32` | sets this script's property on this object for the rest of play: a number takes `x`, a whole number `x` rounded, true/false `x` non-zero, a vector or colour all three (a colour kept within 0 to 1); `1` when set, `0` when there is no such property of those types. Non-finite numbers are an error |
 | `property_set_text` | `(key_ptr: i32, key_len: i32, text_ptr: i32, text_len: i32) -> i32` | sets a text property, or an object property to an object's name (empty for none), for the rest of play; `1` when set, `0` when there is no such property or the text is longer than 1024 bytes |
-| `property_object` | `(key_ptr: i32, key_len: i32) -> i32` | the handle of the object an object property names (the first with that name), or `0` for none |
+| `property_object` | `(key_ptr: i32, key_len: i32) -> i32` | the handle of the object an object property names, or `0` for none. The name is looked for nearest the script's object: first among the object and its descendants, then in the prefab copy the object is part of (the nearest copy first), then in the whole scene, the first in hierarchy order each time; so each copy of a prefab points at its own objects. Object items of list and map properties are found the same way |
 | `time` | `() -> f64` | seconds since play mode started |
 | `key_down` | `(name_ptr: i32, name_len: i32) -> i32` | `1` while the key is held (names like `W`, `Space`, `ArrowUp`; the modifiers are `Shift`, `Ctrl`, `Alt` and, for macOS's Command, `Meta`, either side), else `0` |
 | `pointer` | `(out: i32) -> i32` | writes 2 `f32`: the pointer over the game view, from -1 to 1 (x right, y up); returns `1` when it is over the view, else `0` (and writes zeros) |
@@ -68,8 +68,8 @@ scripts set each property's options in their panel.
 | `object_of` | `(ref: i32) -> i32` | the object's handle in this step, or `0` when the number is not one `object_ref` gave or the object is gone |
 | `find_with` | `(kind_ptr: i32, kind_len: i32, index: i32) -> i32` | the handle of the `index`-th object (from 0, in hierarchy order, as the step began) that has a component (by its name or label: `pointLight`, `Point Light`), a tag, or runs a script (by its file name without the extension, or the name the Inspector shows); case, spaces, `_` and `-` are ignored. `0` when there is none |
 | `count_with` | `(kind_ptr: i32, kind_len: i32) -> i32` | how many objects `find_with` can find for that kind |
-| `component_get` | `(handle: i32, c_ptr: i32, c_len: i32, f_ptr: i32, f_len: i32, out: i32) -> i32` | writes 3 `f32`: a field of a component (by its name or label, as for `find_with`; the field by its name in scene files, such as `intensity`), as the step began: a number in the first, true/false as `1` or `0`, a vector or colour in all three. Returns `1` when the object has that component and field, else `0` (and writes zeros). An empty field asks whether the object has the component. The components are those visual scripts list (`visual::COMPONENTS`), or a script on the object by its name (as for `find_with`), whose properties are numbers |
-| `component_set` | `(handle: i32, c_ptr: i32, c_len: i32, f_ptr: i32, f_len: i32, ptr: i32) -> i32` | reads 3 `f32` and asks to set the field after the step, the way `component_get` reads it (a colour keeps its alpha). `1` when asked; `0` when the object has no such field, the component is Rigid Body, Collider or Character (physics reads them when play starts), or this call already asked 64 times; when the object lacks the component or field, or the component is read only, the console says so once for that object, component and field. A script's property is set on every script of that name on the object that declares it, when the step ends. Non-finite numbers are an error |
+| `component_get` | `(handle: i32, c_ptr: i32, c_len: i32, f_ptr: i32, f_len: i32, out: i32) -> i32` | writes 3 `f32`: a field of a component (by its name or label, as for `find_with`; the field by its name in scene files, such as `intensity`), as the step began: a number in the first, true/false as `1` or `0`, a vector or colour in all three. Returns `1` when the object has that component and field, else `0` (and writes zeros). An empty field asks whether the object has the component. The components are those visual scripts list (`visual::COMPONENTS`), or a script on the object by its name (as for `find_with`), whose properties are numbers. A field that is a choice of names reads as its name's place: a Camera Picture's `refresh` is `0` Every Frame, `1` Every Few Frames, `2` When Asked (its `on` is true/false, `every` the frames apart) |
+| `component_set` | `(handle: i32, c_ptr: i32, c_len: i32, f_ptr: i32, f_len: i32, ptr: i32) -> i32` | reads 3 `f32` and asks to set the field after the step, the way `component_get` reads it (a colour keeps its alpha, a whole number is rounded, a choice takes the name at the place given and refuses one past the last). `1` when asked; `0` when the object has no such field, the component is Rigid Body, Collider or Character (physics reads them when play starts), or this call already asked 64 times; when the object lacks the component or field, or the component is read only, the console says so once for that object, component and field. A script's property is set on every script of that name on the object that declares it, when the step ends. Non-finite numbers are an error |
 | `transform_get_of` | `(handle: i32, out: i32)` | like `transform_get`, for any object |
 | `transform_set_of` | `(handle: i32, ptr: i32)` | like `transform_set`, for any object; applied when the call ends |
 | `position_get_of` | `(handle: i32, out: i32)` | writes 3 little-endian `f64`: the object's local position in double precision, as this call last set it, else as the step began |
@@ -149,7 +149,8 @@ scripts set each property's options in their panel.
 | `event_number`, `event_whole`, `event_flag`, `event_object` | `(index: i32) -> f32 / i32` | during `bayleaf_message`, value `index` of the event being delivered: a number (a whole number converts), a whole number, `1` for true, an object's handle (`0` once it is gone); zero for a value of another kind or none |
 | `event_vector` | `(index, part: i32) -> f32` | part `0`, `1` or `2` of vector value `index` |
 | `event_text` | `(index, out, cap: i32) -> i32` | writes up to `cap` bytes of text value `index` and returns its full length |
-| `script_component` | `(handle, name_ptr, name_len: i32) -> i32` | the place plus one of the first script named `name` (as the Inspector shows it) on the object with `handle`: with the handle, a *component*; `0` for none |
+| `script_component` | `(handle, name_ptr, name_len: i32) -> i32` | the place plus one of the first script named `name` (as the Inspector shows it) on the object with `handle`, else of the first that derives from it (see `component_is`): with the handle, a *component*; `0` for none |
+| `component_count` | `(handle: i32) -> i32` | how many scripts the object with `handle` has, so its components are places `1` to that number; `0` for none and for a handle that names no object. Added after `component_is`: modules that do not import it load as before |
 | `self_component` | `() -> i32` | this script's place plus one among its object's scripts |
 | `event_send_to` | `(handle, script, name_ptr, name_len, values_ptr, count: i32) -> i32` | as `event_send`, to that one script of the object (`script`: its place plus one); nothing when the component is none or gone |
 | `event_subscribe`, `event_unsubscribe` | `(handle, script, name_ptr, name_len: i32) -> i32` | from now on, this script hears event `name` whenever it happens on the component, until it unsubscribes; it arrives in `bayleaf_message` as `<the component's script>/<name>`, with the event's values |
@@ -206,6 +207,7 @@ scripts set each property's options in their panel.
 | `layer_of` | `(handle: i32) -> i32` | the layer the object is on as the step began, 0 to 31 (0, Default, for one without a layer); no such object is a fault |
 | `layer_set` | `(handle: i32, layer: i32) -> i32` | puts the object on a layer after the step; `1` when asked, `0` when this call already asked 64 times. Physics meets only the layers Project Settings > Layers says meet. A layer outside 0 to 31, or no such object, is a fault |
 | `sprite_image` | `(handle: i32, ptr: i32, len: i32) -> i32` | shows another image on the object's Sprite after the step, all of it: a PNG or JPEG relative to the project folder (`\` reads as `/`; at most 512 bytes), or empty for none; the scene's file does not change. In a game exported with its sprites' images packed into sheets, an image that was packed shows from its sheet, its Region set to its part of it (the export writes where each image went to `sheets/index.json`); in the editor, and for an image that was not packed, the sprite shows the image itself. `1` when asked, `0` when this call already asked 64 times; an object without a Sprite says so in the console. Another kind of file, or no such object, is a fault. Rust: `Object::set_sprite_image`; visual scripts: Set Sprite Image |
+| `picture_refresh` | `(handle: i32) -> i32` | asks the camera on the object to draw its Camera Picture again at the next frame drawn, as `picture.refresh` does: for a picture drawn When Asked (pictures drawn every frame or every few frames are drawn then anyway). `1` when asked, `0` when this call already asked 64 times; an object whose camera has no Camera Picture that is on and names a file says so in the console. No such object is a fault. Added after `sprite_image`: modules that do not import it load as before. Rust: `Object::refresh_picture`; visual scripts: Draw Camera Picture Again |
 | `layer_named` | `(ptr, len: i32) -> i32` | the number of the project's layer with this name (letter case aside), or `-1` when it has none. Layers 0, 1 and 2 are always Default, Player and Triggers |
 | `layer_name` | `(layer, out, cap: i32) -> i32` | copies at most `cap` bytes of a layer's name and returns its whole length; `0` for a layer the project has not named |
 | `layer_mask` | `(ptr, len: i32) -> i32` | the bits of the layers named in a comma-separated list, for `overlap` and `raycast_all`; `-1` (every layer) for an empty list. A name the project has not given is a fault that says which |
@@ -506,6 +508,12 @@ plays, following each script's base through the scripts loaded.
 |---|---|---|
 | `component_is` | `(handle, script, name_ptr, name_len: i32) -> i32` | `1` when the script at place `script` (plus one) on the object with `handle` is the script named `name` or derives from it (through the `base` each loaded script declares, at most 16 deep); `0` otherwise, and for none |
 
+In the Rust SDK, `Script::BASE` names the base; `Object::components()` gives every script on an
+object as a component (`component_count`), `Object::component_of("Interactable")` the first, in the
+Inspector's order, that is that script or derives from it, and `Component::is("Pickup")` asks one
+(`component_is`). So a game finds every interactable thing without listing the scripts that are.
+Visual scripts do the same with Get Component naming the base and the As nodes (`docs/graphs.md`).
+
 In a build with physics, contacts arrive as messages to both objects' scripts after the physics
 step: `collision` and `collisionEnd` when colliders start and stop touching, `triggerEnter` and
 `triggerExit` when one of them is a trigger. The value is the other object's handle. In the Rust SDK the names are
@@ -653,6 +661,15 @@ at once, in the background, into `<name>.wasm` beside the folder (build files go
 project); right-click the folder, Build Script, to build again. Building needs Rust and the target:
 `rustup target add wasm32-unknown-unknown`. A script that is already running reloads when its
 `.wasm` changes.
+
+The new crate names the SDK by its folder (in the project's `Cargo.toml` when it joins the project's
+workspace): `BAYLEAF_SDK_DIR` when it is set and holds the SDK, else a `script-sdk` folder beside
+the program (as an installed engine ships it), else `crates/script-sdk` in the engine's source named
+by `BAYLEAF_SOURCE_DIR`, and only last the source folder the program was built from. When the folder
+looks temporary (inside the system's temporary folder, a tool's worktree such as
+`.claude/worktrees`, or a linked git worktree), `script.new` warns in its `warnings` and the console:
+the project's scripts stop building once that folder goes. A workspace whose SDK path no longer
+holds the SDK gets the folder chosen now when the next script joins it.
 
 Two parts of `Script` are there for speed when a script runs on many objects. `read_properties`
 reads the properties the script uses into its own fields: it runs before `init`, and again before

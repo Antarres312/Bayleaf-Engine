@@ -1660,10 +1660,17 @@ fn apply_requests(session: &mut Session) {
                 }
             }
             asked @ (Request::SaveSlot { .. } | Request::LoadSlot { .. } | Request::DeleteSlot { .. }) => crate::save_games::script_request(session, asked),
+            Request::RefreshPicture { by, object } => {
+                // As `picture.refresh` asks: a camera whose Camera Picture is on draws it again.
+                if let Err(error) = crate::picture_cmds::ask_refresh(session, Some(object)) {
+                    let who = session.scene.name(by).unwrap_or("Object").to_owned();
+                    session.say(Level::Error, crate::msg!("[{who}] could not draw a Camera Picture again: {error}", who = who, error = error));
+                }
+            }
             Request::SetField { by, object, component, field, value } => {
-                // The field keeps its shape (a colour keeps its alpha); the component checks the value.
+                // The field keeps its shape (a colour keeps its alpha, a choice its name); the component checks the value.
                 let updated = session.scene.component(object, component).ok().and_then(|mut current| {
-                    let new = bayleaf_script::with_field(current.get(&field)?, value)?;
+                    let new = bayleaf_script::with_component_field(component, &field, current.get(&field)?, value)?;
                     current[field.as_str()] = new;
                     Some(current)
                 });

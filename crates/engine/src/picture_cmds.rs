@@ -109,7 +109,15 @@ fn picture_camera(session: &Session, id: StableId) -> Result<CameraPicture, Comm
 
 fn refresh(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: RefreshParams = parse(params)?;
-    let cameras = match p.id {
+    let cameras = ask_refresh(session, p.id)?;
+    Ok(json!({ "cameras": cameras }))
+}
+
+/// Asks the camera on object `id` whose Camera Picture is on, or (`None`) every one, to draw its
+/// picture again at the next frame drawn; returns the cameras asked. What `picture.refresh` does,
+/// and a script's request to draw a picture again.
+pub(crate) fn ask_refresh(session: &mut Session, id: Option<StableId>) -> Result<Vec<StableId>, CommandError> {
+    let cameras = match id {
         Some(id) => {
             picture_camera(session, id)?;
             vec![id]
@@ -119,8 +127,8 @@ fn refresh(session: &mut Session, params: &Value) -> Result<Value, CommandError>
     if cameras.is_empty() {
         return Err(CommandError::Failed("the scene has no camera whose Camera Picture is on".to_owned()));
     }
-    session.scene.refresh_pictures(p.id);
-    Ok(json!({ "cameras": cameras }))
+    session.scene.refresh_pictures(id);
+    Ok(cameras)
 }
 
 #[derive(Deserialize)]

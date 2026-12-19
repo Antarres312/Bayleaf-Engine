@@ -21,8 +21,9 @@ use crate::{
     ABI_VERSION, DeclaredEvent, Description, EVERY_OBJECT, EventArg, FUEL_PER_CALL, GameState, Input, LogLine, MAX_COLLECTION_ITEMS, MAX_DECLARED_EVENTS,
     MAX_DESCRIPTION_BYTES, MAX_EVENT_ARGS, MAX_EVENT_TEXT, MAX_FUEL_PER_CALL, MAX_LOG_BYTES, MAX_LOG_LINES, MAX_MESSAGE_NAME, MAX_MESSAGES_PER_CALL,
     MAX_OBJECT_REFS, MAX_REQUESTS_PER_CALL, MAX_STORED_COLLECTIONS, MAX_SUBSCRIPTIONS, MIN_FUEL_PER_CALL, MapKey, Message, Ordered, Properties, PropertyWrite,
-    Request, Scope, ScriptError, ScriptFault, ScriptValues, SharedData, SharedState, Stored, Subscription, Velocities, WorldView, actions, field_numbers,
-    kind_key, lock, menu_path, merged_position, module_bytes_with, read_position, read_transform, readable_component, script_keys, transform_from, visual,
+    Request, Scope, ScriptError, ScriptFault, ScriptValues, SharedData, SharedState, Stored, Subscription, Velocities, WorldView, actions,
+    component_field_numbers, field_choices, field_numbers, kind_key, lock, menu_path, merged_position, module_bytes_with, read_position, read_transform,
+    readable_component, script_keys, transform_from, visual,
 };
 use crate::{FRAME_CHANGED, FRAME_CURRENT, FRAME_ENTRY, FRAME_HANDLE_SHIFT, FRAME_PROPERTIES, FRAME_RUNNING, StepFrame};
 use bayleaf_script_sdk::native::NativeObject;
@@ -2234,6 +2235,7 @@ fn link_components(linker: &mut Linker<HostState>) -> Result<(), LinkError> {
         let name = read_text(&mut caller, ptr, len, MAX_MESSAGE_NAME).map_err(|m| fault(&mut caller, format!("component_is: {m}")))?;
         Ok(i32::from(caller.data().world.script_is(handle, script, &name)))
     })?;
+    linker.func_wrap("bayleaf", "component_count", |caller: Caller<'_, HostState>, handle: i32| -> i32 { caller.data().world.script_count(handle) })?;
     linker.func_wrap("bayleaf", "self_component", |caller: Caller<'_, HostState>| -> i32 { i32::try_from(caller.data().index + 1).unwrap_or(0) })?;
     linker.func_wrap(
         "bayleaf",
@@ -3355,7 +3357,7 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             if name.is_empty() {
                 return Ok(0);
             }
-            Ok(state.world.find(name))
+            Ok(state.world.find_near(state.object, name))
         })?;
         linker.func_wrap("bayleaf", "time", |caller: Caller<'_, HostState>| -> f64 { caller.data().time })?;
         linker.func_wrap("bayleaf", "key_down", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
@@ -3766,6 +3768,18 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             state.requests.push(Request::SpriteImage { by, object, image });
             Ok(1)
         })?;
+        linker.func_wrap("bayleaf", "picture_refresh", |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
+            let Some((object, _)) = caller.data().world.object(handle) else {
+                return Err(fault(&mut caller, format!("picture_refresh: there is no object with handle {handle}")));
+            };
+            let state = caller.data_mut();
+            if state.requests.len() >= MAX_REQUESTS_PER_CALL {
+                return Ok(0);
+            }
+            let by = state.object;
+            state.requests.push(Request::RefreshPicture { by, object });
+            Ok(1)
+        })?;
         linker.func_wrap("bayleaf", "layer_named", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
             let name = read_text(&mut caller, ptr, len, 256).map_err(|m| fault(&mut caller, format!("layer_named: {m}")))?;
             Ok(caller.data().world.layer_named(&name).map_or(-1, i32::from))
@@ -3868,7 +3882,7 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                         // An empty field asks only whether the object has the component.
                         match value {
                             Some(_) if field.is_empty() => Some([0.0; 3]),
-                            Some(v) => v.get(&field).and_then(field_numbers),
+                            Some(v) => v.get(&field).and_then(|v| component_field_numbers(name, &field, v)),
                             None => None,
                         }
                     }
@@ -3934,12 +3948,19 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                     return Ok(0);
                 }
                 let fields = world.fields.get(index).and_then(|fields| fields.iter().find(|(n, _)| *n == name));
-                let settable = fields.and_then(|(_, v)| v.get(&field)).is_some_and(|v| field_numbers(v).is_some());
+                let settable = fields.and_then(|(_, v)| v.get(&field)).is_some_and(|v| component_field_numbers(name, &field, v).is_some());
                 let state = caller.data_mut();
                 if !settable {
                     let label = def.label;
                     let reason = if fields.is_none() { format!("{who} has no {label}") } else { format!("{label} has no number field {field}") };
                     nothing_done(state, object, name, &field, reason);
+                    return Ok(0);
+                }
+                if let Some(names) = field_choices(name, &field)
+                    && !(-0.5..names.len() as f32 - 0.5).contains(&x)
+                {
+                    let (label, last) = (def.label, names.len() - 1);
+                    nothing_done(state, object, name, &field, format!("{label} {field} is a whole number from 0 to {last}: {}", names.join(", ")));
                     return Ok(0);
                 }
                 if state.requests.len() >= MAX_REQUESTS_PER_CALL {
@@ -4839,13 +4860,14 @@ fn with_stored<R>(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32, list: 
 }
 
 /// A list or map as a property or variable starts it, its values as the script reads them: an
-/// object by its name, found in the scene as the step began (none when there is no such object).
+/// object by its name, found as the step began nearest the script's object (see
+/// [`WorldView::find_near`]; none when there is no such object).
 fn seeded(caller: &Caller<'_, HostState>, seed: &DeclaredProperty) -> Stored {
-    let world = &caller.data().world;
+    let (world, owner) = (&caller.data().world, caller.data().object);
     let arg = |value: &PropertyValue| -> EventArg {
         match (seed.ty, value) {
             (PropertyType::WholeNumber, PropertyValue::Number(n)) => EventArg::Whole(*n as i32),
-            (PropertyType::Object, PropertyValue::Text(name)) => EventArg::Object(world.get(world.find(name)).map(|(id, _)| id)),
+            (PropertyType::Object, PropertyValue::Text(name)) => EventArg::Object(world.get(world.find_near(owner, name)).map(|(id, _)| id)),
             (_, PropertyValue::Number(n)) => EventArg::Number(*n as f32),
             (_, PropertyValue::Flag(b)) => EventArg::Flag(*b),
             (_, PropertyValue::Triple(v)) => EventArg::Vector(*v),
@@ -4855,7 +4877,7 @@ fn seeded(caller: &Caller<'_, HostState>, seed: &DeclaredProperty) -> Stored {
     };
     match (&seed.shape, &seed.default) {
         (PropertyShape::Map(key), PropertyValue::Map { map }) => {
-            Stored::Map(map.iter().filter_map(|(k, v)| Some((seeded_key(world, *key, k)?, arg(v)))).collect())
+            Stored::Map(map.iter().filter_map(|(k, v)| Some((seeded_key(world, owner, *key, k)?, arg(v)))).collect())
         }
         (PropertyShape::Map(_), _) => Stored::Map(Default::default()),
         (_, PropertyValue::List { list }) => Stored::List(list.iter().map(arg).collect()),
@@ -4864,13 +4886,13 @@ fn seeded(caller: &Caller<'_, HostState>, seed: &DeclaredProperty) -> Stored {
 }
 
 /// A map key of type `ty` as a property or variable starts it (always text: `3`, `true`, `1,2,3`, an
-/// object's name); `None` when it is no such key, or names no object in the scene.
-fn seeded_key(world: &WorldView, ty: PropertyType, key: &str) -> Option<MapKey> {
+/// object's name, found nearest `owner`); `None` when it is no such key, or names no object in the scene.
+fn seeded_key(world: &WorldView, owner: StableId, ty: PropertyType, key: &str) -> Option<MapKey> {
     let number = |t: &str| t.trim().parse::<f32>().ok().filter(|v| v.is_finite());
     Some(match ty {
         // A file's path is text to a script.
         PropertyType::Text | PropertyType::Prefab | PropertyType::Sound | PropertyType::Material | PropertyType::Data => MapKey::Text(key.to_owned()),
-        PropertyType::Object => MapKey::Object(world.get(world.find(key)).map(|(id, _)| id)?),
+        PropertyType::Object => MapKey::Object(world.get(world.find_near(owner, key)).map(|(id, _)| id)?),
         PropertyType::Number => MapKey::Number(Ordered::new(number(key)?)),
         PropertyType::WholeNumber => MapKey::Whole(key.trim().parse().ok()?),
         PropertyType::TrueFalse => MapKey::Flag(key.parse().ok()?),

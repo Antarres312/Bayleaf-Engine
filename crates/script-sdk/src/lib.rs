@@ -317,7 +317,9 @@ pub fn property_text(name: &str) -> String {
     abi::property_text(name)
 }
 
-/// The object an object property ([`Property::Object`]) names, if it is chosen and in the scene.
+/// The object an object property ([`Property::Object`]) names, if it is chosen and in the scene:
+/// the first of that name under this object, else in the prefab copy this object is part of, else
+/// in the whole scene, so each copy of a prefab points at its own objects.
 pub fn property_object(name: &str) -> Option<Object> {
     Some(abi::property_object(name)).filter(|h| *h != 0).map(Object)
 }
@@ -767,9 +769,22 @@ impl Object {
     }
 
     /// The script named `name` on this object (as the Inspector shows it, or its file's name), as a
-    /// component; `None` when it has none.
+    /// component, else the first that derives from it; `None` when it has none.
     pub fn component(self, name: &str) -> Option<Component> {
         Some(Component { object: self, script: abi::script_component(self.0, name) }).filter(|c| c.script != 0)
+    }
+
+    /// Every script on this object, Rust or visual, as components, in the order the Inspector
+    /// lists them; none for an object that is gone.
+    pub fn components(self) -> impl Iterator<Item = Component> {
+        (1..=abi::component_count(self.0).max(0)).map(move |script| Component { object: self, script })
+    }
+
+    /// The first script on this object, in the Inspector's order, that is the script `base` or
+    /// derives from it (through the `base` each script declares, [`Script::BASE`]): a game finds
+    /// every interactable thing by asking for `"Interactable"`, whatever script it runs.
+    pub fn component_of(self, base: &str) -> Option<Component> {
+        self.components().find(|c| c.is(base))
     }
 
     /// The object this script is on.
@@ -793,6 +808,16 @@ impl Object {
     /// requests.
     pub fn set_sprite_image(self, image: &str) -> bool {
         abi::sprite_image(self.0, image)
+    }
+
+    /// Asks the camera on this object to draw its Camera Picture again at the next frame drawn, as
+    /// `picture.refresh` does: for a picture drawn When Asked (others are drawn again anyway). Its
+    /// Camera Picture must be on and name a picture file, else the console says why. Switch the
+    /// picture on or off, or change when it is drawn, with
+    /// `set_field("Camera Picture", "on" / "refresh" / "every", …)`. False when there were too many
+    /// requests.
+    pub fn refresh_picture(self) -> bool {
+        abi::picture_refresh(self.0)
     }
 
     /// The first object with this name, in hierarchy order.
@@ -1147,7 +1172,8 @@ impl Object {
 
     /// A field of one of its components (`"Point Light"`, `"intensity"`), or a property of a script on
     /// it by the script's name (`"Bob"`, `"speed"`), as the step began: a
-    /// number in the first part, true/false as 1 or 0, a vector or colour in all three.
+    /// number in the first part, true/false as 1 or 0, a vector or colour in all three, a choice as
+    /// its place (a Camera Picture's `refresh`: 0 Every Frame, 1 Every Few Frames, 2 When Asked).
     pub fn field(self, component: &str, field: &str) -> Option<[f32; 3]> {
         abi::component_get(self.0, component, field)
     }
@@ -1578,6 +1604,12 @@ impl Component {
     /// The object it is on.
     pub fn object(self) -> Object {
         self.object
+    }
+
+    /// Whether its script is the script `base` (by the name the Inspector shows, or its file's
+    /// name) or derives from it, at most 16 bases deep; false for a component that is gone.
+    pub fn is(self, base: &str) -> bool {
+        abi::component_is(self.object.0, self.script, base)
     }
 
     /// Triggers its script's event `name` with `values` on it alone, after this step; the scripts
