@@ -31,9 +31,9 @@ pub struct PlacedArea {
     pub area: NavigationArea,
 }
 
-/// Every Navigation Area of the scene, in hierarchy order.
+/// Every Navigation Area of the scene switched on, in hierarchy order.
 pub fn areas(scene: &Scene) -> Vec<PlacedArea> {
-    scene.world_matrices().into_iter().filter_map(|(id, world)| scene.get::<NavigationArea>(id).map(|area| placed(id, world, area))).collect()
+    scene.active_world_matrices().into_iter().filter_map(|(id, world)| scene.get::<NavigationArea>(id).map(|area| placed(id, world, area))).collect()
 }
 
 fn placed(id: StableId, world: DMat4, area: &NavigationArea) -> PlacedArea {
@@ -72,11 +72,11 @@ fn still(scene: &Scene, id: StableId) -> bool {
         && scene.get::<NavigationObstacle>(id).is_none()
 }
 
-/// The scene's Navigation Obstacles where they are now, standing still (the caller works out how
-/// fast they go from where they were).
+/// The scene's Navigation Obstacles switched on, where they are now, standing still (the caller
+/// works out how fast they go from where they were).
 pub fn obstacles(scene: &Scene) -> Vec<(StableId, Obstacle)> {
     scene
-        .world_matrices()
+        .active_world_matrices()
         .into_iter()
         .filter_map(|(id, world)| {
             let o = scene.get::<NavigationObstacle>(id)?;
@@ -132,10 +132,11 @@ pub struct Upright {
 }
 
 /// The shapes baking takes for an area: 3D colliders' triangles on the ground; flat, 2D colliders
-/// and Tile Maps' solid tiles (on their layers that collide, as 2D physics makes them).
+/// and Tile Maps' solid tiles (on their layers that collide, as 2D physics makes them). Objects
+/// switched off are left out, as physics leaves them out.
 pub fn geometry(scene: &Scene, area: &PlacedArea, sources: &Sources) -> Geometry {
     let mut out = Geometry::default();
-    for (id, world) in scene.world_matrices() {
+    for (id, world) in scene.active_world_matrices() {
         if !still(scene, id) {
             continue;
         }
@@ -355,10 +356,10 @@ fn round(r: f64, half: f64) -> Vec<[DVec3; 3]> {
     out
 }
 
-/// The scene's open Navigation Links, in world space.
+/// The scene's open Navigation Links switched on, in world space.
 pub fn links(scene: &Scene) -> Vec<Link> {
     scene
-        .world_matrices()
+        .active_world_matrices()
         .into_iter()
         .filter_map(|(id, world)| {
             let link = scene.get::<NavigationLink>(id).filter(|l| l.open)?;

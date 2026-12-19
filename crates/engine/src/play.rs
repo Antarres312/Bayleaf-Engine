@@ -46,6 +46,10 @@ pub(crate) struct Play {
     /// Sound for this play session (heard or silent).
     #[cfg(feature = "audio")]
     pub(crate) audio: Option<bayleaf_audio::Audio>,
+    /// Objects whose Audio Source plays on start but was off in the world when it would have
+    /// started: it starts when the object comes on.
+    #[cfg(feature = "audio")]
+    pub(crate) sounds_waiting: std::collections::BTreeSet<bayleaf_core::StableId>,
     /// Scenes added while playing (Load Scene with Add), with their top objects, in load order.
     loaded: Vec<(String, Vec<bayleaf_core::StableId>)>,
     /// Streamed Areas that are not away.
@@ -478,6 +482,8 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         navigation: None,
         #[cfg(feature = "audio")]
         audio: Some(sound_open.0),
+        #[cfg(feature = "audio")]
+        sounds_waiting: std::collections::BTreeSet::new(),
         pointer_before: None,
         pointer_lock: false,
         gestures: bayleaf_script::touch::GestureTracker::default(),
@@ -1479,8 +1485,13 @@ pub(crate) fn after_message(session: &mut Session) {
 
 fn apply_requests(session: &mut Session) {
     let Some(play) = session.play.as_mut() else { return };
+    let mut switched = false;
     for request in play.host.take_requests() {
         match request {
+            Request::SetActive { by, object, active } => {
+                crate::active::switch_for_script(session, by, object, active);
+                switched = true;
+            }
             Request::Destroy(object) => {
                 if session.scene.contains(object) {
                     let _ = session.scene.delete_object(object);
@@ -1695,6 +1706,9 @@ fn apply_requests(session: &mut Session) {
                 }
             }
         }
+    }
+    if switched {
+        crate::active::settle(session);
     }
 }
 

@@ -637,10 +637,22 @@ fn every_node_kind_compiles_and_runs() {
     b.link(hit_move, "then", to_player, "run");
     b.link(hits, "object", to_player, "target");
     let layer_log = b.node("log", json!({ "message": "layer" }));
+    // The switch: the hit object kept on, and whether it is on, itself and in the world.
+    let keep_on = b.node("setActive", json!({ "active": true }));
+    b.link(to_player, "then", keep_on, "run");
+    b.link(hits, "object", keep_on, "target");
+    let is_on = b.node("activeOf", json!({}));
+    b.link(hits, "object", is_on, "target");
+    let on_gate = b.node("branch", json!({}));
+    b.link(keep_on, "then", on_gate, "run");
+    b.link(is_on, "active", on_gate, "condition");
+    let in_world_gate = b.node("branch", json!({}));
+    b.link(on_gate, "true", in_world_gate, "run");
+    b.link(is_on, "inWorld", in_world_gate, "condition");
     // Lighting: the sky read, and given back as the sun's colour.
     let light = b.node("getLighting", json!({}));
     let relight = b.node("setLighting", json!({}));
-    b.link(to_player, "then", relight, "run");
+    b.link(in_world_gate, "true", relight, "run");
     b.link(light, "skyColor", relight, "sunColor");
     b.link(light, "showSky", relight, "sun");
     b.link(light, "ambient", relight, "fogDistance");
@@ -1069,6 +1081,12 @@ fn every_node_kind_compiles_and_runs() {
     let loaded = b.node("gameLoaded", json!({}));
     let said_loaded = b.node("log", json!({ "message": "loaded" }));
     b.link(loaded, "then", said_loaded, "run");
+    // On Activated and On Deactivated: nothing switches this object, so neither runs.
+    for (kind, message) in [("activated", "came on"), ("deactivated", "went off")] {
+        let event = b.node(kind, json!({}));
+        let said = b.node("log", json!({ "message": message }));
+        b.link(event, "then", said, "run");
+    }
     // Content packs: the game has none here, so nothing is asked and each reads 0.
     let load_pack = b.node("loadPack", json!({ "pack": "Forest" }));
     b.link(said_loaded, "then", load_pack, "run");

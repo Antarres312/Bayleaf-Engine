@@ -490,7 +490,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 84
+        "version": 85
       }
     },
     {
@@ -1418,7 +1418,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 84
+        "version": 85
       }
     },
     {
@@ -1654,7 +1654,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 84
+        "version": 85
       }
     }
   ]

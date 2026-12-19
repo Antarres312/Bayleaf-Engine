@@ -5,6 +5,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod active;
 pub mod animation;
 pub mod asset_cmds;
 pub mod asset_info;
@@ -1323,6 +1324,7 @@ impl CommandRegistry {
         commands.extend(behaviour::commands());
         commands.extend(modules::commands());
         commands.extend(layers::commands());
+        commands.extend(active::commands());
         commands.extend(terrain_cmds::commands());
         commands.extend(spline_cmds::commands());
         commands.extend(drawings::commands());

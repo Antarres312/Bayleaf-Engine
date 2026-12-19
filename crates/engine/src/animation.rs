@@ -593,7 +593,8 @@ fn sync(session: &mut Session) {
 /// motion moves its object, and the clip events it passed go to the object's scripts.
 pub(crate) fn step(session: &mut Session, dt: f32) {
     sync(session);
-    let ids: Vec<StableId> = session.animation.objects.keys().copied().collect();
+    // One switched off holds its pose, and goes on from it when switched on again.
+    let ids: Vec<StableId> = session.animation.objects.keys().copied().filter(|id| session.scene.is_active(*id)).collect();
     let mut events: Vec<(StableId, String)> = Vec::new();
     for id in ids {
         let Some(a) = session.animation.objects.get_mut(&id) else { continue };
