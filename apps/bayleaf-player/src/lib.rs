@@ -99,8 +99,29 @@ fn open(registry: &CommandRegistry, session: &mut Session, game: &Path) -> Resul
     // Scripts run the way the game was exported: interpreted, or compiled to machine code.
     let mode = bayleaf_engine::export::chosen_mode(session, bayleaf_engine::export::Platform::current());
     registry.execute(session, "play.start", &json!({ "scripts": mode.runtime() })).map_err(|e| format!("The game cannot start: {e}"))?;
+    tell_installed(session);
     let title = opened.get("name").and_then(serde_json::Value::as_str).map(str::to_owned);
     Ok(title.unwrap_or_else(|| game.file_stem().map_or_else(|| "Bayleaf game".to_owned(), |s| s.to_string_lossy().into_owned())))
+}
+
+/// Says in the game's console (and on the terminal) which packs installed after the game it found,
+/// and which packs it does not open and why, so a refused pack is never quietly left out.
+fn tell_installed(session: &mut Session) {
+    let Some(survey) = bayleaf_engine::installed::kept() else { return };
+    for pack in survey.found.iter().filter(|p| p.added || p.updated) {
+        let what = if pack.added { "an added pack" } else { "an update" };
+        let scenes = if pack.scenes.is_empty() { String::new() } else { format!(", with the scenes {}", pack.scenes.join(", ")) };
+        session.log_line(Level::Info, format!("Found {what}: {} version {}{scenes}.", pack.name, pack.version));
+    }
+    for refused in &survey.refused {
+        let file = refused.file.file_name().map_or_else(|| refused.file.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let text = format!("The game does not open the pack {file}: {}.", refused.reason.trim_end_matches('.'));
+        eprintln!("{text}");
+        session.log_line(Level::Error, text);
+    }
+    for name in &survey.missing {
+        session.log_line(Level::Error, format!("The pack {name}, which the game was exported with, is not in its packs folder."));
+    }
 }
 
 impl Player {
