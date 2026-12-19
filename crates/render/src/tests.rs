@@ -39,6 +39,27 @@ fn pick_returns_the_nearest_object_under_the_point() {
     assert!(scene.contains(aside));
 }
 
+/// What the Scene view hides is not in its frame, so a click goes through a hidden object (and
+/// what is under it) to the one behind, and its light is gone too.
+#[test]
+fn a_hidden_object_and_what_is_under_it_are_left_out_and_a_click_goes_through_them() {
+    let mut scene = Scene::new();
+    let far = mesh(&mut scene, "cube", [0.0, 0.0, -5.0]);
+    let near = mesh(&mut scene, "sphere", [0.0, 0.0, -2.0]);
+    let lamp = object(&mut scene, "pointLight", json!({"color": [1, 1, 1], "intensity": 2, "range": 5}), [0.0; 3], [0.0; 3]);
+    scene.reparent(lamp, Some(near), None).unwrap();
+    // A light of its own, so the scene never falls back to a light made up for it.
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 2}), [0.0; 3], [-90.0, 0.0, 0.0]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::new(0.0, 0.0, -1.0), 60.0, 1.0);
+    let shown = extract(&scene, camera, OPTIONS);
+    assert_eq!((pick(&shown, Vec2::ZERO), shown.lights.len()), (Some(near), 2));
+    let options = FrameOptions { hidden: [near].into(), ..OPTIONS };
+    let hidden = extract(&scene, camera, options);
+    assert_eq!(pick(&hidden, Vec2::ZERO), Some(far), "the click meets the cube behind");
+    assert_eq!(hidden.lights.len(), 1, "the light under the hidden sphere is left out too");
+    assert!(hidden.items.iter().all(|i| i.object != near));
+}
+
 #[test]
 fn light_direction_follows_the_object_rotation() {
     let mut scene = Scene::new();

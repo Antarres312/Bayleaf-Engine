@@ -160,7 +160,6 @@ fn without_3d_drawing_particles_draw_among_sprites_by_their_layer() {
         }
         Err(error) => panic!("graphics adapter required: {error}"),
     };
-    let options = FrameOptions::DEFAULT;
     let camera = CameraView::flat(DVec3::ZERO, 5.0, 1.0);
     // A red sprite filling the view, and white particles held at its middle.
     let white = json!([1.0, 1.0, 1.0, 1.0]);
@@ -172,7 +171,7 @@ fn without_3d_drawing_particles_draw_among_sprites_by_their_layer() {
     scene.add_component(sprite, "sprite").unwrap();
     scene.set_component(sprite, "sprite", json!({"color": [1, 0, 0, 1], "size": [20, 20]})).unwrap();
     let middle = |scene: &Scene, particles: &Particles| {
-        let mut frame = extract(scene, camera, options);
+        let mut frame = extract(scene, camera, FrameOptions::DEFAULT);
         frame.items.extend(particles.draw_items(scene, &frame.camera, &mut NoAssets, true));
         gpu.render(&frame, 32, 32).unwrap().pixel(16, 16).unwrap()
     };

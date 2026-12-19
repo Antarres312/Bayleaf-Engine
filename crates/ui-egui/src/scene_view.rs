@@ -541,7 +541,9 @@ fn frame_options(view: &mut SceneView, editor: &mut Editor, aspect: f32) -> (Cam
     // The ground grid lies on the XZ plane, edge on in 2D; through a cutscene's camera the picture
     // is the game's, without it.
     let show_grid = view.overlays.grid && !view.orbit.flat && through.is_none();
-    (seen_from, through, FrameOptions { show_grid, selected: editor.selected, time, shadows: graphics.shadows(), effects })
+    // What the Hierarchy hides in the Scene view is left out, with everything under it.
+    let hidden = editor.session.hidden_in_scene_view().clone();
+    (seen_from, through, FrameOptions { show_grid, selected: editor.selected, time, shadows: graphics.shadows(), effects, hidden })
 }
 
 /// The view's name for screen readers: saying the cutscene camera it looks through.
@@ -726,10 +728,10 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     let mut skeletons = Vec::new();
     let mut frame = {
         let mut posed = bayleaf_engine::animation::Posed::new(&mut assets, &editor.session);
-        let frame = bayleaf_render::extract_with(editor.session.scene(), seen_from, options, &mut posed);
+        let frame = bayleaf_render::extract_with(editor.session.scene(), seen_from, options.clone(), &mut posed);
         let scene = editor.session.scene();
         for (id, world) in scene.world_matrices() {
-            let shown = view.overlays.skeletons || editor.selected == Some(id) || editor.also_selected.contains(&id);
+            let shown = (view.overlays.skeletons || editor.selected == Some(id) || editor.also_selected.contains(&id)) && !options.hides(scene, id);
             if shown && let Some(lines) = bayleaf_render::skeleton_lines(scene, id, options.time, &mut posed) {
                 skeletons.push((world, lines));
             }
@@ -753,6 +755,8 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     let parts =
         crate::world_interface::View { gpu, renderer: &mut gpu_view.renderer, camera: &frame.camera, pointer: &no_pointer, interactive: false, rect: picture };
     editor.world_scene.prepare(parts, &mut editor.session, &mut editor.game_interfaces, &mut frame.items);
+    // The particles and interfaces of what the view hides go too, so nothing of it is drawn or picked.
+    frame.items.retain(|item| !options.hides(editor.session.scene(), item.object));
     gpu_view.renderer.render(&gpu.device, &gpu.queue, &gpu_view.target, &frame);
     // Scene Reflections wait for the scene to keep still after an edit, then are drawn again.
     if gpu_view.renderer.stats().scene_waiting {
@@ -777,9 +781,9 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
             };
             gpu_view.preview = Some((target, texture));
         }
-        // The selected camera's view, with its own post-processing.
+        // The selected camera's view, with its own post-processing, and everything the game shows.
         let effects = bayleaf_render::Effects { camera: editor.selected, ..options.effects };
-        let options = FrameOptions { show_grid: false, selected: None, effects, ..options };
+        let options = FrameOptions { time: options.time, shadows: options.shadows, effects, ..FrameOptions::DEFAULT };
         let mut preview_frame = bayleaf_render::extract_with(editor.session.scene(), camera, options, &mut assets);
         graphics.reflect_scene(&mut preview_frame);
         if let Some((target, texture)) = &gpu_view.preview {

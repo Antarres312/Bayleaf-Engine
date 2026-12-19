@@ -57,6 +57,12 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"ids": [], "active": false}),
         json!({"ids": ["0".repeat(32), real], "active": true}),
         json!({"ids": "not-a-list", "active": null}),
+        // scene.view.hide: a setting that is not one, no objects, one no scene has, too many.
+        json!({"ids": [real], "hidden": "yes"}),
+        json!({"ids": [], "hidden": true}),
+        json!({"ids": ["0".repeat(32), real], "hidden": true}),
+        json!({"ids": vec![real.clone(); 10_001], "hidden": true}),
+        json!({"ids": [real], "hidden": true, "withoutHidden": "yes"}),
         json!({"skyColor": "blue", "ambient": 1e9}),
         json!({"sunRotation": [f64::MAX, 0, 0], "nowhere": 1}),
         json!({"path": "../../outside.btileset", "normal": "../../etc/passwd.png"}),
