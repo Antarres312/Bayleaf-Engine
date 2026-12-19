@@ -4,7 +4,9 @@
 
 struct Step {
     // x: the face a smaller copy is made of; y: how far round from each direction the taps reach
-    // (radians); z: the faces' level the taps read.
+    // (radians); z: the faces' level the taps read; w: 1 when alpha keeps the faces' distances
+    // (an object's pictures, the map's sharpest level), which are read unblurred from the sharpest
+    // faces.
     a: vec4<f32>,
 };
 
@@ -93,5 +95,9 @@ fn fs_convert(in: FullOut) -> @location(0) vec4<f32> {
             }
         }
     }
-    return sum / weights;
+    var out = sum / weights;
+    if (pass_info.a.w > 0.5) {
+        out.a = textureSampleLevel(source, source_sampler, in_cube(d), 0.0).a;
+    }
+    return out;
 }

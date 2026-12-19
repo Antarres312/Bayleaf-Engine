@@ -39,7 +39,8 @@ struct InstanceIn {
     // rgb: light given off, a: how much of the occlusion image applies.
     @location(6) glow: vec4<f32>,
     // x: the slots that read the second texture coordinates (bits; bit 5: the second set is the
-    // one moved), plus 256 times a Flat Mirror's place plus 1, y: the texture coordinates' turn, z: alpha (-1 ignored, 0 blended, else the
+    // one moved), plus 256 times a Flat Mirror's place plus 1, plus 1024 times its place plus 1
+    // among the Object Reflections, y: the texture coordinates' turn, z: alpha (-1 ignored, 0 blended, else the
     // cutoff), w: 1 when only the front shows, plus 2 when mirrored.
     @location(7) look: vec4<f32>,
     @location(9) color: vec4<f32>,
@@ -449,14 +450,21 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
         ambient = mix(ambient, baked.rgb, baked.w);
         env = mix(env, bl_baked(in.world_pos, mirror).rgb, baked.w * roughness);
     }
-    // Inside a Reflection Volume, what it drew around it: the shapes nearby, not only the sky.
-    let volumes = bl_reflected(in.world_pos, mirror, roughness);
-    if (volumes.w > 0.0) {
-        env = volumes.rgb + env * (1.0 - volumes.w);
+    // A shiny object with pictures of its own (Object Reflections): what they show along the ray,
+    // at its true place. Else inside a Reflection Volume, what it drew around it: the shapes
+    // nearby, not only the sky.
+    let own = bl_object_reflected(u32(in.look.x), in.world_pos, mirror, roughness);
+    if (own.w > 0.0) {
+        env = own.rgb;
+    } else {
+        let volumes = bl_reflected(in.world_pos, mirror, roughness);
+        if (volumes.w > 0.0) {
+            env = volumes.rgb + env * (1.0 - volumes.w);
+        }
     }
     // A Flat Mirror's shape: what its mirrored camera saw, in place of all that. Screen reflections
     // leave it alone (its weight for them is none).
-    let mirrored = select(vec4<f32>(0.0), bl_mirrored(u32(in.look.x) >> 8u, in.world_pos, n, roughness), !lighting_only);
+    let mirrored = select(vec4<f32>(0.0), bl_mirrored((u32(in.look.x) >> 8u) & 3u, in.world_pos, n, roughness), !lighting_only);
     env = mix(env, mirrored.rgb, mirrored.w);
     // A still shape in a light map takes the light baked for its own surface, a texel at a time,
     // in place of the points' (sharper shadows of the sky on large surfaces).

@@ -165,6 +165,13 @@ pub struct Globals {
     pub mirror_look: [[f32; 4]; MAX_FLAT_MIRRORS],
     // x: how many mirrors there are; y: their pictures' smallest copy's level.
     pub mirrors: [f32; 4],
+    // Object Reflections, for each: xyz: where its pictures were drawn from (the object's middle);
+    // w: its layer of the reflection maps.
+    pub object_reflection_at: [[f32; 4]; crate::reflections::MAX_OBJECT_REFLECTIONS],
+    // For each: x: how far the object's shapes reach from that middle.
+    pub object_reflection_reach: [[f32; 4]; crate::reflections::MAX_OBJECT_REFLECTIONS],
+    // x: how many objects reflect pictures of their own.
+    pub object_reflections: [f32; 4],
 }
 
 pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -194,7 +201,9 @@ pub struct InstanceRaw {
 }
 
 impl InstanceRaw {
-    fn new(item: &DrawItem, selected: bool, skin: Option<u32>) -> Self {
+    /// `object_slot`: the item's object's place plus 1 among the frame's Object Reflections, when
+    /// it reflects pictures of its own.
+    fn new(item: &DrawItem, selected: bool, skin: Option<u32>, object_slot: Option<u8>) -> Self {
         let look = &item.look;
         let alpha = match look.alpha {
             Some(bayleaf_assets::AlphaMode::Opaque) => -1.0,
@@ -216,7 +225,10 @@ impl InstanceRaw {
                 // A Flat Mirror's place rides above the eight bits of the slots' texture coordinates:
                 // 256 for the first.
                 let mirror = look.mirror.map_or(0.0, |slot| 256.0 * f32::from(slot + 1));
-                (look.emissive.extend(look.occlusion).to_array(), [f32::from(look.second_uvs) + mirror, look.uv_rotation, alpha, sides + light_map])
+                // Its place plus 1 among the Object Reflections rides above the mirror's two bits:
+                // 1024 for the first.
+                let own = object_slot.map_or(0.0, |slot| 1024.0 * f32::from(slot));
+                (look.emissive.extend(look.occlusion).to_array(), [f32::from(look.second_uvs) + mirror + own, look.uv_rotation, alpha, sides + light_map])
             }
         };
         Self {
@@ -268,6 +280,11 @@ pub struct RenderStats {
     /// Whether the last frame showed Scene Reflections of the scene before its latest change,
     /// waiting for it to keep still ([`crate::SCENE_REFLECTION_SETTLE`]): draw another frame then.
     pub scene_waiting: bool,
+    /// Objects whose own reflection pictures (Object Reflections) the last frame drew again (six
+    /// each).
+    pub objects_captured: u32,
+    /// Objects that reflected pictures of their own in the last frame.
+    pub object_reflections: u32,
     /// Flat Mirrors the last frame drew the scene for again (one picture each).
     pub mirrored: u32,
     /// Camera Pictures the last frame drew again (one picture each).
@@ -493,6 +510,12 @@ pub struct Renderer {
     scene_seen: Option<(u64, bayleaf_core::time::Instant)>,
     /// Whether the last frame waited for the scene to keep still before drawing them again.
     scene_waiting: bool,
+    /// Where each object of Object Reflections had its pictures last drawn, and the scene's version
+    /// they show; those of the frame being drawn as volumes, in the same order.
+    object_places: Vec<crate::reflections::ObjectPlace>,
+    object_volumes: Vec<crate::extract::ReflectionVolumeItem>,
+    /// Objects whose pictures the last frame drew again.
+    objects_captured: u32,
     /// The sizes the frame being drawn needs of its large images, so that the faces of a volume
     /// drawn before it, which upload them first, upload them at those sizes.
     seen_needs: HashMap<u64, usize>,
@@ -834,6 +857,9 @@ impl Renderer {
             scene_captured: false,
             scene_seen: None,
             scene_waiting: false,
+            object_places: Vec::new(),
+            object_volumes: Vec::new(),
+            objects_captured: 0,
             seen_needs: HashMap::new(),
             joints,
             joint_rows: 1,
@@ -898,9 +924,13 @@ impl Renderer {
         self.captured = 0;
         self.scene_captured = false;
         self.scene_waiting = false;
+        self.objects_captured = 0;
         let mut volumes = frame.reflection_volumes.clone();
-        self.scene_volume = self.scene_volume_of(frame);
+        let still = self.scene_still(frame);
+        self.scene_volume = self.scene_volume_of(frame, still);
         volumes.extend(self.scene_volume.clone());
+        self.object_volumes = self.object_volumes_of(frame, still);
+        volumes.extend(self.object_volumes.iter().cloned());
         if !volumes.is_empty() {
             self.seen_needs = crate::image_stream::levels_needed(&frame.items, &frame.camera, target.size().1, &self.streamed);
             self.capture_reflections(device, queue, frame, &volumes);
@@ -992,15 +1022,10 @@ impl Renderer {
     /// every frame), else around the frame's shapes now; the first time at once. None when they are
     /// off, the frame is not drawn lit (the other views show no effects), or every volume's place
     /// is taken.
-    fn scene_volume_of(&mut self, frame: &Frame) -> Option<crate::extract::ReflectionVolumeItem> {
+    fn scene_volume_of(&mut self, frame: &Frame, still: bool) -> Option<crate::extract::ReflectionVolumeItem> {
         if !frame.scene_reflections || !frame.mode.shows_effects() || frame.reflection_volumes.len() >= MAX_REFLECTION_VOLUMES {
             return None;
         }
-        let now = bayleaf_core::time::Instant::now();
-        if self.scene_seen.is_none_or(|(version, _)| version != frame.scene_version) {
-            self.scene_seen = Some((frame.scene_version, now));
-        }
-        let still = self.scene_seen.is_some_and(|(_, since)| now.duration_since(since) >= crate::SCENE_REFLECTION_SETTLE);
         match self.scene_place {
             Some(place) if place.version != frame.scene_version && !still => self.scene_waiting = true,
             Some(place) if place.version == frame.scene_version => {}
@@ -1009,19 +1034,55 @@ impl Renderer {
         self.scene_place.map(|place| place.volume(frame.camera.origin, frame.scene_reflection_size))
     }
 
+    /// Whether `frame`'s scene has kept still for [`crate::SCENE_REFLECTION_SETTLE`] since its last
+    /// change.
+    fn scene_still(&mut self, frame: &Frame) -> bool {
+        let now = bayleaf_core::time::Instant::now();
+        if self.scene_seen.is_none_or(|(version, _)| version != frame.scene_version) {
+            self.scene_seen = Some((frame.scene_version, now));
+        }
+        self.scene_seen.is_some_and(|(_, since)| now.duration_since(since) >= crate::SCENE_REFLECTION_SETTLE)
+    }
+
+    /// Object Reflections for `frame`: the shiny objects it shows best
+    /// ([`crate::reflections::choose_objects`]), each placed where its pictures were last drawn while
+    /// the scene is unchanged or has not kept still since it changed (as Scene Reflections), else
+    /// at its middle now; an object new to them at once.
+    fn object_volumes_of(&mut self, frame: &Frame, still: bool) -> Vec<crate::extract::ReflectionVolumeItem> {
+        let (picks, _) = crate::reflections::choose_objects(frame, crate::reflections::MAX_OBJECT_REFLECTIONS);
+        let mut places = Vec::with_capacity(picks.len());
+        for pick in &picks {
+            let place = match self.object_places.iter().find(|p| p.object == pick.object) {
+                Some(place) if place.version == frame.scene_version => *place,
+                Some(place) if !still => {
+                    self.scene_waiting = true;
+                    *place
+                }
+                _ => crate::reflections::ObjectPlace::of(pick, frame),
+            };
+            places.push(place);
+        }
+        self.object_places = places;
+        self.object_places.iter().map(|p| p.volume(frame.camera.origin, frame.object_reflection_size)).collect()
+    }
+
     /// Draws the scene around each of `volumes` (`frame`'s Reflection Volumes, then Scene
-    /// Reflections) that needs it into its faces, and makes its layer of the reflection maps from
-    /// them.
+    /// Reflections, then Object Reflections) that needs it into its faces, and makes its layer of
+    /// the reflection maps from them.
     fn capture_reflections(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, volumes: &[crate::extract::ReflectionVolumeItem]) {
         if self.probes.fit(device, volumes) {
             self.regroup(device);
         }
         let placed = self.probes.place(volumes);
-        for (volume, (layer, stale)) in volumes.iter().zip(placed) {
+        let objects_from = volumes.len() - self.object_volumes.len();
+        for (index, (volume, (layer, stale))) in volumes.iter().zip(placed).enumerate() {
             if !stale {
                 continue;
             }
-            if volume.object == crate::reflections::SCENE_ID {
+            let object = index >= objects_from;
+            if object {
+                self.objects_captured += 1;
+            } else if volume.object == crate::reflections::SCENE_ID {
                 self.scene_captured = true;
             } else {
                 self.captured += 1;
@@ -1031,9 +1092,13 @@ impl Renderer {
             for face in 0..6 {
                 seen.camera = crate::reflections::face_camera(frame, volume, face);
                 self.draw_frame(device, queue, &capture.target, &seen, Pass::Face);
-                crate::reflections::Probes::store_face(device, queue, &capture, face);
+                if object {
+                    self.probes.store_face_distances(device, queue, &capture, face);
+                } else {
+                    crate::reflections::Probes::store_face(device, queue, &capture, face);
+                }
             }
-            self.probes.finish(device, queue, &capture, layer, volume);
+            self.probes.finish(device, queue, &capture, layer, volume, object);
             self.probes.put_capture(capture);
         }
     }
@@ -1048,9 +1113,11 @@ impl Renderer {
         let started = bayleaf_core::time::Instant::now();
         let cover = frame.hide_covered.then(|| self.occlusion.cover(frame));
         let mut hiding = started.elapsed();
+        // Objects that reflect pictures of their own keep their own shapes, which say so.
+        let slots = self.object_slots(frame);
         // A volume's faces draw the shapes as they are: merging them would undo the shown frame's.
         let merged;
-        let frame = match if shown { self.merger.merge(frame) } else { None } {
+        let frame = match if shown { self.merger.merge_apart(frame, |object| slots.contains_key(&object)) } else { None } {
             Some(made) => {
                 merged = made;
                 &merged
@@ -1105,7 +1172,9 @@ impl Renderer {
         let raw: Vec<InstanceRaw> = ordered
             .iter()
             .zip(&skins)
-            .map(|(i, skin)| InstanceRaw::new(i, frame.selected == Some(i.object) || frame.highlighted.contains(&i.object), *skin))
+            .map(|(i, skin)| {
+                InstanceRaw::new(i, frame.selected == Some(i.object) || frame.highlighted.contains(&i.object), *skin, slots.get(&i.object).copied())
+            })
             .collect();
         if raw.len() > self.instance_capacity {
             self.instance_capacity = raw.len().next_power_of_two().min(most);
@@ -1284,6 +1353,26 @@ impl Renderer {
             count += 1;
         }
         globals.reflections = [count as f32, self.probes.top_level(), 0.0, 0.0];
+        if frame.object_reflections {
+            let mut count = 0;
+            for volume in &self.object_volumes {
+                let Some(layer) = self.probes.layer_of(volume.object) else { continue };
+                globals.object_reflection_at[count] = volume.capture.extend(layer as f32).to_array();
+                globals.object_reflection_reach[count] = [volume.extent.x * 0.5, 0.0, 0.0, 0.0];
+                count += 1;
+            }
+            globals.object_reflections = [count as f32, 0.0, 0.0, 0.0];
+        }
+    }
+
+    /// Each object that reflects pictures of its own in `frame`, with its place plus 1 among the
+    /// frame's Object Reflections (as [`Self::reflection_globals`] puts them), which its shapes
+    /// carry to the shader.
+    fn object_slots(&self, frame: &Frame) -> HashMap<bayleaf_core::StableId, u8> {
+        if !frame.object_reflections {
+            return HashMap::new();
+        }
+        self.object_volumes.iter().filter(|v| self.probes.layer_of(v.object).is_some()).enumerate().map(|(i, v)| (v.object, i as u8 + 1)).collect()
     }
 
     /// What the last frame drew and what the renderer keeps on the GPU, for the profiler.
@@ -1314,6 +1403,8 @@ impl Renderer {
             captured: self.captured,
             scene_captured: self.scene_captured,
             scene_waiting: self.scene_waiting,
+            objects_captured: self.objects_captured,
+            object_reflections: self.object_volumes.len() as u32,
             mirrored: self.mirrored,
             pictured: self.pictured,
         }

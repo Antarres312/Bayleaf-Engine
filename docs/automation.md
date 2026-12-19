@@ -457,6 +457,39 @@ views, `scene.render` and the exported game, which then reflect the sky outside 
 that drew it again says so in
 `RenderStats.scene_captured`. It works in the web player too, as volumes do.
 
+Object Reflections correct what that one picture cannot: projected onto the box around the whole
+scene, a shape standing near a mirror shows in it enlarged, stretched and out of place. So each
+shiny object the camera sees best gets pictures of its own: six drawn from the middle of its box,
+with the object itself left out and the sky in them, whose alpha keeps how far from that middle
+what each texel shows lies (the reflection maps are half floats; no other texture is bound, so the
+shapes stay inside WebGL 2's 16 texture slots). A shape of such an object walks its reflected ray
+from its own point through those distances, 20 points evenly round as seen from the middle and
+then seven halvings of the step where the ray went from in front of what the pictures show to
+behind it, and reads the colour in the direction of the point it met (after Szirmay-Kalos et al.
+2005, "Approximate Ray-Tracing on the GPU with Distance Impostors"); where the distances jump across
+that step (the ray only passed behind an outline seen from the middle) it goes on, and a ray that
+meets nothing reads the pictures along its own direction, as far off as the sky. So a cube beside a
+mirror cube shows in it at its true place and size, and the floor meets the mirror where it does.
+Shiny means a lit, solid 3D shape (not a sprite, text, an unlit or see-through shape, nor a Flat
+Mirror's) with roughness 0.3 or less (`SHINY_ROUGHNESS`; a material graph's own Roughness when it is
+a plain number, so one that works it out per pixel or lights itself is not shiny); rougher
+reflections are blurred past where their place shows. Up to 8 objects a frame
+(`MAX_OBJECT_REFLECTIONS`), those whose box looks largest from the camera (half its diagonal over
+its distance in front of the eye); an object reaching more than 3 units from its middle
+(`LARGEST_OBJECT_REFLECTION`, a shiny floor) or inside a Reflection Volume, and those past the 8,
+keep Scene Reflections or the volume's, and `scene.render` names each shiny object outside volumes
+that does so, and why, in its `warnings`. Each object's pictures are drawn as Scene Reflections are:
+when it is first seen, and after an edit once the scene has kept still for 150 ms (meanwhile its
+pictures before the edit, from where its middle was then), never because the camera moved or the
+game plays; `RenderStats.objects_captured` counts those drawn again and
+`RenderStats.object_reflections` those shown. Their maps share the reflection maps' layers with
+the volumes (2 to 20 layers, each as large as the sharpest volume's). Their pictures are
+`settings.graphics.objectReflectionSize` pixels a side: 128, 256 or 512 (unless set), and
+`settings.graphics.objectReflections` (true unless set; each written to the project only when not
+as it starts, project version 31) turns them off for the editor's views, `scene.render`, the
+player and the web player. Only the lit views draw them; Flat Mirrors' and Camera Pictures' views
+show them too, the pictures of reflections themselves do not (their shapes reflect the sky).
+
 Screen reflections (a post-processing asset's `reflections`) follow each smooth pixel's reflected
 ray across the drawn picture's depth; where it meets a shape the picture shows, that shape's colour
 takes the place of the reflection (a volume's or the sky's). Each frame keeps the picture's depth
@@ -467,7 +500,10 @@ everything in it, a pixel at a time near a surface (after McGuire and Mara 2014,
 Screen-Space Ray Tracing", and Uludag 2014, "Hi-Z Screen-Space Cone-Traced Reflections"). Each
 pixel it comes to is taken as a small flat piece of surface across its normal, and the ray meets
 it exactly where it crosses the piece's plane; failing that, a shape whose front lies just
-in front of the ray, within a thickness that grows with its distance, counts too. So contact
+in front of the ray, within a thickness of 4% of its distance (at least 0.04 units), counts too:
+a ray found deeper behind what a pixel shows passed behind it, and goes on. Hits are trusted less
+the deeper behind the front they were found, and fade by that into the reflection the shape has without them (its own pictures, a volume's, Scene
+Reflections' or the sky's) instead of ending at a hard line. So contact
 reflections are sharp, a mirror shows no stripes, and surfaces seen at a slant (a cube's top) are
 met along a straight edge. Where a mirror's neighbouring rays find sharply different colours (an
 edge in what it reflects), the pixel sends eight rays from across itself, so reflected edges are

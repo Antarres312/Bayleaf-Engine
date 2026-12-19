@@ -939,6 +939,14 @@ pub struct Frame {
     /// [`crate::SCENE_REFLECTION_SIZES`]: larger is sharper in a mirror and takes more memory and
     /// time each time they are drawn.
     pub scene_reflection_size: u32,
+    /// Object Reflections (Project Settings > Graphics, on unless turned off): the shiny shapes the
+    /// camera sees best, outside Reflection Volumes, reflect a picture drawn from their own middle,
+    /// which keeps how far away what it shows is, so a shape beside them shows at its own place and
+    /// size (see [`crate::reflections`]); the rest reflect Scene Reflections.
+    pub object_reflections: bool,
+    /// Pixels along each side of each object's six pictures, one of
+    /// [`crate::OBJECT_REFLECTION_SIZES`].
+    pub object_reflection_size: u32,
     /// Changes whenever that picture must be drawn again: the scene was edited or opened, or
     /// `render.reflections.capture` asked.
     pub scene_version: u64,
@@ -1005,6 +1013,8 @@ impl Frame {
             reflection_volumes: self.reflection_volumes.clone(),
             scene_reflections: self.scene_reflections,
             scene_reflection_size: self.scene_reflection_size,
+            object_reflections: self.object_reflections,
+            object_reflection_size: self.object_reflection_size,
             scene_version: self.scene_version,
             mirrors: Vec::new(),
             pictures: Vec::new(),
@@ -1787,6 +1797,8 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         reflection_volumes: nearest_reflections(reflection_volumes, camera.position),
         scene_reflections: true,
         scene_reflection_size: crate::DEFAULT_SCENE_REFLECTION_SIZE,
+        object_reflections: true,
+        object_reflection_size: crate::DEFAULT_OBJECT_REFLECTION_SIZE,
         scene_version: scene_version(scene),
         mirrors,
         pictures,
@@ -1882,6 +1894,8 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         reflection_volumes: Vec::new(),
         scene_reflections: false,
         scene_reflection_size: crate::DEFAULT_SCENE_REFLECTION_SIZE,
+        object_reflections: false,
+        object_reflection_size: crate::DEFAULT_OBJECT_REFLECTION_SIZE,
         scene_version: 0,
         mirrors: Vec::new(),
         pictures: Vec::new(),

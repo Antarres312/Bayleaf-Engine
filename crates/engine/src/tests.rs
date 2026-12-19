@@ -3303,6 +3303,63 @@ fn scene_reflections_are_a_project_setting_and_a_picture_says_when_they_are_off(
 }
 
 #[test]
+fn object_reflections_are_a_project_setting_and_a_picture_names_the_shiny_objects_left_out() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-object-reflections-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    let read = registry.execute(&mut session, "project.settings", &Value::Null).unwrap();
+    assert!(crate::project_cmds::settings_of(&session).graphics.object_reflections, "on in a new project");
+    assert!(read["settings"]["graphics"].get("objectReflectionSize").is_none(), "the size it starts with is not written: {read}");
+    for size in [0, 64, 1024] {
+        let mut settings = read["settings"].clone();
+        settings["graphics"]["objectReflectionSize"] = json!(size);
+        assert!(registry.execute(&mut session, "project.settings.set", &json!({"settings": settings})).is_err(), "{size} is refused");
+    }
+    // A mirror cube beside a red cube, and a shiny floor too large to be pictured from its middle.
+    let shape = |name: &str, color: [f32; 4], metallic: f32, roughness: f32, position: [f32; 3], scale: [f32; 3]| {
+        json!({"name": name, "components": {
+            "mesh": {"model": "shapes/Cube.glb", "color": color, "metallic": metallic, "roughness": roughness},
+            "transform": {"position": position, "rotation": [0, 0, 0], "scale": scale},
+        }})
+    };
+    create(&registry, &mut session, shape("Mirror", [1.0, 1.0, 1.0, 1.0], 1.0, 0.0, [0.0, 0.5, 0.0], [1.0, 1.0, 1.0]));
+    create(&registry, &mut session, shape("Red", [1.0, 0.0, 0.0, 1.0], 0.0, 0.9, [2.0, 0.5, -1.2], [1.0, 1.0, 1.0]));
+    create(&registry, &mut session, shape("Polished Floor", [0.5, 0.5, 0.5, 1.0], 0.0, 0.1, [0.0, -0.05, 0.0], [20.0, 0.1, 20.0]));
+    let camera = create(
+        &registry,
+        &mut session,
+        json!({"name": "Viewer", "components": {"camera": {"far": 500.0, "fov": 40.0, "near": 0.1, "pixelsPerUnit": 0.0, "projection": "perspective", "size": 5.0}, "transform": {"position": [3.0, 1.0, 3.0], "rotation": [-7.0, 40.0, 0.0], "scale": [1, 1, 1]}}}),
+    );
+    let picture = dir.join("picture.png");
+    let render = |session: &mut Session| registry.execute(session, "scene.render", &json!({"path": picture, "width": 64, "height": 64, "camera": camera}));
+    let Ok(on) = render(&mut session) else {
+        std::fs::remove_dir_all(&dir).ok();
+        return; // no GPU here
+    };
+    let named = |said: &Value, name: &str| said["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains(name));
+    assert!(named(&on, "Polished Floor") && named(&on, "too large"), "the floor keeps Scene Reflections, and it says why: {on}");
+    assert!(!named(&on, "Mirror ("), "the mirror reflects pictures of its own: {on}");
+    let with = std::fs::read(&picture).unwrap();
+    let mut settings = read["settings"].clone();
+    settings["graphics"]["objectReflections"] = json!(false);
+    settings["graphics"]["objectReflectionSize"] = json!(128);
+    registry.execute(&mut session, "project.settings.set", &json!({"settings": settings})).unwrap();
+    let written = registry.execute(&mut session, "project.settings", &Value::Null).unwrap();
+    assert_eq!(written["settings"]["graphics"]["objectReflections"], false, "{written}");
+    let off = render(&mut session).unwrap();
+    assert!(!named(&off, "Polished Floor"), "turned off, no object is said to be left out: {off}");
+    assert!(std::fs::read(&picture).unwrap() != with, "the mirror shows another reflection without them");
+    // A fresh session that opens the project reads them back from the file.
+    let mut other = Session::default();
+    registry.execute(&mut other, "project.open", &json!({"path": dir})).unwrap();
+    let graphics = crate::project_cmds::settings_of(&other).graphics;
+    assert!(!graphics.object_reflections && graphics.object_reflection_size == 128, "kept in the project file");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_rendered_picture_shows_the_particles_of_its_moment_and_the_interfaces() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();

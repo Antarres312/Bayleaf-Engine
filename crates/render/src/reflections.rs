@@ -16,6 +16,18 @@
 //! placed volume (it is last, so a placed one covers it where they overlap). It is drawn again
 //! only when the scene changes ([`crate::Frame::scene_version`]) and has kept still for
 //! [`SCENE_REFLECTION_SETTLE`], at [`crate::Frame::scene_reflection_size`].
+//!
+//! Object Reflections: Scene Reflections' one picture is box-projected onto the bounds of the whole
+//! scene, so a shape standing near a mirror shows in it enlarged, stretched and out of place. So
+//! each shiny shape the camera sees best ([`choose_objects`]) gets pictures of its own, drawn from
+//! its own middle with it left out, the sky in them. Their alpha keeps how far from that middle
+//! what each texel shows lies (the maps are floats; the sky is [`SKY_DISTANCE`]), so the shapes
+//! need no other texture: `bl_object_reflected` (`shaders/common.wgsl`) walks the reflected ray
+//! from the surface's point through those distances to where it meets what the pictures hold, and
+//! reads the colour there (as Szirmay-Kalos et al. 2005, "Approximate Ray-Tracing on the GPU with
+//! Distance Impostors", describe). They are drawn again as Scene Reflections are: when the scene
+//! changed and has kept still. Shapes not chosen (past [`MAX_OBJECT_REFLECTIONS`], larger than
+//! [`LARGEST_OBJECT_REFLECTION`], or inside a Reflection Volume) reflect what they did before.
 
 use bayleaf_core::StableId;
 use bayleaf_core::math::{DVec3, Mat4, Vec3};
@@ -136,6 +148,162 @@ impl ScenePlace {
     }
 }
 
+/// The sizes Object Reflections may draw each object's six pictures at, in pixels a side (Project
+/// Settings > Graphics), and the size unless the project says otherwise.
+pub const OBJECT_REFLECTION_SIZES: [u32; 3] = [128, 256, 512];
+pub const DEFAULT_OBJECT_REFLECTION_SIZE: u32 = 512;
+/// Most objects that reflect pictures of their own in one frame: those the camera sees largest.
+pub const MAX_OBJECT_REFLECTIONS: usize = 8;
+/// Shapes as smooth as this or smoother are shiny enough to reflect pictures of their own: a
+/// rougher one's reflection is blurred past where showing things at their true place matters.
+pub const SHINY_ROUGHNESS: f32 = 0.3;
+/// Shapes reaching further than this from their middle (half their box's diagonal, in world units)
+/// keep Scene Reflections: from one point in the middle of a shiny floor, most of what its far
+/// parts reflect is seen from too far off.
+pub const LARGEST_OBJECT_REFLECTION: f32 = 3.0;
+/// What an object's pictures keep as the distance of the sky (and of anything past the faces'
+/// cameras' far end): no ray meets it.
+pub const SKY_DISTANCE: f32 = 60000.0;
+
+/// Why a shiny object reflects Scene Reflections rather than pictures of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeftOut {
+    /// Larger than [`LARGEST_OBJECT_REFLECTION`].
+    TooLarge,
+    /// The camera sees [`MAX_OBJECT_REFLECTIONS`] others better.
+    TooMany,
+    /// A Reflection Volume holds it, whose pictures it reflects.
+    InVolume,
+}
+
+impl LeftOut {
+    /// Why, in a few words for the console.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::TooLarge => "it is too large to be pictured from its middle",
+            Self::TooMany => "the camera sees enough other shiny objects better",
+            Self::InVolume => "a Reflection Volume holds it",
+        }
+    }
+}
+
+/// A shiny object that reflects pictures of its own: where its middle is in the frame's space, and
+/// how far its shapes reach from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObjectPick {
+    pub object: StableId,
+    pub middle: Vec3,
+    pub reach: f32,
+}
+
+/// Whether `item` is shiny enough for Object Reflections: a lit, solid 3D shape as smooth as
+/// [`SHINY_ROUGHNESS`] (a material graph's own Roughness when it sets one as a plain number; one
+/// that works it out per pixel, or lights itself, is not), and not a Flat Mirror's.
+pub fn is_shiny(item: &crate::DrawItem) -> bool {
+    let roughness = match &item.material {
+        Some(material) => material.roughness,
+        None => Some(item.roughness),
+    };
+    item.sprite.is_none()
+        && item.text.is_none()
+        && !item.unlit
+        && !item.additive
+        && item.look.mirror.is_none()
+        && !item.is_transparent()
+        && roughness.is_some_and(|r| r <= SHINY_ROUGHNESS)
+}
+
+/// The shiny objects of `frame` that reflect pictures of their own (Object Reflections), those the
+/// camera sees largest first, up to `most`; and the shiny objects left out, with why. None when the
+/// frame has Object Reflections off or shows no effects.
+pub fn choose_objects(frame: &Frame, most: usize) -> (Vec<ObjectPick>, Vec<(StableId, LeftOut)>) {
+    if !frame.object_reflections || !frame.mode.shows_effects() {
+        return (Vec::new(), Vec::new());
+    }
+    // Each shiny object's box, around all of its shapes.
+    let mut boxes: Vec<(StableId, Vec3, Vec3)> = Vec::new();
+    let shiny: std::collections::HashSet<StableId> = frame.items.iter().filter(|i| is_shiny(i)).map(|i| i.object).collect();
+    for item in frame.items.iter().filter(|i| shiny.contains(&i.object) && i.sprite.is_none() && i.text.is_none()) {
+        let (a, b) = item.local_bounds();
+        let middle = item.model.transform_point3((a + b) * 0.5);
+        let half = (b - a) * 0.5;
+        let reach = item.model.x_axis.truncate().abs() * half.x + item.model.y_axis.truncate().abs() * half.y + item.model.z_axis.truncate().abs() * half.z;
+        if !(middle.is_finite() && reach.is_finite()) {
+            continue;
+        }
+        match boxes.iter_mut().find(|(o, _, _)| *o == item.object) {
+            Some((_, lo, hi)) => {
+                *lo = lo.min(middle - reach);
+                *hi = hi.max(middle + reach);
+            }
+            None => boxes.push((item.object, middle - reach, middle + reach)),
+        }
+    }
+    let mut left = Vec::new();
+    let mut seen: Vec<(f32, ObjectPick)> = Vec::new();
+    for (object, lo, hi) in boxes {
+        let middle = (lo + hi) * 0.5;
+        let reach = ((hi - lo) * 0.5).length().max(1e-3);
+        if reach > LARGEST_OBJECT_REFLECTION {
+            left.push((object, LeftOut::TooLarge));
+            continue;
+        }
+        let held = frame.reflection_volumes.iter().any(|v| {
+            let at = v.to_box.transform_point3(middle);
+            at.cmpge(Vec3::ZERO).all() && at.cmple(Vec3::ONE).all()
+        });
+        if held {
+            left.push((object, LeftOut::InVolume));
+            continue;
+        }
+        // How large the camera sees it: its reach over its distance in front of the eye; one wholly
+        // behind the eye counts least.
+        let depth = -frame.camera.view.transform_point3(middle).z;
+        let score = if depth + reach < 0.0 { -1.0 } else { reach / depth.max(reach) };
+        seen.push((score, ObjectPick { object, middle, reach }));
+    }
+    seen.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.object.cmp(&b.1.object)));
+    for (_, pick) in seen.iter().skip(most) {
+        left.push((pick.object, LeftOut::TooMany));
+    }
+    (seen.into_iter().take(most).map(|(_, pick)| pick).collect(), left)
+}
+
+/// Where an object's pictures were drawn from, in the world (so the camera moving changes nothing),
+/// and the scene's version they show: like [`ScenePlace`], drawn again only when it changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ObjectPlace {
+    pub(crate) object: StableId,
+    pub(crate) version: u64,
+    pub(crate) at: DVec3,
+    pub(crate) reach: f32,
+}
+
+impl ObjectPlace {
+    pub(crate) fn of(pick: &ObjectPick, frame: &Frame) -> Self {
+        Self { object: pick.object, version: frame.scene_version, at: pick.middle.as_dvec3() + frame.camera.origin, reach: pick.reach }
+    }
+
+    /// As a volume of a frame measured from `origin`, drawn `size` pixels a side (one of
+    /// [`OBJECT_REFLECTION_SIZES`], else the nearest below); a new size draws it again.
+    pub(crate) fn volume(&self, origin: DVec3, size: u32) -> ReflectionVolumeItem {
+        let resolution = OBJECT_REFLECTION_SIZES.iter().copied().filter(|s| *s <= size).max().unwrap_or(OBJECT_REFLECTION_SIZES[0]);
+        let at = (self.at - origin).as_vec3();
+        let extent = Vec3::splat(self.reach * 2.0);
+        ReflectionVolumeItem {
+            object: self.object,
+            to_box: Mat4::from_scale(extent.recip()) * Mat4::from_translation(-(at - extent * 0.5)),
+            capture: at,
+            extent,
+            blend_distance: 0.0,
+            intensity: 1.0,
+            resolution,
+            every_frame: false,
+            version: self.version ^ u64::from(resolution).rotate_left(40) ^ 0x0b1e_c700,
+        }
+    }
+}
+
 /// How near and far the faces' cameras see.
 const NEAR: f32 = 0.05;
 const FAR: f32 = 5000.0;
@@ -151,14 +319,11 @@ fn map_levels(size: u32) -> u32 {
     size.max(1).ilog2().saturating_sub(2).max(1)
 }
 
-/// Layers for `count` volumes: 2, 4 or 8, never 1 or a multiple of 6, which OpenGL would take for a
-/// single picture or a cube.
+/// Layers for `count` volumes (Reflection Volumes, Scene Reflections and Object Reflections): 2, 4,
+/// 8, 10, 16 or 20, never 1 or a multiple of 6, which OpenGL would take for a single picture or a
+/// cube.
 fn layers_for(count: usize) -> u32 {
-    match count {
-        0..=2 => 2,
-        3..=4 => 4,
-        _ => 8,
-    }
+    [2, 4, 8, 10, 16, 20].into_iter().find(|n| *n as usize >= count).unwrap_or(20)
 }
 
 /// [`Probes::place`] over the layers' `slots`; layers no volume of the frame holds are let go.
@@ -214,6 +379,7 @@ pub(crate) fn capture_frame(frame: &Frame, volume: &ReflectionVolumeItem) -> Fra
     Frame {
         reflection_volumes: Vec::new(),
         scene_reflections: false,
+        object_reflections: false,
         // Scene Reflections leave the sky out, so it is reflected in the ray's own direction.
         background: volume.object != SCENE_ID,
         mode: crate::DrawMode::Lit,
@@ -244,6 +410,71 @@ pub(crate) struct Probes {
     /// The faces a volume is drawn into, kept for the next.
     capture: Option<Capture>,
     filter: Option<Filter>,
+    /// What stores an object's face with its distances, for faces drawn with or without
+    /// multisampling.
+    distance: Option<(bool, Distance)>,
+}
+
+/// The pipeline that stores an object's reflection face with how far each pixel's surface is
+/// (`shaders/reflection_distance.wgsl`).
+struct Distance {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+}
+
+impl Distance {
+    fn new(device: &wgpu::Device, multisampled: bool) -> Self {
+        let source = include_str!("shaders/reflection_distance.wgsl")
+            .replace("@near", &format!("{NEAR:?}"))
+            .replace("@far", &format!("{FAR:?}"))
+            .replace("@sky", &format!("{SKY_DISTANCE:?}"));
+        let source = if multisampled { source } else { source.replace("texture_multisampled_2d<f32>", "texture_2d<f32>") };
+        let texture = |binding, filterable, multisampled| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bayleaf reflection distance layout"),
+            entries: &[texture(0, false, false), texture(1, false, multisampled)],
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("bayleaf reflection distance shader"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("bayleaf reflection distance pipeline layout"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("bayleaf reflection distance"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_full"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_store"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self { layout, pipeline }
+    }
 }
 
 /// Where one volume's scene is drawn: a target of the faces' size, and the cube of faces with their
@@ -292,7 +523,7 @@ impl Probes {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        Self { texture, view, sampler, size, levels, slots: vec![None; layers as usize], capture: None, filter: None }
+        Self { texture, view, sampler, size, levels, slots: vec![None; layers as usize], capture: None, filter: None, distance: None }
     }
 
     pub(crate) fn view(&self) -> &wgpu::TextureView {
@@ -318,6 +549,7 @@ impl Probes {
         let mut made = Self::new(device, size, layers_for(volumes.len()));
         made.capture = self.capture.take();
         made.filter = self.filter.take();
+        made.distance = self.distance.take();
         *self = made;
         true
     }
@@ -376,9 +608,57 @@ impl Probes {
         queue.submit([encoder.finish()]);
     }
 
+    /// Stores what `capture`'s target holds into face `face` of its cube as [`Self::store_face`]
+    /// does, with how far from the face's camera each pixel's surface lies in alpha (Object
+    /// Reflections), from the depth the face drew.
+    pub(crate) fn store_face_distances(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, capture: &Capture, face: usize) {
+        let multisampled = capture.target.samples() > 1;
+        if self.distance.as_ref().is_none_or(|(m, _)| *m != multisampled) {
+            self.distance = Some((multisampled, Distance::new(device, multisampled)));
+        }
+        let Some((_, distance)) = &self.distance else { return };
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bayleaf reflection distance group"),
+            layout: &distance.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(capture.target.hdr_view()) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(capture.target.depth_view()) },
+            ],
+        });
+        let into = capture.cube.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2),
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            base_array_layer: face as u32,
+            array_layer_count: Some(1),
+            ..Default::default()
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("bayleaf reflection face with distances") });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("bayleaf reflection distance pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &into,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&distance.pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        queue.submit([encoder.finish()]);
+    }
+
     /// Makes `capture`'s faces' smaller copies, then fills layer `layer` of the maps from them, and
-    /// marks the layer as holding `volume`'s pictures.
-    pub(crate) fn finish(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, capture: &Capture, layer: u32, volume: &ReflectionVolumeItem) {
+    /// marks the layer as holding `volume`'s pictures. With `distances` (Object Reflections) the
+    /// map's sharpest level keeps the faces' own distances in alpha, unblurred.
+    pub(crate) fn finish(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, capture: &Capture, layer: u32, volume: &ReflectionVolumeItem, distances: bool) {
         let filter = self.filter.get_or_insert_with(|| Filter::new(device));
         // Each pass's numbers first, one write, then every pass in one go.
         let mut steps: Vec<[f32; 4]> = Vec::new();
@@ -395,7 +675,7 @@ impl Probes {
             // The faces' level whose texels are about as far apart as the map's or the taps'.
             let apart = (3.54 / size).max(spread / 3.0);
             let read = (apart / face_texel).log2().clamp(0.0, capture.levels.saturating_sub(1) as f32);
-            steps.push([0.0, spread, read, 0.0]);
+            steps.push([0.0, spread, read, f32::from(u8::from(distances && level == 0))]);
         }
         let stride = filter.stride as usize / std::mem::size_of::<[f32; 4]>();
         let mut data = vec![[0.0f32; 4]; steps.len() * stride];

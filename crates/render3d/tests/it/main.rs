@@ -2642,8 +2642,10 @@ fn a_mirror_inside_a_reflection_volume_shows_the_shapes_around_it_not_only_the_s
     let centre = |volume: Option<serde_json::Value>| {
         let (scene, camera) = mirror_scene(volume);
         let mut frame = extract(&scene, camera, OPTIONS);
-        // Only the volume reflects the scene (Scene Reflections would show the cube too).
+        // Only the volume reflects the scene (Scene Reflections and the mirror's own pictures
+        // would show the cube too).
         frame.scene_reflections = false;
+        frame.object_reflections = false;
         let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
         let target = bayleaf_render::RenderTarget::new(&gpu.device, 48, 48);
         renderer.render(&gpu.device, &gpu.queue, &target, &frame);
@@ -2741,6 +2743,8 @@ fn a_mirror_without_a_reflection_volume_shows_the_floor_behind_the_camera() {
     let camera = CameraView::look_at(Vec3::new(0.0, 1.5, 6.0), Vec3::new(0.0, 1.5, 0.0), 40.0, 1.0);
     let size = 64;
     let mut frame = extract(&scene, camera, OPTIONS);
+    // Scene Reflections alone (the mirror's own pictures would show the floor too).
+    frame.object_reflections = false;
     let (on, stats) = gpu.render_counted(&frame, size, size, 4).unwrap();
     assert!(stats.scene_captured, "the scene's picture was drawn for its reflections");
     frame.scene_reflections = false;
@@ -2831,12 +2835,132 @@ fn screen_reflections_show_a_neighbouring_cube_in_a_mirror_cube_s_face() {
     let Some(gpu) = gpu() else { return };
     let (scene, camera) = mirror_cube_scene();
     let mut frame = extract(&scene, camera, OPTIONS);
+    // Screen reflections against Scene Reflections alone (the mirror's own pictures would show the
+    // red cube too).
+    frame.object_reflections = false;
     let at = camera_pixel(&frame.camera, MIRROR_FACE, 128);
     let plain = gpu.render(&frame, 128, 128).unwrap().pixel(at.0, at.1).unwrap();
     screen_reflections(&mut frame);
     let reflected = gpu.render(&frame, 128, 128).unwrap().pixel(at.0, at.1).unwrap();
     assert!(plain[0] < plain[2], "without screen reflections the face mirrors the sky and the floor: {plain:?}");
     assert!(reflected[0] > reflected[1] + 40 && reflected[0] > reflected[2] + 40, "with them it mirrors the red cube beside it: {reflected:?}");
+}
+
+/// Where the ray from `start` along `dir` meets the box from `lo` to `hi`, if it does.
+fn meets_box(start: Vec3, dir: Vec3, lo: Vec3, hi: Vec3) -> bool {
+    let inverse = dir.recip();
+    let (a, b) = ((lo - start) * inverse, (hi - start) * inverse);
+    let (near, far) = (a.min(b).max_element(), a.max(b).min_element());
+    far >= near.max(0.0)
+}
+
+/// A mirror cube (1 unit, metallic, perfectly smooth) on a grey floor under a blue sky, a red cube
+/// standing behind it to the right, lit so the sides it turns to the mirror are bright;
+/// and a camera in front and to the right that sees the mirror's right face (+X), in which the red
+/// cube shows. No screen reflections: what the face shows is the reflections drawn with it.
+fn mirror_beside_red_cube() -> (Scene, CameraView, Vec3, Vec3) {
+    let mut scene = Scene::new();
+    let env = json!({"skyColor": [0.0, 0.1, 1.0], "horizonColor": [0.0, 0.2, 1.0], "groundColor": [0.0, 0.1, 0.8], "ambient": 0.3, "showSky": true});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let floor =
+        object(&mut scene, "mesh", json!({"model": "shapes/Plane.glb", "color": [0.5, 0.5, 0.5, 1], "metallic": 0, "roughness": 0.9}), [0.0; 3], [0.0; 3]);
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [30, 1, 30]})).unwrap();
+    object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0}), [0.0, 0.5, 0.0], [0.0; 3]);
+    let (lo, hi) = (Vec3::new(1.5, 0.0, -1.7), Vec3::new(2.5, 1.0, -0.7));
+    let red = (lo + hi) * 0.5;
+    object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 0, 0, 1], "metallic": 0, "roughness": 0.9}), red.to_array(), [0.0; 3]);
+    // Travelling toward +X and down: on the red cube's side toward the mirror; and toward -Z and
+    // down, on its side the mirror's nearer rays meet (the mirror's shadow falls short of it).
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 4}), [0.0; 3], [-30.0, -90.0, 0.0]);
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 4}), [0.0; 3], [-45.0, 0.0, 0.0]);
+    (scene, CameraView::look_at(Vec3::new(3.0, 1.0, 3.0), Vec3::new(0.5, 0.5, 0.0), 40.0, 1.0), lo, hi)
+}
+
+#[test]
+fn a_mirror_cube_shows_a_cube_beside_it_where_its_reflection_truly_is() {
+    let Some(gpu) = gpu() else { return };
+    let (scene, camera, lo, hi) = mirror_beside_red_cube();
+    let size = 160;
+    let frame = extract(&scene, camera, OPTIONS);
+    let image = gpu.render(&frame, size, size).unwrap();
+    let eye = Vec3::new(3.0, 1.0, 3.0);
+    let room = Vec3::splat(0.12);
+    let red = |p: [u8; 4]| u32::from(p[0]) > u32::from(p[1]) + 40 && u32::from(p[0]) > u32::from(p[2]) + 40;
+    // Points across the mirror's +X face: where the camera's ray, mirrored there, meets the red
+    // cube the face must show red; where it clearly passes it, not. (Near the cube's outline
+    // either may show.)
+    let (mut agree, mut hits, mut misses, mut wrong) = (0, 0, 0, Vec::new());
+    for j in 0..12 {
+        for k in 0..12 {
+            let point = Vec3::new(0.5, 0.06 + 0.88 * j as f32 / 11.0, -0.44 + 0.88 * k as f32 / 11.0);
+            let toward = (point - eye).normalize();
+            let mirrored = Vec3::new(-toward.x, toward.y, toward.z);
+            let (inside, outside) = (meets_box(point, mirrored, lo + room, hi - room), meets_box(point, mirrored, lo - room, hi + room));
+            if inside != outside {
+                continue;
+            }
+            let (x, y) = camera_pixel(&frame.camera, point, size);
+            let shown = image.pixel(x, y).unwrap();
+            if inside {
+                hits += 1;
+            } else {
+                misses += 1;
+            }
+            if red(shown) == inside {
+                agree += 1;
+            } else {
+                wrong.push((point, inside, shown));
+            }
+        }
+    }
+    assert!(hits >= 8 && misses >= 8, "the face shows both the red cube and what is beside it: {hits} {misses}");
+    assert!(wrong.len() * 20 <= hits + misses, "the red cube shows where it truly is: {agree} agree, wrong at {wrong:?}");
+
+    // Scene Reflections' picture alone, laid on the whole scene's box, put the red cube elsewhere.
+    let mut boxed = frame.clone();
+    boxed.object_reflections = false;
+    let image = gpu.render(&boxed, size, size).unwrap();
+    let boxed_wrong = (0..12)
+        .flat_map(|j| (0..12).map(move |k| Vec3::new(0.5, 0.06 + 0.88 * j as f32 / 11.0, -0.44 + 0.88 * k as f32 / 11.0)))
+        .filter(|point| {
+            let toward = (*point - eye).normalize();
+            let mirrored = Vec3::new(-toward.x, toward.y, toward.z);
+            let (inside, outside) = (meets_box(*point, mirrored, lo + room, hi - room), meets_box(*point, mirrored, lo - room, hi + room));
+            let (x, y) = camera_pixel(&boxed.camera, *point, size);
+            inside == outside && red(image.pixel(x, y).unwrap()) != inside
+        })
+        .count();
+    assert!(
+        boxed_wrong > wrong.len() * 3 + 4,
+        "without Object Reflections the box-projected picture misplaces it: {boxed_wrong} wrong, {} with them",
+        wrong.len()
+    );
+}
+
+#[test]
+fn a_shiny_object_s_own_pictures_are_drawn_again_only_once_an_edited_scene_keeps_still() {
+    let Some(gpu) = gpu() else { return };
+    let (scene, camera, _, _) = mirror_beside_red_cube();
+    let mut frame = extract(&scene, camera, OPTIONS);
+    let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 32, 32);
+    let mut draw = |frame: &bayleaf_render::Frame| {
+        renderer.render(&gpu.device, &gpu.queue, &target, frame);
+        renderer.stats()
+    };
+    let first = draw(&frame);
+    assert!(first.objects_captured == 1 && first.object_reflections == 1, "the mirror's pictures are drawn at once: {first:?}");
+    assert_eq!(draw(&frame).objects_captured, 0, "not again while nothing changes");
+    frame.camera = CameraView::look_at(Vec3::new(-3.0, 1.5, 3.0), Vec3::new(0.5, 0.5, 0.0), 40.0, 1.0);
+    assert_eq!(draw(&frame).objects_captured, 0, "nor when only the camera moves");
+    frame.scene_version = frame.scene_version.wrapping_add(1);
+    let edited = draw(&frame);
+    assert!(edited.objects_captured == 0 && edited.scene_waiting, "right after an edit they wait: {edited:?}");
+    std::thread::sleep(bayleaf_render::SCENE_REFLECTION_SETTLE * 2);
+    assert_eq!(draw(&frame).objects_captured, 1, "once the scene kept still they are drawn again");
+    frame.object_reflections = false;
+    let off = draw(&frame);
+    assert!(off.objects_captured == 0 && off.object_reflections == 0, "turned off, none: {off:?}");
 }
 
 /// OpenGL, and WebGL in browsers with it, gives the pictures in a pipeline's groups only 16 slots,
@@ -3042,8 +3166,9 @@ fn mirror_frame(checker: bool, camera: CameraView) -> bayleaf_render::Frame {
     let mut frame = extract(&scene, camera, OPTIONS);
     screen_reflections(&mut frame);
     // Screen reflections against the sky's reflection, which has no edges of its own (Scene
-    // Reflections would put the floor's and the cubes' there).
+    // Reflections and the mirror's own pictures would put the floor's and the cubes' there).
     frame.scene_reflections = false;
+    frame.object_reflections = false;
     frame
 }
 

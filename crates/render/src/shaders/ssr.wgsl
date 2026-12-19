@@ -56,9 +56,10 @@ const SMOOTH: f32 = 0.08;
 // Most rays a pixel sends.
 const MOST_RAYS: u32 = 4u;
 // How deep the shapes the picture shows are taken to be: this share of their distance from the
-// eye, and at least this much (world units).
-const THICKNESS: f32 = 0.12;
-const THINNEST: f32 = 0.1;
+// eye, and at least this much (world units). A ray found deeper behind what a pixel shows passed
+// behind it.
+const THICKNESS: f32 = 0.04;
+const THINNEST: f32 = 0.04;
 
 struct FullOut {
     @builtin(position) clip: vec4<f32>,
@@ -268,7 +269,11 @@ fn trace(start: vec3<f32>, r: vec3<f32>, reach: f32) -> vec4<f32> {
             if (!through) {
                 return miss;
             }
-            return vec4<f32>(uv, distance(here, start), sure_of(t / t_end, f32(i) / f32(steps)));
+            // The deeper behind the surface it was found, the less sure it met it rather than
+            // passed behind it, so such hits fade into the shape's own reflection instead of ending
+            // at a hard line.
+            let depth_share = 1.0 - smoothstep(0.4, 1.0, (ray - seen) / thickness);
+            return vec4<f32>(uv, distance(here, start), sure_of(t / t_end, f32(i) / f32(steps)) * depth_share);
         }
         t = t_exit + nudge;
     }

@@ -448,7 +448,7 @@ fn graphics_section(ui: &mut egui::Ui, t: &theme::Tokens, settings: &mut Project
         });
     ui.add_space(theme::SECTION_GAP);
     theme::headed(t, "Reflections")
-        .about(tl("Where no Reflection Volume covers a shiny surface, it reflects one picture of the whole scene, drawn again only when the scene changes. Turned off, it reflects only the sky."))
+        .about(tl("Where no Reflection Volume covers a shiny surface, it reflects one picture of the whole scene, drawn again only when the scene changes. Turned off, it reflects only the sky. With Object Reflections, the shiny objects seen best reflect pictures of their own instead, which show what stands beside them in its place."))
         .show(ui, |ui| {
             ui.checkbox(&mut graphics.scene_reflections, tl("Scene Reflections"))
                 .on_hover_text(tl("Shiny surfaces reflect the shapes around them, not only the sky"));
@@ -468,6 +468,26 @@ fn graphics_section(ui: &mut egui::Ui, t: &theme::Tokens, settings: &mut Project
                         .response
                         .labelled_by(label)
                         .on_hover_text(tl("Pixels per side of each of the six pictures of the scene: larger is sharper in mirrors and uses more graphics memory and time each time the scene changes"));
+                });
+            });
+            ui.checkbox(&mut graphics.object_reflections, tl("Object Reflections"))
+                .on_hover_text(tl("The shiny objects seen best (up to 8) reflect pictures drawn from their own middle, so what stands beside them shows at its true place and size; the rest, and objects too large, reflect Scene Reflections"));
+            ui.add_enabled_ui(graphics.object_reflections, |ui| {
+                crate::value_editor::row(ui, t, "Object Picture Size", |ui, label, width| {
+                    craft_ui::ComboBox::from_id_salt("object reflection size")
+                        .width((width - 1.0).max(16.0))
+                        .selected_text(crate::i18n::tf("{size} × {size}", &[("size", &graphics.object_reflection_size.to_string())]))
+                        .show_ui(ui, |ui| {
+                            for size in bayleaf_render::OBJECT_REFLECTION_SIZES {
+                                let text = crate::i18n::tf("{size} × {size}", &[("size", &size.to_string())]);
+                                if ui.selectable_label(graphics.object_reflection_size == size, text).clicked() {
+                                    graphics.object_reflection_size = size;
+                                }
+                            }
+                        })
+                        .response
+                        .labelled_by(label)
+                        .on_hover_text(tl("Pixels per side of each of the six pictures of each shiny object: larger is sharper and uses more graphics memory and time each time the scene changes"));
                 });
             });
         });
