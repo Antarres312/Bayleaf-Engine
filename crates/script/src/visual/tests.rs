@@ -1024,6 +1024,28 @@ fn every_node_kind_compiles_and_runs() {
     let loaded = b.node("gameLoaded", json!({}));
     let said_loaded = b.node("log", json!({ "message": "loaded" }));
     b.link(loaded, "then", said_loaded, "run");
+    // Content packs: the game has none here, so nothing is asked and each reads 0.
+    let load_pack = b.node("loadPack", json!({ "pack": "Forest" }));
+    b.link(said_loaded, "then", load_pack, "run");
+    let unload_pack = b.node("unloadPack", json!({ "pack": "Forest" }));
+    b.link(load_pack, "then", unload_pack, "run");
+    let pack_progress = b.node("packProgress", json!({ "pack": "Forest" }));
+    let said_progress = b.node("log", json!({ "message": "" }));
+    b.link(unload_pack, "then", said_progress, "run");
+    b.link(pack_progress, "progress", said_progress, "value");
+    let pack_gate = b.node("branch", json!({}));
+    b.link(said_progress, "then", pack_gate, "run");
+    b.link(pack_progress, "loaded", pack_gate, "condition");
+    let scene_progress = b.node("sceneLoadProgress", json!({}));
+    let said_scene = b.node("log", json!({ "message": "" }));
+    b.link(pack_gate, "false", said_scene, "run");
+    b.link(scene_progress, "progress", said_scene, "value");
+    let scene_gate = b.node("branch", json!({}));
+    b.link(said_scene, "then", scene_gate, "run");
+    b.link(scene_progress, "waiting", scene_gate, "condition");
+    let pack_arrived = b.node("packLoaded", json!({}));
+    let said_arrived = b.node("log", json!({ "message": "pack" }));
+    b.link(pack_arrived, "then", said_arrived, "run");
     // Touch, gestures, vibration and rebinding: no fingers, no gamepad and no project Input Map
     // here, so each reads nothing and asks nothing.
     let touches = b.node("touches", json!({ "index": 0 }));

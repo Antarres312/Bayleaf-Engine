@@ -10558,3 +10558,18 @@ fn with_a_gpu_a_camera_picture_shows_in_the_scene_view_while_editing_and_in_an_i
     assert!(red(&playing, view) > 500, "the interface image shows the red cube over the game: {} red", red(&playing, view));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_play_menu_turns_play_with_packs_as_exported_on_as_a_checkbox() {
+    let mut harness = harness();
+    // The menu bar's Play, above the Scene view's button.
+    harness.query_all_by_label("Play").min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
+    harness.run();
+    let toggle = harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Play with Packs as Exported");
+    assert_eq!(toggle.accesskit_node().toggled(), Some(egui::accesskit::Toggled::False), "off at first, and says so");
+    toggle.click();
+    harness.run();
+    assert!(harness.state().session.packs_as_exported(), "it turns on through play.packsAsExported");
+    let toggle = harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Play with Packs as Exported");
+    assert_eq!(toggle.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+}

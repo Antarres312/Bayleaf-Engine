@@ -51,6 +51,9 @@ pub(crate) struct Play {
     /// Streamed Areas that are not away.
     #[cfg(feature = "streaming")]
     pub(crate) streamer: bayleaf_streaming::Streamer,
+    /// Streamed Areas waiting for their scenes' content packs.
+    #[cfg(feature = "streaming")]
+    pub(crate) area_packs: Vec<crate::stream::AreaWait>,
     /// Navigation Agents and the ground they walk on; `None` when the project turns navigation off.
     pub(crate) navigation: Option<crate::navigation::Runtime>,
     /// Whether play mode already said Streamed Areas cannot work (no camera, or no streaming in this build).
@@ -90,6 +93,12 @@ pub(crate) struct Play {
     /// An exported game's packed images (`crate::sheets::INDEX_FILE`), read when a script first
     /// changes a sprite's image.
     pub(crate) sheet_index: Option<crate::sheets::Index>,
+    /// Scene loads waiting for their content packs, oldest first.
+    pub(crate) waiting: Vec<crate::pack_play::Waiting>,
+    /// The packs the project names, which scripts read as loaded when the game has none offered.
+    pub(crate) project_packs: Vec<String>,
+    /// Whether play mode already said packs do not load here.
+    pub(crate) told_packs: bool,
 }
 
 /// A gamepad vibration the game asked for: the strong (low) and weak (high) motors, each 0 to 1,
@@ -387,6 +396,8 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     readable_modules(session, &session.scene)?;
     // The colliders plugins make, as the scene is now.
     crate::plugins::geometry::follow(session);
+    // With packs as exported, those the scene needs are there before any script reads a file.
+    let project_packs = crate::pack_play::begin(session);
     let snapshot = session.scene.to_doc();
     let input = std::sync::Arc::clone(&session.input);
     // Input: the project's Input Map, and objects' own, ready before any script starts. A map that
@@ -407,6 +418,7 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     // starts too).
     host.set_debugging(!session.plain_scripts);
     host.set_debug(crate::script_debug::watches(session));
+    crate::pack_play::give_scripts(session, &host, &project_packs, &[]);
     host.load_scene(&mut session.scene, &dir, 0.0, &input);
     let (scripts, running) = (host.len(), host.running());
     #[cfg(feature = "audio")]
@@ -453,6 +465,8 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         loaded: Vec::new(),
         #[cfg(feature = "streaming")]
         streamer: bayleaf_streaming::Streamer::new(),
+        #[cfg(feature = "streaming")]
+        area_packs: Vec::new(),
         told_streaming: false,
         navigation: None,
         #[cfg(feature = "audio")]
@@ -466,6 +480,9 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         #[cfg(feature = "gameplay")]
         follow_heading: None,
         sheet_index: None,
+        waiting: Vec::new(),
+        project_packs,
+        told_packs: false,
     });
     crate::script_debug::play_started(session);
     #[cfg(feature = "audio")]
@@ -808,15 +825,44 @@ pub(crate) fn add_scene(session: &mut Session, loaded: &Scene, parent: Option<ba
 /// scripts start, and Unload Scene removes them again. Otherwise it takes the playing scene's
 /// place: every script starts again with the game's state kept, and physics starts over. Stop
 /// still brings back the scene as it was before play. Returns the new top objects.
-pub(crate) fn load_scene(session: &mut Session, relative: &str, additive: bool) -> Result<Vec<bayleaf_core::StableId>, String> {
+///
+/// In an exported game with packs (or Play with packs as exported), the packs the scene needs are
+/// loaded first, on worker threads: while they are read the scene playing goes on, and the scene
+/// starts when they have arrived (`crate::pack_play`). Returns `None` while it waits.
+pub(crate) fn load_scene(session: &mut Session, relative: &str, additive: bool) -> Result<Option<Vec<bayleaf_core::StableId>>, String> {
     if session.play.is_none() {
         return Err("play mode is not running".to_owned());
     }
-    // An exported game with packs first loads those the scene needs (`crate::pack`).
-    let newly = crate::pack::load_for_scene(&session.script_dir(), relative)?;
-    if !newly.is_empty() {
-        session.say(Level::Info, crate::msg!("Loaded the packs {packs} for {relative}.", packs = newly.join(", "), relative = relative));
+    if !relative.ends_with(".bscene") {
+        return Err("give a .bscene file".to_owned());
     }
+    let game = session.script_dir();
+    session.allowed(&game.join(relative), crate::confine::Access::Read).map_err(|e| e.to_string())?;
+    let mut packs = crate::pack::ask_for_scene(&game, relative)?;
+    match crate::pack_play::scene_ready(&game, relative, &mut packs) {
+        Some(Ok(())) => load_scene_now(session, relative, additive).map(Some),
+        Some(Err(why)) => {
+            crate::pack::release_all(&game, &crate::pack::scene_holder(relative));
+            Err(why)
+        }
+        None => {
+            crate::pack_play::wait_for(session, relative, additive, packs);
+            Ok(None)
+        }
+    }
+}
+
+/// [`load_scene`] waiting for the scene's packs, as loading a save does.
+pub(crate) fn load_scene_waiting(session: &mut Session, relative: &str, additive: bool) -> Result<Vec<bayleaf_core::StableId>, String> {
+    if session.play.is_none() {
+        return Err("play mode is not running".to_owned());
+    }
+    crate::pack::load_for_scene(&session.script_dir(), relative)?;
+    load_scene_now(session, relative, additive)
+}
+
+/// Loads a scene whose packs are there: added, or in place of the playing one.
+pub(crate) fn load_scene_now(session: &mut Session, relative: &str, additive: bool) -> Result<Vec<bayleaf_core::StableId>, String> {
     let loaded = read_scene(session, relative)?;
     if additive {
         let roots = add_scene(session, &loaded, None)?;
@@ -839,8 +885,10 @@ pub(crate) fn started_scene(session: &Session) -> Option<Scene> {
 pub(crate) fn replace_scene(session: &mut Session, relative: &str, loaded: Scene) -> Result<Vec<bayleaf_core::StableId>, String> {
     // What the scripts said so far reaches the console before their host goes.
     drain(session);
-    // The scenes it takes the place of let their packs go.
-    crate::pack::release_scenes_except(&session.script_dir(), relative);
+    // The scenes it takes the place of let their packs go; those still waiting for theirs keep them.
+    let mut keep: Vec<String> = session.play.as_ref().map(|p| p.waiting.iter().map(|w| w.scene.clone()).collect()).unwrap_or_default();
+    keep.push(relative.to_owned());
+    crate::pack::release_scenes_except(&session.script_dir(), &keep);
     let state = session.play.as_ref().map(|p| p.host.state()).unwrap_or_default();
     session.scene = loaded;
     let input = std::sync::Arc::clone(&session.input);
@@ -848,6 +896,9 @@ pub(crate) fn replace_scene(session: &mut Session, relative: &str, loaded: Scene
     let models = collider_models(session);
     let (mut host, input_assets, problems) = fresh_host(session, runtime, &models);
     host.with_state(|s| *s = state);
+    if let Some(play) = session.play.as_ref() {
+        crate::pack_play::give_scripts(session, &host, &play.project_packs, &play.waiting);
+    }
     let time = session.play.as_ref().map_or(0.0, |p| p.time);
     let dir = session.script_dir();
     host.load_scene(&mut session.scene, &dir, time, &input);
@@ -922,8 +973,13 @@ struct SceneLoadParams {
 
 fn scene_load_command(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: SceneLoadParams = parse(params)?;
-    let objects = load_scene(session, &p.path, p.additive).map_err(CommandError::Failed)?;
-    Ok(json!({ "objects": objects }))
+    match load_scene(session, &p.path, p.additive).map_err(CommandError::Failed)? {
+        Some(objects) => Ok(json!({ "objects": objects, "waiting": false })),
+        None => {
+            let packs = session.play.as_ref().and_then(|p| p.waiting.last()).map(|w| w.packs.clone()).unwrap_or_default();
+            Ok(json!({ "objects": [], "waiting": true, "packs": packs, "progress": crate::pack::progress(&packs) }))
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -970,6 +1026,7 @@ fn stop(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     parse::<NoParams>(params)?;
     keep_saved(session);
     let play = session.play.take().ok_or_else(|| CommandError::Said(crate::msg!("play mode is not running")))?;
+    crate::pack_play::end();
     crate::script_debug::play_stopped(session);
     // The editor shows each file itself again.
     crate::language_files::forget(session);
@@ -1258,6 +1315,8 @@ fn step_parts(session: &mut Session, dt: f32) {
         let Some(play) = session.play.as_mut() else { return };
         play.host.set_lighting(lighting);
         crate::spline_play::before_scripts(session);
+        // Scripts read the packs as they stand at the step's start.
+        crate::pack_play::refresh_for_scripts(session);
         let Some(play) = session.play.as_mut() else { return };
         let scripts = bayleaf_core::time::Instant::now();
         play.host.update(&mut session.scene, dt, play.time, &input);
@@ -1309,7 +1368,10 @@ fn step_parts(session: &mut Session, dt: f32) {
         // Frame Targets turn last, toward where their targets ended up.
         crate::frame_target::aim_all(&mut session.scene, Some(dt));
         timed(session, Part::Sound, |session| crate::sound::update(session, f64::from(dt)));
-        timed(session, Part::Streaming, crate::stream::update);
+        timed(session, Part::Streaming, |session| {
+            crate::stream::update(session);
+            crate::pack_play::settle(session);
+        });
         #[cfg(feature = "gameplay")]
         apply_rules(session);
         report_outcome(session, &input);
@@ -1332,6 +1394,7 @@ fn step_parts(session: &mut Session, dt: f32) {
 
 /// Moves script output and errors into the console, labelled with the object's name.
 fn drain(session: &mut Session) {
+    crate::pack_play::refused(session);
     crate::game_text::keep_language(session);
     crate::sound_groups::keep_volumes(session);
     crate::input_cmds::keep_bindings(session);
@@ -1500,6 +1563,8 @@ fn apply_requests(session: &mut Session) {
                     session.say(Level::Error, crate::msg!("[{who}] could not load the scene {path}: {error}", who = who, path = path, error = error));
                 }
             }
+            Request::LoadPack { by, name } => crate::pack_play::by_script(session, by, &name, true),
+            Request::UnloadPack { by, name } => crate::pack_play::by_script(session, by, &name, false),
             Request::UnloadScene { by, path } => {
                 if let Err(error) = unload_scene(session, &path) {
                     let who = session.scene.name(by).unwrap_or("Object").to_owned();

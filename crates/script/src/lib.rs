@@ -499,6 +499,10 @@ pub enum Request {
     LoadScene { by: StableId, path: String, additive: bool },
     /// Remove the scenes added from this file while playing.
     UnloadScene { by: StableId, path: String },
+    /// Load a content pack ahead (and those it builds on), held until `UnloadPack`.
+    LoadPack { by: StableId, name: String },
+    /// Let go of a content pack loaded by hand.
+    UnloadPack { by: StableId, name: String },
     /// Set a field of a component (`pointLight`, `intensity`): a number takes `value[0]`, true/false
     /// whether it is not 0, a vector or colour its first parts from `value`.
     SetField { by: StableId, object: StableId, component: &'static str, field: String, value: [f32; 3] },
@@ -789,6 +793,52 @@ impl SaveSlots {
 
 /// The game's save slots, shared by every script of a play session.
 pub type SharedSlots = Arc<SaveSlots>;
+
+/// Longest pack name the host reads, in bytes (a pack's name is at most 64 characters).
+pub const MAX_PACK_NAME_BYTES: usize = 256;
+
+/// A content pack as scripts see it: how far it is loaded, from 0 to 1 (1 once it is).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PackInfo {
+    pub name: String,
+    pub progress: f32,
+    pub loaded: bool,
+}
+
+/// The game's content packs as scripts see them, as of the step's start, and how far a scene
+/// load that waits for its packs is (`None` while none waits). The engine sets them before each
+/// step.
+#[derive(Debug, Default)]
+pub struct GamePacks {
+    now: std::sync::Mutex<(Vec<PackInfo>, Option<f32>)>,
+}
+
+impl GamePacks {
+    pub fn set(&self, packs: Vec<PackInfo>, scene: Option<f32>) {
+        *self.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (packs, scene);
+    }
+
+    /// The pack named so (letter case counts).
+    pub fn get(&self, name: &str) -> Option<PackInfo> {
+        self.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0.iter().find(|p| p.name == name).cloned()
+    }
+
+    pub fn list(&self) -> Vec<PackInfo> {
+        self.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0.clone()
+    }
+
+    /// How far the scene load waiting for its packs is, from 0 to 1; `None` while none waits.
+    pub fn scene(&self) -> Option<f32> {
+        self.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1
+    }
+}
+
+/// The game's content packs, shared by every script of a play session.
+pub type SharedPacks = Arc<GamePacks>;
+
+/// The message every script gets when a content pack has arrived (value 0); `pack_progress`
+/// then says which.
+pub const PACK_LOADED_MESSAGE: &str = "packLoaded";
 
 /// The message every script gets after a save is loaded (value 0).
 pub const LOADED_MESSAGE: &str = "gameLoaded";
@@ -1430,6 +1480,8 @@ struct HostState<L> {
     volumes: SharedVolumes,
     /// The save slots, for `list_slots`, `load_slot` and `delete_slot`.
     slots: SharedSlots,
+    /// The content packs, for `pack_*`.
+    packs: SharedPacks,
     transform: [f32; 9],
     transform_changed: bool,
     properties: Properties,
@@ -1759,6 +1811,7 @@ impl<L> HostState<L> {
             text: crate::SharedText::default(),
             volumes: crate::SharedVolumes::default(),
             slots: crate::SharedSlots::default(),
+            packs: crate::SharedPacks::default(),
             transform,
             transform_changed: false,
             properties,

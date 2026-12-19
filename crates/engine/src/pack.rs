@@ -788,22 +788,16 @@ pub fn release_all(game: &Path, holder: &str) -> Vec<String> {
     held.iter().flat_map(|name| shelf.release(name, holder)).collect()
 }
 
-/// Lets go of what every scene of the game in `game` but `scene` holds, as when `scene` takes
-/// their place.
-pub fn release_scenes_except(game: &Path, scene: &str) -> Vec<String> {
-    let keep = scene_holder(scene);
+/// Lets go of what every scene of the game in `game` but those in `keep` holds, as when a scene
+/// takes their place.
+pub fn release_scenes_except(game: &Path, keep: &[String]) -> Vec<String> {
+    let keep: BTreeSet<String> = keep.iter().map(|s| scene_holder(s)).collect();
     let holders: BTreeSet<String> = shelf()
         .as_ref()
         .filter(|s| s.game == game)
         .map(|s| {
-            s.loaded
-                .values()
-                .map(|l| &l.holders)
-                .chain(s.loading.values().map(|j| &j.holders))
-                .flatten()
-                .filter(|h| h.starts_with("scene ") && **h != keep)
-                .cloned()
-                .collect()
+            let held = s.loaded.values().map(|l| &l.holders).chain(s.loading.values().map(|j| &j.holders)).flatten();
+            held.filter(|h| h.starts_with("scene ") && !keep.contains(*h)).cloned().collect()
         })
         .unwrap_or_default();
     holders.iter().flat_map(|holder| release_all(game, holder)).collect()

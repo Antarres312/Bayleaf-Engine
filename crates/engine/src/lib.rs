@@ -41,6 +41,7 @@ pub mod native_export;
 pub mod navigation;
 pub mod outside_files;
 pub mod pack;
+mod pack_play;
 pub mod packs;
 mod picture_cmds;
 mod placing;
@@ -394,6 +395,8 @@ pub struct Session {
     script_debug: script_debug::ScriptDebug,
     /// Play mode loads visual scripts without trace points: a program that only runs games.
     plain_scripts: bool,
+    /// Play reads only what the content packs loaded hold, as the exported game does.
+    pub(crate) packs_as_exported: bool,
     /// The project's plugins (`docs/plugins.md`): what each adds and whether it runs.
     plugins: plugins::Plugins,
 }
@@ -640,6 +643,12 @@ impl Session {
     /// (the player) turns it off, and its scripts then carry none.
     pub fn set_script_tracing(&mut self, on: bool) {
         self.plain_scripts = !on;
+    }
+
+    /// Whether Play reads only what the content packs loaded hold, as the exported game does
+    /// (`play.packsAsExported`).
+    pub fn packs_as_exported(&self) -> bool {
+        self.packs_as_exported
     }
 
     /// Advances play mode by `dt` seconds unless it is paused. Does nothing outside play mode.
@@ -1190,6 +1199,7 @@ impl CommandRegistry {
         commands.extend(usages::commands());
         commands.extend(outside_files::commands());
         commands.extend(packs::commands());
+        commands.extend(pack_play::commands());
         commands.extend(folder_styles::commands());
         commands.extend(asset_cmds::commands());
         commands.extend(import::commands());

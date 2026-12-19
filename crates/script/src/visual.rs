@@ -233,6 +233,7 @@ fn contact_message(kind: &str) -> Option<&'static str> {
         "collisionStarted" => Some("collision"),
         "collisionEnded" => Some("collisionEnd"),
         "gameLoaded" => Some(crate::LOADED_MESSAGE),
+        "packLoaded" => Some(crate::PACK_LOADED_MESSAGE),
         _ => None,
     }
 }
@@ -1407,6 +1408,61 @@ pub const CATALOG: Catalog = Catalog {
             label: "On Loaded",
             category: "Events",
             description: "Runs when a save was loaded, after the objects took the state it kept, in every script.",
+            inputs: &[],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "loadPack",
+            label: "Load Pack",
+            category: "Game",
+            description: "After this step, starts loading the content pack named Pack (and the packs it builds on) ahead, before a level or behind a menu; it stays until Unload Pack. A scene loads the packs it lists on its own. Pack Progress tells how far it is, and On Pack Loaded runs when it has arrived. Packs load only in an exported game and in Play with packs as exported; elsewhere every file is there and each pack reads as loaded.",
+            inputs: &[RUN, text("pack", "Pack", "")],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "unloadPack",
+            label: "Unload Pack",
+            category: "Game",
+            description: "After this step, lets go of the content pack named Pack that Load Pack loaded: it is unloaded, and its files freed, once nothing else holds it. While a loaded scene uses it, it stays, and the console says which scene.",
+            inputs: &[RUN, text("pack", "Pack", "")],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "packProgress",
+            label: "Pack Progress",
+            category: "Game",
+            description: "How far the content pack named Pack is loaded, 0 to 1, as this step began, and whether it is loaded; 0 for a pack the game does not have.",
+            inputs: &[text("pack", "Pack", "")],
+            outputs: &[pin("progress", "Progress", PinType::Float), pin("loaded", "Loaded", PinType::Bool)],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "sceneLoadProgress",
+            label: "Scene Load Progress",
+            category: "Game",
+            description: "For a loading screen: while a scene asked for with Load Scene waits for its packs, Waiting is true and Progress tells how far they are, 0 to 1; the scene playing now goes on until the new one starts.",
+            inputs: &[],
+            outputs: &[pin("progress", "Progress", PinType::Float), pin("waiting", "Waiting", PinType::Bool)],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "packLoaded",
+            label: "On Pack Loaded",
+            category: "Events",
+            description: "Runs in every script when a content pack has arrived, whether a scene or Load Pack asked for it; Pack Progress tells which are loaded.",
             inputs: &[],
             outputs: &[THEN],
             settings: &[],
@@ -3739,6 +3795,21 @@ impl Compiler<'_> {
         Ok(())
     }
 
+    /// Pack Progress and Scene Load Progress: how far a pack, or the scene load waiting for its
+    /// packs, is, and whether it is loaded (or waits).
+    fn pack_value(&mut self, node: u32, scene: bool, pin: &str) -> Result<Val, Problem> {
+        if scene {
+            return Ok(if pin == "waiting" {
+                Val::B("(f32.ge (call $scene_load_progress) (f32.const 0))".to_owned())
+            } else {
+                Val::F("(f32.max (call $scene_load_progress) (f32.const 0))".to_owned())
+            });
+        }
+        let pack = self.input(node, "pack").and_then(|v| as_text(node, v))?;
+        let progress = format!("(call $pack_progress_of {pack})");
+        Ok(if pin == "loaded" { Val::B(format!("(f32.ge {progress} (f32.const 1))")) } else { Val::F(progress) })
+    }
+
     /// A value Get Lighting gives.
     /// The Slots node's outputs: how many slots there are, and the name, label or time of the one
     /// at Index.
@@ -3987,6 +4058,11 @@ impl Compiler<'_> {
             "setLanguage" => {
                 let language = self.input(next, "language").and_then(|v| as_text(next, v))?;
                 let _ = writeln!(code, "{indent}(call $set_language {language})");
+            }
+            "loadPack" | "unloadPack" => {
+                let pack = self.input(next, "pack").and_then(|v| as_text(next, v))?;
+                let load = i32::from(n.kind == "loadPack");
+                let _ = writeln!(code, "{indent}(call $pack_ask (i32.const {load}) {pack})");
             }
             "setGroupVolume" => {
                 let group = self.input(next, "group").and_then(|v| as_text(next, v))?;
@@ -4870,6 +4946,8 @@ impl Compiler<'_> {
                 let group = self.input(node, "group").and_then(|v| as_text(node, v))?;
                 Val::F(format!("(call $group_volume {group})"))
             }
+            "packProgress" => self.pack_value(node, false, pin)?,
+            "sceneLoadProgress" => self.pack_value(node, true, pin)?,
             "saveSlots" => self.slot_value(node, pin)?,
             "getLighting" => self.lighting_value(node, pin)?,
             "forEachWith" if pin == "object" => Val::O(format!("(global.get $each_{node})")),
@@ -5549,6 +5627,10 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "language_set" (func $language_set (param i32 i32) (result i32)))
   (import "bayleaf" "sound_group_volume" (func $sound_group_volume (param i32 i32) (result f32)))
   (import "bayleaf" "sound_group_set_volume" (func $sound_group_set_volume (param i32 i32 f32) (result i32)))
+  (import "bayleaf" "pack_load" (func $pack_load (param i32 i32) (result i32)))
+  (import "bayleaf" "pack_unload" (func $pack_unload (param i32 i32) (result i32)))
+  (import "bayleaf" "pack_progress" (func $pack_progress (param i32 i32) (result f32)))
+  (import "bayleaf" "scene_load_progress" (func $scene_load_progress (result f32)))
   (import "bayleaf" "save_slot" (func $save_slot (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "load_slot" (func $load_slot (param i32 i32) (result i32)))
   (import "bayleaf" "delete_slot" (func $delete_slot (param i32 i32) (result i32)))
@@ -6099,6 +6181,17 @@ const PRELUDE: &str = r#"(module
   (func $set_group_volume (param $t i64) (param $v f32)
     (if (i32.and (i32.le_u (call $tl (local.get $t)) (i32.const 128)) (f32.lt (f32.abs (local.get $v)) (f32.const inf)))
       (then (drop (call $sound_group_set_volume (call $tp (local.get $t)) (call $tl (local.get $t)) (local.get $v))))))
+  ;; Loads (u not 0) or lets go of (u 0) content pack t; a name too long to be one asks nothing.
+  (func $pack_ask (param $u i32) (param $t i64)
+    (if (i32.le_u (call $tl (local.get $t)) (i32.const 256))
+      (then
+        (if (local.get $u)
+          (then (drop (call $pack_load (call $tp (local.get $t)) (call $tl (local.get $t)))))
+          (else (drop (call $pack_unload (call $tp (local.get $t)) (call $tl (local.get $t)))))))))
+  ;; How far content pack t is loaded, 0 to 1; 0 for a pack the game does not have.
+  (func $pack_progress_of (param $t i64) (result f32)
+    (if (i32.gt_u (call $tl (local.get $t)) (i32.const 256)) (then (return (f32.const 0))))
+    (f32.max (call $pack_progress (call $tp (local.get $t)) (call $tl (local.get $t))) (f32.const 0)))
   ;; Saves to slot t with label l, with a picture when p; a name or label too long to be one saves
   ;; nothing.
   (func $save_game (param $t i64) (param $l i64) (param $p i32)

@@ -896,6 +896,7 @@ impl Editor {
         let mut clipboard_action = None;
         let mut open_recent = None;
         let mut open_guide = false;
+        let mut as_exported = self.session.packs_as_exported();
         for top in top_menus {
             let items: Vec<&CommandInfo> = entries.iter().filter(|c| c.menu.split('/').next() == Some(top)).collect();
             if top == "Help" {
@@ -931,6 +932,12 @@ impl Editor {
                     ui.separator();
                     self.recent_menu(ui, &mut open_recent);
                 }
+                if top == "Play" {
+                    ui.separator();
+                    ui.checkbox(&mut as_exported, tl("Play with Packs as Exported")).on_hover_text(tl(
+                        "From the next Play, the game reads only the files of the packs loaded, as the exported game does; a file asked for from a pack not loaded is an error in the console.",
+                    ));
+                }
                 if top == "Edit" {
                     // Clipboard entries belong to the editor: they use the system clipboard.
                     ui.separator();
@@ -953,6 +960,9 @@ impl Editor {
         }
         if let Some(id) = clicked {
             self.run_with_prompt(id);
+        }
+        if as_exported != self.session.packs_as_exported() {
+            self.dispatch("play.packsAsExported", &json!({ "on": as_exported }), None);
         }
         if open_guide {
             self.show_panel(Panel::Guide);

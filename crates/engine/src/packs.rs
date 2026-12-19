@@ -1246,7 +1246,7 @@ mod tests {
         assert_eq!(crate::pack::load_for_scene(&game, one).unwrap(), ["Levels"]);
         // Level one goes on to level two, which takes its place.
         crate::pack::load_for_scene(&game, two).unwrap();
-        crate::pack::release_scenes_except(&game, two);
+        crate::pack::release_scenes_except(&game, &[two.to_owned()]);
         assert!(bayleaf_core::files::is_file(crate::uses::inside(&game, two)) && bayleaf_core::files::is_file(&picture), "level two's files stay");
         let holders = crate::pack::loaded().into_iter().find(|(name, _)| name == "Levels").map(|(_, h)| h).unwrap_or_default();
         assert_eq!(holders, [crate::pack::scene_holder(two)]);

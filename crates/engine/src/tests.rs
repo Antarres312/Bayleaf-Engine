@@ -187,6 +187,11 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"path": "C:/Windows/screen.bpicture", "width": 64, "height": 64}),
         json!({"path": "screen.png", "width": 64, "height": 64}),
         json!({"id": real, "path": "C:/Windows/picture.png"}),
+        // pack.load, pack.unload, pack.status, pack.wait and play.packsAsExported: names no pack
+        // could have, waits out of range, and a switch that is not one.
+        json!({"name": "x".repeat(10_000), "seconds": -1, "on": "yes"}),
+        json!({"name": "../../etc", "seconds": 1e300}),
+        json!({"name": "", "on": 5}),
         // project.files.bringIn: a path of the wrong type, and a folder for one.
         json!({"path": ["C:/\\/bayleaf-no-such-folder/x.png"]}),
         json!({"path": {"folder": "assets/imported"}}),
