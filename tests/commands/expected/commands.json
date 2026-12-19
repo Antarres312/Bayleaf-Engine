@@ -2260,7 +2260,7 @@
     "label": "Interface State",
     "menu": "",
     "shortcut": "",
-    "params": "{id}: while playing, the object's interface as it shows: {visible, elements: [{name, kind, text, value, visible}]} for its named elements",
+    "params": "{id}: while playing, the object's interface as it shows: {visible, focused, elements: [{name, kind, text, value, visible, classes, style}]} for its named elements (style is its own, with what scripts and play.ui.style set over it); focused is the name of the element the keyboard and gamepad focus is on, or null",
     "prompt": "none",
     "enabled": true
   },
@@ -2279,6 +2279,33 @@
     "menu": "",
     "shortcut": "",
     "params": "{id, element, value? | text?}: while playing, sets a slider's or toggle's value or a text field's text as the player would; its scripts get changed:<name>",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "play.ui.focus",
+    "label": "Focus Interface Element",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, element}: while playing, moves the keyboard and gamepad focus to the named element, as the player would with Tab or the D-pad; its scripts get focused:<name>",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "play.ui.style",
+    "label": "Set Interface Style",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, element, property, value}: while playing, sets one style property of the named element over what its files say, as a script's set_interface_style does (an empty value puts back what the files say); refused when the property or value does not read",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "play.ui.class",
+    "label": "Set Interface Class",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, element, class, change: \"add\" | \"remove\" | \"only\"}: while playing, adds a class to the named element, takes it off, or makes it its only class (none when class is empty), so the style rules of that class apply to it or stop",
     "prompt": "none",
     "enabled": true
   },

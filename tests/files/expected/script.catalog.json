@@ -5734,6 +5734,199 @@
         "unique": false
       },
       {
+        "category": "Interface",
+        "description": "Runs when the keyboard and gamepad focus moves to the element named in Element, in this object's Interface: by the player (Tab, the D-pad), by Focus Interface Element or by a command.",
+        "inputs": [],
+        "kind": "interfaceFocused",
+        "label": "On Interface Focused",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [
+          {
+            "kind": {
+              "text": "Start"
+            },
+            "label": "Element",
+            "name": "element"
+          }
+        ],
+        "unique": false
+      },
+      {
+        "category": "Interface",
+        "description": "Moves the keyboard and gamepad focus to the element named in Element after this step, so the player goes on from there with the D-pad or Tab; the interface's scripts then hear it (On Interface Focused). Which interface: as Set Interface Value.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Run",
+            "name": "run",
+            "type": "flow"
+          },
+          {
+            "default": null,
+            "label": "Object",
+            "name": "target",
+            "type": "object"
+          }
+        ],
+        "kind": "focusInterface",
+        "label": "Focus Interface Element",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [
+          {
+            "kind": {
+              "text": "Start"
+            },
+            "label": "Element",
+            "name": "element"
+          },
+          {
+            "kind": {
+              "text": ""
+            },
+            "label": "Object Name",
+            "name": "object"
+          }
+        ],
+        "unique": false
+      },
+      {
+        "category": "Interface",
+        "description": "Sets one style property of the element named in Element (Property: background, borderColor, borderWidth, opacity... as style files write them) to Value after this step, over what its files say; an empty Value puts back what they say. A value that does not read is an error in the console. Which interface: as Set Interface Value.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Run",
+            "name": "run",
+            "type": "flow"
+          },
+          {
+            "default": null,
+            "label": "Object",
+            "name": "target",
+            "type": "object"
+          },
+          {
+            "default": {
+              "text": "#ffb000"
+            },
+            "label": "Value",
+            "name": "value",
+            "type": "text"
+          }
+        ],
+        "kind": "setInterfaceStyle",
+        "label": "Set Interface Style",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [
+          {
+            "kind": {
+              "text": "Start"
+            },
+            "label": "Element",
+            "name": "element"
+          },
+          {
+            "kind": {
+              "text": "background"
+            },
+            "label": "Property",
+            "name": "property"
+          },
+          {
+            "kind": {
+              "text": ""
+            },
+            "label": "Object Name",
+            "name": "object"
+          }
+        ],
+        "unique": false
+      },
+      {
+        "category": "Interface",
+        "description": "Adds the class in Class to the element named in Element, takes it off, or makes it the element's only class (Change), after this step, so the style rules of that class apply to it or stop. Which interface: as Set Interface Value.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Run",
+            "name": "run",
+            "type": "flow"
+          },
+          {
+            "default": null,
+            "label": "Object",
+            "name": "target",
+            "type": "object"
+          }
+        ],
+        "kind": "setInterfaceClass",
+        "label": "Set Interface Class",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [
+          {
+            "kind": {
+              "text": "Start"
+            },
+            "label": "Element",
+            "name": "element"
+          },
+          {
+            "kind": {
+              "text": "selected"
+            },
+            "label": "Class",
+            "name": "class"
+          },
+          {
+            "kind": {
+              "choice": [
+                "Add",
+                "Remove",
+                "Only This"
+              ]
+            },
+            "label": "Change",
+            "name": "change"
+          },
+          {
+            "kind": {
+              "text": ""
+            },
+            "label": "Object Name",
+            "name": "object"
+          }
+        ],
+        "unique": false
+      },
+      {
         "category": "Physics",
         "description": "Sets a character's walking velocity (the linked object, else the first one named in Object Name, else this object), in world units per second, until changed.",
         "inputs": [

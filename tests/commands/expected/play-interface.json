@@ -46,48 +46,69 @@
     {
       "elements": [
         {
+          "classes": [],
           "kind": "panel",
           "name": "Screen",
+          "style": {
+            "alignItems": "center",
+            "gap": "16px",
+            "height": "100%",
+            "justify": "center",
+            "width": "100%"
+          },
           "text": "",
           "value": 0.0,
           "visible": true
         },
         {
+          "classes": [],
           "kind": "text",
           "name": "Title",
+          "style": {
+            "fontSize": "40px"
+          },
           "text": "My Game",
           "value": 0.0,
           "visible": true
         },
         {
+          "classes": [],
           "kind": "button",
           "name": "Start",
+          "style": {},
           "text": "Start",
           "value": 0.0,
           "visible": true
         },
         {
+          "classes": [],
           "kind": "toggle",
           "name": "Sound",
+          "style": {},
           "text": "Toggle",
           "value": 0.0,
           "visible": true
         },
         {
+          "classes": [],
           "kind": "slider",
           "name": "Volume",
+          "style": {},
           "text": "",
           "value": 0.0,
           "visible": true
         },
         {
+          "classes": [],
           "kind": "text",
           "name": "Score",
+          "style": {},
           "text": "Text",
           "value": 0.0,
           "visible": true
         }
       ],
+      "focused": null,
       "visible": true
     },
     {
@@ -107,48 +128,69 @@
     {
       "elements": [
         {
+          "classes": [],
           "kind": "panel",
           "name": "Screen",
+          "style": {
+            "alignItems": "center",
+            "gap": "16px",
+            "height": "100%",
+            "justify": "center",
+            "width": "100%"
+          },
           "text": "",
           "value": 0.0,
           "visible": true
         },
         {
+          "classes": [],
           "kind": "text",
           "name": "Title",
+          "style": {
+            "fontSize": "40px"
+          },
           "text": "My Game",
           "value": 0.0,
           "visible": true
         },
         {
+          "classes": [],
           "kind": "button",
           "name": "Start",
+          "style": {},
           "text": "Start",
           "value": 0.0,
           "visible": true
         },
         {
+          "classes": [],
           "kind": "toggle",
           "name": "Sound",
+          "style": {},
           "text": "Toggle",
           "value": 1.0,
           "visible": true
         },
         {
+          "classes": [],
           "kind": "slider",
           "name": "Volume",
+          "style": {},
           "text": "",
           "value": 10.0,
           "visible": true
         },
         {
+          "classes": [],
           "kind": "text",
           "name": "Score",
+          "style": {},
           "text": "7.25",
           "value": 0.0,
           "visible": true
         }
       ],
+      "focused": null,
       "visible": true
     },
     {
@@ -162,48 +204,69 @@
     {
       "elements": [
         {
+          "classes": [],
           "kind": "panel",
           "name": "Screen",
+          "style": {
+            "alignItems": "center",
+            "gap": "16px",
+            "height": "100%",
+            "justify": "center",
+            "width": "100%"
+          },
           "text": "",
           "value": 0.0,
           "visible": true
         },
         {
+          "classes": [],
           "kind": "text",
           "name": "Title",
+          "style": {
+            "fontSize": "40px"
+          },
           "text": "My Game",
           "value": 0.0,
           "visible": true
         },
         {
+          "classes": [],
           "kind": "button",
           "name": "Start",
+          "style": {},
           "text": "Start",
           "value": 0.0,
           "visible": true
         },
         {
+          "classes": [],
           "kind": "toggle",
           "name": "Sound",
+          "style": {},
           "text": "Toggle",
           "value": 0.0,
           "visible": true
         },
         {
+          "classes": [],
           "kind": "slider",
           "name": "Volume",
+          "style": {},
           "text": "",
           "value": 0.0,
           "visible": true
         },
         {
+          "classes": [],
           "kind": "text",
           "name": "Score",
+          "style": {},
           "text": "Text",
           "value": 0.0,
           "visible": true
         }
       ],
+      "focused": null,
       "visible": true
     },
     {

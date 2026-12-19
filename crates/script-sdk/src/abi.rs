@@ -81,6 +81,17 @@ mod raw {
         pub fn ui_remove(handle: i32, name_ptr: *const u8, name_len: usize) -> i32;
         pub fn ui_value(handle: i32, name_ptr: *const u8, name_len: usize) -> f64;
         pub fn ui_text(handle: i32, name_ptr: *const u8, name_len: usize, out: *mut u8, cap: usize) -> i32;
+        pub fn ui_set_style(
+            handle: i32,
+            name_ptr: *const u8,
+            name_len: usize,
+            property_ptr: *const u8,
+            property_len: usize,
+            value_ptr: *const u8,
+            value_len: usize,
+        ) -> i32;
+        pub fn ui_class(handle: i32, name_ptr: *const u8, name_len: usize, class_ptr: *const u8, class_len: usize, mode: i32) -> i32;
+        pub fn ui_focus(handle: i32, name_ptr: *const u8, name_len: usize) -> i32;
         pub fn sound_play(handle: i32) -> i32;
         pub fn sound_stop(handle: i32) -> i32;
         pub fn timeline_play(handle: i32) -> i32;
@@ -619,6 +630,44 @@ mod raw {
             let w = x.put(what)?;
             let n = x.put(name)?;
             x.call("ui_add", &[I32(handle), p, len(parent.len()), w, len(what.len()), n, len(name.len())])?.i32()
+        })
+        .unwrap_or(0)
+    }
+    pub unsafe fn ui_set_style(
+        handle: i32,
+        name_ptr: *const u8,
+        name_len: usize,
+        property_ptr: *const u8,
+        property_len: usize,
+        value_ptr: *const u8,
+        value_len: usize,
+    ) -> i32 {
+        // SAFETY: the safe wrappers pass live slices.
+        let (name, property, value) = unsafe { (bytes(name_ptr, name_len), bytes(property_ptr, property_len), bytes(value_ptr, value_len)) };
+        run(|x| {
+            let n = x.put(name)?;
+            let p = x.put(property)?;
+            let v = x.put(value)?;
+            x.call("ui_set_style", &[I32(handle), n, len(name.len()), p, len(property.len()), v, len(value.len())])?.i32()
+        })
+        .unwrap_or(0)
+    }
+    pub unsafe fn ui_class(handle: i32, name_ptr: *const u8, name_len: usize, class_ptr: *const u8, class_len: usize, mode: i32) -> i32 {
+        // SAFETY: the safe wrappers pass live slices.
+        let (name, class) = unsafe { (bytes(name_ptr, name_len), bytes(class_ptr, class_len)) };
+        run(|x| {
+            let n = x.put(name)?;
+            let c = x.put(class)?;
+            x.call("ui_class", &[I32(handle), n, len(name.len()), c, len(class.len()), I32(mode)])?.i32()
+        })
+        .unwrap_or(0)
+    }
+    pub unsafe fn ui_focus(handle: i32, name_ptr: *const u8, name_len: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        let name = unsafe { bytes(name_ptr, name_len) };
+        run(|x| {
+            let at = x.put(name)?;
+            x.call("ui_focus", &[I32(handle), at, len(name.len())])?.i32()
         })
         .unwrap_or(0)
     }
@@ -2239,6 +2288,24 @@ pub(crate) fn ui_text(handle: i32, element: &str) -> Option<String> {
     }
     room.truncate(full);
     String::from_utf8(room).ok()
+}
+
+pub(crate) fn ui_set_style(handle: i32, element: &str, property: &str, value: &str) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointers and lengths describe the three texts; the host only reads.
+    unsafe { raw::ui_set_style(handle, element.as_ptr(), element.len(), property.as_ptr(), property.len(), value.as_ptr(), value.len()) != 0 }
+}
+
+pub(crate) fn ui_class(handle: i32, element: &str, class: &str, mode: i32) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointers and lengths describe `element` and `class`; the host only reads.
+    unsafe { raw::ui_class(handle, element.as_ptr(), element.len(), class.as_ptr(), class.len(), mode) != 0 }
+}
+
+pub(crate) fn ui_focus(handle: i32, element: &str) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `element`; the host only reads.
+    unsafe { raw::ui_focus(handle, element.as_ptr(), element.len()) != 0 }
 }
 
 pub(crate) fn ui_show(handle: i32, element: &str, visible: bool) -> bool {

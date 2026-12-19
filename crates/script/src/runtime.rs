@@ -180,6 +180,11 @@ impl ScriptHost {
         each!(&mut self.0, host => host.broadcast(scene, name, value, time, input))
     }
 
+    /// Sends the scripts of `to` a message with the next ones delivered (after the next step).
+    pub fn queue(&mut self, to: StableId, name: &str, value: f32) {
+        each!(&mut self.0, host => host.queue(to, name, value))
+    }
+
     /// Sends the scripts of `to` a message now.
     pub fn send(&mut self, scene: &mut Scene, to: StableId, name: &str, value: f32, time: f64, input: &Arc<Input>) {
         each!(&mut self.0, host => host.send(scene, to, name, value, time, input))

@@ -1,14 +1,15 @@
 //! Game interfaces: Interface components put a layout file (`.bui`) on screen, styled by its style
 //! files (`.bstyle`). While the game plays, scripts change elements (`ui_set_text`, `ui_set_value`,
-//! `ui_show`), elements bound to a game state value follow it, and what the player does to a
-//! button, toggle, slider or text field reaches the object's scripts as a message
-//! (`pressed:<name>`, `changed:<name>`). Play mode keeps those changes apart from the files, so
+//! `ui_show`, `ui_set_style`, `ui_class`) and move the focus (`ui_focus`), elements bound to a game
+//! state value follow it, and what the player does to a button, toggle, slider or text field
+//! reaches the object's scripts as a message (`pressed:<name>`, `changed:<name>`, and
+//! `focused:<name>` when the focus moves). Play mode keeps those changes apart from the files, so
 //! stopping puts every interface back as it was written.
 //!
-//! `ui.layout.*` and `ui.style.*` read and write the files; `play.ui.*` presses, changes and reads
-//! elements of a playing game, as the player would.
+//! `ui.layout.*` and `ui.style.*` read and write the files; `play.ui.*` presses, changes, focuses,
+//! restyles and reads elements of a playing game, as the player or a script would.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use bayleaf_core::StableId;
@@ -25,6 +26,60 @@ pub struct ElementState {
     pub text: Option<String>,
     pub value: Option<f64>,
     pub visible: Option<bool>,
+    /// Style properties set over what the files say, applied after its own style.
+    pub style: BTreeMap<String, String>,
+    /// Its classes as scripts made them: all of them (`Some`), else the file's with these added
+    /// and taken off.
+    pub classes: Option<Vec<String>>,
+    pub added_classes: Vec<String>,
+    pub removed_classes: Vec<String>,
+}
+
+impl ElementState {
+    /// `classes` (the file's) as scripts changed them.
+    fn classes_of(&self, classes: &[String]) -> Vec<String> {
+        let mut out = self.classes.clone().unwrap_or_else(|| classes.to_vec());
+        out.retain(|c| !self.removed_classes.contains(c));
+        for class in &self.added_classes {
+            if !out.contains(class) && out.len() < MAX_CLASSES {
+                out.push(class.clone());
+            }
+        }
+        out
+    }
+
+    fn change_class(&mut self, class: &str, change: bayleaf_script::ClassChange) {
+        match change {
+            bayleaf_script::ClassChange::Add => {
+                self.removed_classes.retain(|c| c != class);
+                if !self.added_classes.iter().any(|c| c == class) {
+                    self.added_classes.push(class.to_owned());
+                }
+            }
+            bayleaf_script::ClassChange::Remove => {
+                self.added_classes.retain(|c| c != class);
+                if !self.removed_classes.iter().any(|c| c == class) {
+                    self.removed_classes.push(class.to_owned());
+                }
+            }
+            bayleaf_script::ClassChange::Only => {
+                self.classes = Some(if class.is_empty() { Vec::new() } else { vec![class.to_owned()] });
+                self.added_classes.clear();
+                self.removed_classes.clear();
+            }
+        }
+    }
+}
+
+/// Most classes an element has, as layouts allow.
+const MAX_CLASSES: usize = 16;
+
+/// Whether `class` can be an element's class: 1 to 64 characters without spaces.
+fn check_class(class: &str) -> Result<(), String> {
+    if class.is_empty() || class.len() > 64 || class.contains(char::is_whitespace) {
+        return Err(format!("{class:?} is not a class: 1 to 64 characters without spaces"));
+    }
+    Ok(())
 }
 
 /// One object's interface while the game plays: whether scripts showed or hid it, its elements,
@@ -38,6 +93,11 @@ pub struct InterfaceState {
     pub added: Vec<(String, Element)>,
     /// Named elements scripts removed.
     pub removed: Vec<String>,
+    /// The element the keyboard and gamepad focus is on, as the player, scripts or commands moved it.
+    pub focus: Option<String>,
+    /// How many times scripts or commands moved the focus: the drawing moves its own focus to
+    /// `focus` each time this changes.
+    pub focus_asked: u64,
 }
 
 /// Most elements scripts add to one interface while the game plays.
@@ -54,6 +114,8 @@ pub enum Input {
     Typed(String),
     /// An element with On Click was clicked: its message, sent as it is.
     Clicked(String),
+    /// The keyboard and gamepad focus moved to the element.
+    Focused,
 }
 
 /// A layout file read, with its parts put in place and every style file it and its parts name.
@@ -154,6 +216,8 @@ pub fn shown(root: &Element, state: Option<&InterfaceState>, game: Option<&bayle
             if let Some(visible) = changed.visible {
                 element.style.insert("visible".to_owned(), visible.to_string());
             }
+            element.style.extend(changed.style.iter().map(|(k, v)| (k.clone(), v.clone())));
+            element.classes = changed.classes_of(&element.classes);
         }
         pending.extend(element.children.iter_mut());
     }
@@ -212,17 +276,20 @@ impl Session {
             return Err("name the element".to_owned());
         }
         let Some(play) = self.play.as_mut() else { return Err("play mode is not running".to_owned()) };
-        let state = play.interfaces.entry(object).or_default().elements.entry(element.to_owned()).or_default();
         let (message, value) = match input {
             Input::Pressed => (format!("pressed:{element}"), 0.0),
             Input::Clicked(_) => return Ok(()),
+            Input::Focused => {
+                play.interfaces.entry(object).or_default().focus = Some(element.to_owned());
+                (format!("focused:{element}"), 0.0)
+            }
             Input::Changed(value) => {
-                state.value = Some(value);
+                play.interfaces.entry(object).or_default().elements.entry(element.to_owned()).or_default().value = Some(value);
                 (format!("changed:{element}"), value as f32)
             }
             Input::Typed(text) => {
                 let length = text.chars().count() as f32;
-                state.text = Some(text);
+                play.interfaces.entry(object).or_default().elements.entry(element.to_owned()).or_default().text = Some(text);
                 (format!("changed:{element}"), length)
             }
         };
@@ -318,13 +385,61 @@ pub(crate) fn apply(session: &mut Session, by: StableId, object: StableId, eleme
         }
         return;
     }
-    let slot = state.elements.entry(element).or_default();
-    match change {
-        bayleaf_script::InterfaceChange::Text(text) => slot.text = Some(text),
-        bayleaf_script::InterfaceChange::Value(value) => slot.value = Some(value),
-        bayleaf_script::InterfaceChange::Visible(visible) => slot.visible = Some(visible),
-        bayleaf_script::InterfaceChange::Add { .. } | bayleaf_script::InterfaceChange::Remove => {}
+    if matches!(change, bayleaf_script::InterfaceChange::Focus) {
+        // The scripts hear where the focus went with the next messages, as when the player moves it.
+        state.focus = Some(element.clone());
+        state.focus_asked += 1;
+        play.host.queue(object, &format!("focused:{element}"), 0.0);
+        return;
     }
+    let slot = state.elements.entry(element.clone()).or_default();
+    let problem = match change {
+        bayleaf_script::InterfaceChange::Text(text) => {
+            slot.text = Some(text);
+            None
+        }
+        bayleaf_script::InterfaceChange::Value(value) => {
+            slot.value = Some(value);
+            None
+        }
+        bayleaf_script::InterfaceChange::Visible(visible) => {
+            slot.visible = Some(visible);
+            None
+        }
+        bayleaf_script::InterfaceChange::Style { property, value } => set_style(slot, &property, &value).err(),
+        bayleaf_script::InterfaceChange::Class { class, change } => {
+            if class.is_empty() && change == bayleaf_script::ClassChange::Only {
+                slot.change_class("", change);
+                None
+            } else {
+                check_class(&class).map(|()| slot.change_class(&class, change)).err()
+            }
+        }
+        bayleaf_script::InterfaceChange::Add { .. } | bayleaf_script::InterfaceChange::Remove | bayleaf_script::InterfaceChange::Focus => None,
+    };
+    if let Some(problem) = problem {
+        let who = session.scene.name(by).unwrap_or("Object").to_owned();
+        session.say(
+            crate::Level::Error,
+            crate::msg!("[{who}] cannot change {element} in the interface: {problem}", who = who, element = format!("{element:?}"), problem = problem),
+        );
+    }
+}
+
+/// Sets `property` of an element to `value` over what its files say, or (an empty value) puts
+/// back what they say; a property or value that does not read changes nothing.
+fn set_style(slot: &mut ElementState, property: &str, value: &str) -> Result<(), String> {
+    let value = value.trim();
+    if value.is_empty() {
+        if !bayleaf_interface::PROPERTIES.iter().any(|(p, _)| *p == property) {
+            return Err(format!("{property:?} is not a style property; see the list in docs/interface.md"));
+        }
+        slot.style.remove(property);
+        return Ok(());
+    }
+    bayleaf_interface::check_property(property, value)?;
+    slot.style.insert(property.to_owned(), value.to_owned());
+    Ok(())
 }
 
 /// The element a script adds, named `name`: `what` is a kind (`button`, `text`, ...) or a layout
@@ -402,7 +517,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "play.ui.state",
             "Interface State",
-            "{id}: while playing, the object's interface as it shows: {visible, elements: [{name, kind, text, value, visible}]} for its named elements",
+            "{id}: while playing, the object's interface as it shows: {visible, focused, elements: [{name, kind, text, value, visible, classes, style}]} for its named elements (style is its own, with what scripts and play.ui.style set over it); focused is the name of the element the keyboard and gamepad focus is on, or null",
             play_state,
         ),
         spec(
@@ -416,6 +531,24 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Change Interface Element",
             "{id, element, value? | text?}: while playing, sets a slider's or toggle's value or a text field's text as the player would; its scripts get changed:<name>",
             play_change,
+        ),
+        spec(
+            "play.ui.focus",
+            "Focus Interface Element",
+            "{id, element}: while playing, moves the keyboard and gamepad focus to the named element, as the player would with Tab or the D-pad; its scripts get focused:<name>",
+            play_focus,
+        ),
+        spec(
+            "play.ui.style",
+            "Set Interface Style",
+            "{id, element, property, value}: while playing, sets one style property of the named element over what its files say, as a script's set_interface_style does (an empty value puts back what the files say); refused when the property or value does not read",
+            play_style,
+        ),
+        spec(
+            "play.ui.class",
+            "Set Interface Class",
+            "{id, element, class, change: \"add\" | \"remove\" | \"only\"}: while playing, adds a class to the named element, takes it off, or makes it its only class (none when class is empty), so the style rules of that class apply to it or stop",
+            play_class,
         ),
     ]
 }
@@ -699,11 +832,81 @@ fn play_state(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         .walk()
         .into_iter()
         .filter(|e| !e.name.is_empty())
-        .map(
-            |e| json!({ "name": e.name, "kind": e.kind.name(), "text": e.text, "value": e.value, "visible": bayleaf_interface::Style::of(e, &styles).visible }),
-        )
+        .map(|e| {
+            json!({ "name": e.name, "kind": e.kind.name(), "text": e.text, "value": e.value, "visible": bayleaf_interface::Style::of(e, &styles).visible, "classes": e.classes, "style": e.style })
+        })
         .collect();
-    Ok(json!({ "visible": visible, "elements": elements }))
+    let focused = session.interface_state(p.id).and_then(|s| s.focus.clone());
+    Ok(json!({ "visible": visible, "focused": focused, "elements": elements }))
+}
+
+/// The element named `name` of the playing object's interface, as it shows now.
+fn playing_element(session: &Session, id: StableId, name: &str) -> Result<Element, CommandError> {
+    let (root, _, _) = playing_interface(session, id)?;
+    root.walk().into_iter().find(|e| e.name == name).cloned().ok_or_else(|| CommandError::BadParams(format!("no element is named {name:?}")))
+}
+
+fn play_focus(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: PressParams = parse(params)?;
+    playing_element(session, p.id, &p.element)?;
+    // The drawing moves its own focus there, as a script's ui_focus asks.
+    if let Some(play) = session.play.as_mut() {
+        play.interfaces.entry(p.id).or_default().focus_asked += 1;
+    }
+    session.interface_input(p.id, &p.element, Input::Focused).map_err(CommandError::Failed)?;
+    Ok(json!({}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StyleParams {
+    id: StableId,
+    element: String,
+    property: String,
+    value: String,
+}
+
+fn play_style(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: StyleParams = parse(params)?;
+    playing_element(session, p.id, &p.element)?;
+    let mut checked = ElementState::default();
+    set_style(&mut checked, &p.property, &p.value).map_err(CommandError::BadParams)?;
+    apply(session, p.id, p.id, p.element, bayleaf_script::InterfaceChange::Style { property: p.property, value: p.value });
+    refresh_values(session);
+    Ok(json!({}))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ClassChangeParam {
+    Add,
+    Remove,
+    Only,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClassParams {
+    id: StableId,
+    element: String,
+    class: String,
+    change: ClassChangeParam,
+}
+
+fn play_class(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: ClassParams = parse(params)?;
+    let change = match p.change {
+        ClassChangeParam::Add => bayleaf_script::ClassChange::Add,
+        ClassChangeParam::Remove => bayleaf_script::ClassChange::Remove,
+        ClassChangeParam::Only => bayleaf_script::ClassChange::Only,
+    };
+    if !(p.class.is_empty() && change == bayleaf_script::ClassChange::Only) {
+        check_class(&p.class).map_err(CommandError::BadParams)?;
+    }
+    playing_element(session, p.id, &p.element)?;
+    apply(session, p.id, p.id, p.element, bayleaf_script::InterfaceChange::Class { class: p.class, change });
+    refresh_values(session);
+    Ok(json!({}))
 }
 
 #[derive(Deserialize)]

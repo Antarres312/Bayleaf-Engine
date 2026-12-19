@@ -195,6 +195,13 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"name": "x".repeat(10_000), "seconds": -1, "on": "yes"}),
         json!({"name": "../../etc", "seconds": 1e300}),
         json!({"name": "", "on": 5}),
+        // play.ui.focus, play.ui.style and play.ui.class (outside play): names no element has,
+        // properties and values that do not read, classes with spaces, and changes that are none.
+        json!({"id": real, "element": "x".repeat(10_000), "property": "background", "value": "#zz"}),
+        json!({"id": real, "element": "Start", "property": "../../etc", "value": "x".repeat(10_000)}),
+        json!({"id": real, "element": "\u{0}", "class": "a b", "change": "add"}),
+        json!({"id": real, "element": "Start", "class": "x".repeat(65), "change": "explode"}),
+        json!({"id": real, "element": "", "class": "", "change": "only"}),
         // project.files.bringIn: a path of the wrong type, and a folder for one.
         json!({"path": ["C:/\\/bayleaf-no-such-folder/x.png"]}),
         json!({"path": {"folder": "assets/imported"}}),
@@ -4012,6 +4019,115 @@ fn an_interface_tells_its_scripts_what_the_player_did_and_shows_what_they_set() 
     registry.execute(&mut session, "play.start", &Value::Null).unwrap();
     assert_eq!(text_of(&mut session, "Title"), "My Game", "stopping put the interface back");
     registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_inventory_grid_built_by_commands_is_focused_and_restyled_by_its_script() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-interface-inventory-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);
+    let path = "inventory.bui";
+    run(&mut session, "asset.create", json!({"kind": "interface", "folder": "", "name": "inventory"})).unwrap();
+
+    // Twelve slots in a grid of four columns, and a menu lying over the rest.
+    let grid = run(&mut session, "ui.element.add", json!({"path": path, "kind": "panel"})).unwrap()["at"].clone();
+    run(
+        &mut session,
+        "ui.element.set",
+        json!({"path": path, "at": grid, "element": {"name": "Slots", "style": {"columns": "4", "gap": "4px", "lineGap": "4px"}}}),
+    )
+    .unwrap();
+    for i in 0..12 {
+        let slot = run(&mut session, "ui.element.add", json!({"path": path, "into": grid, "kind": "button"})).unwrap()["at"].clone();
+        run(&mut session, "ui.element.set", json!({"path": path, "at": slot, "element": {"name": format!("Slot{i}"), "text": format!("{i}")}})).unwrap();
+    }
+    let menu = run(&mut session, "ui.element.add", json!({"path": path, "kind": "panel"})).unwrap()["at"].clone();
+    run(
+        &mut session,
+        "ui.element.set",
+        json!({"path": path, "at": menu, "element": {"name": "Menu", "style": {"position": "overlay", "anchor": "center", "layer": "1"}}}),
+    )
+    .unwrap();
+    assert!(
+        run(&mut session, "ui.element.set", json!({"path": path, "at": menu, "element": {"style": {"anchor": "middle"}}})).is_err(),
+        "an anchor that does not read is refused"
+    );
+    let mut layout = run(&mut session, "ui.layout.get", json!({"path": path})).unwrap()["layout"].clone();
+    assert_eq!(layout["version"], 8, "a grid and an overlay are written as layout version 8");
+    assert_eq!(layout["root"]["children"][2]["children"].as_array().unwrap().len(), 12);
+    // A share written as a plain number reads, as the docs say.
+    layout["root"]["children"][2]["style"]["grow"] = json!(1);
+    run(&mut session, "ui.layout.set", json!({"path": path, "layout": layout})).unwrap();
+    let written = run(&mut session, "ui.layout.get", json!({"path": path})).unwrap()["layout"].clone();
+    assert_eq!(written["root"]["children"][2]["style"]["grow"], "1");
+
+    // A visual script: on start the first slot takes the focus; when it has it, it is marked.
+    run(&mut session, "graph.new", json!({"domain": "script"})).unwrap();
+    let start = node(&registry, &mut session, "start");
+    let focus = node(&registry, &mut session, "focusInterface");
+    let focused = node(&registry, &mut session, "interfaceFocused");
+    let restyle = node(&registry, &mut session, "setInterfaceStyle");
+    let reclass = node(&registry, &mut session, "setInterfaceClass");
+    for (n, name, value) in [
+        (focus, "element", json!("Slot0")),
+        (focused, "element", json!("Slot0")),
+        (restyle, "element", json!("Slot0")),
+        (restyle, "property", json!("borderColor")),
+        (restyle, "value", json!("#ffb000")),
+        (reclass, "element", json!("Slot0")),
+        (reclass, "class", json!("selected")),
+    ] {
+        run(&mut session, "graph.node.set", json!({"node": n, "name": name, "value": value})).unwrap();
+    }
+    run(&mut session, "graph.link.add", pins(start, "then", focus, "run")).unwrap();
+    run(&mut session, "graph.link.add", pins(focused, "then", restyle, "run")).unwrap();
+    run(&mut session, "graph.link.add", pins(restyle, "then", reclass, "run")).unwrap();
+    run(&mut session, "graph.save", json!({"path": dir.join("inventory.bscript")})).unwrap();
+    let id = create(
+        &registry,
+        &mut session,
+        json!({"name": "Inventory", "components": {"interface": {"layout": path, "visible": true, "order": 0}, "scripts": [{"module": "inventory.bscript"}]}}),
+    );
+    let state = |session: &mut Session| registry.execute(session, "play.ui.state", &json!({"id": id})).unwrap();
+    let element = |state: &Value, name: &str| state["elements"].as_array().unwrap().iter().find(|e| e["name"] == name).cloned().unwrap();
+
+    run(&mut session, "play.start", Value::Null).unwrap();
+    run(&mut session, "play.step", json!({"steps": 2})).unwrap();
+    let now = state(&mut session);
+    assert_eq!(now["focused"], "Slot0", "the script focused the first slot: {now}");
+    let first = element(&now, "Slot0");
+    assert_eq!(first["classes"], json!(["selected"]), "it heard focused:Slot0 and marked the slot: {first}");
+    assert_eq!(first["style"]["borderColor"], "#ffb000", "with its own border colour: {first}");
+    assert_eq!(element(&now, "Slot1")["classes"], json!([]), "the other slots are as the file says");
+
+    // Agents do what the player and the script do.
+    run(&mut session, "play.ui.focus", json!({"id": id, "element": "Slot5"})).unwrap();
+    run(&mut session, "play.ui.class", json!({"id": id, "element": "Slot0", "class": "selected", "change": "remove"})).unwrap();
+    run(&mut session, "play.ui.class", json!({"id": id, "element": "Slot5", "class": "selected", "change": "only"})).unwrap();
+    run(&mut session, "play.ui.style", json!({"id": id, "element": "Slot5", "property": "background", "value": "#203040"})).unwrap();
+    run(&mut session, "play.ui.style", json!({"id": id, "element": "Slot0", "property": "borderColor", "value": ""})).unwrap();
+    let now = state(&mut session);
+    assert_eq!(now["focused"], "Slot5");
+    assert_eq!(element(&now, "Slot0")["classes"], json!([]), "taken off");
+    assert!(element(&now, "Slot0")["style"].get("borderColor").is_none(), "an empty value puts back what the file says");
+    assert_eq!(element(&now, "Slot5")["classes"], json!(["selected"]));
+    assert_eq!(element(&now, "Slot5")["style"]["background"], "#203040");
+    assert!(run(&mut session, "play.ui.style", json!({"id": id, "element": "Slot5", "property": "background", "value": "blue"})).is_err());
+    assert!(run(&mut session, "play.ui.style", json!({"id": id, "element": "Slot5", "property": "glow", "value": "1"})).is_err());
+    assert!(run(&mut session, "play.ui.class", json!({"id": id, "element": "Slot5", "class": "two words", "change": "add"})).is_err());
+    assert!(run(&mut session, "play.ui.focus", json!({"id": id, "element": "Nothing"})).is_err());
+    assert!(session.console().iter().all(|l| l.level != crate::Level::Error), "{:?}", session.console());
+
+    run(&mut session, "play.stop", Value::Null).unwrap();
+    assert!(run(&mut session, "play.ui.focus", json!({"id": id, "element": "Slot0"})).is_err(), "only while playing");
+    run(&mut session, "play.start", Value::Null).unwrap();
+    let again = state(&mut session);
+    assert_eq!(element(&again, "Slot5")["classes"], json!([]), "stopping put the interface back");
+    run(&mut session, "play.stop", Value::Null).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }
 
