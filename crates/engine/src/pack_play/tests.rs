@@ -303,3 +303,96 @@ fn a_pack_stays_while_it_is_held_directly_or_through_a_pack_that_builds_on_it() 
     run(r, &mut session, "play.stop", json!({}));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Exports the project in `dir` (its open scene saved). Returns the export's folder and the game's
+/// program in it.
+fn export(registry: &CommandRegistry, session: &mut Session, dir: &Path) -> (PathBuf, PathBuf) {
+    let out = dir.with_extension("out");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let player = out.join("player-program");
+    std::fs::write(&player, [b"the player".as_slice(), &crate::export::FORMATS].concat()).unwrap();
+    run(registry, session, "project.export", json!({"folder": out, "player": player}));
+    let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+    let program = out.join(&name).join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    (out, program)
+}
+
+/// Opens the exported game as its player does: the packs offered, the project opened in a new
+/// session. Returns the session and the game's folder.
+fn open_game(registry: &CommandRegistry, program: &Path) -> (Session, PathBuf) {
+    let project = crate::export::packaged_game(program, None).unwrap();
+    let mut game = Session::default();
+    run(registry, &mut game, "project.open", json!({"path": project}));
+    (game, project.parent().unwrap().to_path_buf())
+}
+
+/// A game exported without named packs whose scenes list packs (which the export ignores) still
+/// starts and loads them once a packs folder of packs added later is beside it; a scene of an added
+/// pack that needs a pack the game does not have says which.
+#[test]
+fn a_game_without_named_packs_that_gains_added_packs_ignores_its_own_scenes_lists() {
+    let _turn = SHELF_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (registry, mut session, dir) = project("gains-packs");
+    let r = &registry;
+    run(r, &mut session, "pack.delete", json!({"name": "Characters"}));
+    run(r, &mut session, "pack.delete", json!({"name": "Forest"}));
+    // The start scene and level two list a pack the project does not name (their files written so
+    // elsewhere: the editor names only the project's packs).
+    let main = session.scene_path().unwrap().to_path_buf();
+    for scene in [main.clone(), dir.join("levels/two.bscene")] {
+        let mut doc: Value = serde_json::from_slice(&std::fs::read(&scene).unwrap()).unwrap();
+        doc["settings"]["packs"] = json!(["Ghost"]);
+        std::fs::write(&scene, serde_json::to_vec(&doc).unwrap()).unwrap();
+    }
+    run(r, &mut session, "scene.open", json!({"path": main}));
+    let (out, program) = export(r, &mut session, &dir);
+    let game_dir = program.parent().unwrap().to_path_buf();
+    // The project then stops listing it, as its export check asks once it names packs.
+    for scene in [main.clone(), dir.join("levels/two.bscene")] {
+        let mut doc: Value = serde_json::from_slice(&std::fs::read(&scene).unwrap()).unwrap();
+        doc["settings"]["packs"] = json!([]);
+        std::fs::write(&scene, serde_json::to_vec(&doc).unwrap()).unwrap();
+    }
+    run(r, &mut session, "scene.open", json!({"path": main}));
+    assert!(!game_dir.join(crate::pack::PACKS_FOLDER).exists(), "a game without named packs has no packs folder");
+
+    // Made after the game shipped: a bonus level in a pack of its own, and one that needs a pack
+    // that was not installed.
+    run(r, &mut session, "pack.create", json!({"name": "Bonus"}));
+    run(r, &mut session, "pack.create", json!({"name": "Extra"}));
+    for (level, packs) in [("bonus", json!([])), ("lost", json!(["Extra"]))] {
+        run(r, &mut session, "scene.new", json!({}));
+        run(r, &mut session, "scene.object.create", json!({"name": level}));
+        run(r, &mut session, "scene.saveAs", json!({"path": dir.join(format!("levels/{level}.bscene"))}));
+        run(r, &mut session, "scene.settings.set", json!({"packs": packs}));
+        run(r, &mut session, "scene.save", json!({}));
+    }
+    run(r, &mut session, "pack.tag", json!({"files": ["levels/bonus.bscene", "levels/lost.bscene"], "pack": "Bonus"}));
+    run(r, &mut session, "project.export.pack", json!({"pack": "Bonus", "folder": game_dir.join(crate::pack::PACKS_FOLDER)}));
+
+    // The game starts: its own scenes' lists are ignored, as they were before the packs came.
+    let (mut game, _) = open_game(r, &program);
+    run(r, &mut game, "play.start", json!({}));
+    let two = run(r, &mut game, "play.scene.load", json!({"path": "levels/two.bscene", "additive": true}));
+    assert_eq!(two["waiting"], false, "{two}");
+    let bonus = run(r, &mut game, "play.scene.load", json!({"path": "levels/bonus.bscene", "additive": true}));
+    if bonus["waiting"] == true {
+        run(r, &mut game, "pack.wait", json!({}));
+    }
+    assert!(game.scene().world_matrices().iter().any(|(id, _)| game.scene().name(*id) == Some("bonus")), "the added level came with its pack");
+    let lost = registry.execute(&mut game, "play.scene.load", &json!({"path": "levels/lost.bscene", "additive": true}));
+    let lost = match lost {
+        Err(e) => e.to_string(),
+        Ok(asked) => {
+            assert_eq!(asked["waiting"], true, "{asked}");
+            run(r, &mut game, "pack.wait", json!({}));
+            game.console().iter().map(|l| l.text.clone()).collect::<Vec<_>>().join("\n")
+        }
+    };
+    assert!(lost.contains("Extra") && lost.contains("does not have"), "it names the pack: {lost}");
+    run(r, &mut game, "play.stop", json!({}));
+    crate::pack::withdraw();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out);
+}

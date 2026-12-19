@@ -508,6 +508,9 @@ struct Shelf {
     /// Play in the editor with packs as exported: the packs are the project's own files, so
     /// loading one reads nothing, and only the gate keeps the files of the others away.
     emulated: bool,
+    /// The game was exported without named packs (its project names none), so the packs its own
+    /// scenes list are ignored, as the export check says: only packs added later are offered.
+    lists_ignored: bool,
 }
 
 struct Shelved {
@@ -810,7 +813,8 @@ pub fn offer(game: &Path, folder: &Path, packs: &crate::packs::Packs, base: Opti
     let names = found.keys().cloned().collect();
     withdraw();
     crate::installed::keep(survey);
-    *shelf() = Some(Shelf { game: game.to_path_buf(), packs: found, ..Shelf::default() });
+    let lists_ignored = packs.list.is_empty() && base.is_none_or(|b| b.packs.is_empty());
+    *shelf() = Some(Shelf { game: game.to_path_buf(), packs: found, lists_ignored, ..Shelf::default() });
     bayleaf_core::files::set_gate(Some(gate(game.to_path_buf())));
     Ok(names)
 }
@@ -1103,8 +1107,18 @@ pub fn scene_holder(scene: &str) -> String {
 /// there yet), then, once that pack is there, the packs the scene lists, held by the scene.
 /// Nothing when the game has no packs offered (the editor, or a game without named packs).
 /// Returns the packs the scene waits for; asked again when they are there, it adds those the
-/// scene lists, until it adds none.
+/// scene lists, until it adds none. When one cannot be had (the scene lists a pack the game does
+/// not have), what the scene held is let go.
 pub fn ask_for_scene(game: &Path, scene: &str) -> Result<Vec<String>, String> {
+    let asked = asking_for_scene(game, scene);
+    if asked.is_err() {
+        // What the scene was given before the pack it cannot have goes again.
+        release_all(game, &scene_holder(scene));
+    }
+    asked
+}
+
+fn asking_for_scene(game: &Path, scene: &str) -> Result<Vec<String>, String> {
     if !offered(game) {
         return Ok(Vec::new());
     }
@@ -1134,6 +1148,23 @@ pub fn ask_for_scene(game: &Path, scene: &str) -> Result<Vec<String>, String> {
         }
     }
     for pack in crate::packs::scene_packs(game, scene) {
+        let (known, ignored) = {
+            let guard = shelf();
+            let s = guard.as_ref();
+            let known = s.is_some_and(|s| s.packs.contains_key(&pack));
+            // A scene of a game exported without named packs (one in no pack) lists packs the
+            // game never had: the export ignored the list, and so does the game.
+            let ignored = s.is_some_and(|s| s.lists_ignored && !s.packs.values().any(|p| p.files.contains(scene)));
+            (known, ignored)
+        };
+        if !known {
+            if ignored {
+                continue;
+            }
+            return Err(format!(
+                "{scene} needs the pack {pack}, which this game does not have: it was not exported with the game, nor is it installed in its packs folder"
+            ));
+        }
         ask(&pack, &holder)?;
         wanted.push(pack);
     }
