@@ -258,8 +258,10 @@ volumes: the sounds follow at once, and the game keeps the volumes in the projec
 An exported game's files are in content packs (Project Settings > Packs): the base pack is always
 there, and a named pack is loaded when a scene that lists it loads (`scene_load` waits for its
 packs, the scene playing going on until they have arrived) or when a script loads it ahead. A
-pack loads on a worker thread; a pack loaded by hand stays until a script unloads it, and one a
-loaded scene uses stays while the scene does. Every script gets the message `packLoaded` (value
+pack loads on a worker thread; a pack loaded by hand stays until a script unloads it (and, when
+another pack loaded by hand builds on it, until that one is unloaded too), and one a loaded scene
+uses stays while the scene does. The scenes of packs installed after the game (extra content)
+are listed by `added_scene`, and load by their path as any scene does. Every script gets the message `packLoaded` (value
 0) when a pack has arrived. The packs a script reads are those of the game as the step began, by
 name (letter case counts). Packs load only in an exported game and in the editor's Play with
 packs as exported; elsewhere every file is there, and every pack the project names reads as
@@ -271,6 +273,7 @@ loaded (loading and unloading then do nothing, and the console says so once).
 | `pack_unload` | `(ptr: i32, len: i32) -> i32` | after the step, lets go of the pack loaded by hand; it is unloaded once nothing else holds it. While a loaded scene uses it, it stays and the console names the scene. `1` or `0` as `pack_load`. Rust: `unload_pack`. Visual: Unload Pack |
 | `pack_progress` | `(ptr: i32, len: i32) -> f32` | how far the pack is loaded, from 0 to 1 (1 only once it is); `-1` for a pack the game does not have. A name over 256 bytes is a fault. Rust: `pack_progress`, `pack_loaded`. Visual: Pack Progress (0 for no such pack) |
 | `scene_load_progress` | `() -> f32` | while a `scene_load` waits for its packs, how far they are, from 0 to 1, for a loading screen; `-1` while none waits. Rust: `scene_load_progress`. Visual: Scene Load Progress |
+| `added_scene` | `(index: i32, field: i32, out: i32, cap: i32) -> i32` | the scenes of the packs installed after the game (added to it, or newer versions of packs it was exported with), as the game found them as it started, pack by pack in name order: with `index` below 0, how many there are. Otherwise writes up to `cap` bytes of a field of the scene at `index`: `field` 0 its path in the game (for `scene_load`, which loads its pack with it), 1 the pack holding it, and returns its full length; `-1` past the last. Another field is a fault. None in the editor and in a browser. Rust: `added_scenes`. Visual: Added Scenes |
 
 ### Save games
 

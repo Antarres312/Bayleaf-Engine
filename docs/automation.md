@@ -25,7 +25,7 @@ Relative paths in commands start at the first write root. Paths are resolved bef
 path and the allowed folders, and nothing is written. While playing, `audio.playing` lists the sounds playing, and `audio.play` and `audio.stop` play
 or stop an object's Audio Source; agents' sessions play them silently, in time. `stream.areas` lists the
 Streamed Areas with their state (away, waiting, reading, here or failed), and `stream.wait` waits until none is
-being read, so an agent can step play and know what is there; `pack.status` tells how the game's content packs stand (unloaded, loading, loaded or failed, how far, and what holds each) and which scene loads wait for their packs, `pack.load` and `pack.unload` load a pack ahead and let it go (refused, naming the scene, while a loaded scene uses it), and `pack.wait` waits until packs being read have arrived and starts the scenes that waited for them; packs load only in an exported game and with `play.packsAsExported` on, where Play reads only what the packs loaded hold and the console names a file asked for from a pack not loaded with the packs holding it; `stream.split` (not while playing) cuts the
+being read, so an agent can step play and know what is there; `pack.status` tells how the game's content packs stand (unloaded, loading, loaded or failed, how far, and what holds each) and which scene loads wait for their packs, `pack.load` and `pack.unload` load a pack ahead and let it go (refused, naming the scene, while a loaded scene uses it; a pack held by hand itself and through a pack loaded by hand that builds on it stays until both let go, `heldThrough` naming those packs), and `pack.wait` waits until packs being read have arrived and starts the scenes that waited for them; packs load only in an exported game and with `play.packsAsExported` on, where Play reads only what the packs loaded hold and the console names a file asked for from a pack not loaded with the packs holding it; `stream.split` (not while playing) cuts the
 open scene into Streamed Areas and writes their scene files, which must be inside the write roots. While playing, `play.scene.load` (`{path, additive}`), `play.scene.unload` and `play.scene.list`
 load scenes in place of the playing one or on top of it, as scripts can; the scene file and its
 scripts must be inside the readable folders. Scripts that `play.start` would load must also
@@ -85,7 +85,9 @@ what the Game view shows: the particles, the interfaces standing in the world an
 (painted by `bayleaf-cli` and the editor; a program without the editor's layer leaves them out and says
 so in `warnings`). `time` picks the moment, in seconds: the particles are run up to it from the start
 (scripts and physics do not run); while the game plays it defaults to the game's moment and its own
-particles. An orthographic camera with `pixelsPerUnit` (image pixels per scene unit, 0 for none) shows each image
+particles, and the images and models it reads are kept from one picture to the next as a game's view
+keeps them, within the project's memory budgets (`settings.game.memory`): each picture counts as a frame,
+what it draws stays, and those drawn longest ago go first; `pack.status`'s `memory` says what is kept. An orthographic camera with `pixelsPerUnit` (image pixels per scene unit, 0 for none) shows each image
 pixel as a whole number of the picture's pixels and stands on whole pixels, as in the Game view and the player.
 `mode` draws the shapes as the Scene view's view palette does: `lit` (the default), `unlit`,
 `wireframe`, `litWireframe`, `normals` or `lighting` (only the light, on plain grey); all but the

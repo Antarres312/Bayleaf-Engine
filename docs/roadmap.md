@@ -1195,7 +1195,11 @@ Y, while the characters share a folder and the sounds another.
   on a worker thread while the scene playing goes on, and the scene starts once they have arrived,
   how far they are read by scripts for a loading screen (Scene Load Progress, `scene_load_progress`)
   and by agents (`pack.status`, `play.scene.load`'s `waiting` and `progress`, `pack.wait`); a
-  Streamed Area asks for its scene's packs before reading the scene, and lets them go when it goes.
+  Streamed Area asks for its scene's packs before reading the scene, and lets them go when it goes
+  (tested in an exported game by commands; the export keeps what an area's scene uses out of the
+  base, and `stream.wait` waits for the areas' packs too). A game exported without named packs
+  ignores the packs its scenes list, also once packs added later are beside it; a scene that needs
+  a pack the game does not have says which.
   A browser game runs no worker threads: there a pack loads within the frame that asks for it, and a
   web export has no named packs yet, its files all in `game.pack`.)
 - **Loading and unloading by hand.** Scripts (SDK calls and visual script nodes) and agents load a
@@ -1208,11 +1212,13 @@ Y, while the characters share a folder and the sounds another.
   (Done: `pack.load`, `pack.unload`, `pack.status`, `pack.wait` for agents; `pack_load`,
   `pack_unload`, `pack_progress` and the `packLoaded` message for scripts, with the Load Pack, Unload
   Pack, Pack Progress and On Pack Loaded nodes; a pack stays while a scene or a load by hand holds
-  it, and unloading one a loaded scene uses is refused, naming the scene; memory budgets for images,
+  it, directly or through a loaded pack that builds on it (`pack.status`'s `heldThrough`), and
+  unloading one a loaded scene uses is refused, naming the scene; memory budgets for images,
   models and sounds (Project Settings > Game > Memory, project format 28, `settings.game.memory`),
   above which the files used longest ago that nothing draws or plays are let go, and a file whose
-  pack is unloaded is let go whatever the budget; the profiler's Loaded by Pack and `pack.status`'s
-  `memory`; a loaded pack's files are read from it when first asked for. Loading a pack reads its
+  pack is unloaded is let go whatever the budget (also for pictures `scene.render` draws while
+  playing, so agents see a budget at work, tested by commands); the profiler's Loaded by Pack and
+  `pack.status`'s `memory`; a loaded pack's files are read from it when first asked for. Loading a pack reads its
   file through once on the worker thread, so the files then come from the system's file cache; the
   bytes are not kept by the engine.)
 - **Checking what scenes use.** The editor works out every file a scene uses: through its objects,
@@ -1259,9 +1265,15 @@ Y, while the characters share a folder and the sounds another.
   another game, older than the version it was exported with, of that version with other contents,
   or building on a pack it does not have. `pack.installed` lists what a game found (each pack's
   version, scenes, whether it was added or updated) and also checks an exported game's folder
-  without running it. Still to come: a script call and visual script node that list the scenes of
-  packs added later (scripts load them by path), and packs added later in a browser, which does not
-  look for them: a web game's files are one pack.)
+  without running it; scripts list the scenes of packs added later (`added_scene`, `added_scenes`,
+  the Added Scenes node) and load them by path. Still to come: packs added later in a browser. A web
+  game does not look for them (`pack.installed` says `supported: false` there, and Added Scenes
+  lists none): a page cannot list a folder, so the game needs a list of its added packs beside the
+  page; the survey that checks packs reads them with the file system, and the packs loaded while
+  playing are opened, read through and mounted as files, where a page has only range requests to
+  each pack's address. Each needs its own browser path: the list fetched as the page loads, each
+  listed pack's table of contents read by range and checked as the survey checks a file, and its
+  files read by range when asked, as the base pack's are.)
 
 The feature's user-visible names are checked and recorded in `docs/feature-names.md` before it is
 built.

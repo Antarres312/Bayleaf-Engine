@@ -1448,6 +1448,17 @@ pub const CATALOG: Catalog = Catalog {
             ..NodeDef::BASE
         },
         NodeDef {
+            kind: "addedScenes",
+            label: "Added Scenes",
+            category: "Game",
+            description: "The scenes of the content packs installed after the game (extra content, or a newer version of a pack it came with), as the game found them as it started: how many there are, and the scene at Index (0 the first; empty past the last) with the pack holding it. Load one with Load Scene by its path: its pack loads with it. None in the editor, and in a browser, which does not look for packs added later.",
+            inputs: &[number("index", "Index", PinType::Int, 0.0)],
+            outputs: &[pin("count", "Count", PinType::Int), pin("scene", "Scene", PinType::Text), pin("pack", "Pack", PinType::Text)],
+            settings: &[],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
             kind: "sceneLoadProgress",
             label: "Scene Load Progress",
             category: "Game",
@@ -3810,6 +3821,17 @@ impl Compiler<'_> {
         Ok(if pin == "loaded" { Val::B(format!("(f32.ge {progress} (f32.const 1))")) } else { Val::F(progress) })
     }
 
+    /// The Added Scenes node's outputs: how many scenes the packs added later hold, and the scene
+    /// or pack at Index.
+    fn added_scene_value(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
+        if pin == "count" {
+            return Ok(Val::I("(call $added_scene (i32.const -1) (i32.const 0) (i32.const 0) (i32.const 0))".to_owned()));
+        }
+        let field = i32::from(pin == "pack");
+        let index = self.input(node, "index").and_then(|v| as_int(node, v))?;
+        Ok(Val::T(format!("(call $added_scene_text {index} (i32.const {field}))")))
+    }
+
     /// A value Get Lighting gives.
     /// The Slots node's outputs: how many slots there are, and the name, label or time of the one
     /// at Index.
@@ -4948,6 +4970,7 @@ impl Compiler<'_> {
             }
             "packProgress" => self.pack_value(node, false, pin)?,
             "sceneLoadProgress" => self.pack_value(node, true, pin)?,
+            "addedScenes" => self.added_scene_value(node, pin)?,
             "saveSlots" => self.slot_value(node, pin)?,
             "getLighting" => self.lighting_value(node, pin)?,
             "forEachWith" if pin == "object" => Val::O(format!("(global.get $each_{node})")),
@@ -5631,6 +5654,7 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "pack_unload" (func $pack_unload (param i32 i32) (result i32)))
   (import "bayleaf" "pack_progress" (func $pack_progress (param i32 i32) (result f32)))
   (import "bayleaf" "scene_load_progress" (func $scene_load_progress (result f32)))
+  (import "bayleaf" "added_scene" (func $added_scene (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "save_slot" (func $save_slot (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "load_slot" (func $load_slot (param i32 i32) (result i32)))
   (import "bayleaf" "delete_slot" (func $delete_slot (param i32 i32) (result i32)))
@@ -6211,6 +6235,14 @@ const PRELUDE: &str = r#"(module
     (if (i32.lt_s (local.get $n) (i32.const 0)) (then (return (call $mk (i32.const 0) (i32.const 0)))))
     (local.set $p (call $alloc (local.get $n)))
     (drop (call $list_slots (local.get $i) (local.get $f) (local.get $p) (local.get $n)))
+    (call $mk (local.get $p) (local.get $n)))
+  ;; Field f (0 the scene, 1 its pack) of the scene at index i of the packs added later; empty past the last.
+  (func $added_scene_text (param $i i32) (param $f i32) (result i64) (local $n i32) (local $p i32)
+    (if (i32.lt_s (local.get $i) (i32.const 0)) (then (return (call $mk (i32.const 0) (i32.const 0)))))
+    (local.set $n (call $added_scene (local.get $i) (local.get $f) (i32.const 0) (i32.const 0)))
+    (if (i32.lt_s (local.get $n) (i32.const 0)) (then (return (call $mk (i32.const 0) (i32.const 0)))))
+    (local.set $p (call $alloc (local.get $n)))
+    (drop (call $added_scene (local.get $i) (local.get $f) (local.get $p) (local.get $n)))
     (call $mk (local.get $p) (local.get $n)))
   ;; Resets the bindings of the action named $t (empty: every action); a name too long for one asks nothing.
   (func $reset_bindings (param $t i64)

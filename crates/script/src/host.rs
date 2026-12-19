@@ -4591,6 +4591,19 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             let pack = read_text(&mut caller, ptr, len, crate::MAX_PACK_NAME_BYTES).map_err(|m| fault(&mut caller, format!("pack_progress: {m}")))?;
             Ok(caller.data().packs.get(&pack).map_or(-1.0, |p| if p.loaded { 1.0 } else { p.progress.clamp(0.0, 0.999) }))
         })?;
+        linker.func_wrap("bayleaf", "added_scene", |mut caller: Caller<'_, HostState>, index: i32, field: i32, out: i32, cap: i32| -> Result<i32, Error> {
+            let packs = Arc::clone(&caller.data().packs);
+            if index < 0 {
+                return Ok(i32::try_from(packs.added().len()).unwrap_or(i32::MAX));
+            }
+            let Some(added) = usize::try_from(index).ok().and_then(|i| packs.added_at(i)) else { return Ok(-1) };
+            let text = match field {
+                0 => added.scene,
+                1 => added.pack,
+                _ => return Err(fault(&mut caller, format!("added_scene: field {field} is not 0 (scene) or 1 (pack)"))),
+            };
+            write_text_out(&mut caller, out, cap, &text, "added_scene")
+        })?;
         linker.func_wrap("bayleaf", "scene_load_progress", |caller: Caller<'_, HostState>| -> f32 {
             caller.data().packs.scene().map_or(-1.0, |p| p.clamp(0.0, 1.0))
         })?;

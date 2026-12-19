@@ -79,7 +79,7 @@
     "label": "Render Image…",
     "menu": "",
     "shortcut": "",
-    "params": "{path?, width?, height?, camera?, view?, mode?, grid?, time?, overlays?}; writes a PNG, or without a path returns it as {png: base64} (at most 2048 on a side), with the scene's particles and interfaces. camera: an object with a camera component; view: the name of a Scene view camera the scene keeps (scene.view.list); default: the first camera in the scene, else a view framing every object. mode: how the shapes are drawn, as the Scene view's palette offers: lit (default), unlit, wireframe, litWireframe, normals or lighting (all but the lit ones without post-processing). time: the moment drawn, in seconds (0 to 600); default: the game's while it plays, else 0. overlays: true draws every physics shape's lines and every point and spot light's reach over the picture, as the Scene view draws them, the parts behind a surface fainter and dashed, and returns how many parts showed in each look as {overlays: {seen, hidden}}",
+    "params": "{path?, width?, height?, camera?, view?, mode?, grid?, time?, overlays?}; writes a PNG, or without a path returns it as {png: base64} (at most 2048 on a side), with the scene's particles and interfaces. camera: an object with a camera component; view: the name of a Scene view camera the scene keeps (scene.view.list); default: the first camera in the scene, else a view framing every object. mode: how the shapes are drawn, as the Scene view's palette offers: lit (default), unlit, wireframe, litWireframe, normals or lighting (all but the lit ones without post-processing). time: the moment drawn, in seconds (0 to 600); default: the game's while it plays, else 0. overlays: true draws every physics shape's lines and every point and spot light's reach over the picture, as the Scene view draws them, the parts behind a surface fainter and dashed, and returns how many parts showed in each look as {overlays: {seen, hidden}}. While the game plays, the images and models a picture reads are kept for the next as a game's view keeps them, within the project's memory budgets (pack.status's memory says what is kept)",
     "prompt": "none",
     "enabled": true
   },
@@ -675,6 +675,16 @@
     "shortcut": "",
     "params": "{folder, platform?, mode?, player?, build?: bool}: writes the open project as a game into a new folder named after it inside folder: the player program under the game's name, and its scenes, assets and scripts in one file, game.pack, beside it (visual scripts compiled; Rust sources, build output and saved values left out; in native mode the pack is built into the program). platform is windows, linux, mac or web (default: this computer's); mode is how scripts run: interpreted, compiled or native (default: the project's choice for the platform); player is the program built on another system, or for the web the folder of the web player (default: the one cargo xtask web-player built). For the web the folder holds index.html, the web player and game.pack (the game's files in one file) instead; plugins run there as in the editor: isolated ones from game.pack, built-in ones compiled into a web player of the game's own, kept per set of plugins, which build: true builds when it is not built yet (many minutes the first time; ask the person first, as project.export.check's webPlayer says whether it is needed and why); NOTICE.txt lists the plugins' licences. The game starts with Project Settings' game.startScene (else the main scene) and takes along the scenes game.scenes lists (else every scene). Refused, with the reasons, when project.export.check finds an error; returns {path, program, files, compiled, skipped, bytes, warnings} (bytes: the size of the game's folder; warnings: what the check warned of, as its findings, such as files named outside the project, which the game does not have), and for the web plugins: {isolated, builtin, player: {folder, built (built by this export), kept (used as it was kept)}}",
     "prompt": "dialog",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
+    "id": "project.export.pack",
+    "label": "Export One Pack…",
+    "menu": "",
+    "shortcut": "",
+    "params": "{pack, folder, platform?, mode?}: writes one content pack of the open project alone, as project.export writes it for that platform and mode (same defaults), to folder/<pack>.pack, replacing a file there: a pack installed after the game (extra content, in the game's packs folder beside its program), or an update that replaces only that pack (raise its version first, pack.version: a game refuses a pack older than the one it was exported with, or of that version with other contents). A shared pack (pack.sharedFiles) is exported by its name. Not for Base, which goes with the game, nor for the web, whose games do not look for packs added later; refused while pack.check finds an error. folder must be inside the write roots and outside the project. Returns {path, name, version, hash, bytes, files, scenes, buildsOn, shared, replaced}",
+    "prompt": "none",
     "enabled": false,
     "disabledReason": "open a project first"
   },
@@ -1913,6 +1923,26 @@
     "disabledReason": "open a project first"
   },
   {
+    "id": "pack.sharedFiles",
+    "label": "Choose Where Shared Files Go",
+    "menu": "",
+    "shortcut": "",
+    "params": "{mode: copy|sharedPack}: where the export puts a file that two packs hold and neither builds on: copy (into each of them; the default) or sharedPack (once, into a pack made for the packs sharing it, named Shared by A and B, which they build on and load with them). Written to the project file. Returns {packs}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
+    "id": "pack.version",
+    "label": "Set a Pack's Version",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name, version}: a content pack's version (Base for the base pack), a whole number from 1: each exported pack carries it with a hash of its contents, and a game refuses a pack older than the one it was exported with, or of that version with other contents, so raise it when a changed pack ships again (an update that replaces only that pack, project.export.pack). A shared pack takes the highest version of the packs building on it. Written to the project file. Returns {packs}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
     "id": "pack.check",
     "label": "Check Packs",
     "menu": "",
@@ -1923,11 +1953,20 @@
     "disabledReason": "open a project first"
   },
   {
+    "id": "pack.installed",
+    "label": "Installed Packs",
+    "menu": "",
+    "shortcut": "",
+    "params": "{game?: path}: the packs an exported game finds in its packs folder as it starts and opens when loaded, and those it refuses: {supported, folder, packs: [{name, file, version, hash, buildsOn, scenes, added (installed after the game), updated (newer than the version the game was exported with), shared}], refused: [{file, reason}], missing: [name] (packs the game was exported with that are not there), note?}. A pack is refused when it is damaged or changed after export (its contents do not match its hash), belongs to another game, is older than the version the game was exported with, has that version with other contents, or builds on a pack the game does not have. Without game: the running game's own (in a game's player); with game (an exported game's folder or program, inside the read roots): checks that folder's packs as its game would, without running it. A game in a browser does not look for packs added later (supported: false)",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "pack.load",
     "label": "Load Pack",
     "menu": "",
     "shortcut": "",
-    "params": "{name}: while playing, starts loading the content pack named so (and the packs it builds on) on worker threads, held by hand until pack.unload; returns the pack's state {name, state, progress, bytes, files, holders, buildsOn, problem?} (state unloaded, loading, loaded or failed; progress 0 to 1) and offered. Packs load only in an exported game and in Play with packs as exported (play.packsAsExported): elsewhere every file is there, so the pack reads as loaded, with offered false and a note saying so",
+    "params": "{name}: while playing, starts loading the content pack named so (and the packs it builds on) on worker threads, held by hand until pack.unload; returns the pack's state {name, state, progress, bytes, files, holders, heldThrough, buildsOn, problem?} (state unloaded, loading, loaded or failed; progress 0 to 1) and offered. Packs load only in an exported game and in Play with packs as exported (play.packsAsExported): elsewhere every file is there, so the pack reads as loaded, with offered false and a note saying so",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "play mode is not running"
@@ -1937,7 +1976,7 @@
     "label": "Unload Pack",
     "menu": "",
     "shortcut": "",
-    "params": "{name}: lets go of the content pack loaded with pack.load (and of the packs it builds on, as far as only that held them); a pack nothing holds any more is unloaded and its files freed. Refused while a loaded scene uses the pack, naming the scene. Returns {unloaded: [names]}",
+    "params": "{name}: lets go of the content pack loaded with pack.load (and of the packs it builds on, as far as only that held them); a pack nothing holds any more is unloaded and its files freed. A pack loaded by hand itself and also below another pack loaded by hand stays until that one is unloaded too (stays says so). Refused while a loaded scene uses the pack, naming the scene, and for a pack held by hand only through one that builds on it. Returns {unloaded: [names], stays?}",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "play mode is not running"
@@ -1947,7 +1986,7 @@
     "label": "Pack Status",
     "menu": "",
     "shortcut": "",
-    "params": "{name?}: how the game's content packs stand while playing: {offered, asExported, packs: [{name, state, progress, bytes, files, holders, buildsOn, problem?}], waiting: [{scene, additive, packs, progress}]}; waiting lists the scene loads that wait for their packs (the scene playing goes on meanwhile). With name, only that pack",
+    "params": "{name?}: how the game's content packs stand while playing: {offered, asExported, packs: [{name, state, progress, bytes, files, holders, heldThrough, buildsOn, problem?}], waiting: [{scene, additive, packs, progress}]}; waiting lists the scene loads that wait for their packs (the scene playing goes on meanwhile). With name, only that pack",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "play mode is not running"

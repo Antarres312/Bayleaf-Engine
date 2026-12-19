@@ -72,7 +72,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                      but the lit ones without post-processing). time: the moment drawn, in seconds (0 to 600); default: \
                      the game's while it plays, else 0. overlays: true draws every physics shape's lines and every point and spot \
                      light's reach over the picture, as the Scene view draws them, the parts behind a surface fainter and \
-                     dashed, and returns how many parts showed in each look as {overlays: {seen, hidden}}",
+                     dashed, and returns how many parts showed in each look as {overlays: {seen, hidden}}. While the game \
+                     plays, the images and models a picture reads are kept for the next as a game's view keeps them, within \
+                     the project's memory budgets (pack.status's memory says what is kept)",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -502,7 +504,23 @@ pub(crate) struct Drawing {
 }
 
 /// Draws the scene as `scene.render` asks in `p` (its size already checked), its interfaces too.
+/// While the game plays, from what the game keeps of the files it read, as a game's view does:
+/// what it read stays for the next picture, within the project's memory budgets.
 fn draw_scene(session: &mut Session, p: &RenderParams) -> Result<Drawing, CommandError> {
+    let Some(mut cache) = session.play.as_mut().map(|play| std::mem::take(&mut play.drawn)) else {
+        return draw_scene_from(session, p, &mut bayleaf_render::assets::AssetCache::new());
+    };
+    let drawn = draw_scene_from(session, p, &mut cache);
+    // Each picture counts as a frame of the game: what it drew stays, older files go past the budgets.
+    session.trim_kept(&mut cache);
+    cache.next_frame();
+    if let Some(play) = session.play.as_mut() {
+        play.drawn = cache;
+    }
+    drawn
+}
+
+fn draw_scene_from(session: &mut Session, p: &RenderParams, cache: &mut bayleaf_render::assets::AssetCache) -> Result<Drawing, CommandError> {
     if p.time.is_some_and(|t| !(0.0..=MAX_RENDER_TIME).contains(&t)) {
         return Err(CommandError::BadParams(format!("time must be between 0 and {MAX_RENDER_TIME} seconds")));
     }
@@ -547,14 +565,14 @@ fn draw_scene(session: &mut Session, p: &RenderParams) -> Result<Drawing, Comman
         },
     };
     let mut materials = session.material_library();
-    let mut cache = bayleaf_render::assets::AssetCache::new();
     // Text Labels that name no font draw in the program's built-in face, where it has one.
-    if let Some(face) = crate::font_cmds::builtin_face() {
+    if !cache.fallback_tried()
+        && let Some(face) = crate::font_cmds::builtin_face()
+    {
         cache.set_fallback_face(face);
     }
     let allow = |path: &std::path::Path| session.allowed(path, crate::confine::Access::Read).map_err(|e| e.to_string());
-    let mut assets =
-        bayleaf_render::FileAssets { base: session.script_dir(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+    let mut assets = bayleaf_render::FileAssets { base: session.script_dir(), materials: &mut materials, cache, allow: &allow, warnings: Vec::new() };
     let graphics = crate::project_cmds::settings_of(session).graphics;
     // Through a camera object, its own post-processing first; the scene's otherwise.
     let camera_object = match p.camera {
@@ -598,7 +616,7 @@ fn draw_scene(session: &mut Session, p: &RenderParams) -> Result<Drawing, Comman
     session.interface_painter = painter;
     let mut image = rendered.image;
     let drawn = rendered.depth.map(|depth| {
-        let lines = overlay_lines(session, &mut cache, frame.camera.origin);
+        let lines = overlay_lines(session, cache, frame.camera.origin);
         let drawn = bayleaf_render::overlay::draw_lines(&mut image, &frame.camera, Some(&depth), &lines);
         json!({ "seen": drawn.seen, "hidden": drawn.hidden })
     });

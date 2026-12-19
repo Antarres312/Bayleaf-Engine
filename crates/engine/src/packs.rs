@@ -304,7 +304,8 @@ pub fn game(project: &Path) -> Result<Game, CommandError> {
 
 /// What each pack holds. The base: the project file, what it names (not scenes), the game's text
 /// tables and what those use, whatever packs they are tagged with, as the game needs them whichever
-/// scene it is in; what the start scene uses (but what the packs it lists hold), and every file of
+/// scene it is in; what the start scene uses (but what the packs it lists hold, and what the
+/// scenes it names use, as a Streamed Area's: they load with their own packs), and every file of
 /// the game no named pack holds, with what those use; a named pack: its tagged files and what they
 /// use, less the base and the packs it builds on. A file two packs bring that neither builds on is
 /// in both, or (as the project chooses, [`SharedFiles`]) once in a shared pack they build on.
@@ -340,7 +341,9 @@ pub fn plan(project: &Path, packs: &Packs, game: &Game, start_packs: &[String]) 
     let kept: BTreeSet<String> = crate::uses::walk(project, &kept, |f| !is_scene(f)).files.into_iter().filter(|f| !is_scene(f)).collect();
     let mut base = kept.clone();
     if !game.start.is_empty() {
-        let first = crate::uses::walk(project, std::slice::from_ref(&game.start), |f| !start_held.contains(&f.to_owned()));
+        // Not into the scenes it names (a Streamed Area's, a level a script loads): each loads with
+        // its own packs.
+        let first = crate::uses::walk(project, std::slice::from_ref(&game.start), |f| !start_held.contains(&f.to_owned()) && !is_scene(f));
         base.extend(first.files.into_iter().filter(|f| !start_held.contains(f)));
     }
     let loose: Vec<String> = game.files.iter().filter(|f| !in_a_pack.contains(f) && !base.contains(*f)).cloned().collect();
@@ -1043,7 +1046,9 @@ pub fn check(project: &Path, packs: &Packs) -> Result<Vec<Finding>, CommandError
             used.extend(plan.under(name));
         }
         let available = plan.available(&loaded);
-        let walked = crate::uses::walk(project, std::slice::from_ref(scene), |_| true);
+        // What the scenes it names use (a Streamed Area's) is theirs: they load with their own packs.
+        let is_scene = |f: &str| f.ends_with(&format!(".{}", bayleaf_scene::doc::EXTENSION));
+        let walked = crate::uses::walk(project, std::slice::from_ref(scene), |f| !is_scene(f));
         for file in walked.files.iter().filter(|f| !available.contains(*f) && game.files.contains(*f)) {
             let holders: Vec<String> = plan.holding(file).into_iter().map(str::to_owned).collect();
             let message = if holders.is_empty() {

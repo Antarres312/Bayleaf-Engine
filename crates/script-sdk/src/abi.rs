@@ -98,6 +98,7 @@ mod raw {
         pub fn pack_unload(name_ptr: *const u8, name_len: usize) -> i32;
         pub fn pack_progress(name_ptr: *const u8, name_len: usize) -> f32;
         pub fn scene_load_progress() -> f32;
+        pub fn added_scene(index: i32, field: i32, out: *mut u8, cap: usize) -> i32;
         pub fn object_of(reference: i32) -> i32;
         pub fn component_get(handle: i32, c_ptr: *const u8, c_len: usize, f_ptr: *const u8, f_len: usize, out: *mut f32) -> i32;
         pub fn component_set(handle: i32, c_ptr: *const u8, c_len: usize, f_ptr: *const u8, f_len: usize, value: *const f32) -> i32;
@@ -922,6 +923,18 @@ mod raw {
     }
     pub unsafe fn scene_load_progress() -> f32 {
         run(|x| x.call("scene_load_progress", &[])?.f32()).unwrap_or(-1.0)
+    }
+    pub unsafe fn added_scene(index: i32, field: i32, out: *mut u8, cap: usize) -> i32 {
+        let (full, data) = run(|x| {
+            let room = x.room(cap)?;
+            let full = x.call("added_scene", &[I32(index), I32(field), room, len(cap)])?.i32()?;
+            let got = if index < 0 { 0 } else { usize::try_from(full).unwrap_or(0).min(cap) };
+            Some((full, x.get(room, got)?))
+        })
+        .unwrap_or((-1, Vec::new()));
+        // SAFETY: callers pass `cap` writable bytes at `out`.
+        unsafe { bytes_out(out, cap, &data) }
+        full
     }
     pub unsafe fn object_of(reference: i32) -> i32 {
         plain("object_of", &[I32(reference)])
@@ -2360,6 +2373,24 @@ pub(crate) fn scene_load_progress() -> Option<f32> {
     // SAFETY: the call takes nothing and returns a number.
     let progress = unsafe { raw::scene_load_progress() };
     (progress >= 0.0).then_some(progress)
+}
+
+/// Each scene of the packs installed after the game, with its pack.
+pub(crate) fn added_scenes() -> Vec<[String; 2]> {
+    crate::batch::sync();
+    // SAFETY: an index below 0 asks only for the count; no room is given and none is written.
+    let count = unsafe { raw::added_scene(-1, 0, std::ptr::null_mut(), 0) };
+    (0..count.max(0))
+        .filter_map(|index| {
+            let field = |field: i32| {
+                host_text(|out, cap| {
+                    // SAFETY: `out` has `cap` writable bytes.
+                    unsafe { raw::added_scene(index, field, out, cap) }
+                })
+            };
+            Some([field(0)?, field(1)?])
+        })
+        .collect()
 }
 
 pub(crate) fn object_ref(handle: i32) -> i32 {

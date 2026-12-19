@@ -103,6 +103,9 @@ pub(crate) struct Play {
     pub(crate) memory: crate::project_cmds::MemoryBudgets,
     /// The images and models the views keep, as they last said ([`Session::report_kept`]).
     pub(crate) kept: Vec<crate::pack_play::Kept>,
+    /// What `scene.render` has read while playing, kept from one picture to the next as a game's
+    /// view keeps it, within the memory budgets.
+    pub(crate) drawn: bayleaf_render::assets::AssetCache,
 }
 
 /// A gamepad vibration the game asked for: the strong (low) and weak (high) motors, each 0 to 1,
@@ -489,6 +492,7 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         told_packs: false,
         memory: crate::project_cmds::settings_of(session).game.memory,
         kept: Vec::new(),
+        drawn: bayleaf_render::assets::AssetCache::new(),
     });
     crate::script_debug::play_started(session);
     #[cfg(feature = "audio")]

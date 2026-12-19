@@ -4657,6 +4657,44 @@
       },
       {
         "category": "Game",
+        "description": "The scenes of the content packs installed after the game (extra content, or a newer version of a pack it came with), as the game found them as it started: how many there are, and the scene at Index (0 the first; empty past the last) with the pack holding it. Load one with Load Scene by its path: its pack loads with it. None in the editor, and in a browser, which does not look for packs added later.",
+        "inputs": [
+          {
+            "default": {
+              "float": 0.0
+            },
+            "label": "Index",
+            "name": "index",
+            "type": "int"
+          }
+        ],
+        "kind": "addedScenes",
+        "label": "Added Scenes",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Count",
+            "name": "count",
+            "type": "int"
+          },
+          {
+            "default": null,
+            "label": "Scene",
+            "name": "scene",
+            "type": "text"
+          },
+          {
+            "default": null,
+            "label": "Pack",
+            "name": "pack",
+            "type": "text"
+          }
+        ],
+        "settings": [],
+        "unique": false
+      },
+      {
+        "category": "Game",
         "description": "For a loading screen: while a scene asked for with Load Scene waits for its packs, Waiting is true and Progress tells how far they are, 0 to 1; the scene playing now goes on until the new one starts.",
         "inputs": [],
         "kind": "sceneLoadProgress",
