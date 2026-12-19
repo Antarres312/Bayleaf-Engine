@@ -19,7 +19,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Create Asset",
             menu: "",
             shortcut: "",
-            params: "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\" | \"enum\" | \"gameText\" | \"animationStates\" | \"behaviourTree\" | \"cameraPicture\", folder, name, shape?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do",
+            params: "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\" | \"enum\" | \"gameText\" | \"animationStates\" | \"behaviourTree\" | \"cameraPicture\" | \"materialVariant\", folder, name, shape?, base?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do. A material variant (a .bmaterial) names base, the material it is made from (relative to the project folder), and sets none of its properties yet (material.variant.set sets them)",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -646,6 +646,8 @@ pub enum AssetKind {
     BehaviourTree,
     /// A Camera Picture (`.bpicture`): a picture a camera draws into, 512 pixels square to start.
     CameraPicture,
+    /// A material variant (`.bmaterial`): another material, its `base`, with values of its own.
+    MaterialVariant,
 }
 
 impl AssetKind {
@@ -654,7 +656,7 @@ impl AssetKind {
         match self {
             AssetKind::Folder | AssetKind::Script => None,
             AssetKind::Scene => Some(bayleaf_scene::doc::EXTENSION),
-            AssetKind::Material => Some(bayleaf_render::material::CATALOG.extension),
+            AssetKind::Material | AssetKind::MaterialVariant => Some(bayleaf_render::material::CATALOG.extension),
             AssetKind::VisualScript => Some(bayleaf_script::visual::CATALOG.extension),
             AssetKind::InputMap => Some(crate::input_cmds::INPUT_EXTENSION),
             AssetKind::Lighting => Some(bayleaf_scene::lighting::EXTENSION),
@@ -681,6 +683,9 @@ struct Params {
     /// The shape a new data file names.
     #[serde(default)]
     shape: Option<String>,
+    /// The material a new material variant is made from.
+    #[serde(default)]
+    base: Option<String>,
 }
 
 /// Whether `name` can name a file on every system: 1 to 100 characters, none of `/ \ : * ? " < > |`
@@ -711,6 +716,10 @@ fn asset_create(session: &mut Session, params: &Value) -> Result<Value, CommandE
         }
         (Some(_), _) => return Err(CommandError::BadParams("only a data file takes a shape".to_owned())),
     };
+    if p.base.is_some() && p.kind != AssetKind::MaterialVariant {
+        return Err(CommandError::BadParams("only a material variant takes a base".to_owned()));
+    }
+    let variant = if p.kind == AssetKind::MaterialVariant { Some(crate::material_props::new_variant(session, p.base.as_deref())?) } else { None };
     let folder = session.allowed(&session.script_dir().join(&p.folder), Access::Write)?;
     if !folder.is_dir() {
         return Err(CommandError::BadParams(format!("{} is not a folder", folder.display())));
@@ -743,6 +752,7 @@ fn asset_create(session: &mut Session, params: &Value) -> Result<Value, CommandE
         AssetKind::AnimationStates => std::fs::write(&path, bayleaf_graph::Graph::new(&bayleaf_animation::states::CATALOG).to_json()).map_err(failed)?,
         AssetKind::BehaviourTree => std::fs::write(&path, bayleaf_graph::Graph::new(&bayleaf_behaviour::CATALOG).to_json()).map_err(failed)?,
         AssetKind::CameraPicture => std::fs::write(&path, bayleaf_render::assets::picture::PictureFile::default().to_text()).map_err(failed)?,
+        AssetKind::MaterialVariant => std::fs::write(&path, variant.unwrap_or_default()).map_err(failed)?,
     }
     Ok(json!({ "path": path }))
 }

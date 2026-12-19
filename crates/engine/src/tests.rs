@@ -202,6 +202,10 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"kind": "timeline", "id": 1}),
         json!({"kind": "scene", "discard": true, "force": 1}),
         json!({"force": "yes", "path": "../../outside.bscene"}),
+        // material.variant.*: a variant outside the folders, a base out of the project, values of no type.
+        json!({"path": "../../outside.bmaterial", "base": "../../etc/base.bmaterial", "name": "x".repeat(10_000), "value": {"deep": 1}}),
+        json!({"path": "C:/Windows/variant.bmaterial", "base": "C:/Windows/base.bmaterial", "name": "tint", "value": [f64::MAX, 0, 0]}),
+        json!({"id": real, "path": "x.bmaterial", "name": "\u{0}", "value": null}),
         // project.files.bringIn: a path of the wrong type, and a folder for one.
         json!({"path": ["C:/\\/bayleaf-no-such-folder/x.png"]}),
         json!({"path": {"folder": "assets/imported"}}),

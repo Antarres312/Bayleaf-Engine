@@ -60,6 +60,8 @@ pub(crate) struct Inspected {
     sequence_feet: bool,
     /// A Camera Picture's size as read (and being edited), or why it could not be read.
     picture: Option<Result<[u32; 2], String>>,
+    /// A material variant as read, or why it could not be; `None` for other files.
+    variant: Option<Result<bayleaf_engine::render::material::variant::MaterialVariant, String>>,
 }
 
 impl Inspected {
@@ -87,6 +89,7 @@ impl Inspected {
             sequence_rate: bayleaf_engine::sequence_cmds::DEFAULT_RATE,
             sequence_feet: false,
             picture: None,
+            variant: None,
         }
     }
 
@@ -127,6 +130,7 @@ impl Inspected {
             self.enum_list = (extension == bayleaf_engine::scene::enums::EXTENSION).then(|| enum_list(&self.path).map_err(|e| e.to_string()));
             let picture = bayleaf_render::assets::picture::PictureFile::load;
             self.picture = (extension == bayleaf_render::assets::picture::EXTENSION).then(|| picture(&self.path).map(|p| [p.width, p.height]));
+            self.variant = if extension == "bmaterial" { bayleaf_engine::material_props::read_variant_file(&self.path) } else { None };
         }
     }
 }
@@ -164,6 +168,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut make_sheet = None;
     let mut bake_font = false;
     let mut pack_changes = Vec::new();
+    let mut variant_changes = Vec::new();
     let images = if file.info.kind == "Tile Set" || file.lighting.is_some() || file.post.is_some() { editor.project.image_files() } else { Vec::new() };
     let tile_set = (file.info.kind == "Tile Set").then(|| editor.tiles.get(ui.ctx(), &editor.session.script_dir(), &file.path.to_string_lossy()));
     // The files a data file's fields may name, and the project's shapes.
@@ -180,6 +185,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         ui.add(egui::Label::new(egui::RichText::new(shown_path.display().to_string()).small().color(t.text_muted)).truncate());
         ui.add_space(6.0);
 
+        variant_changes = variant_section(editor, ui, t, &file.path, file.variant.as_ref());
         if file.info.kind == "Image" {
             image_preview(ui, &mut file, &name);
             // Cut into tiles, for tile maps to paint with.
@@ -446,6 +452,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         }
     });
     crate::packs_view::apply(editor, pack_changes);
+    write_variant(editor, &file.path, variant_changes);
 
     // An edited Input Map is saved; its new time on disk is taken, so the edits are not read back.
     if let Some(asset) = save_input
@@ -1007,4 +1014,81 @@ fn markdown_contents(ui: &mut egui::Ui, file: &mut Inspected) {
             );
         }
     });
+}
+
+/// Writes a variant's changes (`material.variant.set` without the path), one at a time, stopping
+/// at one refused.
+fn write_variant(editor: &mut Editor, path: &Path, changes: Vec<serde_json::Value>) {
+    for mut params in changes {
+        params["path"] = serde_json::json!(path);
+        if editor.dispatch("material.variant.set", &params, None).is_none() {
+            return;
+        }
+    }
+}
+
+/// A material variant's base, and the values it sets over the base's: each property of the base
+/// with the variant's own value or the base's (muted), and Reset where it has its own. Returns the
+/// changes to make, as `material.variant.set` takes them (without the path).
+fn variant_section(
+    editor: &mut Editor,
+    ui: &mut egui::Ui,
+    t: &theme::Tokens,
+    path: &Path,
+    variant: Option<&Result<bayleaf_engine::render::material::variant::MaterialVariant, String>>,
+) -> Vec<serde_json::Value> {
+    use serde_json::{Value, json};
+    let mut changes = Vec::new();
+    let variant = match variant {
+        None => return changes,
+        Some(Ok(variant)) => variant,
+        Some(Err(problem)) => {
+            ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tf("Warning: {problem}", &[("problem", problem)])).color(t.warning)).wrap());
+            return changes;
+        }
+    };
+    let root = editor.session.script_dir();
+    let own = path.strip_prefix(&root).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+    let materials: Vec<String> = editor.project.material_files().into_iter().filter(|m| *m != own).collect();
+    let base = bayleaf_engine::material_props::material_at(&editor.session, &variant.base);
+    theme::section(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(egui::RichText::new(tl("A material made from another: its graph, with values of its own")).small().color(t.text_muted));
+        crate::value_editor::row(ui, t, "Base", |ui, label, width| {
+            let choice = crate::asset_picker::Choice { current: &variant.base, files: &materials, none: None, no_files: "No materials in the project" };
+            let (list, picked) = crate::asset_picker::pick(ui, ("variant base", &own), &choice, |p| materials.iter().any(|m| m == p), width);
+            list.labelled_by(label);
+            if let Some(picked) = picked.filter(|p| *p != variant.base) {
+                changes.push(json!({ "base": picked }));
+            }
+        });
+        if ui.button(tl("Open Base")).on_hover_text(tl("Open the material this one is made from")).clicked() {
+            editor.open_graph(&root.join(&variant.base));
+        }
+        match &base {
+            Ok(material) if material.properties.is_empty() => {
+                ui.label(egui::RichText::new(tl("The base declares no properties to set.")).color(t.text_muted));
+            }
+            Ok(material) => {
+                let held = serde_json::to_value(&variant.values).unwrap_or(Value::Null);
+                let images = editor.project.image_files();
+                let (made, _) = crate::inspector::material_rows(ui, t, &material.properties, Some(&held), &images);
+                if let Some(Value::Object(made)) = made {
+                    for property in &material.properties {
+                        let (before, after) = (variant.values.get(&property.name), made.get(&property.name));
+                        if before != after {
+                            changes.push(json!({ "name": property.name, "value": after.cloned().unwrap_or(Value::Null) }));
+                        }
+                    }
+                }
+            }
+            Err(problem) => {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(crate::i18n::tf("Warning: {problem}", &[("problem", &problem.to_string())])).color(t.warning)).wrap(),
+                );
+            }
+        }
+    });
+    ui.add_space(theme::SECTION_GAP);
+    changes
 }

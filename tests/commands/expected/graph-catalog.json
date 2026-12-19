@@ -802,6 +802,41 @@
         },
         {
           "category": "Inputs",
+          "description": "A property of this material: a number, vector, colour or image each object (and each material variant) may set, else the default in the material's panel. An image property reads its image by Coordinates, as an Image node does, and may take each model's own map.",
+          "inputs": [],
+          "kind": "property",
+          "label": "Property",
+          "outputs": [
+            {
+              "label": "Value",
+              "name": "value",
+              "type": "float"
+            }
+          ],
+          "search": [
+            "parameter",
+            "per object",
+            "override",
+            "exposed"
+          ],
+          "settings": [
+            {
+              "kind": {
+                "name": ""
+              },
+              "label": "Property",
+              "name": "name"
+            },
+            {
+              "kind": "names",
+              "label": "Type",
+              "name": "item"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Inputs",
           "description": "Colours from an image (PNG, JPEG, OpenEXR) or a Camera Picture, laid over the surface by its texture coordinates. Wrap says what lies past 0 and 1: the image again (Repeat), its edge pixels (Clamp, so a colour table read at its ends keeps them) or the image mirrored (Mirror). Filter Linear blends between pixels; Nearest takes the nearest one, for hard steps.",
           "inputs": [
             {

@@ -94,15 +94,15 @@ impl Thumbnails {
             Some(Thumb::Ready(id)) => Some(*id),
             _ => None,
         };
-        let thumb = match self.materials.get(path) {
+        let thumb = match self.materials.get_in(path, base) {
             Err(error) => Thumb::Failed(error),
             Ok(material) => {
-                let files: Vec<PathBuf> = material.textures.iter().map(|t| base.join(t)).collect();
+                let files: Vec<PathBuf> = material.textures.iter().filter(|t| !t.is_empty()).map(|t| base.join(t)).collect();
                 stamp.extend(files.iter().map(|f| (f.clone(), modified(f))));
                 match gpu {
                     None => Thumb::Unavailable,
                     Some(gpu) => {
-                        let textures = files.iter().map(|f| images.image(f).ok()).collect();
+                        let textures = bayleaf_render::material_images_from(&material, &Default::default(), None, &mut |t| images.image(&base.join(t)).ok());
                         self.render(gpu, material, textures, old)
                     }
                 }

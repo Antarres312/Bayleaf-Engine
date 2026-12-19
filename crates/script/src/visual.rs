@@ -112,7 +112,7 @@ fn answer_calls(c: &mut Compiler<'_>, functions: &str, message: &mut String) {
                 VariableType::WholeNumber => format!(" (i32.trunc_sat_f64_s (call $tree_number {key}))"),
                 VariableType::TrueFalse => format!(" (f64.ne (call $tree_number {key}) (f64.const 0))"),
                 VariableType::Object => format!(" (call $tree_object {key})"),
-                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
                     format!(" (call $tree_text_of {key})")
                 }
                 VariableType::Vector | VariableType::Color => {
@@ -155,7 +155,7 @@ fn answer_calls(c: &mut Compiler<'_>, functions: &str, message: &mut String) {
                 VariableType::WholeNumber => format!("(call $tree_set_number {key} (f64.convert_i32_s {}))", get(0)),
                 VariableType::TrueFalse => format!("(call $tree_set_number {key} (f64.convert_i32_u {}))", get(0)),
                 VariableType::Object => format!("(call $tree_set_object {key} {})", get(0)),
-                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
                     format!("(call $tree_set_text {key} (call $tp {0}) (call $tl {0}))", get(0))
                 }
                 VariableType::Vector | VariableType::Color => format!("(call $tree_set_vector {key} {} {} {})", get(0), get(1), get(2)),
@@ -2847,7 +2847,9 @@ fn typed_variable_kinds(ty: VariableType) -> [&'static str; 2] {
         VariableType::Vector => ["vectorVariable", "setVectorVariable"],
         VariableType::TrueFalse => ["flag", "setFlag"],
         VariableType::WholeNumber => ["wholeVariable", "setWholeVariable"],
-        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => ["textVariable", "setTextVariable"],
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
+            ["textVariable", "setTextVariable"]
+        }
         VariableType::Object => ["objectVariable", "setObjectVariable"],
         VariableType::Color => ["colorVariable", "setColorVariable"],
         VariableType::Component(_) => COMPONENT_VARIABLE_KINDS,
@@ -2867,7 +2869,9 @@ fn typed_property_kinds(ty: VariableType) -> [&'static str; 2] {
         VariableType::TrueFalse => ["flagProperty", "setFlagProperty"],
         VariableType::Vector => ["vectorProperty", "setVectorProperty"],
         VariableType::Color => ["colorProperty", "setColorProperty"],
-        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => ["textProperty", "setTextProperty"],
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
+            ["textProperty", "setTextProperty"]
+        }
         VariableType::Object => ["objectProperty", "setObjectProperty"],
         VariableType::Component(_) => COMPONENT_PROPERTY_KINDS,
     }
@@ -2906,6 +2910,8 @@ pub fn scene_property_type(ty: VariableType) -> PropertyType {
         VariableType::Sound => PropertyType::Sound,
         VariableType::Material => PropertyType::Material,
         VariableType::Data => PropertyType::Data,
+        // Only materials have image properties; a script names one as text.
+        VariableType::Image => PropertyType::Text,
         // Not a property type yet (`NO_COMPONENT_PROPERTIES`): its object, as close as there is.
         VariableType::Component(_) => PropertyType::Object,
     }
@@ -3604,7 +3610,7 @@ impl Compiler<'_> {
             VariableType::Number => Val::F(format!("(call $event_number {at})")),
             VariableType::WholeNumber => Val::I(format!("(call $event_whole {at})")),
             VariableType::TrueFalse => Val::B(format!("(call $event_flag {at})")),
-            VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+            VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
                 Val::T(format!("(call $event_string {at})"))
             }
             VariableType::Component(_) => return Err(Problem::on(node, NO_COMPONENT_EVENTS)),
@@ -3697,7 +3703,7 @@ impl Compiler<'_> {
                 VariableType::WholeNumber => 1,
                 VariableType::TrueFalse => 2,
                 VariableType::Vector | VariableType::Color => 3,
-                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => 4,
+                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => 4,
                 VariableType::Object => 5,
                 VariableType::Component(_) => return Err(Problem::on(node, NO_COMPONENT_EVENTS)),
             };
@@ -3721,7 +3727,7 @@ impl Compiler<'_> {
                         let _ = writeln!(code, "{indent}(f32.store {} {part})", place(4 + j * 4));
                     }
                 }
-                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
                     // The text once, then where it is and how long.
                     let kept = format!("$event_text_{node}_{k}");
                     self.global(format!("(global {kept} (mut i64) (i64.const 0))"));
@@ -4414,7 +4420,7 @@ impl Compiler<'_> {
                 let value = self.input(next, "value")?;
                 let zero = lit(0.0);
                 let set = match ty {
-                    VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+                    VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
                         format!("(call $property_set_string {key} {})", as_text(next, value)?)
                     }
                     VariableType::Object => format!("(call $property_set_string {key} (call $name {}))", as_object(next, value)?),
@@ -5361,7 +5367,13 @@ fn wasm_types(param: &bayleaf_graph::Param) -> &'static [&'static str] {
     match param.ty {
         VariableType::Number => &["f32"],
         VariableType::WholeNumber | VariableType::TrueFalse | VariableType::Object => &["i32"],
-        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Component(_) => &["i64"],
+        VariableType::Text
+        | VariableType::Prefab
+        | VariableType::Sound
+        | VariableType::Material
+        | VariableType::Data
+        | VariableType::Image
+        | VariableType::Component(_) => &["i64"],
         VariableType::Vector | VariableType::Color => &["f32", "f32", "f32"],
     }
 }
@@ -5378,7 +5390,7 @@ fn val_of(param: &bayleaf_graph::Param, mut parts: Vec<String>) -> Val {
         VariableType::Number => Val::F(next()),
         VariableType::WholeNumber => Val::I(next()),
         VariableType::TrueFalse => Val::B(next()),
-        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => Val::T(next()),
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => Val::T(next()),
         VariableType::Object => Val::O(next()),
         VariableType::Component(_) => Val::C(next()),
         VariableType::Vector | VariableType::Color => Val::V([next(), next(), next()]),
@@ -5396,7 +5408,9 @@ fn parts_of(node: u32, param: &bayleaf_graph::Param, value: Val) -> Result<Vec<S
         VariableType::Number => vec![as_float(node, value)?],
         VariableType::WholeNumber => vec![as_int(node, value)?],
         VariableType::TrueFalse => vec![as_bool(node, value)?],
-        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => vec![as_text(node, value)?],
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
+            vec![as_text(node, value)?]
+        }
         VariableType::Object => vec![as_object(node, value)?],
         VariableType::Component(_) => vec![as_component(node, value)?],
         VariableType::Vector | VariableType::Color => as_vec(node, value)?.to_vec(),

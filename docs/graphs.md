@@ -228,6 +228,79 @@ brings it back). A material
 that does not load or compile is reported in the Inspector, and `scene.render` lists it in
 `warnings`. Its meshes are drawn with their own colour, metallic and roughness.
 
+### Material properties
+
+One material can serve many objects that each want their own colours and maps. A material graph
+declares **properties**: values that each object, and each material variant, may set in place of
+the material's own. A property has a name (letters, digits and `_`), a type and a default:
+
+- **Number**, with an optional range the Inspector's slider keeps to (and Overridable, which lets a
+  typed value past it);
+- **Vector** (three numbers) and **Color** (three numbers from 0 to 1);
+- **Image** (a PNG or JPEG of the project). An image property may take its image **from the model**:
+  its Base Color, Normal, Roughness/Metallic or Emission map, from the material of the model part
+  being drawn. One material on several imported models then shows each model's own maps with no
+  setup, and each part of a model with several materials shows its own part's. Where the model has
+  no such map the property's default is used, and without one a neutral image: white for Base Color
+  and Roughness/Metallic, a flat normal (`[0.5, 0.5, 1]`) for Normal and black for Emission. An
+  object's own image, or a variant's, goes before the model's map; an own value of `""` asks for the
+  neutral image.
+
+The **Property** node reads one, by its **Name**; its output follows the property's type (a number,
+a vector, a colour, or for an image a colour and alpha read at the surface's texture coordinates,
+or at the UV linked in, with the Image node's Wrap and Filter). The graph editor's side panel lists
+the properties: their name, type, default (an image's From Model and the default used without
+one), a number's range, **Get**, which places a Property node reading it, and **Remove**, after
+which its nodes are marked until a property takes the name again. Changing a property's type makes
+its nodes follow, and drops links that no longer fit.
+
+How they reach the GPU: a number, vector or colour property takes one slot of the material's
+values (the uniform array numbers and colours already use, at most 64 slots), so an object's own
+value is a copy of the compiled material with that slot changed and needs no new shader or pipeline.
+Objects that set the same values share one set of values and still draw together (instancing and
+merged shapes group by the shader and the values); objects with different values draw in their own
+draws with the same shader. An image property takes a texture slot (one for each way its nodes read
+it, Wrap by Filter) and its image is chosen for each draw, so the shader is shared too; image
+properties count towards the material's 4 images, and a graph needing a fifth is refused (OpenGL
+and WebGL 2 stay within their 16 texture units, as before). Image properties are not read inside
+an Each Light Output's part, as images are not.
+
+A Mesh keeps its own values in `materialValues` (`{"tint": [1, 0, 0], "baseMap": "wood.png"}`, scene
+version 84); the Mesh card shows each property of its material under **Material Properties**,
+muted where it takes the material's value, with **Reset** where the object has its own. A prefab
+copy that sets its own values keeps them as an override of its Mesh, as any other field. A value
+for a property the material no longer declares, or of another type, is kept but not used, and
+`scene.mesh.materialProperties` lists it under `unused`. Changing the material graph changes every
+object that uses it, as before.
+
+**Material variants.** A `.bmaterial` file may instead be a variant: it names a **base** material
+(relative to the project folder, inside it) and gives values of its own, so "Wood" and "Metal" are
+one graph with two sets of values:
+
+```json
+{ "format": "bayleaf.materialVariant", "version": 1, "base": "materials/toon.bmaterial",
+  "values": { "tint": [0.55, 0.35, 0.2], "baseMap": "textures/wood.png" } }
+```
+
+A variant is used anywhere a material is (a mesh's or a sprite's Material) and draws with its base's
+shader. Its base may itself be a variant: the values of the variant nearest the object win. A
+variant made from itself, or a chain more than 8 deep, is refused with a message saying so, and the
+objects using it draw as without a material. Opening a variant (double-click, Open in Graph Editor)
+shows it in the Inspector, not as a graph: its Base, Open Base, and the base's properties with the
+variant's values over the base's, each with Reset. Create Material Variant, in a material's menu in
+the Project panel, makes one beside it.
+
+| Command | Params | Undo |
+|---|---|---|
+| `graph.property.add` (material) | `{name, type, shape?, default?, fromModel?}`: `type` is `number`, `vector`, `color` or `image`; `fromModel` is `baseColor`, `normal`, `metallicRoughness` or `emission` | yes |
+| `graph.property.set` (material) | `{name, rename?, type?, default?, inspector?, fromModel?}`; `inspector` takes `label`, `hint`, `range`, `slider` and `overridable`; `fromModel: null` stops taking the model's map | yes |
+| `graph.property.remove` (material) | `{name}` | yes |
+| `scene.mesh.materialProperties` | `{id}`: the mesh's material's properties, `{material, properties: [{name, type, default, value, set, fromModel?, range?}], unused}` | no |
+| `scene.component.set` | `{id, component: "mesh", value}` with `materialValues`, as any field | yes |
+| `asset.create` | `{kind: "materialVariant", folder, name, base}` | no |
+| `material.variant.get` | `{path}`: `{base, bases, values, properties, unused}`, `bases` the chain of bases nearest first | no |
+| `material.variant.set` | `{path, base?, name?, value?}`: a new base, or a value (`null` gives back the base's); a change that would make the variant its own base is refused and the file left as it was | no (written to the file) |
+
 ## Animation states
 
 Animation states (`.banim`, domain `animation`) say what a model plays and when it changes: **State**

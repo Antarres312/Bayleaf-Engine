@@ -32,14 +32,16 @@ pub const FORMAT: &str = "bayleaf.graph";
 /// let values be components of a type (`component`, `component/Character`); version 17 let a node
 /// keep the version of its kind it was made at (`nodes[].version`, left out at 1), so a kind can
 /// change and upgrade its older nodes; version 18 added settings that hold colour stops (a
-/// material's or visual script's Value to Color, `stops`) and an Image node's `wrap` and `filter`.
+/// material's or visual script's Value to Color, `stops`) and an Image node's `wrap` and `filter`;
+/// version 19 let a material declare properties (numbers, vectors, colours and the `image` type,
+/// which may take its image from the model, `fromModel`) read by its Property nodes.
 /// Older
 /// files still read: a Menu Path node becomes `menu`, and a catalog's `upgrade`
 /// moves what its own nodes kept (a visual script's Property nodes' defaults become `properties`,
 /// its typed nodes become Variable, Set Variable, Property and Set Property, Interface Value and
 /// Set Interface Value, and a list or map node naming a list or map gets a Get List or Get Map
 /// linked in).
-pub const VERSION: u32 = 18;
+pub const VERSION: u32 = 19;
 /// The node kind versions before 3 kept a visual script's menu path in, as its `path` value.
 const OLD_MENU_NODE: &str = "menuPath";
 /// Longest `menu`, in characters.
@@ -58,6 +60,8 @@ pub const MAX_STOPS: usize = 16;
 pub const MAX_PATH: usize = 512;
 /// The extensions of sound files, as the scene's sound properties take them.
 pub const SOUND_EXTENSIONS: &[&str] = &["wav", "ogg", "flac", "mp3", "aif", "aiff", "opus", "m4a", "aac"];
+/// The extensions of the images a material's image property takes.
+pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg"];
 
 /// Whether `path` ends in `.extension`, in any case.
 fn has_extension(path: &str, extension: &str) -> bool {
@@ -899,6 +903,49 @@ pub struct Property {
     /// How the Inspector shows it; empty for a plain row.
     #[serde(default, skip_serializing_if = "PropertyOptions::is_empty")]
     pub inspector: PropertyOptions,
+    /// A material's image property that takes its image from the model the material is drawn on
+    /// (that part's map of this kind), else its default; `None` for the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_model: Option<ModelMap>,
+}
+
+/// One of the maps a model's own material may have, which a material's image property can take
+/// for each part it is drawn on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelMap {
+    /// The base colour image.
+    BaseColor,
+    /// The normal map.
+    Normal,
+    /// The image whose green says roughness and blue says metallic.
+    MetallicRoughness,
+    /// The image of the light it gives off.
+    Emission,
+}
+
+impl ModelMap {
+    pub const ALL: [ModelMap; 4] = [ModelMap::BaseColor, ModelMap::Normal, ModelMap::MetallicRoughness, ModelMap::Emission];
+
+    /// English name shown to people.
+    pub fn label(self) -> &'static str {
+        match self {
+            ModelMap::BaseColor => "Base Color",
+            ModelMap::Normal => "Normal",
+            ModelMap::MetallicRoughness => "Metallic and Roughness",
+            ModelMap::Emission => "Emission",
+        }
+    }
+
+    /// The word files keep it as.
+    pub fn code(self) -> &'static str {
+        match self {
+            ModelMap::BaseColor => "baseColor",
+            ModelMap::Normal => "normal",
+            ModelMap::MetallicRoughness => "metallicRoughness",
+            ModelMap::Emission => "emission",
+        }
+    }
 }
 
 /// How a visual script's property shows in the Inspector, as a Rust script's layout says it (see
@@ -964,13 +1011,16 @@ pub enum VariableType {
     Material,
     /// A data file (`.bdata`) by its path in the project; empty for none. Nodes read it as text.
     Data,
+    /// An image file (PNG or JPEG) by its path in the project; empty for none. Only material
+    /// properties are images (not in [`VariableType::ALL`], which visual scripts offer).
+    Image,
     /// A component on an object of the scene: of any type, or of one type (and the types derived
     /// from it). It starts as none and is set while the game plays.
     Component(Option<ComponentType>),
 }
 
 /// The words files keep the types other than components as.
-const TYPE_WORDS: [(VariableType, &str); 11] = [
+const TYPE_WORDS: [(VariableType, &str); 12] = [
     (VariableType::Number, "number"),
     (VariableType::Vector, "vector"),
     (VariableType::TrueFalse, "trueFalse"),
@@ -982,6 +1032,7 @@ const TYPE_WORDS: [(VariableType, &str); 11] = [
     (VariableType::Sound, "sound"),
     (VariableType::Material, "material"),
     (VariableType::Data, "data"),
+    (VariableType::Image, "image"),
 ];
 
 /// What a component type's codes start with, in files and on nodes.
@@ -1069,7 +1120,7 @@ impl VariableType {
 
     /// Whether values of this type name a file of the project (a path, empty for none).
     pub fn is_file(self) -> bool {
-        matches!(self, VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data)
+        matches!(self, VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image)
     }
 
     /// The type a value of this one is kept and passed as: text for a file, the type itself otherwise.
@@ -1092,13 +1143,14 @@ impl VariableType {
             VariableType::Sound => "sound",
             VariableType::Material => "material",
             VariableType::Data => "data",
+            VariableType::Image => "image",
             VariableType::Component(None) => COMPONENT_WORD,
             VariableType::Component(Some(t)) => interned("code", t.code(), || format!("{COMPONENT_WORD}/{}", t.code())),
         }
     }
 
     pub fn from_code(code: &str) -> Option<VariableType> {
-        VariableType::ALL.into_iter().find(|t| t.code() == code).or_else(|| VariableType::component_from_code(code))
+        VariableType::ALL.into_iter().chain([VariableType::Image]).find(|t| t.code() == code).or_else(|| VariableType::component_from_code(code))
     }
 
     /// English name shown to people.
@@ -1115,6 +1167,7 @@ impl VariableType {
             VariableType::Sound => "Sound",
             VariableType::Material => "Material",
             VariableType::Data => "Data File",
+            VariableType::Image => "Image",
             VariableType::Component(None) => "Component",
             VariableType::Component(Some(t)) => t.label(),
         }
@@ -1127,6 +1180,7 @@ impl VariableType {
             VariableType::Sound => SOUND_EXTENSIONS,
             VariableType::Material => &["bmaterial"],
             VariableType::Data => &["bdata"],
+            VariableType::Image => IMAGE_EXTENSIONS,
             _ => &[],
         }
     }
@@ -1138,7 +1192,9 @@ impl VariableType {
             VariableType::Vector => serde_json::json!([0.0, 0.0, 0.0]),
             VariableType::TrueFalse => Value::Bool(false),
             VariableType::WholeNumber => Value::from(0),
-            VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => Value::from(""),
+            VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
+                Value::from("")
+            }
             VariableType::Object | VariableType::Component(_) => Value::Null,
             VariableType::Color => serde_json::json!([1.0, 1.0, 1.0]),
         }
@@ -1174,6 +1230,7 @@ impl VariableType {
             VariableType::Sound => "List of Sound",
             VariableType::Material => "List of Material",
             VariableType::Data => "List of Data File",
+            VariableType::Image => "List of Image",
             VariableType::Component(_) => interned("list", self.code().to_owned(), || format!("List of {}", self.label())),
         }
     }
@@ -1245,7 +1302,9 @@ impl VariableType {
         match self {
             VariableType::Text | VariableType::Object => key.chars().count() <= MAX_TEXT,
             // A map's keys are never files or components ([`Self::KEYS`]).
-            VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Component(_) => false,
+            VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image | VariableType::Component(_) => {
+                false
+            }
             VariableType::Number => number(key),
             VariableType::WholeNumber => key.trim().parse::<i32>().is_ok(),
             VariableType::TrueFalse => matches!(key, "true" | "false"),
@@ -1266,6 +1325,7 @@ impl VariableType {
             | VariableType::Sound
             | VariableType::Material
             | VariableType::Data
+            | VariableType::Image
             | VariableType::Component(_) => (1..=MAX_ITEMS + 1).map(|n| if n == 1 { "key".to_owned() } else { format!("key{n}") }).collect(),
             VariableType::Number | VariableType::WholeNumber => (0..=MAX_ITEMS).map(|n| n.to_string()).collect(),
             VariableType::TrueFalse => vec!["false".to_owned(), "true".to_owned()],
@@ -1732,6 +1792,7 @@ impl Graph {
             key: VariableType::Text,
             default,
             inspector: PropertyOptions::default(),
+            from_model: None,
         });
         Ok(())
     }
@@ -1963,6 +2024,9 @@ impl Graph {
             check_key(property.shape, property.key).map_err(GraphError::Format)?;
             if !property.ty.fits_shape(property.shape, property.key, &property.default) {
                 return Err(GraphError::Format(format!("property {} defaults to a value that is not a {}", property.name, property.ty.label())));
+            }
+            if property.from_model.is_some() && (property.ty != VariableType::Image || !property.shape.is_single()) {
+                return Err(GraphError::Format(format!("property {} takes a map from the model, which only an image property does", property.name)));
             }
             if self.properties[..index].iter().any(|p| p.name == property.name) {
                 return Err(GraphError::Format(format!("property {} is declared twice", property.name)));

@@ -35,7 +35,9 @@ fn typed_pin(name: &'static str, label: &'static str, ty: VariableType, input: b
         VariableType::TrueFalse => (PinType::Bool, PinDefault::Bool(false)),
         VariableType::Vector => (PinType::Vec3, PinDefault::Vec3([0.0; 3])),
         VariableType::Color => (PinType::Color, PinDefault::Color([1.0; 3])),
-        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => (PinType::Text, PinDefault::Text("")),
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
+            (PinType::Text, PinDefault::Text(""))
+        }
         VariableType::Object | VariableType::Component(_) => (ty.pin(bayleaf_graph::Shape::Single, ty), PinDefault::None),
     };
     PinDef { name, label, ty: pin, default: if input { default } else { PinDefault::None } }
@@ -143,7 +145,7 @@ fn slot(node: u32, ty: VariableType, value: Val) -> Result<String, Problem> {
             let [x, y, z] = as_vec(node, value)?;
             format!("(call $slot_v {x} {y} {z})")
         }
-        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
             format!("(call $slot_t {})", as_text(node, value)?)
         }
         VariableType::Component(_) => return Err(Problem::on(node, super::NO_COMPONENT_LISTS)),
@@ -159,7 +161,7 @@ fn from_slot(ty: VariableType, at: &str) -> Val {
         VariableType::TrueFalse => Val::B(format!("(i32.load offset=4 {at})")),
         VariableType::Object => Val::O(format!("(i32.load offset=4 {at})")),
         VariableType::Vector | VariableType::Color => Val::V([4, 8, 12].map(|o| format!("(f32.load offset={o} {at})"))),
-        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
             Val::T(format!("(call $mk (i32.load offset=4 {at}) (i32.load offset=8 {at}))"))
         }
         // Never reached: a list or map of components does not compile (`NO_COMPONENT_LISTS`).
