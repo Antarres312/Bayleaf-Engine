@@ -301,6 +301,17 @@ mod imp {
                 }
             }
         }
+        let still = advance(session, &mut streamer, waits);
+        if let Some(play) = session.play.as_mut() {
+            play.streamer = streamer;
+            play.area_packs = still;
+        }
+    }
+
+    /// Starts reading the scenes of the areas whose packs are all there; returns those still
+    /// waiting. An area whose packs cannot load fails, and lets go of what its scene held.
+    fn advance(session: &mut Session, streamer: &mut bayleaf_streaming::Streamer, waits: Vec<AreaWait>) -> Vec<AreaWait> {
+        let base = session.script_dir();
         let mut still = Vec::new();
         for mut wait in waits {
             match crate::pack_play::scene_ready(&base, &wait.scene, &mut wait.packs) {
@@ -309,13 +320,14 @@ mod imp {
                 Some(Err(why)) => {
                     log_failure(session, wait.id, &wait.scene, &why);
                     streamer.fail(wait.id, why);
+                    let others = streamer.states().any(|(id, scene, state)| id != wait.id && scene == wait.scene && !matches!(state, State::Failed(_)));
+                    if !others {
+                        crate::pack::release_all(&base, &crate::pack::scene_holder(&wait.scene));
+                    }
                 }
             }
         }
-        if let Some(play) = session.play.as_mut() {
-            play.streamer = streamer;
-            play.area_packs = still;
-        }
+        still
     }
 
     fn place(session: &mut Session, streamer: &mut bayleaf_streaming::Streamer, arrived: Vec<Arrival>) {
@@ -359,7 +371,25 @@ mod imp {
     pub(super) fn wait(session: &mut Session, timeout: Duration) -> Result<(usize, usize), String> {
         let play = session.play.as_mut().ok_or("play mode is not running")?;
         let mut streamer = std::mem::take(&mut play.streamer);
-        let arrived = streamer.wait(timeout);
+        let mut waits = std::mem::take(&mut play.area_packs);
+        // First the packs the areas' scenes wait for (a scene's own pack brings the list of the
+        // others, so it may take more than one round), then the scenes.
+        let deadline = bayleaf_core::time::Instant::now().checked_add(timeout);
+        let left = || deadline.map_or(timeout, |d| d.saturating_duration_since(bayleaf_core::time::Instant::now()));
+        while !waits.is_empty() {
+            let names: Vec<String> = waits.iter().flat_map(|w| w.packs.iter().cloned()).collect();
+            let came = crate::pack::wait(&names, left());
+            let before = waits.len();
+            waits = advance(session, &mut streamer, waits);
+            if !came || (waits.len() == before && left().is_zero()) {
+                break;
+            }
+        }
+        if let Some(play) = session.play.as_mut() {
+            play.area_packs = waits;
+        }
+        crate::pack_play::settle(session);
+        let arrived = streamer.wait(left());
         place(session, &mut streamer, arrived);
         let here = streamer.states().filter(|(_, _, s)| matches!(s, State::Here(_))).count();
         let busy = streamer.busy();

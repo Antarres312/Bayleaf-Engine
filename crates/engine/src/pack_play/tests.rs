@@ -327,6 +327,63 @@ fn open_game(registry: &CommandRegistry, program: &Path) -> (Session, PathBuf) {
     (game, project.parent().unwrap().to_path_buf())
 }
 
+/// A Streamed Area whose scene lists a pack, in an exported game: the pack loads before the area's
+/// scene is read, and is let go when the area goes.
+#[cfg(feature = "streaming")]
+#[test]
+fn a_streamed_area_loads_its_scenes_packs_before_reading_it_and_lets_them_go_when_it_goes() {
+    let _turn = SHELF_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (registry, mut session, dir) = project("streamed");
+    let r = &registry;
+    let main = session.scene_path().unwrap().to_path_buf();
+    // The area's scene shows the character's material and lists Characters.
+    run(r, &mut session, "scene.new", json!({}));
+    run(
+        r,
+        &mut session,
+        "scene.object.create",
+        json!({"name": "Visitor", "components": {"mesh": {"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5, "material": "chars/b.bmaterial"}}}),
+    );
+    std::fs::create_dir_all(dir.join("cells")).unwrap();
+    run(r, &mut session, "scene.saveAs", json!({"path": dir.join("cells/near.bscene")}));
+    run(r, &mut session, "scene.settings.set", json!({"packs": ["Characters"]}));
+    run(r, &mut session, "scene.save", json!({}));
+    run(r, &mut session, "scene.open", json!({"path": main}));
+    let place = |x: f64| json!({"position": [x, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0]});
+    let camera = serde_json::to_value(bayleaf_scene::components::Camera::default()).unwrap();
+    run(r, &mut session, "scene.object.create", json!({"name": "Eye", "components": {"transform": place(0.0), "camera": camera}}));
+    let area = json!({"streamedArea": {"scene": "cells/near.bscene", "loadDistance": 10, "keepMargin": 1}, "transform": place(0.0)});
+    let cell = run(r, &mut session, "scene.object.create", json!({"name": "Cell", "components": area}))["id"].clone();
+    run(r, &mut session, "scene.save", json!({}));
+    let (out, program) = export(r, &mut session, &dir);
+    let (mut game, folder) = open_game(r, &program);
+    let picture = crate::uses::inside(&folder, "chars/b.png");
+
+    run(r, &mut game, "play.start", json!({}));
+    run(r, &mut game, "stream.wait", json!({}));
+    let areas = run(r, &mut game, "stream.areas", json!({}));
+    assert_eq!(areas["areas"][0]["state"], "here", "the area came once its pack was there: {areas}");
+    let status = run(r, &mut game, "pack.status", json!({"name": "Characters"}));
+    assert_eq!(pack(&status, "Characters")["holders"], json!(["scene cells/near.bscene"]), "{status}");
+    assert_eq!(said(&game, "is in the pack"), 0, "nothing was read before its pack came: {:?}", game.console());
+    assert!(bayleaf_core::files::is_file(&picture), "the pack's files are there");
+    assert!(game.scene().world_matrices().iter().any(|(id, _)| game.scene().name(*id) == Some("Visitor")));
+
+    // The area moves far from every camera: it goes, and Characters with it.
+    run(r, &mut game, "scene.component.set", json!({"id": cell, "component": "transform", "value": place(5000.0)}));
+    run(r, &mut game, "play.step", json!({"seconds": 0.02}));
+    let areas = run(r, &mut game, "stream.areas", json!({}));
+    assert_eq!(areas["areas"][0]["state"], "away", "{areas}");
+    let status = run(r, &mut game, "pack.status", json!({"name": "Characters"}));
+    assert_eq!(pack(&status, "Characters")["state"], "unloaded", "{status}");
+    assert!(!bayleaf_core::files::is_file(&picture), "its files are freed");
+
+    run(r, &mut game, "play.stop", json!({}));
+    crate::pack::withdraw();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
 /// A game exported without named packs whose scenes list packs (which the export ignores) still
 /// starts and loads them once a packs folder of packs added later is beside it; a scene of an added
 /// pack that needs a pack the game does not have says which.
