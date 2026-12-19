@@ -74,21 +74,21 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "pack.load",
             "Load Pack",
-            "{name}: while playing, starts loading the content pack named so (and the packs it builds on) on worker threads, held by hand until pack.unload; returns the pack's state {name, state, progress, bytes, files, holders, buildsOn, problem?} (state unloaded, loading, loaded or failed; progress 0 to 1) and offered. Packs load only in an exported game and in Play with packs as exported (play.packsAsExported): elsewhere every file is there, so the pack reads as loaded, with offered false and a note saying so",
+            "{name}: while playing, starts loading the content pack named so (and the packs it builds on) on worker threads, held by hand until pack.unload; returns the pack's state {name, state, progress, bytes, files, holders, heldThrough, buildsOn, problem?} (state unloaded, loading, loaded or failed; progress 0 to 1) and offered. Packs load only in an exported game and in Play with packs as exported (play.packsAsExported): elsewhere every file is there, so the pack reads as loaded, with offered false and a note saying so",
             playing,
             load_command,
         ),
         spec(
             "pack.unload",
             "Unload Pack",
-            "{name}: lets go of the content pack loaded with pack.load (and of the packs it builds on, as far as only that held them); a pack nothing holds any more is unloaded and its files freed. Refused while a loaded scene uses the pack, naming the scene. Returns {unloaded: [names]}",
+            "{name}: lets go of the content pack loaded with pack.load (and of the packs it builds on, as far as only that held them); a pack nothing holds any more is unloaded and its files freed. A pack loaded by hand itself and also below another pack loaded by hand stays until that one is unloaded too (stays says so). Refused while a loaded scene uses the pack, naming the scene, and for a pack held by hand only through one that builds on it. Returns {unloaded: [names], stays?}",
             playing,
             unload_command,
         ),
         spec(
             "pack.status",
             "Pack Status",
-            "{name?}: how the game's content packs stand while playing: {offered, asExported, packs: [{name, state, progress, bytes, files, holders, buildsOn, problem?}], waiting: [{scene, additive, packs, progress}]}; waiting lists the scene loads that wait for their packs (the scene playing goes on meanwhile). With name, only that pack",
+            "{name?}: how the game's content packs stand while playing: {offered, asExported, packs: [{name, state, progress, bytes, files, holders, heldThrough, buildsOn, problem?}], waiting: [{scene, additive, packs, progress}]}; waiting lists the scene loads that wait for their packs (the scene playing goes on meanwhile). With name, only that pack",
             playing,
             status_command,
         ),
@@ -170,9 +170,14 @@ fn unload_command(session: &mut Session, params: &Value) -> Result<Value, Comman
         project_pack(session, &p.name)?;
         return Ok(json!({ "unloaded": [], "offered": false, "note": all_there(&p.name)["note"] }));
     }
-    let unloaded = crate::pack::unload_by_hand(&p.name).map_err(CommandError::Failed)?;
-    say_unloaded(session, &unloaded);
-    Ok(json!({ "unloaded": unloaded, "offered": true }))
+    let done = crate::pack::unload_by_hand(&p.name).map_err(CommandError::Failed)?;
+    say_unloaded(session, &done.unloaded);
+    let mut result = json!({ "unloaded": done.unloaded, "offered": true });
+    if let Some(stays) = done.stays {
+        session.say(Level::Info, crate::msg!("{why}.", why = stays));
+        result["stays"] = json!(stays);
+    }
+    Ok(result)
 }
 
 fn say_unloaded(session: &mut Session, unloaded: &[String]) {
@@ -457,9 +462,14 @@ pub(crate) fn by_script(session: &mut Session, by: bayleaf_core::StableId, name:
         }
         return;
     }
-    let outcome = if load { crate::pack::ask(name, crate::pack::BY_HAND).map(|_| Vec::new()) } else { crate::pack::unload_by_hand(name) };
+    let outcome = if load { crate::pack::ask(name, crate::pack::BY_HAND).map(|_| crate::pack::Unloaded::default()) } else { crate::pack::unload_by_hand(name) };
     match outcome {
-        Ok(unloaded) => say_unloaded(session, &unloaded),
+        Ok(done) => {
+            say_unloaded(session, &done.unloaded);
+            if let Some(stays) = done.stays {
+                session.say(Level::Info, crate::msg!("[{who}] {why}.", who = who, why = stays));
+            }
+        }
         Err(why) if load => session.say(Level::Error, crate::msg!("[{who}] could not load the pack {name}: {why}", who = who, name = name, why = why)),
         Err(why) => session.say(Level::Error, crate::msg!("[{who}] could not unload the pack {name}: {why}", who = who, name = name, why = why)),
     }

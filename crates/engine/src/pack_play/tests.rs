@@ -263,3 +263,43 @@ fn memory_budgets_are_project_settings_play_reads() {
     assert!(session.memory_budgets().is_none(), "only while playing");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A pack loaded by hand itself and also below another pack loaded by hand stays while either
+/// holds it; one held only through another cannot be unloaded on its own.
+#[test]
+fn a_pack_stays_while_it_is_held_directly_or_through_a_pack_that_builds_on_it() {
+    let _turn = SHELF_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (registry, mut session, dir) = project("holds");
+    let r = &registry;
+    run(r, &mut session, "pack.buildsOn", json!({"name": "Forest", "packs": ["Characters"]}));
+    run(r, &mut session, "play.packsAsExported", json!({"on": true}));
+    run(r, &mut session, "play.start", json!({}));
+    let picture = dir.join("chars").join("b.png");
+    let state = |session: &mut Session, name: &str| pack(&run(r, session, "pack.status", json!({})), name).clone();
+
+    // Loaded by hand itself, then below Forest loaded by hand: unloading Forest leaves it.
+    run(r, &mut session, "pack.load", json!({"name": "Characters"}));
+    run(r, &mut session, "pack.load", json!({"name": "Forest"}));
+    assert_eq!(state(&mut session, "Characters")["heldThrough"], json!(["Forest"]));
+    assert_eq!(run(r, &mut session, "pack.unload", json!({"name": "Forest"}))["unloaded"], json!(["Forest"]));
+    let characters = state(&mut session, "Characters");
+    assert!(characters["state"] == "loaded" && characters["holders"] == json!([crate::pack::BY_HAND]), "{characters}");
+    assert!(characters["heldThrough"].as_array().is_some_and(Vec::is_empty), "{characters}");
+    assert!(bayleaf_core::files::read(&picture).is_ok(), "its files are still there");
+
+    // The other way round: let go of itself first, it stays while Forest builds on it.
+    run(r, &mut session, "pack.load", json!({"name": "Forest"}));
+    let first = run(r, &mut session, "pack.unload", json!({"name": "Characters"}));
+    assert!(first["unloaded"].as_array().is_some_and(Vec::is_empty) && first["stays"].as_str().is_some_and(|s| s.contains("Forest")), "{first}");
+    assert_eq!(state(&mut session, "Characters")["state"], "loaded");
+    // Held only through Forest now, it is not unloaded on its own.
+    let refused = registry.execute(&mut session, "pack.unload", &json!({"name": "Characters"})).unwrap_err().to_string();
+    assert!(refused.contains("Forest"), "{refused}");
+    let both = run(r, &mut session, "pack.unload", json!({"name": "Forest"}));
+    let mut gone: Vec<String> = serde_json::from_value(both["unloaded"].clone()).unwrap();
+    gone.sort();
+    assert_eq!(gone, ["Characters", "Forest"], "{both}");
+    assert!(bayleaf_core::files::read(&picture).is_err(), "nothing holds Characters any more");
+    run(r, &mut session, "play.stop", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+}

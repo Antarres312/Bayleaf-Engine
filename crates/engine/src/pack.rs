@@ -516,16 +516,32 @@ struct Shelved {
     files: BTreeSet<String>,
 }
 
+/// One hold on a pack: what holds it (a scene, [`BY_HAND`]), directly (`via` empty) or through a
+/// pack it asked for that builds on this one (`via` that pack's name). A pack stays while anything
+/// holds it either way, so a pack loaded by hand and also below another pack loaded by hand stays
+/// when that other pack is let go.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Hold {
+    holder: String,
+    via: Option<String>,
+}
+
+impl Hold {
+    fn direct(holder: &str) -> Self {
+        Self { holder: holder.to_owned(), via: None }
+    }
+}
+
 #[derive(Default)]
 struct Loaded {
-    holders: BTreeSet<String>,
+    holds: BTreeSet<Hold>,
     mounted: Vec<PathBuf>,
 }
 
 /// A pack being read on a worker thread: its bytes are read through once, so the system has them
 /// at hand when the game asks for its files, and the table of contents is mounted when it is done.
 struct Job {
-    holders: BTreeSet<String>,
+    holds: BTreeSet<Hold>,
     /// Bytes read so far, of `total`.
     read: Arc<AtomicU64>,
     total: u64,
@@ -548,8 +564,12 @@ pub struct PackState {
     pub bytes: u64,
     /// How many files it holds.
     pub files: usize,
-    /// What holds it: scenes (`scene <file>`) and [`BY_HAND`].
+    /// What holds it, directly or through a pack that builds on it: scenes (`scene <file>`) and
+    /// [`BY_HAND`].
     pub holders: Vec<String>,
+    /// The packs building on it through which it is held (a pack it is below that a scene or a
+    /// load by hand holds); it stays while one of them is held, also when nothing holds it itself.
+    pub held_through: Vec<String>,
     pub builds_on: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
@@ -598,8 +618,46 @@ impl Shelf {
         Ok(order)
     }
 
+    /// The holds on a pack loaded or being read.
+    fn holds_of(&self, name: &str) -> BTreeSet<Hold> {
+        self.loaded.get(name).map(|l| l.holds.clone()).or_else(|| self.loading.get(name).map(|j| j.holds.clone())).unwrap_or_default()
+    }
+
+    /// What holds a pack, directly or through a pack that builds on it.
     fn holders_of(&self, name: &str) -> BTreeSet<String> {
-        self.loaded.get(name).map(|l| l.holders.clone()).or_else(|| self.loading.get(name).map(|j| j.holders.clone())).unwrap_or_default()
+        self.holds_of(name).into_iter().map(|h| h.holder).collect()
+    }
+
+    /// Takes the holds `gone` says (of a pack, by its name) off every pack loaded or being read: a pack nothing holds any
+    /// more is unloaded (its files freed unless another loaded pack has them too), and one still
+    /// being read stops. Returns the packs unloaded.
+    fn drop_holds(&mut self, gone: &dyn Fn(&str, &Hold) -> bool) -> Vec<String> {
+        let reading: Vec<String> = self.loading.keys().cloned().collect();
+        for name in reading {
+            let unheld = self.loading.get_mut(&name).is_some_and(|j| {
+                j.holds.retain(|h| !gone(&name, h));
+                j.holds.is_empty()
+            });
+            if unheld && let Some(job) = self.loading.remove(&name) {
+                job.stop.store(true, Ordering::Relaxed);
+            }
+        }
+        let mut unloaded = Vec::new();
+        let names: Vec<String> = self.loaded.keys().cloned().collect();
+        for name in names {
+            let empty = self.loaded.get_mut(&name).is_some_and(|l| {
+                l.holds.retain(|h| !gone(&name, h));
+                l.holds.is_empty()
+            });
+            if empty && let Some(gone) = self.loaded.remove(&name) {
+                let kept: BTreeSet<&PathBuf> = self.loaded.values().flat_map(|l| &l.mounted).collect();
+                for path in gone.mounted.iter().filter(|p| !kept.contains(p)) {
+                    bayleaf_core::files::unmount(path);
+                }
+                unloaded.push(name);
+            }
+        }
+        unloaded
     }
 
     fn state(&self, name: &str) -> PackState {
@@ -621,6 +679,7 @@ impl Shelf {
             bytes,
             files: pack.map_or(0, |p| p.files.len()),
             holders: self.holders_of(name).into_iter().collect(),
+            held_through: self.holds_of(name).into_iter().filter_map(|h| h.via).collect::<BTreeSet<_>>().into_iter().collect(),
             builds_on: pack.map(|p| p.builds_on.clone()).unwrap_or_default(),
             problem: self.failed.get(name).cloned(),
         }
@@ -636,7 +695,7 @@ impl Shelf {
             let file = self.packs.get(&name).map(|p| p.file.clone()).unwrap_or_default();
             match outcome.and_then(|()| mount_file(&self.game, &file)) {
                 Ok(mounted) => {
-                    self.loaded.insert(name.clone(), Loaded { holders: job.holders, mounted });
+                    self.loaded.insert(name.clone(), Loaded { holds: job.holds, mounted });
                     out.push((name, Ok(())));
                 }
                 Err(why) => {
@@ -649,43 +708,17 @@ impl Shelf {
         out
     }
 
-    /// Lets go of what `holder` holds of `name` and the packs it builds on; a pack nothing holds
-    /// any more is unloaded (its files freed unless another loaded pack has them too), and one
-    /// still being read stops. A pack below stays held while another pack `holder` holds builds
-    /// on it (two packs loaded by hand that share a pack). Returns the packs unloaded.
+    /// Lets go of what `holder` holds of `name`: its own hold on `name`, and its holds through
+    /// `name` on the packs `name` builds on. A pack nothing holds any more is unloaded (its files
+    /// freed unless another loaded pack has them too), and one still being read stops; a pack
+    /// `holder` also holds itself, or through another pack, stays. Returns the packs unloaded.
     fn release(&mut self, name: &str, holder: &str) -> Vec<String> {
-        let mut names = vec![name.to_owned()];
-        let mut at = 0;
-        while at < names.len() {
-            let below = self.packs.get(&names[at]).map(|p| p.builds_on.clone()).unwrap_or_default();
-            names.extend(below.into_iter().filter(|b| !names.contains(b)).collect::<Vec<_>>());
-            at += 1;
-        }
-        let others: Vec<String> = self.packs.keys().filter(|n| !names.contains(n) && self.holders_of(n).contains(holder)).cloned().collect();
-        let still: BTreeSet<String> = others.iter().flat_map(|n| self.with_below(n).unwrap_or_default()).collect();
-        names.retain(|n| !still.contains(n));
-        let mut unloaded = Vec::new();
-        for name in names {
-            let unheld = self.loading.get_mut(&name).is_some_and(|j| {
-                j.holders.remove(holder);
-                j.holders.is_empty()
-            });
-            if unheld && let Some(job) = self.loading.remove(&name) {
-                job.stop.store(true, Ordering::Relaxed);
-            }
-            let empty = self.loaded.get_mut(&name).is_some_and(|l| {
-                l.holders.remove(holder);
-                l.holders.is_empty()
-            });
-            if empty && let Some(gone) = self.loaded.remove(&name) {
-                let kept: BTreeSet<&PathBuf> = self.loaded.values().flat_map(|l| &l.mounted).collect();
-                for path in gone.mounted.iter().filter(|p| !kept.contains(p)) {
-                    bayleaf_core::files::unmount(path);
-                }
-                unloaded.push(name);
-            }
-        }
-        unloaded
+        self.drop_holds(&|pack: &str, h: &Hold| h.holder == holder && h.via.as_deref().unwrap_or(pack) == name)
+    }
+
+    /// Lets go of everything `holder` holds, directly and through packs. Returns the packs unloaded.
+    fn release_holder(&mut self, holder: &str) -> Vec<String> {
+        self.drop_holds(&|_: &str, h: &Hold| h.holder == holder)
     }
 }
 
@@ -695,10 +728,10 @@ fn lock<T>(held: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Starts reading `file` through on a worker thread (inline where there are none, as in a
 /// browser), counting the bytes read.
-fn start_reading(file: &Path, holder: &str) -> Job {
+fn start_reading(file: &Path, hold: Hold) -> Job {
     let total = std::fs::metadata(file).map_or(0, |m| m.len());
     let job = Job {
-        holders: std::iter::once(holder.to_owned()).collect(),
+        holds: std::iter::once(hold).collect(),
         read: Arc::new(AtomicU64::new(0)),
         total,
         stop: Arc::new(AtomicBool::new(false)),
@@ -827,29 +860,31 @@ pub fn holding(file: &str) -> Vec<String> {
     shelf().as_ref().map(|s| s.packs.iter().filter(|(_, p)| p.files.contains(file)).map(|(n, _)| n.clone()).collect()).unwrap_or_default()
 }
 
-/// Asks for a pack and those it builds on, for `holder` (a scene, [`BY_HAND`]): one loaded or
-/// being read already gains the holder, the others start being read on worker threads (in the
-/// editor's Play as exported they are there at once). [`poll`] mounts them as they arrive.
-/// Returns the packs that started loading.
+/// Asks for a pack and those it builds on, for `holder` (a scene, [`BY_HAND`]): the pack is held
+/// by `holder` directly, those below it through it. One loaded or being read already gains the
+/// hold, the others start being read on worker threads (in the editor's Play as exported they are
+/// there at once). [`poll`] mounts them as they arrive. Returns the packs that started loading.
 pub fn ask(name: &str, holder: &str) -> Result<Vec<String>, String> {
     let mut guard = shelf();
     let shelf = guard.as_mut().ok_or("this game has no packs to load")?;
     let order = shelf.with_below(name)?;
+    let asked = name;
     let mut started = Vec::new();
     for name in order {
+        let hold = Hold { holder: holder.to_owned(), via: (name != asked).then(|| asked.to_owned()) };
         if let Some(loaded) = shelf.loaded.get_mut(&name) {
-            loaded.holders.insert(holder.to_owned());
+            loaded.holds.insert(hold);
         } else if let Some(job) = shelf.loading.get_mut(&name) {
-            job.holders.insert(holder.to_owned());
+            job.holds.insert(hold);
         } else if shelf.emulated {
             shelf.failed.remove(&name);
-            shelf.loaded.insert(name.clone(), Loaded { holders: std::iter::once(holder.to_owned()).collect(), mounted: Vec::new() });
+            shelf.loaded.insert(name.clone(), Loaded { holds: std::iter::once(hold).collect(), mounted: Vec::new() });
             shelf.arrived.push((name.clone(), Ok(())));
             started.push(name);
         } else {
             shelf.failed.remove(&name);
             let file = shelf.packs.get(&name).map(|p| p.file.clone()).unwrap_or_default();
-            shelf.loading.insert(name.clone(), start_reading(&file, holder));
+            shelf.loading.insert(name.clone(), start_reading(&file, hold));
             started.push(name);
         }
     }
@@ -958,9 +993,19 @@ pub fn release(name: &str, holder: &str) -> Vec<String> {
     shelf().as_mut().map(|s| s.release(name, holder)).unwrap_or_default()
 }
 
-/// Lets go of a pack loaded by hand (and of those it builds on, as far as the hand holds them).
-/// Refused while a loaded scene holds the pack, naming the scenes. Returns the packs unloaded.
-pub fn unload_by_hand(name: &str) -> Result<Vec<String>, String> {
+/// What letting go of a pack loaded by hand did: the packs unloaded, and why the pack stays when
+/// it does (a pack loaded by hand builds on it).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Unloaded {
+    pub unloaded: Vec<String>,
+    pub stays: Option<String>,
+}
+
+/// Lets go of a pack loaded by hand (and of those it builds on, as far as only it held them).
+/// Refused while a loaded scene holds the pack, naming the scenes, and for a pack held by hand only
+/// through another (one loaded by hand builds on it). A pack also loaded by hand below another
+/// stays while that other pack is held.
+pub fn unload_by_hand(name: &str) -> Result<Unloaded, String> {
     let mut guard = shelf();
     let shelf = guard.as_mut().ok_or("this game has no packs to unload")?;
     if !shelf.packs.contains_key(name) {
@@ -976,18 +1021,29 @@ pub fn unload_by_hand(name: &str) -> Result<Vec<String>, String> {
             format!("the pack {name} stays: the loaded scenes {all} use it")
         });
     }
-    if !holders.contains(BY_HAND) {
-        return Err(format!("the pack {name} was not loaded by hand"));
+    let holds = shelf.holds_of(name);
+    let through = |holds: &BTreeSet<Hold>| -> Vec<String> {
+        holds.iter().filter(|h| h.holder == BY_HAND).filter_map(|h| h.via.clone()).collect::<BTreeSet<_>>().into_iter().collect()
+    };
+    if !holds.contains(&Hold::direct(BY_HAND)) {
+        let above = through(&holds);
+        return Err(if above.is_empty() {
+            format!("the pack {name} was not loaded by hand")
+        } else {
+            format!("the pack {name} was not loaded by hand itself: it is there because {} builds on it; unload that instead", above.join(", "))
+        });
     }
-    Ok(shelf.release(name, BY_HAND))
+    let unloaded = shelf.release(name, BY_HAND);
+    let above = through(&shelf.holds_of(name));
+    let stays = (!above.is_empty()).then(|| format!("the pack {name} stays while {}, loaded by hand, builds on it", above.join(", ")));
+    Ok(Unloaded { unloaded, stays })
 }
 
 /// Lets go of everything `holder` holds in the game in `game`. Returns the packs unloaded.
 pub fn release_all(game: &Path, holder: &str) -> Vec<String> {
     let mut guard = shelf();
     let Some(shelf) = guard.as_mut().filter(|s| s.game == game) else { return Vec::new() };
-    let held: Vec<String> = shelf.loaded.keys().chain(shelf.loading.keys()).filter(|n| shelf.holders_of(n).contains(holder)).cloned().collect();
-    held.iter().flat_map(|name| shelf.release(name, holder)).collect()
+    shelf.release_holder(holder)
 }
 
 /// Lets go of what every scene of the game in `game` but those in `keep` holds, as when a scene
@@ -998,16 +1054,16 @@ pub fn release_scenes_except(game: &Path, keep: &[String]) -> Vec<String> {
         .as_ref()
         .filter(|s| s.game == game)
         .map(|s| {
-            let held = s.loaded.values().map(|l| &l.holders).chain(s.loading.values().map(|j| &j.holders)).flatten();
+            let held = s.loaded.values().map(|l| &l.holds).chain(s.loading.values().map(|j| &j.holds)).flatten().map(|h| &h.holder);
             held.filter(|h| h.starts_with("scene ") && !keep.contains(*h)).cloned().collect()
         })
         .unwrap_or_default();
     holders.iter().flat_map(|holder| release_all(game, holder)).collect()
 }
 
-/// The packs loaded now, each with what holds it.
+/// The packs loaded now, each with what holds it (directly or through a pack that builds on it).
 pub fn loaded() -> Vec<(String, Vec<String>)> {
-    shelf().as_ref().map(|s| s.loaded.iter().map(|(n, l)| (n.clone(), l.holders.iter().cloned().collect())).collect()).unwrap_or_default()
+    shelf().as_ref().map(|s| s.loaded.keys().map(|n| (n.clone(), s.holders_of(n).into_iter().collect())).collect()).unwrap_or_default()
 }
 
 /// How every pack the game has stands, by name; empty when it has none offered.
