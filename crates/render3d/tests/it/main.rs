@@ -492,6 +492,11 @@ fn a_shadow_caster_2d_s_opacity_lets_some_light_through_and_a_wider_light_blurs_
 #[test]
 fn a_shape_casts_a_shadow_from_the_sun_unless_shadows_are_off() {
     let Some(gpu) = gpu() else { return };
+    sun_shadow_falls_only_under_the_cube(&gpu);
+}
+
+/// The floor under a cube is in the sun's shadow, and away from it lit as with shadows off.
+fn sun_shadow_falls_only_under_the_cube(gpu: &HeadlessGpu) {
     let sun = |shadows: bool| ("directionalLight", json!({"color": [1, 1, 1], "intensity": 1.5, "shadows": shadows}), [0.0, 5.0, 0.0], [-90.0, 0.0, 0.0]);
     let render = |shadows: bool| {
         let mut scene = floor_scene(&[sun(shadows)]);
@@ -2867,6 +2872,8 @@ fn every_effect_draws_on_opengl() {
     let at = camera_pixel(&frame.camera, MIRROR_FACE, 128);
     let reflected = gpu.render(&frame, 128, 128).unwrap().pixel(at.0, at.1).unwrap();
     assert!(reflected[0] > reflected[1] + 40 && reflected[0] > reflected[2] + 40, "the face mirrors the red cube beside it: {reflected:?}");
+    // The shapes compare the shadow map's depths themselves there.
+    sun_shadow_falls_only_under_the_cube(&gpu);
 }
 
 /// How many times the brightness down a column turns back on itself by more than a few levels each
