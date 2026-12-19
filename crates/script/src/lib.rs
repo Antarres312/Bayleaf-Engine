@@ -1147,7 +1147,8 @@ impl WorldView {
         let mut view = Self {
             transforms: vec![[0.0; 9]; layout.ids.len()],
             positions: vec![[0.0; 3]; layout.ids.len()],
-            fields: if scripts.is_some() { layout.ids.iter().map(|id| object_fields(scene, *id)).collect() } else { Vec::new() },
+            // Each object's are read with its transform, below.
+            fields: if scripts.is_some() { vec![Vec::new(); layout.ids.len()] } else { Vec::new() },
             scripts: scripts.unwrap_or_default(),
             layout: Some(layout),
             ..Self::default()
@@ -1158,11 +1159,27 @@ impl WorldView {
         view
     }
 
-    /// Reads the transform of the object at `index` from the scene again.
+    /// Reads the transform of the object at `index` from the scene again, with its fields when the
+    /// view keeps them.
     fn read(&mut self, scene: &Scene, index: usize) {
         let Some(id) = self.layout().and_then(|l| l.ids.get(index)).copied() else { return };
         let t = scene.get::<Transform>(id).cloned().unwrap_or_default();
         self.set(index, abi_transform(&t), t.position);
+        self.read_fields(scene, index);
+    }
+
+    /// Reads the fields of the object at `index` from the scene again, when the view keeps them:
+    /// its transform's are among them.
+    fn read_fields(&mut self, scene: &Scene, index: usize) {
+        let Some(id) = self.layout().and_then(|l| l.ids.get(index)).copied() else { return };
+        if let Some(fields) = self.fields.get_mut(index) {
+            *fields = object_fields(scene, id);
+        }
+    }
+
+    /// Whether it keeps every object's component fields (scripts read them).
+    fn has_fields(&self) -> bool {
+        self.layout().is_some_and(|l| self.fields.len() == l.ids.len())
     }
 
     /// Gives the object at `index` this transform.

@@ -340,6 +340,48 @@ fn scripts_move_other_objects_read_the_mouse_and_ask_for_spawns_and_destroys() {
     assert!(scene.contains(junk), "the play loop does the destroy, not the host");
 }
 
+/// The objects the host reads in a step of a scene of `still` objects that never move and one script
+/// that turns its object and reads a component field (so scripts see every object's fields).
+fn objects_read_per_step(still: usize) -> u64 {
+    let text = r#"(module
+        (import "bayleaf" "transform_get" (func $get (param i32)))
+        (import "bayleaf" "transform_set" (func $set (param i32)))
+        (import "bayleaf" "self_handle" (func $me (result i32)))
+        (import "bayleaf" "component_get" (func $field (param i32 i32 i32 i32 i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        (data (i32.const 100) "transform")
+        (data (i32.const 120) "scale")
+        (func (export "bayleaf_abi") (result i32) i32.const 1)
+        (func (export "bayleaf_update") (param $dt f32)
+          (drop (call $field (call $me) (i32.const 100) (i32.const 9) (i32.const 120) (i32.const 5) (i32.const 64)))
+          (call $get (i32.const 0))
+          (f32.store (i32.const 16) (f32.add (f32.load (i32.const 16)) (f32.load (i32.const 64))))
+          (call $set (i32.const 0))))"#;
+    let (mut scene, id, script) = setup(&[]);
+    for i in 0..still {
+        scene.create_object(None, &format!("Wall {i}")).unwrap();
+    }
+    let mut host = super::test_host();
+    load(&mut host, &mut scene, id, &script, &wat::parse_str(text).unwrap()).unwrap();
+    let input = Arc::new(Input::default());
+    host.update(&mut scene, 0.1, 0.0, &input);
+    let before = (host.objects_read(), rotation_y(&scene, id));
+    for _ in 0..10 {
+        host.update(&mut scene, 0.1, 0.0, &input);
+    }
+    assert!(host.take_faults().is_empty());
+    assert!(rotation_y(&scene, id) > before.1, "the script ran and read its scale");
+    (host.objects_read() - before.0) / 10
+}
+
+#[test]
+fn a_step_reads_the_objects_that_moved_not_the_scene() {
+    let small = objects_read_per_step(10);
+    let large = objects_read_per_step(1000);
+    assert_eq!(small, large, "objects that never move cost a step nothing");
+    assert!(large < 10, "a step reads about the one object that moves: {large}");
+}
+
 #[test]
 fn bad_handles_stop_the_script_with_a_reason() {
     let text = r#"(module

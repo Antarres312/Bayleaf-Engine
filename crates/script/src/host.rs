@@ -389,6 +389,9 @@ pub struct ScriptHost {
     /// of transform writes stood when it last caught up.
     view: Arc<WorldView>,
     view_mark: u64,
+    /// How many times the host read an object from the scene for the view (its transform, and its
+    /// fields when scripts read them): what a step costs besides the scripts' own calls.
+    objects_read: u64,
     /// The transforms scripts set during a step, until it ends.
     poses: Poses,
     /// Which places (an object and a script's place on it) have an instance, so a load looks through
@@ -468,6 +471,7 @@ impl ScriptHost {
             property_writes: Vec::new(),
             view: Arc::default(),
             view_mark: 0,
+            objects_read: 0,
             poses: Poses::default(),
             placed: Default::default(),
             shared: HashMap::new(),
@@ -1168,25 +1172,33 @@ impl ScriptHost {
     }
 
     /// The view of the objects for a call: the one kept from the last, with what moved since read
-    /// again; a new one when the scene's structure changed, the scene no longer remembers that far
-    /// back, or scripts read component fields (which change with any component).
+    /// again (and, when scripts read component fields, those objects' fields and every script's
+    /// properties); a new one when the scene's structure changed (any component but a transform
+    /// changes it), the scene no longer remembers that far back, or the kept view lacks the fields
+    /// scripts now read. So a step reads the objects that moved, not every object.
     fn world_view(&mut self, scene: &Scene) -> Arc<WorldView> {
         let values = self.script_values();
         let same = self.view.layout.as_ref().is_some_and(|l| l.structure == scene.structure() && l.ids.len() == scene.object_count());
-        match (values, scene.transforms_written_since(self.view_mark)) {
-            (None, Some(moved)) if same => {
-                if !moved.is_empty() {
+        let has_fields = values.is_none() || self.view.has_fields();
+        match scene.transforms_written_since(self.view_mark) {
+            Some(moved) if same && has_fields => {
+                if !moved.is_empty() || values.is_some() {
                     let view = Arc::make_mut(&mut self.view);
                     if let Some(layout) = view.layout.clone() {
                         for id in moved {
                             if let Some(index) = layout.index.get(id) {
                                 view.read(scene, *index);
+                                self.objects_read += 1;
                             }
                         }
                     }
+                    if let Some(values) = values {
+                        view.scripts = values;
+                    }
                 }
             }
-            (values, _) => {
+            _ => {
+                self.objects_read += scene.object_count() as u64;
                 let mut view = WorldView::of(scene, values, &mut self.layout, &self.shape_files);
                 view.layer_names = Arc::clone(&self.layer_names);
                 view.lighting = Arc::clone(&self.lighting);
@@ -1217,6 +1229,7 @@ impl ScriptHost {
             // The host functions already refused non-finite numbers.
             if layout.keys.get(index).copied().flatten().is_some_and(|key| scene.set_transform(key, transform_from(&values, position))) {
                 view.set(index, values, position);
+                view.read_fields(scene, index);
             }
         }
         self.view_mark = scene.transform_mark();
@@ -1624,6 +1637,13 @@ impl ScriptHost {
             });
         }
         self.deliver(scene, time, input);
+    }
+
+    /// How many times the host read an object from the scene for what scripts see, since it was
+    /// made: each step reads the objects that moved, and every object only when the scene's
+    /// structure changed. What a step costs besides the scripts' own calls follows it.
+    pub fn objects_read(&self) -> u64 {
+        self.objects_read
     }
 
     /// Spawns and destroys scripts asked for since the last call, in order.
