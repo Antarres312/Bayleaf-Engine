@@ -802,7 +802,7 @@ pub(crate) fn collider_target(view: &SceneView, editor: &Editor) -> Option<(Stab
     if current(view, editor) != Tool::Collider {
         return None;
     }
-    let id = editor.selected?;
+    let id = editor.selected_in_scene_view()?;
     Some((id, Shape::of(editor, id)?, editor.session.scene().world_matrix(id)?))
 }
 

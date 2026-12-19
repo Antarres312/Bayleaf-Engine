@@ -187,7 +187,7 @@ pub(crate) fn target(view: &SceneView, editor: &Editor) -> Option<(StableId, Kin
     if editor.session.is_playing() {
         return None;
     }
-    Some((editor.selected?, kind))
+    Some((editor.selected_in_scene_view()?, kind))
 }
 
 /// The world ray through screen point `p`.
