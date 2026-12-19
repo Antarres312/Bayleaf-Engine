@@ -812,6 +812,40 @@ fn a_new_project_has_a_working_starting_scene_and_paths_start_at_its_folder() {
 }
 
 #[test]
+fn documents_open_and_save_by_paths_from_the_project_folder_inside_the_roots() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-project-paths-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let (dir, outside) = (base.join("game"), base.join("outside"));
+    std::fs::create_dir_all(&outside).unwrap();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    // The automation's first write root is not the project, so a path from the project differs.
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&base), std::slice::from_ref(&base)).unwrap()));
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);
+
+    run(&mut session, "scene.saveAs", json!({"path": "scenes/other.bscene"})).unwrap();
+    assert!(dir.join("scenes/other.bscene").is_file(), "saved into the project");
+    run(&mut session, "scene.open", json!({"path": "scenes/main.bscene"})).unwrap();
+    assert_eq!(session.scene_path(), Some(dir.join("scenes/main.bscene").as_path()));
+    run(&mut session, "graph.open", json!({"path": "materials/ground.bmaterial"})).unwrap();
+    run(&mut session, "graph.save", json!({"path": "materials/copy.bmaterial"})).unwrap();
+    assert!(dir.join("materials/copy.bmaterial").is_file());
+    run(&mut session, "timeline.new", json!({"cutscene": true})).unwrap();
+    run(&mut session, "timeline.save", json!({"path": "cutscenes/intro.btimeline"})).unwrap();
+    run(&mut session, "timeline.open", json!({"path": "cutscenes/intro.btimeline"})).unwrap();
+    assert!(dir.join("cutscenes/intro.btimeline").is_file());
+
+    // Still inside the roots: a relative path climbing out of them is refused.
+    std::fs::write(base.parent().unwrap().join("escape.bscene"), "{}").ok();
+    let refused = run(&mut session, "scene.open", json!({"path": "../../escape.bscene"})).unwrap_err();
+    assert!(refused.to_string().contains("outside the allowed folders"), "{refused}");
+    assert!(run(&mut session, "scene.saveAs", json!({"path": "../../escape.bscene"})).is_err());
+    assert_eq!(session.scene_path(), Some(dir.join("scenes/main.bscene").as_path()), "the scene open stays");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
 fn prefabs_are_placed_applied_to_every_copy_and_reverted() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();

@@ -395,7 +395,7 @@ fn scene_new(session: &mut Session, params: &Value) -> Result<Value, CommandErro
 fn scene_open(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     session.no_prefab_open("opening a scene")?;
     let p: PathParams = parse(params)?;
-    let path = session.allowed(&p.path, crate::confine::Access::Read)?;
+    let path = session.allowed_in_project(&p.path, crate::confine::Access::Read)?;
     let (scene, disk) = crate::disk_changes::read_scene(&path)?;
     let objects = scene.object_count();
     let warnings = session.replace_scene(scene, Some(path), Some(disk));
@@ -434,7 +434,7 @@ struct SaveAsParams {
 fn scene_save_as(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     session.no_prefab_open("saving the scene")?;
     let p: SaveAsParams = parse(params)?;
-    let path = session.allowed(&p.path, crate::confine::Access::Write)?;
+    let path = session.allowed_in_project(&p.path, crate::confine::Access::Write)?;
     write_scene(session, &path, p.force)?;
     session.set_scene_path(Some(path.clone()));
     session.dirty = false;

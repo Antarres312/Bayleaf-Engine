@@ -20,7 +20,11 @@ required; without them the agent entry point refuses to start.
 - `--automation-read-root <DIR>`: a folder the agent may read. Repeat for more.
 - `--automation-write-root <DIR>`: a folder the agent may write and read. Repeat for more.
 
-Relative paths in commands start at the first write root. Paths are resolved before the check, so
+Relative paths that name the project's files (`scene.open`, `scene.saveAs`, `graph.open`,
+`graph.save`, `timeline.open`, `timeline.save`, the `merge.*` files, prefabs and assets) start at
+the open project's folder, or at the open scene's folder when it belongs to no project; other
+relative paths (a `scene.render` picture, an export folder), and every one while neither is open,
+start at the first write root. Either way they are checked as below. Paths are resolved before the check, so
 `..` and symbolic links cannot reach outside. A refused command fails with a message that names the
 path and the allowed folders, and nothing is written. While playing, `audio.playing` lists the sounds playing, and `audio.play` and `audio.stop` play
 or stop an object's Audio Source; agents' sessions play them silently, in time. `stream.areas` lists the

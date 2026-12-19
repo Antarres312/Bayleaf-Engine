@@ -782,6 +782,12 @@ impl Session {
         }
     }
 
+    /// The path a command's `path` param names for `access`: a relative one from the project folder
+    /// (or the scene's, as [`Session::script_dir`] says), resolved and checked as [`Session::allowed`] does.
+    fn allowed_in_project(&self, path: &Path, access: confine::Access) -> Result<PathBuf, CommandError> {
+        self.allowed(&self.script_dir().join(path), access)
+    }
+
     /// The folder that paths in the scene (script modules, materials) start from: the project
     /// folder, or the scene's own folder when it belongs to no project.
     pub fn script_dir(&self) -> PathBuf {
