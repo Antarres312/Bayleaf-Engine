@@ -144,6 +144,36 @@ fn play_with_packs_as_exported_reads_only_what_the_loaded_packs_hold_and_a_scene
 }
 
 #[test]
+fn play_with_packs_as_exported_puts_files_two_packs_hold_into_their_shared_pack_when_the_project_chooses() {
+    let _turn = SHELF_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (registry, mut session, dir) = project("as-exported-shared");
+    let r = &registry;
+    // Forest's own material shows the character's picture too: Characters and Forest both hold it.
+    write(&dir, "forest/bark.bmaterial", r#"{"nodes": [{"values": {"image": "chars/b.png"}}]}"#);
+    run(r, &mut session, "pack.tag", json!({"files": ["forest/bark.bmaterial"], "pack": "Forest"}));
+    run(r, &mut session, "pack.sharedFiles", json!({"mode": "sharedPack"}));
+    run(r, &mut session, "play.packsAsExported", json!({"on": true}));
+    run(r, &mut session, "play.start", json!({}));
+    let shared = "Shared by Characters and Forest";
+    let status = run(r, &mut session, "pack.status", json!({}));
+    assert_eq!(pack(&status, shared)["state"], "unloaded", "{status}");
+    assert!(pack(&status, "Forest")["buildsOn"].as_array().unwrap().contains(&json!(shared)), "{status}");
+    let picture = dir.join("chars").join("b.png");
+    let shut = bayleaf_core::files::read(&picture).unwrap_err().to_string();
+    assert!(shut.contains(shared), "the gate names the shared pack: {shut}");
+
+    // Loading either pack brings the shared one: the picture is there, and stays while the other holds it.
+    run(r, &mut session, "pack.load", json!({"name": "Forest"}));
+    assert_eq!(pack(&run(r, &mut session, "pack.status", json!({})), shared)["state"], "loaded");
+    assert!(bayleaf_core::files::read(&picture).is_ok());
+    run(r, &mut session, "pack.load", json!({"name": "Characters"}));
+    run(r, &mut session, "pack.unload", json!({"name": "Forest"}));
+    assert!(bayleaf_core::files::read(&picture).is_ok(), "Characters still holds the shared pack");
+    run(r, &mut session, "play.stop", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn without_packs_as_exported_every_file_is_there_and_packs_read_as_loaded() {
     let _turn = SHELF_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let (registry, mut session, dir) = project("all-there");

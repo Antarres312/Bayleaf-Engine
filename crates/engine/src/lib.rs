@@ -28,6 +28,7 @@ mod graph_cmds;
 pub mod graph_drop;
 pub mod import;
 pub mod input_cmds;
+pub mod installed;
 pub mod interface;
 pub mod language_files;
 pub mod layers;
@@ -1267,6 +1268,7 @@ impl CommandRegistry {
         commands.extend(usages::commands());
         commands.extend(outside_files::commands());
         commands.extend(packs::commands());
+        commands.extend(installed::commands());
         commands.extend(pack_play::commands());
         commands.extend(folder_styles::commands());
         commands.extend(asset_cmds::commands());

@@ -26,7 +26,7 @@ pub const MAX_NAME: usize = 64;
 const MAX_TAGGED_AT_ONCE: usize = 100_000;
 
 /// The project's packs and the files tagged with them.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Packs {
     /// The packs, in the order the project lists them.
@@ -35,6 +35,48 @@ pub struct Packs {
     /// Files, relative to the project folder with `/`, and the packs each is tagged with.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub files: BTreeMap<String, Vec<String>>,
+    /// Where a file goes that two packs hold and neither builds on (project format 30).
+    #[serde(default, skip_serializing_if = "SharedFiles::is_copy")]
+    pub shared_files: SharedFiles,
+    /// The base pack's version (project format 30), as each pack's is.
+    #[serde(default = "first_version", skip_serializing_if = "is_first_version")]
+    pub base_version: u32,
+}
+
+impl Default for Packs {
+    fn default() -> Self {
+        Self { list: Vec::new(), files: BTreeMap::new(), shared_files: SharedFiles::Copy, base_version: FIRST_VERSION }
+    }
+}
+
+/// Where a file goes that two packs hold and neither builds on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SharedFiles {
+    /// Into each of them: a pack loads with nothing more, the files take room twice.
+    #[default]
+    Copy,
+    /// Once, into a pack the export makes for the packs that share them, which they build on.
+    SharedPack,
+}
+
+impl SharedFiles {
+    fn is_copy(&self) -> bool {
+        *self == SharedFiles::Copy
+    }
+}
+
+/// The version a pack starts at.
+pub const FIRST_VERSION: u32 = 1;
+/// The highest version a pack takes.
+pub const MAX_VERSION: u32 = 1_000_000;
+
+fn first_version() -> u32 {
+    FIRST_VERSION
+}
+
+fn is_first_version(version: &u32) -> bool {
+    *version == FIRST_VERSION
 }
 
 /// One named pack.
@@ -45,6 +87,10 @@ pub struct PackDef {
     /// The packs it builds on: what they hold it does not hold again, and they are loaded with it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub builds_on: Vec<String>,
+    /// Its version (project format 30), raised when the pack ships again changed: a game refuses a
+    /// pack older than the one it was exported with, or of that version with other contents.
+    #[serde(default = "first_version", skip_serializing_if = "is_first_version")]
+    pub version: u32,
 }
 
 /// Whether `name` may name a pack: letters, digits, spaces, `-` and `_`, not empty, not padded,
@@ -67,7 +113,12 @@ pub fn name_problem(name: &str) -> Option<String> {
 
 impl Packs {
     pub fn is_empty(&self) -> bool {
-        self.list.is_empty() && self.files.is_empty()
+        self.list.is_empty() && self.files.is_empty() && self.shared_files.is_copy() && self.base_version == FIRST_VERSION
+    }
+
+    /// The version of the pack named `name` (exactly), the base's for [`BASE`].
+    pub fn version_of(&self, name: &str) -> u32 {
+        if name == BASE { self.base_version } else { self.list.iter().find(|p| p.name == name).map_or(FIRST_VERSION, |p| p.version) }
     }
 
     /// The pack named `name`, by any case.
@@ -121,9 +172,15 @@ impl Packs {
         if self.list.len() > MAX_PACKS {
             return Err(format!("a project names at most {MAX_PACKS} packs"));
         }
+        if !(FIRST_VERSION..=MAX_VERSION).contains(&self.base_version) {
+            return Err(format!("a pack's version is between {FIRST_VERSION} and {MAX_VERSION}"));
+        }
         for (n, pack) in self.list.iter().enumerate() {
             if let Some(problem) = name_problem(&pack.name) {
                 return Err(problem);
+            }
+            if !(FIRST_VERSION..=MAX_VERSION).contains(&pack.version) {
+                return Err(format!("{}: a pack's version is between {FIRST_VERSION} and {MAX_VERSION}", pack.name));
             }
             if self.list[..n].iter().any(|other| other.name.eq_ignore_ascii_case(&pack.name)) {
                 return Err(format!("two packs are named {}", pack.name));
@@ -163,7 +220,11 @@ pub struct Plan {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PackPlan {
     pub name: String,
+    /// The packs it builds on, the shared packs made for it among them.
     pub builds_on: Vec<String>,
+    /// A pack made for files several packs hold ([`SharedFiles::SharedPack`]), which they build on;
+    /// it is not in the project's list and has no tags.
+    pub shared: bool,
     /// The files tagged with it.
     pub tagged: Vec<String>,
     /// The files it holds: those tagged and what they use, less what the base and the packs it
@@ -182,11 +243,37 @@ impl Plan {
         self.packs.iter().find(|p| p.name == name)
     }
 
-    /// The files a scene finds with `packs` loaded (and those they build on, and the base).
-    pub fn available(&self, packs: &Packs, loaded: &[String]) -> BTreeSet<String> {
+    /// The version of the pack named `name`: the project's for it, and for a shared pack the
+    /// highest of the packs building on it, so that raising theirs raises its.
+    pub fn version_of(&self, packs: &Packs, name: &str) -> u32 {
+        match self.pack(name) {
+            Some(pack) if pack.shared => {
+                self.packs.iter().filter(|p| p.builds_on.iter().any(|b| b == name)).map(|p| packs.version_of(&p.name)).max().unwrap_or(FIRST_VERSION)
+            }
+            _ => packs.version_of(name),
+        }
+    }
+
+    /// Every pack `name` builds on, through those it builds on in turn (shared packs among them),
+    /// not itself.
+    pub fn under(&self, name: &str) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        let mut pending = vec![name.to_owned()];
+        while let Some(next) = pending.pop() {
+            for below in self.pack(&next).map(|p| p.builds_on.clone()).unwrap_or_default() {
+                if below != name && found.insert(below.clone()) {
+                    pending.push(below);
+                }
+            }
+        }
+        found
+    }
+
+    /// The files a scene finds with `loaded` packs loaded (and those they build on, and the base).
+    pub fn available(&self, loaded: &[String]) -> BTreeSet<String> {
         let mut names: BTreeSet<String> = loaded.iter().cloned().collect();
         for name in loaded {
-            names.extend(packs.under(name));
+            names.extend(self.under(name));
         }
         let mut files = self.base.clone();
         for pack in self.packs.iter().filter(|p| names.contains(&p.name)) {
@@ -220,7 +307,7 @@ pub fn game(project: &Path) -> Result<Game, CommandError> {
 /// scene it is in; what the start scene uses (but what the packs it lists hold), and every file of
 /// the game no named pack holds, with what those use; a named pack: its tagged files and what they
 /// use, less the base and the packs it builds on. A file two packs bring that neither builds on is
-/// in both.
+/// in both, or (as the project chooses, [`SharedFiles`]) once in a shared pack they build on.
 pub fn plan(project: &Path, packs: &Packs, game: &Game, start_packs: &[String]) -> Plan {
     let in_game = |file: &String| game.files.contains(file);
     // What each pack's tagged files bring.
@@ -271,10 +358,53 @@ pub fn plan(project: &Path, packs: &Packs, game: &Game, start_packs: &[String]) 
                 holds.retain(|f| !done.holds.contains(f));
             }
         }
-        plans.push(PackPlan { name: pack.name.clone(), builds_on: pack.builds_on.clone(), tagged: packs.tagged(&pack.name), holds });
+        plans.push(PackPlan { name: pack.name.clone(), builds_on: pack.builds_on.clone(), shared: false, tagged: packs.tagged(&pack.name), holds });
     }
     plans.sort_by_key(|p| packs.list.iter().position(|d| d.name == p.name));
+    if packs.shared_files == SharedFiles::SharedPack {
+        plans = shared_out(packs, plans);
+    }
     Plan { base, packs: plans, kept }
+}
+
+/// The name of the shared pack the packs `holders` build on: `Shared by A and B`, or (too long, or
+/// taken) `Shared N`.
+fn shared_name(packs: &Packs, holders: &[&str], taken: &BTreeSet<String>) -> String {
+    let free = |name: &str| packs.find(name).is_none() && !taken.iter().any(|t| t.eq_ignore_ascii_case(name));
+    let named = format!("Shared by {}", holders.join(" and "));
+    if named.chars().count() <= MAX_NAME && free(&named) {
+        return named;
+    }
+    (1..).map(|n| format!("Shared {n}")).find(|name| free(name)).unwrap_or_default()
+}
+
+/// The files several packs hold moved, once, into a shared pack for each set of packs sharing them,
+/// which those packs build on: what a pack can load stays the same, and each file is in one pack.
+/// The shared packs come first.
+fn shared_out(packs: &Packs, mut plans: Vec<PackPlan>) -> Vec<PackPlan> {
+    let mut groups: BTreeMap<Vec<usize>, BTreeSet<String>> = BTreeMap::new();
+    let every: BTreeSet<&String> = plans.iter().flat_map(|p| &p.holds).collect();
+    for file in every {
+        let holders: Vec<usize> = plans.iter().enumerate().filter(|(_, p)| p.holds.contains(file)).map(|(n, _)| n).collect();
+        if holders.len() > 1 {
+            groups.entry(holders).or_default().insert(file.clone());
+        }
+    }
+    let mut taken = BTreeSet::new();
+    let mut shared = Vec::with_capacity(groups.len());
+    for (holders, files) in groups {
+        let names: Vec<&str> = holders.iter().map(|n| plans[*n].name.as_str()).collect();
+        let name = shared_name(packs, &names, &taken);
+        taken.insert(name.clone());
+        shared.push((holders, PackPlan { name, builds_on: Vec::new(), shared: true, tagged: Vec::new(), holds: files }));
+    }
+    for (holders, pack) in &shared {
+        for n in holders {
+            plans[*n].holds.retain(|f| !pack.holds.contains(f));
+            plans[*n].builds_on.push(pack.name.clone());
+        }
+    }
+    shared.into_iter().map(|(_, pack)| pack).chain(plans).collect()
 }
 
 /// The open project's folder and its packs.
@@ -464,6 +594,28 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             run: of_command,
         },
         CommandSpec {
+            id: "pack.sharedFiles",
+            label: "Choose Where Shared Files Go",
+            menu: "",
+            shortcut: "",
+            params: "{mode: copy|sharedPack}: where the export puts a file that two packs hold and neither builds on: copy (into each of them; the default) or sharedPack (once, into a pack made for the packs sharing it, named Shared by A and B, which they build on and load with them). Written to the project file. Returns {packs}",
+            prompt: Prompt::None,
+            mutates: Mutates::No,
+            enabled: editable,
+            run: shared_files_command,
+        },
+        CommandSpec {
+            id: "pack.version",
+            label: "Set a Pack's Version",
+            menu: "",
+            shortcut: "",
+            params: "{name, version}: a content pack's version (Base for the base pack), a whole number from 1: each exported pack carries it with a hash of its contents, and a game refuses a pack older than the one it was exported with, or of that version with other contents, so raise it when a changed pack ships again (an update that replaces only that pack, project.export.pack). A shared pack takes the highest version of the packs building on it. Written to the project file. Returns {packs}",
+            prompt: Prompt::None,
+            mutates: Mutates::No,
+            enabled: editable,
+            run: version_command,
+        },
+        CommandSpec {
             id: "pack.check",
             label: "Check Packs",
             menu: "",
@@ -490,9 +642,23 @@ fn list_command(session: &mut Session, params: &Value) -> Result<Value, CommandE
     let listed: Vec<Value> = plan
         .packs
         .iter()
-        .map(|p| json!({ "name": p.name, "buildsOn": p.builds_on, "tagged": p.tagged, "files": p.holds, "bytes": bytes_of(&project, &p.holds) }))
+        .map(|p| {
+            json!({
+                "name": p.name,
+                "version": plan.version_of(&packs, &p.name),
+                "buildsOn": p.builds_on,
+                "shared": p.shared,
+                "tagged": p.tagged,
+                "files": p.holds,
+                "bytes": bytes_of(&project, &p.holds),
+            })
+        })
         .collect();
-    Ok(json!({ "base": { "files": plan.base, "bytes": bytes_of(&project, &plan.base) }, "packs": listed }))
+    Ok(json!({
+        "base": { "files": plan.base, "bytes": bytes_of(&project, &plan.base), "version": packs.base_version },
+        "packs": listed,
+        "sharedFiles": packs.shared_files,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -518,7 +684,7 @@ fn create_command(session: &mut Session, params: &Value) -> Result<Value, Comman
         for below in &p.builds_on {
             named(packs, below)?;
         }
-        packs.list.push(PackDef { name: p.name.clone(), builds_on: p.builds_on.clone() });
+        packs.list.push(PackDef { name: p.name.clone(), builds_on: p.builds_on.clone(), version: FIRST_VERSION });
         Ok(())
     })?;
     Ok(json!({ "packs": packs }))
@@ -616,6 +782,47 @@ fn builds_on_command(session: &mut Session, params: &Value) -> Result<Value, Com
         }
         if let Some(pack) = packs.list.iter_mut().find(|d| d.name == p.name) {
             pack.builds_on = below;
+        }
+        Ok(())
+    })?;
+    Ok(json!({ "packs": packs }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SharedFilesParams {
+    mode: SharedFiles,
+}
+
+fn shared_files_command(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: SharedFilesParams = parse(params)?;
+    let packs = change_packs(session, |packs| {
+        packs.shared_files = p.mode;
+        Ok(())
+    })?;
+    Ok(json!({ "packs": packs }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VersionParams {
+    name: String,
+    version: u32,
+}
+
+fn version_command(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: VersionParams = parse(params)?;
+    if !(FIRST_VERSION..=MAX_VERSION).contains(&p.version) {
+        return Err(CommandError::BadParams(format!("a pack's version is between {FIRST_VERSION} and {MAX_VERSION}")));
+    }
+    let packs = change_packs(session, |packs| {
+        if p.name == BASE {
+            packs.base_version = p.version;
+            return Ok(());
+        }
+        named(packs, &p.name)?;
+        if let Some(pack) = packs.list.iter_mut().find(|d| d.name == p.name) {
+            pack.version = p.version;
         }
         Ok(())
     })?;
@@ -833,9 +1040,9 @@ pub fn check(project: &Path, packs: &Packs) -> Result<Vec<Finding>, CommandError
         let loaded = loaded_with(project, &plan, scene);
         for name in &loaded {
             used.insert(name.clone());
-            used.extend(packs.under(name));
+            used.extend(plan.under(name));
         }
-        let available = plan.available(packs, &loaded);
+        let available = plan.available(&loaded);
         let walked = crate::uses::walk(project, std::slice::from_ref(scene), |_| true);
         for file in walked.files.iter().filter(|f| !available.contains(*f) && game.files.contains(*f)) {
             let holders: Vec<String> = plan.holding(file).into_iter().map(str::to_owned).collect();
@@ -884,8 +1091,15 @@ mod tests {
 
     fn packs(list: &[(&str, &[&str])]) -> Packs {
         Packs {
-            list: list.iter().map(|(name, below)| PackDef { name: (*name).to_owned(), builds_on: below.iter().map(|b| (*b).to_owned()).collect() }).collect(),
-            files: Default::default(),
+            list: list
+                .iter()
+                .map(|(name, below)| PackDef {
+                    name: (*name).to_owned(),
+                    builds_on: below.iter().map(|b| (*b).to_owned()).collect(),
+                    version: super::FIRST_VERSION,
+                })
+                .collect(),
+            ..Packs::default()
         }
     }
 
@@ -1295,6 +1509,164 @@ mod tests {
         assert_eq!(crate::pack::release_all(&game, &crate::pack::scene_holder("levels/two.bscene")), ["Characters"]);
         assert!(!bayleaf_core::files::is_file(&picture), "unloading takes its files away");
         crate::pack::withdraw();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+    /// Exports the open project as a game into `out` with a stand-in player program; returns the
+    /// export's result and the game's folder.
+    fn exported(
+        registry: &crate::CommandRegistry,
+        session: &mut crate::Session,
+        dir: &std::path::Path,
+        out: &std::path::Path,
+    ) -> (serde_json::Value, std::path::PathBuf) {
+        let _ = std::fs::remove_dir_all(out);
+        std::fs::create_dir_all(out).unwrap();
+        let player = out.join("player-program");
+        std::fs::write(&player, [b"the player".as_slice(), &crate::export::FORMATS].concat()).unwrap();
+        let result = registry.execute(session, "project.export", &serde_json::json!({"folder": out, "player": player})).unwrap();
+        (result, out.join(dir.file_name().unwrap()))
+    }
+
+    fn program_in(game: &std::path::Path) -> std::path::PathBuf {
+        game.join(format!("{}{}", game.file_name().unwrap().to_string_lossy(), std::env::consts::EXE_SUFFIX))
+    }
+
+    #[test]
+    fn files_two_packs_hold_go_once_into_a_shared_pack_when_the_project_chooses() {
+        use serde_json::json;
+        let _turn = SHELF_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (registry, mut session, dir) = project_with_a_character("shared");
+        let run = |session: &mut crate::Session, id: &str, params: serde_json::Value| registry.execute(session, id, &params);
+        // A picture that does not compress, so that holding it twice shows in the packs' size.
+        let noise: Vec<u8> = (0..20_000u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        std::fs::write(dir.join("chars/b.png"), noise).unwrap();
+        // Two levels in two packs, neither building on the other, both using the character.
+        std::fs::write(dir.join("levels/three.bscene"), r#"{"objects": [{"components": {"prefabInstance": {"path": "chars/b.bprefab"}}}]}"#).unwrap();
+        run(&mut session, "pack.create", json!({"name": "Forest"})).unwrap();
+        run(&mut session, "pack.create", json!({"name": "Castle"})).unwrap();
+        run(&mut session, "pack.tag", json!({"files": ["levels/two.bscene"], "pack": "Forest"})).unwrap();
+        run(&mut session, "pack.tag", json!({"files": ["levels/three.bscene"], "pack": "Castle"})).unwrap();
+
+        // Copied, as projects start: each pack holds the character, and the report says so.
+        let out = dir.with_extension("copied");
+        let (copied, game) = exported(&registry, &mut session, &dir, &out);
+        assert_eq!(copied["sharedFiles"], "copy", "{copied}");
+        let twice = copied["copied"].as_array().unwrap().iter().find(|c| c["path"] == "chars/b.png").cloned().unwrap_or_default();
+        assert_eq!(strings(&twice["packs"]), ["Forest", "Castle"], "{copied}");
+        let in_pack = |file: std::path::PathBuf| -> Vec<String> { crate::pack::table(&file).unwrap().unwrap().into_iter().map(|e| e.path).collect() };
+        assert!(in_pack(game.join("packs/Forest.pack")).contains(&"chars/b.png".to_owned()));
+        assert!(in_pack(game.join("packs/Castle.pack")).contains(&"chars/b.png".to_owned()));
+
+        // Once, in a shared pack both build on.
+        run(&mut session, "pack.sharedFiles", json!({"mode": "sharedPack"})).unwrap();
+        let listed = run(&mut session, "pack.list", json!({})).unwrap();
+        let shared_name = "Shared by Forest and Castle";
+        assert!(listed["packs"].as_array().unwrap().iter().any(|p| p["name"] == shared_name && p["shared"] == true), "{listed}");
+        assert_eq!(run(&mut session, "pack.check", json!({})).unwrap()["ready"], true, "each level still finds the character");
+        let out_shared = dir.with_extension("shared-out");
+        let (result, game) = exported(&registry, &mut session, &dir, &out_shared);
+        assert_eq!(result["sharedFiles"], "sharedPack");
+        assert!(result["copied"].as_array().unwrap().is_empty(), "nothing is copied: {result}");
+        let report = |name: &str| result["packs"].as_array().unwrap().iter().find(|p| p["name"] == name).cloned().unwrap_or_default();
+        assert_eq!(report(shared_name)["shared"], true, "{result}");
+        assert!(strings(&report("Forest")["buildsOn"]).contains(&shared_name.to_owned()), "{result}");
+        let shared_file = game.join(crate::pack::PACKS_FOLDER).join(format!("{shared_name}.pack"));
+        assert!(in_pack(shared_file).contains(&"chars/b.png".to_owned()));
+        assert!(!in_pack(game.join("packs/Forest.pack")).contains(&"chars/b.png".to_owned()), "held once");
+        let copied_size: u64 = copied["packs"].as_array().unwrap().iter().filter_map(|p| p["bytes"].as_u64()).sum();
+        let shared_size: u64 = result["packs"].as_array().unwrap().iter().filter_map(|p| p["bytes"].as_u64()).sum();
+        assert!(shared_size < copied_size, "the shared files take room once: {shared_size} against {copied_size}");
+
+        // The game loads the shared pack with the level that needs it.
+        let found = crate::export::packaged_game(&program_in(&game), None).unwrap();
+        let game = found.parent().unwrap().to_path_buf();
+        let newly = crate::pack::load_for_scene(&game, "levels/two.bscene").unwrap();
+        assert!(newly.contains(&"Forest".to_owned()) && newly.contains(&shared_name.to_owned()), "{newly:?}");
+        assert!(bayleaf_core::files::is_file(crate::uses::inside(&game, "chars/b.png")));
+        crate::pack::withdraw();
+        for folder in [&dir, &out, &out_shared] {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+
+    #[test]
+    fn a_pack_exported_later_is_found_and_one_that_does_not_match_is_refused() {
+        use serde_json::json;
+        let _turn = SHELF_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (registry, mut session, dir) = project_with_a_character("later");
+        let run = |session: &mut crate::Session, id: &str, params: serde_json::Value| registry.execute(session, id, &params);
+        run(&mut session, "pack.create", json!({"name": "Characters"})).unwrap();
+        run(&mut session, "pack.tag", json!({"files": ["levels/two.bscene"], "pack": "Characters"})).unwrap();
+        let out = dir.with_extension("later-out");
+        let (result, game) = exported(&registry, &mut session, &dir, &out);
+        let shipped = result["packs"].as_array().unwrap().iter().find(|p| p["name"] == "Characters").cloned().unwrap_or_default();
+        assert!(shipped["version"] == 1 && shipped["hash"].as_str().is_some_and(|h| h.len() == 64), "each pack carries a version and a hash: {shipped}");
+        let packs = game.join(crate::pack::PACKS_FOLDER);
+        let installed = |session: &mut crate::Session| run(session, "pack.installed", json!({"game": game})).unwrap();
+        let as_shipped = installed(&mut session);
+        assert!(as_shipped["refused"].as_array().unwrap().is_empty() && as_shipped["missing"].as_array().unwrap().is_empty(), "{as_shipped}");
+
+        // Extra content made after the game shipped: a new level in a pack of its own.
+        std::fs::write(dir.join("levels/bonus.bscene"), r#"{"objects": []}"#).unwrap();
+        run(&mut session, "pack.create", json!({"name": "Bonus"})).unwrap();
+        run(&mut session, "pack.tag", json!({"files": ["levels/bonus.bscene"], "pack": "Bonus"})).unwrap();
+        assert!(run(&mut session, "project.export.pack", json!({"pack": "Base", "folder": packs})).is_err(), "the base goes with the game");
+        let written = run(&mut session, "project.export.pack", json!({"pack": "Bonus", "folder": packs})).unwrap();
+        assert_eq!((written["replaced"].clone(), strings(&written["scenes"])), (json!(false), vec!["levels/bonus.bscene".to_owned()]), "{written}");
+        let found = installed(&mut session);
+        let bonus = found["packs"].as_array().unwrap().iter().find(|p| p["name"] == "Bonus").cloned().unwrap_or_default();
+        assert!(bonus["added"] == true && strings(&bonus["scenes"]) == ["levels/bonus.bscene"], "an added pack and its scenes are listed: {found}");
+
+        // The same pack again, unchanged: it matches the one the game has.
+        let again = run(&mut session, "project.export.pack", json!({"pack": "Characters", "folder": packs})).unwrap();
+        assert_eq!((again["hash"].clone(), again["replaced"].clone()), (shipped["hash"].clone(), json!(true)), "the same files give the same pack");
+        // Changed but not given a new version: refused, saying why.
+        std::fs::write(dir.join("chars/b.bmaterial"), r#"{"nodes": [{"values": {"image": "chars/b.png", "tint": 1}}]}"#).unwrap();
+        run(&mut session, "project.export.pack", json!({"pack": "Characters", "folder": packs})).unwrap();
+        let refused = installed(&mut session);
+        let reason = refused["refused"].as_array().unwrap().iter().find_map(|r| r["reason"].as_str().map(str::to_owned)).unwrap_or_default();
+        assert!(reason.contains("Characters.pack") && reason.contains("other contents"), "{refused}");
+        // The game refuses it too as it starts: the level it holds is not there.
+        let program = program_in(&game);
+        let opened = crate::export::packaged_game(&program, None).unwrap();
+        let running = opened.parent().unwrap().to_path_buf();
+        crate::pack::load_for_scene(&running, "levels/two.bscene").unwrap();
+        assert!(!bayleaf_core::files::is_file(crate::uses::inside(&running, "levels/two.bscene")));
+        let kept = run(&mut session, "pack.installed", json!({})).unwrap();
+        assert!(kept["refused"].as_array().unwrap().iter().any(|r| r["reason"].as_str() == Some(reason.as_str())), "{kept}");
+        crate::pack::withdraw();
+
+        // With a higher version it is an update of that pack alone.
+        run(&mut session, "pack.version", json!({"name": "Characters", "version": 2})).unwrap();
+        run(&mut session, "project.export.pack", json!({"pack": "Characters", "folder": packs})).unwrap();
+        let updated = installed(&mut session);
+        let characters = updated["packs"].as_array().unwrap().iter().find(|p| p["name"] == "Characters").cloned().unwrap_or_default();
+        assert!(characters["updated"] == true && characters["version"] == 2 && updated["refused"].as_array().unwrap().is_empty(), "{updated}");
+        let opened = crate::export::packaged_game(&program, None).unwrap();
+        let running = opened.parent().unwrap().to_path_buf();
+        assert_eq!(crate::pack::load_for_scene(&running, "levels/bonus.bscene").unwrap(), ["Bonus"], "the added level loads with its pack");
+        crate::pack::withdraw();
+
+        // A pack damaged after export: refused.
+        let bonus_file = packs.join("Bonus.pack");
+        let mut bytes = std::fs::read(&bonus_file).unwrap();
+        let described = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
+        bytes[20 + described + 8] ^= 0x20;
+        std::fs::write(&bonus_file, bytes).unwrap();
+        let damaged = installed(&mut session);
+        assert!(damaged["refused"].as_array().unwrap().iter().any(|r| r["reason"].as_str().is_some_and(|m| m.contains("changed after export"))), "{damaged}");
+
+        // Outside the roots: refused before anything is read or written.
+        let inside = dir.join("levels");
+        session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&inside), std::slice::from_ref(&inside)).unwrap()));
+        assert!(run(&mut session, "pack.installed", json!({"game": game})).is_err(), "the game is outside the read roots");
+        session.set_confinement(Some(crate::confine::Confinement::new(&[dir.clone(), out.clone()], std::slice::from_ref(&inside)).unwrap()));
+        assert!(run(&mut session, "project.export.pack", json!({"pack": "Bonus", "folder": packs})).is_err(), "the folder is outside the write roots");
+        assert!(run(&mut session, "pack.version", json!({"name": "Bonus", "version": 3})).is_err(), "the project file is outside the write roots");
+        assert!(run(&mut session, "pack.sharedFiles", json!({"mode": "sharedPack"})).is_err(), "the project file is outside the write roots");
+        session.set_confinement(None);
+        assert!(run(&mut session, "pack.version", json!({"name": "Bonus", "version": 0})).is_err(), "versions start at 1");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&out);
     }

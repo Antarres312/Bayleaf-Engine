@@ -6,7 +6,8 @@
 //! - `cargo xtask licences [--write]`: checks every dependency's licence against the craft-contrib
 //!   list and that NOTICE lists them all; `--write` writes NOTICE.
 //! - `cargo xtask web-player [--dev]`: builds the web player into `target/web-player` (see `web.rs`).
-//! - `cargo xtask serve <folder> [port]`: serves a game exported for the web, to try it.
+//! - `cargo xtask serve <folder> [port] [--whole]`: serves a game exported for the web, to try it, with
+//!   range requests (`serve.rs`); `--whole` without them, to try the web player's fallback.
 //! - `cargo xtask players [--release]`: builds the players for a 2D game and a 3D game, with only
 //!   their modules, beside the editor (`target/debug` or `target/release`), where export picks the
 //!   smallest that holds a project's modules.
@@ -15,6 +16,7 @@
 
 mod layers;
 mod licences;
+mod serve;
 mod web;
 
 use std::path::{Path, PathBuf};
@@ -33,11 +35,13 @@ fn main() -> anyhow::Result<()> {
         Some("players") => build_players(&workspace_root()?, std::env::args().any(|a| a == "--release")),
         Some("web-player") => web::build_player(&workspace_root()?, std::env::args().any(|a| a == "--dev")),
         Some("serve") => {
-            let folder = std::env::args().nth(2).context("usage: cargo xtask serve <folder> [port]")?;
-            let port = std::env::args().nth(3).map(|p| p.parse()).transpose().context("the port is a number")?.unwrap_or(8000);
-            web::serve(Path::new(&folder), port)
+            let given: Vec<String> = std::env::args().skip(2).filter(|a| a != "--whole").collect();
+            let folder = given.first().context("usage: cargo xtask serve <folder> [port] [--whole]")?;
+            let port = given.get(1).map(|p| p.parse()).transpose().context("the port is a number")?.unwrap_or(8000);
+            // Whole files only, as some servers send them: the web player then reads its pack whole.
+            if std::env::args().any(|a| a == "--whole") { web::serve(Path::new(folder), port) } else { serve::serve(Path::new(folder), port) }
         }
-        _ => bail!("usage: cargo xtask layers | scripts | plugins | licences [--write] | web-player | players [--release] | serve <folder> [port]"),
+        _ => bail!("usage: cargo xtask layers | scripts | plugins | licences [--write] | web-player | players [--release] | serve <folder> [port] [--whole]"),
     }
 }
 

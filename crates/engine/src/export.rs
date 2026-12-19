@@ -87,6 +87,17 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             run: export_command,
         },
         CommandSpec {
+            id: "project.export.pack",
+            label: "Export One Pack…",
+            menu: "",
+            shortcut: "",
+            params: "{pack, folder, platform?, mode?}: writes one content pack of the open project alone, as project.export writes it for that platform and mode (same defaults), to folder/<pack>.pack, replacing a file there: a pack installed after the game (extra content, in the game's packs folder beside its program), or an update that replaces only that pack (raise its version first, pack.version: a game refuses a pack older than the one it was exported with, or of that version with other contents). A shared pack (pack.sharedFiles) is exported by its name. Not for Base, which goes with the game, nor for the web, whose games do not look for packs added later; refused while pack.check finds an error. folder must be inside the write roots and outside the project. Returns {path, name, version, hash, bytes, files, scenes, buildsOn, shared, replaced}",
+            prompt: Prompt::None,
+            mutates: Mutates::No,
+            enabled: exportable,
+            run: export_pack_command,
+        },
+        CommandSpec {
             id: "project.export.check",
             label: "Check Export",
             menu: "",
@@ -488,16 +499,7 @@ pub fn run(job: &Job, report: &mut dyn FnMut(&Progress), stop: &AtomicBool) -> R
     let choice = scene_choice(project);
     let GameFiles { used: files, left, .. } = game_files(project, &choice)?;
     steps.go_on()?;
-    // Compile every visual script first, so a broken one stops the export before anything is written.
-    let visual: Vec<&PathBuf> = files.iter().filter(|f| f.extension().is_some_and(|e| e == bayleaf_script::VISUAL_EXTENSION)).collect();
-    let mut compiled = Vec::new();
-    for (n, relative) in visual.iter().enumerate() {
-        steps.at(Step::Compiling, n, visual.len(), &slashed(relative));
-        steps.go_on()?;
-        let bytes = bayleaf_script::module_bytes(&project.join(relative))
-            .map_err(|e| CommandError::Said(crate::msg!("{relative} does not compile: {e}", relative = relative.display(), e = e)))?;
-        compiled.push(((*relative).clone(), bytes));
-    }
+    let compiled = compiled_scripts(project, &files, &mut steps)?;
 
     // The game's files in packs: beside the program, or (native mode) built into it, where the
     // modules of the scripts built in are not needed. The web takes one pack.
@@ -509,17 +511,9 @@ pub fn run(job: &Job, report: &mut dyn FnMut(&Progress), stop: &AtomicBool) -> R
         // The plugins it runs isolated: their manifests and WebAssembly.
         packed.extend(crate::plugins::web::pack_files(plugins).map_err(CommandError::Failed)?);
     }
-    let (base, named) = if job.platform == Platform::Web { (packed, Vec::new()) } else { split_packs(project, packed)? };
-    let total = base.len() + named.iter().map(|(_, f)| f.len()).sum::<usize>();
-    let game = pack_step(&mut steps, &base, 0, total, crate::pack::PACK_FILE)?;
-    let mut named_bytes = Vec::new();
-    let mut offset = base.len();
-    for (pack_name, pack_files) in &named {
-        let file = format!("{pack_name}.{}", crate::pack::PACK_EXTENSION);
-        let bytes = pack_step(&mut steps, pack_files, offset, total, &file)?;
-        offset += pack_files.len();
-        named_bytes.push((file, bytes));
-    }
+    let split = if job.platform == Platform::Web { Split::whole(project, packed) } else { split_packs(project, packed)? };
+    let packed = packed_packs(&mut steps, project, &split)?;
+    let (game, named_bytes) = (&packed.base.0, &packed.named);
     steps.go_on()?;
 
     let mut lines = Vec::new();
@@ -545,7 +539,7 @@ pub fn run(job: &Job, report: &mut dyn FnMut(&Progress), stop: &AtomicBool) -> R
             // The player with what wasm-bindgen wrote beside it (its `snippets` folder).
             crate::web_export::copy_player(player, out).map_err(CommandError::Failed)?;
             let pack = out.join(crate::web_export::PACK_FILE);
-            std::fs::write(&pack, &game).map_err(|e| failed(&pack, e))?;
+            std::fs::write(&pack, game).map_err(|e| failed(&pack, e))?;
             if !plugins.notice.is_empty() {
                 // The plugins it holds, with their licences and their crates'.
                 crate::plugins::notice::write(out, &plugins.notice).map_err(CommandError::Failed)?;
@@ -554,7 +548,7 @@ pub fn run(job: &Job, report: &mut dyn FnMut(&Progress), stop: &AtomicBool) -> R
         }
         Target::Player { program: player, icon } => {
             steps.at(Step::Writing, 0, 0, "");
-            write_folder(out, &named_bytes)?;
+            write_folder(out, named_bytes)?;
             std::fs::copy(player, &program).map_err(|e| CommandError::Said(crate::msg!("cannot write {program}: {e}", program = program.display(), e = e)))?;
             if job.platform == Platform::Windows
                 && let Some(note) = give_icon(icon.as_deref(), &program)?
@@ -562,7 +556,7 @@ pub fn run(job: &Job, report: &mut dyn FnMut(&Progress), stop: &AtomicBool) -> R
                 lines.push(crate::ConsoleLine { level: crate::Level::Info, text: note, message: None });
             }
             let pack = out.join(crate::pack::PACK_FILE);
-            std::fs::write(&pack, &game).map_err(|e| CommandError::Said(crate::msg!("cannot write {pack}: {e}", pack = pack.display(), e = e)))?;
+            std::fs::write(&pack, game).map_err(|e| CommandError::Said(crate::msg!("cannot write {pack}: {e}", pack = pack.display(), e = e)))?;
             program
         }
         Target::Native { engine, folder, icon, modules, plugins } => {
@@ -571,7 +565,7 @@ pub fn run(job: &Job, report: &mut dyn FnMut(&Progress), stop: &AtomicBool) -> R
             // The program's icon: the game's, else the engine's logo.
             let icon = icon.as_deref().and_then(image_icon_data).or_else(|| image_icon_data(&engine.join("assets").join("brand").join("bayleaf-logo.png")));
             let plan =
-                crate::native_export::prepare(engine, project, crate::native_export::BuiltIn { scripts: &natives, plugins }, modules, folder, &program, &game)
+                crate::native_export::prepare(engine, project, crate::native_export::BuiltIn { scripts: &natives, plugins }, modules, folder, &program, game)
                     .map_err(CommandError::Failed)?;
             crate::native_export::set_icon(folder, icon.as_deref()).map_err(CommandError::Failed)?;
             let built = if job.wait {
@@ -586,7 +580,7 @@ pub fn run(job: &Job, report: &mut dyn FnMut(&Progress), stop: &AtomicBool) -> R
                 None
             };
             steps.at(Step::Writing, 0, 0, "");
-            write_folder(out, &named_bytes)?;
+            write_folder(out, named_bytes)?;
             if !plugins.is_empty() {
                 // The plugins built in, with their licences and their crates'.
                 crate::plugins::notice::write(out, plugins).map_err(CommandError::Failed)?;
@@ -635,11 +629,12 @@ pub fn run(job: &Job, report: &mut dyn FnMut(&Progress), stop: &AtomicBool) -> R
         });
     }
     // Every pack, largest first.
-    let mut packs_report = vec![pack_report(crate::packs::BASE, crate::pack::PACK_FILE, game.len(), &base)];
-    for ((pack_name, pack_files), (file, packed)) in named.iter().zip(&named_bytes) {
-        packs_report.push(pack_report(pack_name, &format!("{}/{file}", crate::pack::PACKS_FOLDER), packed.len(), pack_files));
+    let mut packs_report = vec![pack_report(crate::pack::PACK_FILE, game.len(), &split.base, &packed.base.1)];
+    for ((pack, (file, bytes)), meta) in split.named.iter().zip(named_bytes).zip(&packed.metas) {
+        packs_report.push(pack_report(&format!("{}/{file}", crate::pack::PACKS_FOLDER), bytes.len(), &pack.files, meta));
     }
     packs_report.sort_by(|a, b| b["bytes"].as_u64().cmp(&a["bytes"].as_u64()));
+    let copied: Vec<Value> = split.copied.iter().map(|(path, packs)| json!({ "path": path, "packs": packs })).collect();
     let said = crate::msg!(
         "Exported {name} to {out}: {files} files, {compiled} visual scripts compiled.",
         name = name,
@@ -658,6 +653,8 @@ pub fn run(job: &Job, report: &mut dyn FnMut(&Progress), stop: &AtomicBool) -> R
             "native": if native { natives.iter().map(|s| s.module.clone()).collect::<Vec<_>>() } else { Vec::new() },
             "build": pending,
             "packs": packs_report,
+            "sharedFiles": split.shared_files,
+            "copied": copied,
             "bytes": bytes,
             "warnings": job.warnings,
         }),
@@ -665,17 +662,94 @@ pub fn run(job: &Job, report: &mut dyn FnMut(&Progress), stop: &AtomicBool) -> R
     })
 }
 
-/// Packs `files`, reporting them as files `offset..` of the `total` the export packs, unless it is
-/// asked to stop.
-fn pack_step(steps: &mut Steps<'_>, files: &[(String, Vec<u8>)], offset: usize, total: usize, file: &str) -> Result<Vec<u8>, CommandError> {
-    let packed = crate::pack::pack_reporting(files, &mut |n| {
+/// Every visual script of the game compiled, first, so a broken one stops the export before
+/// anything is written.
+fn compiled_scripts(project: &Path, files: &[PathBuf], steps: &mut Steps<'_>) -> Result<Vec<(PathBuf, Vec<u8>)>, CommandError> {
+    let visual: Vec<&PathBuf> = files.iter().filter(|f| f.extension().is_some_and(|e| e == bayleaf_script::VISUAL_EXTENSION)).collect();
+    let mut compiled = Vec::new();
+    for (n, relative) in visual.iter().enumerate() {
+        steps.at(Step::Compiling, n, visual.len(), &slashed(relative));
+        steps.go_on()?;
+        let bytes = bayleaf_script::module_bytes(&project.join(relative))
+            .map_err(|e| CommandError::Said(crate::msg!("{relative} does not compile: {e}", relative = relative.display(), e = e)))?;
+        compiled.push(((*relative).clone(), bytes));
+    }
+    Ok(compiled)
+}
+
+/// Packs `files` as the pack `meta` says, reporting them as files `offset..` of the `total` the
+/// export packs, unless it is asked to stop; returns the pack and its meta with its hash.
+fn pack_step(
+    steps: &mut Steps<'_>,
+    meta: &crate::pack::Meta,
+    files: &[(String, Vec<u8>)],
+    offset: usize,
+    total: usize,
+    file: &str,
+) -> Result<(Vec<u8>, crate::pack::Meta), CommandError> {
+    let packed = crate::pack::pack_with(meta, files, &mut |n| {
         steps.at(Step::Packing, offset + n, total, file);
         !steps.stopped()
     });
     packed.ok_or_else(stopped)
 }
 
-/// Makes the game's folder `out` and writes the named packs (file name and bytes) in its packs folder.
+/// The game's packs written: the base (its bytes and what it says of itself) and each named pack's
+/// file name and bytes, with what each says of itself.
+struct Packed {
+    base: (Vec<u8>, crate::pack::Meta),
+    named: Vec<(String, Vec<u8>)>,
+    metas: Vec<crate::pack::Meta>,
+}
+
+/// Packs the named packs, then the base, which lists them with their versions and hashes.
+fn packed_packs(steps: &mut Steps<'_>, project: &Path, split: &Split) -> Result<Packed, CommandError> {
+    let total = split.base.len() + split.named.iter().map(|p| p.files.len()).sum::<usize>();
+    let game = game_name(project);
+    let (mut named, mut metas, mut listed) = (Vec::new(), Vec::new(), Vec::new());
+    let mut offset = 0;
+    for pack in &split.named {
+        let file = format!("{}.{}", pack.name, crate::pack::PACK_EXTENSION);
+        let meta = crate::pack::Meta {
+            name: pack.name.clone(),
+            version: pack.version,
+            game: game.clone(),
+            builds_on: pack.builds_on.clone(),
+            scenes: scenes_of(&pack.files),
+            shared: pack.shared,
+            ..crate::pack::Meta::default()
+        };
+        let (bytes, meta) = pack_step(steps, &meta, &pack.files, offset, total, &file)?;
+        offset += pack.files.len();
+        listed.push(crate::pack::Listed { name: meta.name.clone(), version: meta.version, hash: meta.hash.clone() });
+        named.push((file, bytes));
+        metas.push(meta);
+    }
+    let meta = crate::pack::Meta {
+        name: crate::packs::BASE.to_owned(),
+        version: split.base_version,
+        game,
+        scenes: scenes_of(&split.base),
+        packs: listed,
+        ..crate::pack::Meta::default()
+    };
+    let base = pack_step(steps, &meta, &split.base, offset, total, crate::pack::PACK_FILE)?;
+    Ok(Packed { base, named, metas })
+}
+
+/// The scenes among a pack's files.
+fn scenes_of(files: &[(String, Vec<u8>)]) -> Vec<String> {
+    let extension = format!(".{}", bayleaf_scene::doc::EXTENSION);
+    files.iter().filter(|(path, _)| path.ends_with(&extension)).map(|(path, _)| path.clone()).collect()
+}
+
+/// The game's name, as its project file gives it: what every pack of the game says it belongs to.
+fn game_name(project: &Path) -> String {
+    crate::project_cmds::project_file_in(project).and_then(|f| crate::project_cmds::ProjectFile::read(&f).ok()).map(|p| p.name).unwrap_or_default()
+}
+
+/// Makes the game's folder `out` and writes the named packs (file name and bytes) in its packs
+/// folder.
 fn write_folder(out: &Path, named: &[(String, Vec<u8>)]) -> Result<(), CommandError> {
     std::fs::create_dir_all(out).map_err(|e| CommandError::Said(crate::msg!("cannot make {out}: {e}", out = out.display(), e = e)))?;
     if named.is_empty() {
@@ -710,38 +784,91 @@ fn folder_size(dir: &Path) -> u64 {
 type Files = Vec<(String, Vec<u8>)>;
 
 /// The game's files split into its packs: the base pack's, and each named pack's (a file two packs
-/// hold that neither builds on goes into both). Every file in the base when the project names no pack.
-type Split = (Files, Vec<(String, Files)>);
+/// hold that neither builds on goes into both, or once into a shared pack, as the project chooses).
+/// Every file in the base when the project names no pack.
+struct Split {
+    base: Files,
+    base_version: u32,
+    named: Vec<NamedPack>,
+    shared_files: crate::packs::SharedFiles,
+    /// The files copied into more than one pack, with those packs.
+    copied: Vec<(String, Vec<String>)>,
+}
+
+/// One named pack's files, and what it says of itself.
+struct NamedPack {
+    name: String,
+    version: u32,
+    builds_on: Vec<String>,
+    shared: bool,
+    files: Files,
+}
+
+impl Split {
+    /// Every file in the base, as a game for the web and a project without packs have them.
+    fn whole(project: &Path, packed: Files) -> Self {
+        let packs = project_packs(project);
+        Split { base: packed, base_version: packs.base_version, named: Vec::new(), shared_files: packs.shared_files, copied: Vec::new() }
+    }
+}
+
+/// The packs of the project in `project`, as its file has them.
+fn project_packs(project: &Path) -> crate::packs::Packs {
+    crate::project_cmds::project_file_in(project).and_then(|f| crate::project_cmds::ProjectFile::read(&f).ok()).map(|p| p.packs).unwrap_or_default()
+}
 
 fn split_packs(project: &Path, packed: Files) -> Result<Split, CommandError> {
-    let packs =
-        crate::project_cmds::project_file_in(project).and_then(|f| crate::project_cmds::ProjectFile::read(&f).ok()).map(|p| p.packs).unwrap_or_default();
+    let packs = project_packs(project);
     if packs.list.is_empty() {
-        return Ok((packed, Vec::new()));
+        return Ok(Split::whole(project, packed));
     }
     let game = crate::packs::game(project)?;
     let plan = crate::packs::plan(project, &packs, &game, &crate::packs::scene_packs(project, &game.start));
-    let mut named: Vec<(String, Files)> = plan.packs.iter().map(|p| (p.name.clone(), Vec::new())).collect();
+    let mut named: Vec<NamedPack> = plan
+        .packs
+        .iter()
+        .map(|p| NamedPack {
+            name: p.name.clone(),
+            version: plan.version_of(&packs, &p.name),
+            builds_on: p.builds_on.clone(),
+            shared: p.shared,
+            files: Vec::new(),
+        })
+        .collect();
     let mut base = Vec::new();
+    let mut copied = Vec::new();
     for (path, bytes) in packed {
         let holders: Vec<usize> = plan.packs.iter().enumerate().filter(|(_, p)| p.holds.contains(&path)).map(|(n, _)| n).collect();
         if plan.base.contains(&path) || holders.is_empty() {
             base.push((path, bytes));
             continue;
         }
+        if holders.len() > 1 {
+            copied.push((path.clone(), holders.iter().map(|n| named[*n].name.clone()).collect()));
+        }
         for n in holders {
-            named[n].1.push((path.clone(), bytes.clone()));
+            named[n].files.push((path.clone(), bytes.clone()));
         }
     }
-    Ok((base, named))
+    Ok(Split { base, base_version: packs.base_version, named, shared_files: packs.shared_files, copied })
 }
 
-/// What the export report says of one pack: its name, file and size, and its files, largest first.
-fn pack_report(name: &str, file: &str, bytes: usize, files: &[(String, Vec<u8>)]) -> Value {
+/// What the export report says of one pack: its name, file, size, version and hash, what it builds
+/// on, whether it is a shared pack, and its files, largest first.
+fn pack_report(file: &str, bytes: usize, files: &[(String, Vec<u8>)], meta: &crate::pack::Meta) -> Value {
     let mut listed: Vec<(&str, usize)> = files.iter().map(|(path, b)| (path.as_str(), b.len())).collect();
     listed.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     let listed: Vec<Value> = listed.into_iter().map(|(path, bytes)| json!({ "path": path, "bytes": bytes })).collect();
-    json!({ "name": name, "file": file, "bytes": bytes, "files": listed })
+    json!({
+        "name": meta.name,
+        "file": file,
+        "bytes": bytes,
+        "version": meta.version,
+        "hash": meta.hash,
+        "buildsOn": meta.builds_on,
+        "shared": meta.shared,
+        "files": listed,
+    })
 }
 
 /// The game's files for its pack: visual scripts compiled, the project file saying how scripts run
@@ -1527,6 +1654,94 @@ pub fn check(session: &Session, platform: Platform, mode: ScriptMode, player: Op
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PackParams {
+    pack: String,
+    folder: PathBuf,
+    #[serde(default)]
+    platform: Option<Platform>,
+    #[serde(default)]
+    mode: Option<ScriptMode>,
+}
+
+fn export_pack_command(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    exportable(session).map_err(CommandError::Said)?;
+    let p: PackParams = parse(params)?;
+    if p.pack == crate::packs::BASE {
+        return Err(CommandError::BadParams(format!("{} goes with the game: export the game (project.export)", crate::packs::BASE)));
+    }
+    let platform = p.platform.unwrap_or_else(Platform::current);
+    if platform == Platform::Web {
+        return Err(CommandError::Said(crate::msg!("a game for the web does not look for packs added later: its files are one pack")));
+    }
+    let project = session.project_dir().map(Path::to_path_buf).ok_or_else(|| CommandError::Said(crate::msg!("open a project first")))?;
+    let project = session.allowed(&project, Access::Read)?;
+    let file = format!("{}.{}", p.pack, crate::pack::PACK_EXTENSION);
+    let out = session.allowed(&p.folder.join(&file), Access::Write)?;
+    if out.starts_with(&project) {
+        return Err(CommandError::Said(crate::msg!("write the pack outside its project folder")));
+    }
+    let packs = project_packs(&project);
+    if packs.list.is_empty() {
+        return Err(CommandError::Said(crate::msg!("the project has no packs: name one in Project Settings > Packs")));
+    }
+    let errors: Vec<String> =
+        crate::packs::check(&project, &packs)?.into_iter().filter(|f| f.severity == crate::packs::Severity::Error).map(|f| f.message).collect();
+    if !errors.is_empty() {
+        return Err(CommandError::Said(crate::msg!("the pack cannot be exported yet: {errors}", errors = errors.join(" "))));
+    }
+    let mode = p.mode.unwrap_or_else(|| chosen_mode(session, platform));
+
+    // The game's files as the export takes them, split into packs as it splits them, so the pack is
+    // the one a whole export would write.
+    let stop = AtomicBool::new(false);
+    let mut steps = Steps { report: &mut |_| {}, stop: &stop };
+    let choice = scene_choice(&project);
+    let GameFiles { used: files, .. } = game_files(&project, &choice)?;
+    let compiled = compiled_scripts(&project, &files, &mut steps)?;
+    let left_out: Vec<PathBuf> = if mode == ScriptMode::Native {
+        crate::native_export::sources(&project, &files).iter().map(|s| PathBuf::from(&s.module)).collect()
+    } else {
+        Vec::new()
+    };
+    let packed = packed_files(&project, &files, &compiled, (platform, mode, &choice.start), &left_out, &mut steps)?;
+    let split = split_packs(&project, packed)?;
+    let pack = split.named.iter().find(|n| n.name == p.pack).ok_or_else(|| {
+        let names: Vec<&str> = split.named.iter().map(|n| n.name.as_str()).collect();
+        CommandError::BadParams(format!("the project has no pack named {:?}; its packs are {}", p.pack, names.join(", ")))
+    })?;
+    let meta = crate::pack::Meta {
+        name: pack.name.clone(),
+        version: pack.version,
+        game: game_name(&project),
+        builds_on: pack.builds_on.clone(),
+        scenes: scenes_of(&pack.files),
+        shared: pack.shared,
+        ..crate::pack::Meta::default()
+    };
+    let (bytes, meta) = pack_step(&mut steps, &meta, &pack.files, 0, pack.files.len(), &file)?;
+    let replaced = out.is_file();
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| CommandError::Said(crate::msg!("cannot make {folder}: {e}", folder = parent.display(), e = e)))?;
+    }
+    std::fs::write(&out, &bytes).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = out.display(), e = e)))?;
+    let said = crate::msg!("Exported the pack {name} (version {version}) to {path}.", name = meta.name, version = meta.version, path = out.display());
+    session.say(crate::Level::Info, said);
+    Ok(json!({
+        "path": out,
+        "name": meta.name,
+        "version": meta.version,
+        "hash": meta.hash,
+        "bytes": bytes.len(),
+        "files": pack.files.len(),
+        "scenes": meta.scenes,
+        "buildsOn": meta.builds_on,
+        "shared": meta.shared,
+        "replaced": replaced,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CheckParams {
     #[serde(default)]
     platform: Option<Platform>,
@@ -1551,21 +1766,23 @@ pub fn packaged_game(program: &Path, embedded: Option<&[u8]>) -> Result<PathBuf,
     let dir = program.parent().ok_or("the program has no folder")?;
     let game = dir.join(GAME_FOLDER);
     let beside = dir.join(crate::pack::PACK_FILE);
+    let mut base = None;
     if let Some(bytes) = embedded {
         crate::pack::mount(&game, bytes)?;
+        base = crate::pack::meta_in(bytes)?;
     } else if beside.is_file() {
         // Its table of contents now, each file when the game asks for it.
         crate::pack::mount_file(&game, &beside)?;
+        base = crate::pack::open_file(&beside)?.and_then(|o| o.meta);
     }
     let project = crate::project_cmds::project_file_in(&game).ok_or_else(|| "no game was exported beside this program".to_owned())?;
-    // The named packs beside it, and those the start scene needs loaded before it is read.
+    // The packs beside it (exported with it and installed later), and those the start scene needs
+    // loaded before it is read.
     let folder = dir.join(crate::pack::PACKS_FOLDER);
     if folder.is_dir() {
         let file = crate::project_cmds::ProjectFile::read(&project).map_err(|e| e.to_string())?;
-        if !file.packs.list.is_empty() {
-            crate::pack::offer(&game, &folder, &file.packs)?;
-            crate::pack::load_for_scene(&game, &file.main_scene)?;
-        }
+        crate::pack::offer(&game, &folder, &file.packs, base.as_ref())?;
+        crate::pack::load_for_scene(&game, &file.main_scene)?;
     }
     Ok(project)
 }

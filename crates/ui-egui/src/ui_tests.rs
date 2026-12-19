@@ -6530,6 +6530,33 @@ fn tags_of(harness: &mut Harness<'static, Editor>, file: &str) -> serde_json::Va
 }
 
 #[test]
+fn where_files_two_packs_hold_go_and_a_packs_version_are_chosen_in_project_settings() {
+    let (mut harness, dir) = packs_harness("shared", &["Forest", "Caves"]);
+    open_pack_settings(&mut harness);
+    let shared = "Put it once into a shared pack: where a file two packs hold goes";
+    harness.get_by_label(shared).click();
+    harness.run_steps(2);
+    let list = harness.state_mut().dispatch("pack.list", &json!({}), None).unwrap();
+    assert_eq!(list["sharedFiles"], "sharedPack", "the choice went through pack.sharedFiles");
+    assert!(
+        egui_kittest::kittest::NodeT::accesskit_node(&harness.get_by_label(shared)).toggled().is_some_and(|t| t != egui::accesskit::Toggled::False),
+        "and shows as chosen"
+    );
+
+    // A pack's version, by keyboard: the field takes the keyboard and a step up raises it.
+    let version = "Version of the pack Forest, which the game checks a pack against: raise it when the changed pack ships again";
+    harness.get_by_label(version).focus();
+    harness.run();
+    assert!(harness.get_by_label(version).is_focused());
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run_steps(2);
+    let list = harness.state_mut().dispatch("pack.list", &json!({}), None).unwrap();
+    let forest = list["packs"].as_array().unwrap().iter().find(|p| p["name"] == "Forest").cloned().unwrap_or_default();
+    assert!(forest["version"].as_u64().is_some_and(|v| v > 1), "the version went through pack.version: {list}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn deleting_a_pack_asks_in_place_first_and_escape_or_cancel_keeps_it() {
     let (mut harness, dir) = packs_harness("delete", &["Forest"]);
     tag_with(&mut harness, "art/a.png", "Forest");

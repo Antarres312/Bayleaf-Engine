@@ -1,7 +1,9 @@
 //! A game exported for the web: a folder a web server (or a game site) serves as it is. It holds
 //! `index.html`, the web player (its WebAssembly module and the script the browser loads it with,
 //! both written by `cargo xtask web-player`) and `game.pack`: every file of the game in one file,
-//! which the player reads into memory before the game starts, since a browser has no file system.
+//! which the player reads by range requests (its table of contents first, then each file when the
+//! game asks for it), or whole from a server that does not answer them, since a browser has no file
+//! system.
 
 use std::path::{Path, PathBuf};
 

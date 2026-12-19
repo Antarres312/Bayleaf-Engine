@@ -41,9 +41,11 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// turned off or drawn at another size (`settings.graphics.sceneReflections` and
 /// `sceneReflectionSize`, each written only when not as it starts); version 28 how much memory the
 /// playing game keeps of images, models and sounds no longer used (`settings.game.memory`); version
-/// 29 a plugin granted the network, with the hosts its requests may go to (`network`, `hosts`).
+/// 29 a plugin granted the network, with the hosts its requests may go to (`network`, `hosts`);
+/// version 30 where files several packs hold go (`packs.sharedFiles`) and each pack's version
+/// (`packs.list[].version`, `packs.baseVersion`), written only when not as they start.
 /// Older files still open; opening one moves its actions and writes the shapes' files it lacks.
-pub(crate) const PROJECT_VERSION: u32 = 29;
+pub(crate) const PROJECT_VERSION: u32 = 30;
 /// The first project version whose projects hold the basic shapes' files.
 const SHAPES_SINCE: u32 = 20;
 /// The modules a list written before they existed gains, as what they hold was always on then:

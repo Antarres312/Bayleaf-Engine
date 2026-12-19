@@ -68,6 +68,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"from": "../../etc", "rate": -1, "pivot": [1e30, 0], "pixelsPerUnit": 0, "viewWidth": f64::NAN}),
         json!({"id": real, "name": 5, "value": {"x": 1}, "succeeded": "yes"}),
         json!({"name": "../../etc", "to": "", "files": ["../../outside.png"], "pack": 7, "packs": [1], "tagged": "no"}),
+        json!({"name": "Base", "version": 0, "mode": "sideways", "pack": "Base", "folder": "../../outside", "game": "../../nowhere"}),
+        json!({"name": "Nowhere", "version": u64::MAX, "mode": 7, "pack": "../../etc", "folder": [], "game": 3}),
         json!({"path": "../../outside", "color": "chartreuse", "badge": 7}),
         json!({"path": "C:/Windows", "color": "red", "badge": "star"}),
         json!({"base": "a<b:c", "type": "../../etc", "node": u32::MAX, "object": u64::MAX, "function": "\u{0}"}),

@@ -325,7 +325,7 @@ project files it writes inside the write roots, or it refuses before copying any
 bytes to tell which system a program is for), since this computer cannot build one. A desktop player program carries the newest project and scene versions it reads, and the check refuses one that reads older versions than the editor writes, or that carries none (built before players said so): such a player would close as the game starts. A player that cannot open its game shows why in its window. For `web` the folder holds `index.html`, the web player
 (`bayleaf_player.js` and `bayleaf_player_bg.wasm`, copied from `player`, a folder, by default the
 one `cargo xtask web-player` built) and `game.pack`, the game's files in one file, which the web
-player reads into memory when the page loads; saved values are kept in the browser's storage. A web game's plugins run as in the editor (`docs/plugins.md`, "Web games"): isolated ones from `game.pack`, built-in ones compiled into a web player of the game's own, kept per set of plugins. The check's `webPlayer` says whether that player must be built first and why (`needed`, `reasons`, `cannotBuild`); `project.export` refuses until `build: true` asks for the build (many minutes the first time: ask the person first), and its result's `plugins` says which plugins went and whether the player was built or `kept`. The page keeps a hidden copy of the game's interface beside the canvas, so screen readers read its text and controls and the one with focus. A Windows game's program file shows the game's icon (`settings.game.icon`): the export writes it over the player's own, which needs a player built with the Microsoft linker. A Linux game also gets `<game>.desktop`, its icon as `icon.png`, and `install.sh`, which
+player reads by range requests (its table of contents as the page loads, each file when the game asks for it); saved values are kept in the browser's storage. A web game's plugins run as in the editor (`docs/plugins.md`, "Web games"): isolated ones from `game.pack`, built-in ones compiled into a web player of the game's own, kept per set of plugins. The check's `webPlayer` says whether that player must be built first and why (`needed`, `reasons`, `cannotBuild`); `project.export` refuses until `build: true` asks for the build (many minutes the first time: ask the person first), and its result's `plugins` says which plugins went and whether the player was built or `kept`. The page keeps a hidden copy of the game's interface beside the canvas, so screen readers read its text and controls and the one with focus. A Windows game's program file shows the game's icon (`settings.game.icon`): the export writes it over the player's own, which needs a player built with the Microsoft linker. A Linux game also gets `<game>.desktop`, its icon as `icon.png`, and `install.sh`, which
 makes the program runnable (a copy made on Windows loses that) and adds the game to the applications
 menu. `compiled` needs a desktop system and `native` the engine's source and cargo (and this
 computer's system), and the check says when they are missing. In native mode
@@ -338,6 +338,34 @@ everything, paths included, and writes nothing), then `export::run` on a thread 
 tells a callback each step (`gathering`, `compiling`, `reading`, `sheets`, `packing`, `writing`,
 `building`) with the parts done and in all, and stops when its flag is set, except while it writes the
 game's folder (`Step::can_stop`); stopped, it has written nothing there.
+
+Content packs (`pack.*`, Project Settings > Packs) export each to its own file in the game's `packs`
+folder beside `game.pack`. Every pack says what it is (its name, version, the game it belongs to,
+the packs it builds on and its scenes) and carries a SHA-256 hash of each file and of its table of
+contents; the base pack also lists the packs exported with it. The export result's `packs` gives
+each pack's `name`, `file`, `bytes`, `version`, `hash`, `buildsOn`, `shared` and its files, largest
+first, with `sharedFiles` and `copied` (the files copied into more than one pack, with those packs).
+`pack.sharedFiles` (`{mode: copy|sharedPack}`) chooses where a file goes that two packs hold and
+neither builds on: into each (`copy`, as projects start) or once into a shared pack made for the
+packs sharing it (`Shared by A and B`), which they build on and load with them; `pack.list` shows
+the shared packs (`shared: true`), and Play with Packs as Exported offers them too. `pack.version`
+(`{name, version}`, `Base` for the base pack) sets a pack's version, a whole number from 1; a shared
+pack takes the highest version of the packs building on it. `project.export.pack` (`{pack, folder, platform?, mode?}`) writes one pack alone, as the
+export writes it, to `folder/<pack>.pack` (inside the write roots and outside the project, replacing
+a file there; `replaced` says so): extra content installed after the game, or an update that replaces
+only that pack. A game looks in its `packs` folder as it starts and opens the packs exported with it,
+packs added later and newer versions of single packs; it refuses a pack damaged or changed after
+export (its contents do not match its hash), one of another game, one older than the version the
+game was exported with, one of that version with other contents (raise the version of a changed pack
+before it ships again), and one that builds on a pack it does not have, and says why in its console.
+`pack.installed` returns what a running game found (`{supported, folder, packs: [{name, file, version,
+hash, buildsOn, scenes, added, updated, shared}], refused: [{file, reason}], missing}`), and with
+`game` (an exported game's folder or program, inside the read roots) checks that folder's packs as
+its game would, without running it. A game in a browser reads its one pack by range requests (the
+table of contents as the page loads, then each file when the game asks for it; a server that does not
+answer them sends the whole pack, and the page says so) and does not look for packs added later
+(`pack.installed` answers `supported: false`). `cargo xtask serve <folder>` answers range requests;
+`--whole` serves whole files only, to try that.
 
 `scene.settings` returns the open scene's own settings (`{lighting}`) and `scene.settings.set`
 (`{lighting?}`) changes them, as an undo step. A lighting asset (`.blight`) holds a scene's sky,

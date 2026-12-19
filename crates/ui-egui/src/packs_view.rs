@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use bayleaf_engine::packs::{BASE, Finding, Packs, Plan, Severity};
+use bayleaf_engine::packs::{BASE, Finding, Packs, Plan, Severity, SharedFiles};
 use serde_json::{Value, json};
 
 use crate::Editor;
@@ -175,7 +175,10 @@ pub(crate) fn settings_section(editor: &mut Editor, ui: &mut egui::Ui, t: &theme
                 ui.add(egui::Label::new(egui::RichText::new(cannot_work_out(problem)).color(t.warning)).wrap());
             } else {
                 let base_files = cache.plan.base.len() as u64;
-                ui.label(egui::RichText::new(tf("{base}: always loaded, {files}", &[("base", tl(BASE)), ("files", &files_count(base_files))])).color(t.text_muted));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(tf("{base}: always loaded, {files}", &[("base", tl(BASE)), ("files", &files_count(base_files))])).color(t.text_muted));
+                    version_field(ui, t, BASE, cache.packs.base_version, &mut changes);
+                });
             }
             for pack in &cache.packs.list {
                 ui.add_space(theme::GAP);
@@ -183,6 +186,10 @@ pub(crate) fn settings_section(editor: &mut Editor, ui: &mut egui::Ui, t: &theme
             }
             ui.add_space(theme::GAP);
             new_pack_row(ui, &mut changes);
+            if cache.packs.list.len() > 1 {
+                ui.add_space(theme::GAP);
+                shared_files_row(ui, t, cache, &mut changes);
+            }
         });
     ui.add_space(theme::SECTION_GAP);
     if cache.any() {
@@ -282,7 +289,10 @@ fn pack_row(ui: &mut egui::Ui, t: &theme::Tokens, cache: &PackCache, name: &str,
         } else {
             tf("{files} tagged, {held} held", &[("files", &files_count(tagged)), ("held", &files_count(holds))])
         };
-        ui.label(egui::RichText::new(held).small().color(t.text_muted));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(held).small().color(t.text_muted));
+            version_field(ui, t, name, cache.packs.version_of(name), changes);
+        });
         let others: Vec<&str> = cache.packs.list.iter().map(|p| p.name.as_str()).filter(|n| *n != name).collect();
         if !others.is_empty() {
             let below = cache.packs.find(name).map(|p| p.builds_on.clone()).unwrap_or_default();
@@ -305,6 +315,55 @@ fn pack_row(ui: &mut egui::Ui, t: &theme::Tokens, cache: &PackCache, name: &str,
             });
         }
     });
+}
+
+/// A pack's version: a number from 1 the game checks a pack against, to be raised when a changed pack
+/// ships again. A drag counts once it ends, typing once the field is left.
+fn version_field(ui: &mut egui::Ui, t: &theme::Tokens, name: &str, version: u32, changes: &mut Vec<Change>) {
+    let id = ui.make_persistent_id(("pack version", name));
+    let mut value = ui.data(|d| d.get_temp::<u32>(id)).unwrap_or(version);
+    ui.label(egui::RichText::new(tl("Version")).small().color(t.text_muted));
+    let response = ui.add(egui::DragValue::new(&mut value).range(bayleaf_engine::packs::FIRST_VERSION..=bayleaf_engine::packs::MAX_VERSION).speed(1.0));
+    let spoken = tf("Version of the pack {name}, which the game checks a pack against: raise it when the changed pack ships again", &[("name", name)]);
+    ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(spoken));
+    let settled = response.drag_stopped() || (response.changed() && !response.dragged());
+    if settled && value != version {
+        changes.push(("pack.version", json!({ "name": name, "version": value })));
+    }
+    if response.dragged() || response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, value));
+    } else {
+        ui.data_mut(|d| d.remove::<u32>(id));
+    }
+}
+
+/// Where a file goes that two packs hold and neither builds on: copied into each, or once into a
+/// shared pack they build on; and the shared packs that makes.
+fn shared_files_row(ui: &mut egui::Ui, t: &theme::Tokens, cache: &PackCache, changes: &mut Vec<Change>) {
+    ui.label(egui::RichText::new(tl("A file two packs hold that neither builds on")).color(t.text_muted));
+    let now = cache.packs.shared_files;
+    let choices = [
+        (SharedFiles::Copy, "copy", tl("Copy it into each pack"), tl("Each pack loads with nothing more; the file takes room in each")),
+        (
+            SharedFiles::SharedPack,
+            "sharedPack",
+            tl("Put it once into a shared pack"),
+            tl("A pack made for the packs sharing files, which they build on and load with them"),
+        ),
+    ];
+    for (choice, mode, label, about) in choices {
+        let response = ui.radio(now == choice, label).on_hover_text(about);
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(tf("{choice}: where a file two packs hold goes", &[("choice", label)])));
+        if response.clicked() && now != choice {
+            changes.push(("pack.sharedFiles", json!({ "mode": mode })));
+        }
+    }
+    if now == SharedFiles::SharedPack && cache.problem.is_none() {
+        for pack in cache.plan.packs.iter().filter(|p| p.shared) {
+            let line = tf("{pack}: {files}, made by the export", &[("pack", &pack.name), ("files", &files_count(pack.holds.len() as u64))]);
+            ui.label(egui::RichText::new(line).small().color(t.text_muted));
+        }
+    }
 }
 
 /// Asks in place before a pack is deleted, as that cannot be undone: what it changes, a button that

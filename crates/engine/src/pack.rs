@@ -4,9 +4,15 @@
 //! (`crate::packs`) each named pack is a file of its own in `packs/`. A pack starts with a table of
 //! contents (each file's path, size and place) and holds each file compressed on its own, so the
 //! player reads a pack's table when it opens it and then each file when the game asks for it, never
-//! the whole pack (`mount_file`); a pack in memory (built into the program, or fetched by a browser)
-//! is read the same way from memory. Packs written before (`BLPACK1`) are read whole. It is not
-//! encryption: the pack's format is plain.
+//! the whole pack (`mount_file`); a pack in memory (built into the program) is read the same way
+//! from memory, and a browser reads each part by a range request (`mount_by_parts`).
+//!
+//! Since the third version (`BLPACK3`) a pack also says what it is ([`Meta`]: its name, version,
+//! game, the packs it builds on and its scenes) and carries hashes: each file's (SHA-256 of its bytes
+//! as kept), checked when the file is read, and the pack's, of its table of contents with those,
+//! checked when the pack is opened, so a pack damaged or changed after export is refused, saying
+//! why. Packs written before (`BLPACK2`, and `BLPACK1`, read whole) still read, without the checks.
+//! It is not encryption: the pack's format is plain.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -14,15 +20,24 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
 /// The base pack's file name, beside the game's program or `index.html`.
 pub const PACK_FILE: &str = "game.pack";
-/// The folder beside the program that holds the named packs, each `<name>.pack`.
+/// The folder beside the program that holds the named packs, each `<name>.pack`, and the packs
+/// installed later.
 pub const PACKS_FOLDER: &str = "packs";
 /// A pack file's extension.
 pub const PACK_EXTENSION: &str = "pack";
+/// How many bytes start a pack: its version, then the length of its table of contents.
+pub const HEAD: u64 = 16;
 
 /// The first bytes of a pack, with its version.
-const MAGIC: &[u8; 8] = b"BLPACK2\n";
+const MAGIC: &[u8; 8] = b"BLPACK3\n";
+/// The second version: a table of contents and each file compressed on its own, without what the
+/// pack is nor hashes.
+const MAGIC_V2: &[u8; 8] = b"BLPACK2\n";
 /// The first bytes of a pack of the first version: a list of whole files, read whole.
 const MAGIC_V1: &[u8; 8] = b"BLPACK1\n";
 /// Most files and the longest path a pack holds.
@@ -30,9 +45,13 @@ pub const MAX_FILES: usize = 100_000;
 const MAX_PATH: usize = 1024;
 /// The largest table of contents read.
 const MAX_TABLE: u64 = 64 * 1024 * 1024;
+/// The largest description of a pack read.
+const MAX_META: usize = 16 * 1024 * 1024;
 /// How a file is kept in a pack.
 const STORED: u8 = 0;
 const DEFLATED: u8 = 1;
+/// The bytes of a SHA-256 hash.
+const HASH_BYTES: usize = 32;
 
 /// One file of a pack, as its table of contents says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +65,70 @@ pub struct Entry {
     /// Its size once read.
     pub size: u64,
     pub compressed: bool,
+    /// The SHA-256 of its bytes as kept in the pack; `None` in a pack written before hashes.
+    pub hash: Option<[u8; HASH_BYTES]>,
+}
+
+/// What a pack says of itself (from the third version on).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Meta {
+    /// The pack's name: `Base` (`crate::packs::BASE`) for the base pack.
+    pub name: String,
+    /// Its version, which the project raises when it ships the pack again changed (`pack.version`).
+    pub version: u32,
+    /// The name of the game it belongs to.
+    pub game: String,
+    /// The packs it builds on, loaded with it.
+    pub builds_on: Vec<String>,
+    /// The scenes it holds, relative to the game.
+    pub scenes: Vec<String>,
+    /// A pack the export made for files several packs hold, which they build on.
+    pub shared: bool,
+    /// The SHA-256 of its table of contents (each file's path, size, place and own hash), in hex.
+    pub hash: String,
+    /// The base pack only: the named packs exported with it.
+    pub packs: Vec<Listed>,
+}
+
+/// A named pack as the base pack lists it: the one exported with the game.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Listed {
+    pub name: String,
+    pub version: u32,
+    pub hash: String,
+}
+
+/// A pack's table of contents as read: what the pack says of itself, its files, the hash its table
+/// has, and where its files' bytes start.
+#[derive(Clone, Debug)]
+pub struct Opened {
+    /// `None` in a pack written before packs said what they are.
+    pub meta: Option<Meta>,
+    pub entries: Vec<Entry>,
+    /// The hash its table has, worked out as read; `None` before hashes.
+    pub hash: Option<String>,
+    /// Where the files' bytes start, from the pack's start.
+    pub data_start: u64,
+}
+
+impl Opened {
+    /// Refuses a pack whose table of contents does not have the hash the pack states: one damaged,
+    /// or changed after it was exported. A pack written without hashes passes.
+    pub fn checked(&self) -> Result<(), String> {
+        match (&self.meta, &self.hash) {
+            (Some(meta), Some(hash)) if !meta.hash.is_empty() && meta.hash != *hash => {
+                Err("it is damaged or was changed after export: its contents do not match its hash".to_owned())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Bytes as lowercase hexadecimal.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Writes the files (paths relative to the game, with `/`) into one pack: the table of contents,
@@ -57,29 +140,42 @@ pub fn pack(files: &[(String, Vec<u8>)]) -> Vec<u8> {
 /// [`pack`], telling `report` how many files are in before each next one; `None` when `report`
 /// says to stop.
 pub fn pack_reporting(files: &[(String, Vec<u8>)], report: &mut dyn FnMut(usize) -> bool) -> Option<Vec<u8>> {
-    let mut table = Vec::new();
+    pack_with(&Meta::default(), files, report).map(|(bytes, _)| bytes)
+}
+
+/// [`pack_reporting`] with what the pack says of itself, `meta`; returns the pack and its meta with
+/// the pack's hash filled in.
+pub fn pack_with(meta: &Meta, files: &[(String, Vec<u8>)], report: &mut dyn FnMut(usize) -> bool) -> Option<(Vec<u8>, Meta)> {
+    let mut entries = Vec::new();
     let mut data = Vec::new();
-    table.extend_from_slice(&(files.len() as u32).to_le_bytes());
+    entries.extend_from_slice(&(files.len() as u32).to_le_bytes());
     for (n, (path, bytes)) in files.iter().enumerate() {
         if !report(n) {
             return None;
         }
         let squeezed = miniz_oxide::deflate::compress_to_vec(bytes, 6);
         let (kept, method) = if squeezed.len() < bytes.len() { (squeezed.as_slice(), DEFLATED) } else { (bytes.as_slice(), STORED) };
-        table.extend_from_slice(&(path.len() as u32).to_le_bytes());
-        table.extend_from_slice(path.as_bytes());
-        table.extend_from_slice(&(data.len() as u64).to_le_bytes());
-        table.extend_from_slice(&(kept.len() as u64).to_le_bytes());
-        table.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-        table.push(method);
+        entries.extend_from_slice(&(path.len() as u32).to_le_bytes());
+        entries.extend_from_slice(path.as_bytes());
+        entries.extend_from_slice(&(data.len() as u64).to_le_bytes());
+        entries.extend_from_slice(&(kept.len() as u64).to_le_bytes());
+        entries.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        entries.push(method);
+        entries.extend_from_slice(&Sha256::digest(kept));
         data.extend_from_slice(kept);
     }
-    let mut out = Vec::with_capacity(MAGIC.len() + 8 + table.len() + data.len());
+    let mut meta = meta.clone();
+    meta.hash = hex(&Sha256::digest(&entries));
+    let described = serde_json::to_vec(&meta).ok()?;
+    let table_len = 4 + described.len() + entries.len();
+    let mut out = Vec::with_capacity(MAGIC.len() + 8 + table_len + data.len());
     out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&(table.len() as u64).to_le_bytes());
-    out.extend_from_slice(&table);
+    out.extend_from_slice(&(table_len as u64).to_le_bytes());
+    out.extend_from_slice(&(described.len() as u32).to_le_bytes());
+    out.extend_from_slice(&described);
+    out.extend_from_slice(&entries);
     out.extend_from_slice(&data);
-    Some(out)
+    Some((out, meta))
 }
 
 fn number(bytes: &[u8]) -> u64 {
@@ -107,8 +203,9 @@ fn take<'a>(rest: &mut &'a [u8], n: usize) -> Result<&'a [u8], String> {
     Ok(head)
 }
 
-/// The entries of a table of contents, checked to lie within `data` bytes after it.
-fn read_table(mut rest: &[u8], data: u64) -> Result<Vec<Entry>, String> {
+/// The entries of a table of contents (with each file's hash when `hashed`), checked to lie within
+/// `data` bytes after it.
+fn read_entries(mut rest: &[u8], data: u64, hashed: bool) -> Result<Vec<Entry>, String> {
     let count = number(take(&mut rest, 4)?) as usize;
     if count > MAX_FILES {
         return Err(format!("the game pack holds more than {MAX_FILES} files"));
@@ -129,13 +226,68 @@ fn read_table(mut rest: &[u8], data: u64) -> Result<Vec<Entry>, String> {
         if offset.checked_add(stored).is_none_or(|end| end > data) || (method == STORED && stored != size) {
             return Err(format!("the game pack's table puts {path} outside the pack"));
         }
-        entries.push(Entry { path, offset, stored, size, compressed: method == DEFLATED });
+        let hash = if hashed { take(&mut rest, HASH_BYTES)?.try_into().ok() } else { None };
+        entries.push(Entry { path, offset, stored, size, compressed: method == DEFLATED, hash });
     }
     Ok(entries)
 }
 
-/// A file's bytes as read from the pack, made whole again.
+/// What a pack's first bytes say: `None` for a first-version pack (read whole), else whether it is
+/// of the third version and how long its table of contents is.
+fn head(bytes: &[u8]) -> Result<Option<(bool, u64)>, String> {
+    if bytes.starts_with(MAGIC_V1) {
+        return Ok(None);
+    }
+    let third = bytes.starts_with(MAGIC);
+    if !third && !bytes.starts_with(MAGIC_V2) {
+        let newer = bytes.starts_with(b"BLPACK") && bytes.len() >= 8;
+        return Err(if newer {
+            "the game pack was written by a newer version of Bayleaf than this player".to_owned()
+        } else {
+            "this is not a Bayleaf game pack".to_owned()
+        });
+    }
+    if bytes.len() < HEAD as usize {
+        return Err("the game pack is cut short".to_owned());
+    }
+    let length = number(&bytes[8..16]);
+    if length > MAX_TABLE {
+        return Err("the game pack's table of contents is too large".to_owned());
+    }
+    Ok(Some((third, length)))
+}
+
+/// Where a pack's table of contents ends, from its first [`HEAD`] bytes: the bytes to read before
+/// its files. `None` for a first-version pack, which is read whole.
+pub fn table_end(first: &[u8]) -> Result<Option<u64>, String> {
+    head(first).map(|h| h.map(|(_, length)| HEAD + length))
+}
+
+/// The table of contents of a pack `total` bytes long, from its first bytes (at least up to
+/// [`table_end`]). Refuses a first-version pack, which has none.
+pub fn opened(first: &[u8], total: u64) -> Result<Opened, String> {
+    let (third, length) = head(first)?.ok_or("a first-version game pack has no table of contents")?;
+    let end = HEAD.checked_add(length).filter(|end| *end <= total && *end <= first.len() as u64).ok_or("the game pack's table of contents is cut short")?;
+    let table = &first[HEAD as usize..end as usize];
+    let data = total - end;
+    if !third {
+        return Ok(Opened { meta: None, entries: read_entries(table, data, false)?, hash: None, data_start: end });
+    }
+    let mut rest = table;
+    let described = number(take(&mut rest, 4)?) as usize;
+    if described > MAX_META {
+        return Err("the game pack's description is too large".to_owned());
+    }
+    let meta: Meta = serde_json::from_slice(take(&mut rest, described)?).map_err(|e| format!("the game pack's description cannot be read: {e}"))?;
+    let hash = hex(&Sha256::digest(rest));
+    Ok(Opened { meta: Some(meta), entries: read_entries(rest, data, true)?, hash: Some(hash), data_start: end })
+}
+
+/// A file's bytes as read from the pack, made whole again; refused when they do not match their hash.
 fn unpacked(entry: &Entry, stored: &[u8]) -> Result<Vec<u8>, String> {
+    if entry.hash.is_some_and(|hash| Sha256::digest(stored).as_slice() != hash) {
+        return Err(format!("{} in the game pack is damaged: it does not match its hash", entry.path));
+    }
     let size = usize::try_from(entry.size).map_err(|_| format!("{} is too large for this system", entry.path))?;
     if !entry.compressed {
         return Ok(stored.to_vec());
@@ -147,32 +299,37 @@ fn unpacked(entry: &Entry, stored: &[u8]) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// The files in a pack held in memory. Refuses a pack that is cut short, too large, or names a
-/// path outside the game (absolute, or with `..`).
-pub fn unpack(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
-    if let Some(rest) = bytes.strip_prefix(MAGIC_V1.as_slice()) {
-        return unpack_v1(rest);
+/// The table of contents of a pack held in memory, checked against its hash; `None` for a
+/// first-version pack.
+fn opened_in(bytes: &[u8]) -> Result<Option<Opened>, String> {
+    if head(bytes)?.is_none() {
+        return Ok(None);
     }
-    let (entries, data) = table_in(bytes)?;
-    entries
+    let opened = opened(bytes, bytes.len() as u64)?;
+    opened.checked().map_err(|e| format!("the game pack: {e}"))?;
+    Ok(Some(opened))
+}
+
+/// The files in a pack held in memory. Refuses a pack that is cut short, too large, names a path
+/// outside the game (absolute, or with `..`), or does not match its hashes.
+pub fn unpack(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let Some(opened) = opened_in(bytes)? else {
+        return unpack_v1(&bytes[MAGIC_V1.len()..]);
+    };
+    opened
+        .entries
         .iter()
         .map(|entry| {
-            let start = usize::try_from(entry.offset).map_err(|_| "the game pack is too large for this system".to_owned())?;
+            let start = usize::try_from(opened.data_start + entry.offset).map_err(|_| "the game pack is too large for this system".to_owned())?;
             let end = start + usize::try_from(entry.stored).map_err(|_| "the game pack is too large for this system".to_owned())?;
-            Ok((entry.path.clone(), unpacked(entry, &data[start..end])?))
+            Ok((entry.path.clone(), unpacked(entry, &bytes[start..end])?))
         })
         .collect()
 }
 
-/// The table of contents of a pack in memory and the bytes after it.
-fn table_in(bytes: &[u8]) -> Result<(Vec<Entry>, &[u8]), String> {
-    let mut rest = bytes.strip_prefix(MAGIC.as_slice()).ok_or("this is not a Bayleaf game pack (or one from another version)")?;
-    let length = number(take(&mut rest, 8)?);
-    if length > MAX_TABLE || length > rest.len() as u64 {
-        return Err("the game pack's table of contents is cut short or too large".to_owned());
-    }
-    let (table, data) = rest.split_at(length as usize);
-    Ok((read_table(table, data.len() as u64)?, data))
+/// What a pack held in memory says of itself; `None` for one written before packs said so.
+pub fn meta_in(bytes: &[u8]) -> Result<Option<Meta>, String> {
+    Ok(opened_in(bytes)?.and_then(|o| o.meta))
 }
 
 /// A first-version pack: whole files one after another.
@@ -200,64 +357,96 @@ fn inside(root: &Path, path: &str) -> PathBuf {
     path.split('/').fold(root.to_path_buf(), |at, part| at.join(part))
 }
 
+/// Reads `len` bytes of a pack from `at`, its place from the pack's start.
+pub type ReadAt = Arc<dyn Fn(u64, u64) -> std::io::Result<Vec<u8>> + Send + Sync>;
+
+/// Puts the files of an opened pack in the game's file store under `root`, each read by `read_at`
+/// and made whole when the game asks for it. Returns the paths mounted.
+fn mount_parts(root: &Path, opened: Opened, read_at: &ReadAt) -> Vec<PathBuf> {
+    let start = opened.data_start;
+    let mut mounted = Vec::with_capacity(opened.entries.len());
+    for entry in opened.entries {
+        let at = inside(root, &entry.path);
+        let (read_at, size) = (read_at.clone(), entry.size);
+        let read = move || -> std::io::Result<Vec<u8>> {
+            let stored = read_at(start + entry.offset, entry.stored)?;
+            if stored.len() as u64 != entry.stored {
+                return Err(damaged("the game pack is cut short"));
+            }
+            unpacked(&entry, &stored).map_err(damaged)
+        };
+        bayleaf_core::files::mount_part(&at, bayleaf_core::files::Part { len: size, read: Arc::new(read) });
+        mounted.push(at);
+    }
+    mounted
+}
+
 /// Puts the files of a pack held in memory in the game's file store under `root`, where the game
 /// reads them; returns how many. Each is made whole when the game asks for it.
 pub fn mount(root: &Path, bytes: &[u8]) -> Result<usize, String> {
-    if bytes.starts_with(MAGIC_V1) {
+    let Some(opened) = opened_in(bytes)? else {
         let files = unpack(bytes)?;
         let count = files.len();
         for (path, bytes) in files {
             bayleaf_core::files::mount(&inside(root, &path), bytes);
         }
         return Ok(count);
-    }
-    let (entries, data) = table_in(bytes)?;
-    let data: Arc<[u8]> = data.into();
-    for entry in &entries {
-        let (held, entry_read) = (data.clone(), entry.clone());
-        let read = move || -> std::io::Result<Vec<u8>> {
-            let start = entry_read.offset as usize;
-            let stored = held.get(start..start + entry_read.stored as usize).ok_or_else(|| damaged("the game pack is cut short"))?;
-            unpacked(&entry_read, stored).map_err(damaged)
-        };
-        bayleaf_core::files::mount_part(&inside(root, &entry.path), bayleaf_core::files::Part { len: entry.size, read: Arc::new(read) });
-    }
-    Ok(entries.len())
+    };
+    let held: Arc<[u8]> = bytes.into();
+    let read_at: ReadAt = Arc::new(move |at, len| {
+        let start = usize::try_from(at).map_err(|_| damaged("the game pack is too large for this system"))?;
+        let end = start.checked_add(usize::try_from(len).map_err(|_| damaged("the game pack is too large for this system"))?);
+        end.and_then(|end| held.get(start..end)).map(<[u8]>::to_vec).ok_or_else(|| damaged("the game pack is cut short"))
+    });
+    Ok(mount_parts(root, opened, &read_at).len())
+}
+
+/// Puts the files of a pack `total` bytes long in the game's file store under `root`, from its first
+/// bytes (up to [`table_end`]) and `read_at`, which reads any other part of it when the game asks for
+/// a file: how a browser reads a pack by range requests. Refuses a pack that does not match its
+/// hash. Returns the paths mounted and what the pack says of itself.
+pub fn mount_by_parts(root: &Path, first: &[u8], total: u64, read_at: ReadAt) -> Result<(Vec<PathBuf>, Option<Meta>), String> {
+    let opened = opened(first, total)?;
+    opened.checked().map_err(|e| format!("the game pack: {e}"))?;
+    let meta = opened.meta.clone();
+    Ok((mount_parts(root, opened, &read_at), meta))
 }
 
 fn damaged(message: impl Into<String>) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, message.into())
 }
 
-/// The table of contents of a pack file, read without the rest of it; `None` for a first-version
-/// pack, which has none.
-pub fn table(file: &Path) -> Result<Option<Vec<Entry>>, String> {
+/// The table of contents of a pack file and what it says of itself, read without the rest of it;
+/// `None` for a first-version pack, which has none. Not checked against its hash
+/// ([`Opened::checked`]).
+pub fn open_file(file: &Path) -> Result<Option<Opened>, String> {
     let shown = file.display();
     let mut handle = std::fs::File::open(file).map_err(|e| format!("cannot read {shown}: {e}"))?;
     let total = handle.metadata().map_err(|e| format!("cannot read {shown}: {e}"))?.len();
-    let mut head = [0u8; 16];
-    let got = handle.read(&mut head).map_err(|e| format!("cannot read {shown}: {e}"))?;
-    if got >= 8 && head[..8] == *MAGIC_V1 {
-        return Ok(None);
+    let mut first = vec![0u8; HEAD as usize];
+    let got = handle.read(&mut first).map_err(|e| format!("cannot read {shown}: {e}"))?;
+    first.truncate(got);
+    let Some(end) = table_end(&first).map_err(|e| format!("{shown}: {e}"))? else { return Ok(None) };
+    if end > total {
+        return Err(format!("{shown}: the table of contents is cut short"));
     }
-    if got < 16 || head[..8] != *MAGIC {
-        return Err(format!("{shown} is not a Bayleaf game pack (or one from another version)"));
-    }
-    let length = number(&head[8..16]);
-    if length > MAX_TABLE || 16 + length > total {
-        return Err(format!("{shown}: the table of contents is cut short or too large"));
-    }
-    handle.seek(SeekFrom::Start(16)).map_err(|e| format!("cannot read {shown}: {e}"))?;
-    let mut table = vec![0u8; length as usize];
-    handle.read_exact(&mut table).map_err(|e| format!("cannot read {shown}: {e}"))?;
-    read_table(&table, total - 16 - length).map(Some).map_err(|e| format!("{shown}: {e}"))
+    first.resize(end as usize, 0);
+    handle.seek(SeekFrom::Start(HEAD)).map_err(|e| format!("cannot read {shown}: {e}"))?;
+    handle.read_exact(&mut first[HEAD as usize..]).map_err(|e| format!("cannot read {shown}: {e}"))?;
+    opened(&first, total).map(Some).map_err(|e| format!("{shown}: {e}"))
+}
+
+/// The table of contents of a pack file, read without the rest of it; `None` for a first-version
+/// pack, which has none.
+pub fn table(file: &Path) -> Result<Option<Vec<Entry>>, String> {
+    Ok(open_file(file)?.map(|o| o.entries))
 }
 
 /// Puts the files of a pack file in the game's file store under `root`: its table of contents is
-/// read now, each file from its place in the pack when the game asks for it. A first-version pack
-/// is read whole. Returns the paths mounted.
+/// read now (and checked against the pack's hash), each file from its place in the pack when the
+/// game asks for it. A first-version pack is read whole. Returns the paths mounted.
 pub fn mount_file(root: &Path, file: &Path) -> Result<Vec<PathBuf>, String> {
-    let Some(entries) = table(file)? else {
+    let Some(opened) = open_file(file)? else {
         let bytes = std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
         let files = unpack(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
         return Ok(files
@@ -269,27 +458,32 @@ pub fn mount_file(root: &Path, file: &Path) -> Result<Vec<PathBuf>, String> {
             })
             .collect());
     };
-    let length = std::fs::File::open(file).and_then(|mut f| {
-        let mut head = [0u8; 16];
-        f.read_exact(&mut head).map(|()| number(&head[8..16]))
-    });
-    let start = 16 + length.map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    opened.checked().map_err(|e| format!("{}: {e}", file.display()))?;
     let pack: Arc<Path> = file.into();
-    let mut mounted = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let at = inside(root, &entry.path);
-        let (pack, size) = (pack.clone(), entry.size);
-        let read = move || -> std::io::Result<Vec<u8>> {
-            let mut handle = std::fs::File::open(&pack)?;
-            handle.seek(SeekFrom::Start(start + entry.offset))?;
-            let mut stored = vec![0u8; usize::try_from(entry.stored).map_err(|_| damaged("too large for this system"))?];
-            handle.read_exact(&mut stored)?;
-            unpacked(&entry, &stored).map_err(damaged)
-        };
-        bayleaf_core::files::mount_part(&at, bayleaf_core::files::Part { len: size, read: Arc::new(read) });
-        mounted.push(at);
-    }
-    Ok(mounted)
+    let read_at: ReadAt = Arc::new(move |at, len| {
+        let mut handle = std::fs::File::open(&pack)?;
+        handle.seek(SeekFrom::Start(at))?;
+        let mut stored = vec![0u8; usize::try_from(len).map_err(|_| damaged("too large for this system"))?];
+        handle.read_exact(&mut stored)?;
+        Ok(stored)
+    });
+    Ok(mount_parts(root, opened, &read_at))
+}
+
+/// The first file of a pack file whose path `wanted` picks, read alone; `None` when none is.
+pub fn unpack_one(file: &Path, wanted: impl Fn(&str) -> bool) -> Result<Option<Vec<u8>>, String> {
+    let shown = file.display();
+    let Some(opened) = open_file(file)? else {
+        let bytes = std::fs::read(file).map_err(|e| format!("cannot read {shown}: {e}"))?;
+        return Ok(unpack(&bytes).map_err(|e| format!("{shown}: {e}"))?.into_iter().find(|(path, _)| wanted(path)).map(|(_, bytes)| bytes));
+    };
+    opened.checked().map_err(|e| format!("{shown}: {e}"))?;
+    let Some(entry) = opened.entries.iter().find(|e| wanted(&e.path)) else { return Ok(None) };
+    let mut handle = std::fs::File::open(file).map_err(|e| format!("cannot read {shown}: {e}"))?;
+    handle.seek(SeekFrom::Start(opened.data_start + entry.offset)).map_err(|e| format!("cannot read {shown}: {e}"))?;
+    let mut stored = vec![0u8; usize::try_from(entry.stored).map_err(|_| format!("{shown} is too large for this system"))?];
+    handle.read_exact(&mut stored).map_err(|e| format!("cannot read {shown}: {e}"))?;
+    unpacked(entry, &stored).map(Some).map_err(|e| format!("{shown}: {e}"))
 }
 
 /// The holder of the packs loaded by hand: by a script's Load Pack or an agent's `pack.load`, all
@@ -457,7 +651,8 @@ impl Shelf {
 
     /// Lets go of what `holder` holds of `name` and the packs it builds on; a pack nothing holds
     /// any more is unloaded (its files freed unless another loaded pack has them too), and one
-    /// still being read stops. Returns the packs unloaded.
+    /// still being read stops. A pack below stays held while another pack `holder` holds builds
+    /// on it (two packs loaded by hand that share a pack). Returns the packs unloaded.
     fn release(&mut self, name: &str, holder: &str) -> Vec<String> {
         let mut names = vec![name.to_owned()];
         let mut at = 0;
@@ -466,6 +661,9 @@ impl Shelf {
             names.extend(below.into_iter().filter(|b| !names.contains(b)).collect::<Vec<_>>());
             at += 1;
         }
+        let others: Vec<String> = self.packs.keys().filter(|n| !names.contains(n) && self.holders_of(n).contains(holder)).cloned().collect();
+        let still: BTreeSet<String> = others.iter().flat_map(|n| self.with_below(n).unwrap_or_default()).collect();
+        names.retain(|n| !still.contains(n));
         let mut unloaded = Vec::new();
         for name in names {
             let unheld = self.loading.get_mut(&name).is_some_and(|j| {
@@ -565,20 +763,20 @@ fn gate(game: PathBuf) -> bayleaf_core::files::Gate {
     })
 }
 
-/// Offers the game in `game` the named packs in `folder` (`<name>.pack`, as `packs` builds them on
-/// each other); each opens when loaded. Returns their names.
-pub fn offer(game: &Path, folder: &Path, packs: &crate::packs::Packs) -> Result<Vec<String>, String> {
+/// Offers the game in `game` the packs in `folder`, as `crate::installed::survey` finds and checks
+/// them: those exported with it and those installed later (`packs`: the game's project's packs, for
+/// packs written before packs said what they are; `base`: what the base pack says, with the packs
+/// exported with it). Each opens when loaded. Returns their names; what was found and refused, and
+/// why, is kept for `pack.installed`.
+pub fn offer(game: &Path, folder: &Path, packs: &crate::packs::Packs, base: Option<&Meta>) -> Result<Vec<String>, String> {
+    let survey = crate::installed::survey(folder, packs, base);
     let mut found = BTreeMap::new();
-    for pack in &packs.list {
-        let file = folder.join(format!("{}.{PACK_EXTENSION}", pack.name));
-        if !file.is_file() {
-            continue;
-        }
-        let files = table(&file)?.unwrap_or_default().into_iter().map(|e| e.path).collect();
-        found.insert(pack.name.clone(), Shelved { file, builds_on: pack.builds_on.clone(), files });
+    for pack in &survey.found {
+        found.insert(pack.name.clone(), Shelved { file: pack.file.clone(), builds_on: pack.builds_on.clone(), files: pack.files.clone() });
     }
     let names = found.keys().cloned().collect();
     withdraw();
+    crate::installed::keep(survey);
     *shelf() = Some(Shelf { game: game.to_path_buf(), packs: found, ..Shelf::default() });
     bayleaf_core::files::set_gate(Some(gate(game.to_path_buf())));
     Ok(names)
@@ -600,6 +798,7 @@ pub fn offer_as_exported(project: &Path, plan: &crate::packs::Plan) -> Vec<Strin
 /// Forgets the packs offered, as when the game stops (tests start afresh): readers stop, and
 /// every file mounted goes.
 pub fn withdraw() {
+    crate::installed::forget();
     let Some(shelf) = shelf().take() else { return };
     bayleaf_core::files::set_gate(None);
     {
@@ -906,7 +1105,7 @@ pub fn load_for_scene(game: &Path, scene: &str) -> Result<Vec<String>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAGIC_V1, pack, unpack};
+    use super::{MAGIC_V1, MAGIC_V2, Meta, pack, pack_with, unpack};
 
     #[test]
     fn a_pack_gives_back_the_files_it_was_written_with() {
@@ -934,6 +1133,51 @@ mod tests {
     }
 
     #[test]
+    fn a_second_version_pack_still_reads_without_hashes() {
+        let mut old = MAGIC_V2.to_vec();
+        let mut table = 1u32.to_le_bytes().to_vec();
+        table.extend_from_slice(&5u32.to_le_bytes());
+        table.extend_from_slice(b"a.txt");
+        table.extend_from_slice(&0u64.to_le_bytes());
+        table.extend_from_slice(&2u64.to_le_bytes());
+        table.extend_from_slice(&2u64.to_le_bytes());
+        table.push(super::STORED);
+        old.extend_from_slice(&(table.len() as u64).to_le_bytes());
+        old.extend_from_slice(&table);
+        old.extend_from_slice(b"hi");
+        assert_eq!(unpack(&old).unwrap(), [("a.txt".to_owned(), b"hi".to_vec())]);
+        assert_eq!(super::meta_in(&old).unwrap(), None, "it says nothing of itself");
+    }
+
+    #[test]
+    fn a_pack_says_what_it_is_and_one_changed_after_export_is_refused() {
+        let meta = Meta { name: "Forest".to_owned(), version: 3, game: "Quest".to_owned(), ..Meta::default() };
+        let files = [("trees/oak.txt".to_owned(), b"an oak".to_vec()), ("trees/elm.txt".to_owned(), b"an elm".to_vec())];
+        let (packed, said) = pack_with(&meta, &files, &mut |_| true).unwrap();
+        let read = super::meta_in(&packed).unwrap().unwrap();
+        assert_eq!((read.name.as_str(), read.version, read.game.as_str()), ("Forest", 3, "Quest"));
+        assert!(!read.hash.is_empty() && read.hash == said.hash);
+        let again = pack_with(&meta, &files, &mut |_| true).unwrap().1;
+        assert_eq!(again.hash, said.hash, "the same files give the same hash");
+        let other = pack_with(&meta, &[("trees/oak.txt".to_owned(), b"a birch".to_vec())], &mut |_| true).unwrap().1;
+        assert_ne!(other.hash, said.hash, "other files another");
+
+        // A file's bytes changed: the pack opens, but that file is refused when read.
+        let mut changed = packed.clone();
+        let last = changed.len() - 1;
+        changed[last] ^= 1;
+        let refused = unpack(&changed).unwrap_err();
+        assert!(refused.contains("hash"), "{refused}");
+        // Its table changed (a file's size): the pack itself is refused.
+        let described = u32::from_le_bytes(packed[16..20].try_into().unwrap()) as usize;
+        let mut table = packed;
+        let first_path = 20 + described + 4 + 4;
+        table[first_path] ^= 0x20;
+        let refused = unpack(&table).unwrap_err();
+        assert!(refused.contains("changed after export"), "{refused}");
+    }
+
+    #[test]
     fn a_hostile_pack_is_refused_without_a_panic() {
         let good = pack(&[("a.bscene".to_owned(), vec![1, 2, 3])]);
         for cut in 0..good.len() {
@@ -942,8 +1186,10 @@ mod tests {
         for path in ["/etc/passwd", "../outside", "a/../../b", "a//b", "a\\b", "C:/x", ""] {
             assert!(unpack(&pack(&[(path.to_owned(), Vec::new())])).is_err(), "{path:?} is outside the game");
         }
-        // The table starts after the magic and its length: the count, then the first entry.
-        let count_at = 16;
+        // The table starts after the magic and its length: the description's length and the
+        // description, then the count, then the first entry.
+        let described = u32::from_le_bytes(good[16..20].try_into().unwrap()) as usize;
+        let count_at = 20 + described;
         let mut huge = good.clone();
         huge[count_at..count_at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(unpack(&huge).is_err(), "a count past the limit");

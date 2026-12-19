@@ -676,6 +676,7 @@ dependencies = [
  "png",
  "serde",
  "serde_json",
+ "sha2",
  "sys-locale",
  "thiserror 2.0.21",
  "toml_edit",
