@@ -285,10 +285,14 @@ one graph with two sets of values:
 A variant is used anywhere a material is (a mesh's or a sprite's Material) and draws with its base's
 shader. Its base may itself be a variant: the values of the variant nearest the object win. A
 variant made from itself, or a chain more than 8 deep, is refused with a message saying so, and the
-objects using it draw as without a material. Opening a variant (double-click, Open in Graph Editor)
-shows it in the Inspector, not as a graph: its Base, Open Base, and the base's properties with the
-variant's values over the base's, each with Reset. Create Material Variant, in a material's menu in
-the Project panel, makes one beside it.
+objects using it draw as without a material. A variant shows in the Inspector, not as a graph (a
+click on it, or Open in Graph Editor): its Base, Open Base, and the base's properties with the
+variant's values over the base's, each with Reset. A double-click on a variant in the Project panel,
+or Enter on it, selects its base there instead (its own base, when that is a variant too): the
+base's folder opens with it in view and the keyboard on it, the Inspector shows it, and a
+double-click on it opens its graph. A base that is missing or outside the project is said in the
+status bar, and the variant stays selected; `material.variant.get` gives an agent the base. Create
+Material Variant, in a material's menu in the Project panel, makes one beside it.
 
 | Command | Params | Undo |
 |---|---|---|
