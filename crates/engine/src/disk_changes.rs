@@ -150,6 +150,47 @@ pub(crate) fn refuse_changed(disk: &mut Option<OnDisk>, path: &Path) -> Result<(
     }
 }
 
+/// What each open document with a file knows its file held, with the file.
+fn known(session: &mut Session) -> Vec<(PathBuf, &mut Option<OnDisk>)> {
+    let base = session.script_dir();
+    let mut out: Vec<(PathBuf, &mut Option<OnDisk>)> = Vec::new();
+    if let Some(path) = session.scene_path.clone() {
+        out.push((path, &mut session.scene_disk));
+    }
+    for edit in &mut session.prefab_edits {
+        out.push((base.join(&edit.source), &mut edit.disk));
+    }
+    for doc in session.graph.iter_mut().chain(session.other_graphs.iter_mut()) {
+        if let Some(path) = doc.path.clone() {
+            out.push((path, &mut doc.disk));
+        }
+    }
+    if let Some(doc) = session.timeline.as_mut()
+        && let Some(path) = doc.path.clone()
+    {
+        out.push((path, &mut doc.disk));
+    }
+    out
+}
+
+/// Writes `bytes` to a project file for a command of the engine's own (names mended after a
+/// move): an open document whose file it is, and that held what its document knows, knows the
+/// new bytes, so the write does not count as another program's. One whose file another program
+/// changed before stays changed.
+pub(crate) fn write_own(session: &mut Session, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut kept: Vec<&mut Option<OnDisk>> = Vec::new();
+    for (file, disk) in known(session) {
+        if same_file(&file, path) && disk.as_mut().is_some_and(|d| d.check(path) == Since::Same) {
+            kept.push(disk);
+        }
+    }
+    std::fs::write(path, bytes)?;
+    for disk in kept {
+        *disk = Some(OnDisk::written(path, bytes));
+    }
+    Ok(())
+}
+
 /// The open documents whose files another program changed since they were opened or last saved.
 /// A file that is gone is not one: saving writes it again.
 pub fn changed(session: &mut Session) -> Vec<Changed> {
@@ -563,6 +604,24 @@ mod tests {
         assert!(run(&mut session, "edit.reloadFromDisk", json!({ "kind": "scene" })).is_err(), "the scene waits under the prefab");
         run(&mut session, "edit.reloadFromDisk", json!({ "kind": "prefab" })).unwrap();
         assert_eq!(names(&session), ["Bin"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A rename mends the names in the files that name it, the open scene's too: the engine's own
+    /// write, which is no outside change.
+    #[test]
+    fn a_file_mended_after_a_rename_is_no_outside_change() {
+        let registry = CommandRegistry::with_builtins();
+        let dir = folder("mended");
+        std::fs::remove_dir_all(&dir).ok();
+        let mut session = Session::default();
+        registry.execute(&mut session, "project.new", &json!({ "path": dir })).unwrap();
+        let scene = session.scene_path().unwrap().to_path_buf();
+        assert!(std::fs::read_to_string(&scene).unwrap().contains("ground.bmaterial"), "the starter scene names the material");
+        registry.execute(&mut session, "graph.open", &json!({ "path": dir.join("materials/ground.bmaterial") })).unwrap();
+        registry.execute(&mut session, "asset.rename", &json!({ "path": "materials/ground.bmaterial", "name": "Grass" })).unwrap();
+        assert!(std::fs::read_to_string(&scene).unwrap().contains("Grass.bmaterial"), "the scene file was mended");
+        assert!(changed(&registry, &mut session).is_empty(), "{:?}", changed(&registry, &mut session));
         std::fs::remove_dir_all(&dir).ok();
     }
 
