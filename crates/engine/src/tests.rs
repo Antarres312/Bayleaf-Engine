@@ -205,6 +205,10 @@ fn hostile_params_are_refused_for_every_command() {
         // scene.component.set with add: a value that does not fit adds nothing; add that is no switch.
         json!({"id": real, "component": "mesh", "value": {"model": "../../etc/passwd.png"}, "add": true}),
         json!({"id": real, "component": "pointLight", "value": {}, "add": "yes"}),
+        // game.state and game.state.set: a prefix and values of the wrong types, a name too long.
+        json!({"prefix": 5, "values": {"": 1}}),
+        json!({"values": {"x".repeat(65): 1}, "name": "both", "value": 1}),
+        json!({"values": [], "saved": true, "player": real}),
         // project.files.bringIn: a path of the wrong type, and a folder for one.
         json!({"path": ["C:/\\/bayleaf-no-such-folder/x.png"]}),
         json!({"path": {"folder": "assets/imported"}}),
@@ -4382,6 +4386,24 @@ fn a_part_saved_from_a_menu_is_added_to_the_display_by_a_visual_script() {
     assert!(session.console().iter().all(|l| l.level != crate::Level::Error), "{:?}", session.console());
     run(&mut session, "play.stop", Value::Null).unwrap();
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn game_values_are_read_by_prefix_and_set_several_at_once() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);
+    assert!(run(&mut session, "game.state.set", json!({"values": {"act": 2}})).is_err(), "only while playing");
+    run(&mut session, "play.start", Value::Null).unwrap();
+    // A test starting mid-game sets the act's values at once, and reads only them.
+    run(&mut session, "game.state.set", json!({"values": {"act.number": 2, "act.door": 1, "coins": 40}})).unwrap();
+    let values = run(&mut session, "game.state", json!({"prefix": "act."})).unwrap();
+    assert_eq!(values["game"], json!({"act.door": 1.0, "act.number": 2.0}), "only the act's values");
+    assert_eq!(run(&mut session, "game.state", json!({})).unwrap()["game"]["coins"], 40.0);
+    assert!(run(&mut session, "game.state.set", json!({"values": {"fine": 1, "": 2}})).is_err(), "a name that does not fit sets nothing");
+    assert!(run(&mut session, "game.state", json!({"prefix": "fine"})).unwrap()["game"].as_object().unwrap().is_empty());
+    assert!(run(&mut session, "game.state.set", json!({"name": "both", "value": 1, "values": {"x": 1}})).is_err(), "one or the other");
+    run(&mut session, "play.stop", Value::Null).unwrap();
 }
 
 #[test]

@@ -751,6 +751,13 @@ then says so in its `warnings`.
 `{"skyColor": [0.1, 0.1, 0.3], "ambient": 0.4, "sun": false}` sets those values until play stops, and
 `{}` only reads them; it returns `{lighting}` by the same names. The lighting asset does not change.
 
+`game.state` (`{prefix?}`) gives the values scripts keep in the game's state (`set_game_value`,
+`set_player_value`, `set_saved_value`): `{playing, game, players: [{object, name, values}], saved,
+savedFile, savedProblem, outcome}`; with `prefix`, only the values whose names start with it.
+Outside play mode only the saved values exist. While the game plays, `game.state.set` (`{name,
+value, player?, saved?}`, or `{values: {name: number}, ...}` for several at once, all or none) sets
+them as scripts do, so a test can start the game in the middle of an act.
+
 `play.message` (`{name, value?, id?}`) sends the scripts of object `id`, or of every object, a message
 while the game plays, as an Inspector button of a script does. A script's description may lay out its
 Inspector card (`inspector`, see `docs/script-abi.md`); `graph.property.set` takes a visual script
