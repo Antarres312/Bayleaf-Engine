@@ -453,3 +453,56 @@ fn a_game_without_named_packs_that_gains_added_packs_ignores_its_own_scenes_list
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&out);
 }
+
+/// While the game plays, a memory budget lets go of the images nothing draws any more, those drawn
+/// longest ago first, but never one the frame drawing now shows: pictures drawn with `scene.render`
+/// while playing keep what they read as a game's view does.
+#[test]
+fn a_memory_budget_lets_go_of_images_no_longer_drawn_while_playing() {
+    let _turn = SHELF_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (registry, mut session, dir) = project("budget-play");
+    let r = &registry;
+    // Two pictures of about 1.4 MB each in memory, and a budget of 2 MB: one fits, not both.
+    let side = 600;
+    for (name, shade) in [("a", 40u8), ("b", 200u8)] {
+        let image = bayleaf_render::Image { width: side, height: side, pixels: [shade, 90, 160, 255].repeat((side * side) as usize) };
+        std::fs::create_dir_all(dir.join("big")).unwrap();
+        image.write_png(&dir.join(format!("big/{name}.png"))).unwrap();
+    }
+    let mut settings = run(r, &mut session, "project.settings", json!({}))["settings"].clone();
+    settings["game"]["memory"] = json!({"images": 2});
+    run(r, &mut session, "project.settings.set", json!({"settings": settings}));
+    let sprite = |image: &str| {
+        let mut sprite = serde_json::to_value(bayleaf_scene::components::Sprite::default()).unwrap();
+        sprite["image"] = json!(image);
+        sprite
+    };
+    let id = run(r, &mut session, "scene.object.create", json!({"name": "Picture", "components": {"sprite": sprite("big/a.png")}}))["id"].clone();
+    run(r, &mut session, "play.start", json!({}));
+    let kept = |session: &mut Session| {
+        let memory = run(r, session, "pack.status", json!({}))["memory"].clone();
+        memory
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| (m["images"].as_u64().unwrap_or(0), m["bytes"].as_u64().unwrap_or(0)))
+            .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+    };
+    let draw = |session: &mut Session| registry.execute(session, "scene.render", &json!({"width": 16, "height": 16}));
+    match draw(&mut session) {
+        Err(e) if std::env::var_os("BAYLEAF_GPU_REQUIRED").is_none() && e.to_string().contains("no usable graphics adapter") => {
+            return eprintln!("no GPU, skipped: {e}");
+        }
+        drawn => drawn.map(|_| ()).unwrap(),
+    }
+    let (images, one) = kept(&mut session);
+    assert!(images == 1 && one > 1 << 20, "the picture drawn is kept: {images} images, {one} bytes");
+
+    // Another picture in its place: both are more than the budget, so the one no longer drawn goes.
+    run(r, &mut session, "scene.component.set", json!({"id": id, "component": "sprite", "value": sprite("big/b.png")}));
+    draw(&mut session).unwrap();
+    let (images, bytes) = kept(&mut session);
+    assert!(images == 1 && bytes <= 2 << 20, "only the picture drawn now stays: {images} images, {bytes} bytes");
+    run(r, &mut session, "play.stop", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+}

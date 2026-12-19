@@ -85,7 +85,9 @@ what the Game view shows: the particles, the interfaces standing in the world an
 (painted by `bayleaf-cli` and the editor; a program without the editor's layer leaves them out and says
 so in `warnings`). `time` picks the moment, in seconds: the particles are run up to it from the start
 (scripts and physics do not run); while the game plays it defaults to the game's moment and its own
-particles. An orthographic camera with `pixelsPerUnit` (image pixels per scene unit, 0 for none) shows each image
+particles, and the images and models it reads are kept from one picture to the next as a game's view
+keeps them, within the project's memory budgets (`settings.game.memory`): each picture counts as a frame,
+what it draws stays, and those drawn longest ago go first; `pack.status`'s `memory` says what is kept. An orthographic camera with `pixelsPerUnit` (image pixels per scene unit, 0 for none) shows each image
 pixel as a whole number of the picture's pixels and stands on whole pixels, as in the Game view and the player.
 `mode` draws the shapes as the Scene view's view palette does: `lit` (the default), `unlit`,
 `wireframe`, `litWireframe`, `normals` or `lighting` (only the light, on plain grey); all but the

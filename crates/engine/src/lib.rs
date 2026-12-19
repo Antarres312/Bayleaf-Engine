@@ -669,14 +669,24 @@ impl Session {
 
     /// After a view drew a frame of the playing game from `cache`: now and then lets go of the
     /// images and models past the project's memory budgets or whose pack is unloaded, and says
-    /// what the cache keeps ([`Session::report_kept`]). Does nothing outside play mode.
+    /// what the cache keeps ([`Session::report_kept`]). What the frame just drew stays. Does nothing
+    /// outside play mode.
     pub fn keep_within_budgets(&mut self, cache: &mut bayleaf_render::assets::AssetCache) {
-        let Some(budgets) = self.memory_budgets() else { return };
-        cache.next_frame();
-        // Checking every kept file each frame would cost more than it saves.
-        if !cache.frame().is_multiple_of(TRIM_EVERY_FRAMES) {
+        if self.play.is_none() {
             return;
         }
+        // Checking every kept file each frame would cost more than it saves.
+        if cache.frame().is_multiple_of(TRIM_EVERY_FRAMES) {
+            self.trim_kept(cache);
+        }
+        cache.next_frame();
+    }
+
+    /// Lets go now of the images and models in `cache` past the project's memory budgets (those
+    /// asked for longest ago first, but none the frame being drawn asked for) or whose pack is
+    /// unloaded, and says what it keeps. Does nothing outside play mode.
+    pub(crate) fn trim_kept(&mut self, cache: &mut bayleaf_render::assets::AssetCache) {
+        let Some(budgets) = self.memory_budgets() else { return };
         let bytes = project_cmds::MemoryBudgets::bytes;
         cache.trim(bytes(budgets.images), bytes(budgets.models));
         let kept = cache.kept().into_iter().map(|k| pack_play::Kept { path: k.path, kind: k.kind, bytes: k.bytes }).collect();
