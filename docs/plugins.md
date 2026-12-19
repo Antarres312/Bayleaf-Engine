@@ -156,10 +156,12 @@ The crate is a plain library depending on `bayleaf-plugin-api`, by path to the e
 - `needs` names modules (`docs/modules.md`) that must be on; `editor` is `wasm` or `builtin`, the
   way it suggests running in the editor.
 - `reach` is what it asks to reach when isolated beyond its own components: `projectFiles`
-  (reading the project's files), `writeProjectFiles` (writing them), `components` (other modules'
-  components by key, read and changed). `network` is accepted but cannot be granted yet.
+  (reading the project's files), `writeProjectFiles` (writing them), `network` (web requests,
+  with the `hosts` it asks for, if it names them; see "The network"), `components` (other
+  modules' components by key, read and changed).
 - Manifest version 2 added `nodes`, `importers` and `writeProjectFiles`, version 3 a tool's
-  `surface`; older manifests still read.
+  `surface`, version 4 a node kind's `upgrades` and the network's `hosts`; older manifests
+  still read.
 - Each component's `fields` describe its values: `type` is `number`, `whole`, `bool`, `text`,
   `choice` (with `choices`), `vector` (three numbers), `color` (four, 0 to 1), `object` (an
   object's id) or `file` (a path in the project); `min` and `max` clamp numbers. The editor shows,
@@ -172,7 +174,7 @@ keep and edit them without its code: each has a `domain` (`material`, `script`, 
 `example.spinner.pulse`), `label`, `category`, `description`, `inputs` and `outputs` (`name`,
 `label`, `type`, an input's `default`), `settings` (`name`, `label`, `type`: `number`, `color`,
 `vector`, `text`, `name` or `choice`; `default`, `min` and `max`, `unit`, `choices`, `files`),
-`search` words and a `version`. How each compiles is the plugin's code: `.node("pulse",
+`search` words, a `version` and its `upgrades`. How each compiles is the plugin's code: `.node("pulse",
 Compile::material().value("value", "..."))`. A compile step is the domain's own code with places
 for the node's inputs and settings, which the engine fills in when it compiles a graph:
 
@@ -195,8 +197,29 @@ not fit. Steps are data the plugin's code gives when loaded, not code run while 
 plugin's nodes compile the same isolated and built in, without the sandbox in the middle of a
 compile. Every plugin the project lists registers its kinds, on or not, so graphs with them open;
 the kinds of one that does not run are kept, reported and listed as off, and not added (as a
-module's). A kind's version is kept on its nodes and newer ones are refused; plugin kinds have no
-upgrade step yet. A graph holding kinds of a plugin the project does not list does not open.
+module's). A graph holding kinds of a plugin the project does not list does not open.
+
+**Changing a node kind.** A kind's `version` (from 1) is kept on its nodes, and nodes of a newer
+version than the plugin's are refused. When a kind changes, its `upgrades` say how a node made at an
+older version is brought up to date, one step for each version that needs one, as data like the
+rest of the description, so a graph is upgraded when it is read (opened, compiled, drawn), whether
+the plugin runs or not, the same isolated and built in:
+
+```json
+{ "domain": "material", "name": "pulse", "version": 2, "...": "...",
+  "upgrades": [{ "to": 2, "rename": { "floor": "low", "peak": "high" }, "scale": { "low": 0.01, "high": 0.01 } }] }
+```
+
+A step changes the node's values (its settings and the values of inputs without a link), in this
+order: `rename` (old name to new), `remove` (names), `replace` (a text or choice's old text to the
+new, by name), `scale` (a number, or each part of a vector or colour, multiplied), `fill` (a value
+where the node keeps none, so older nodes keep working as they did when a new setting's default
+would change them) and `set` (a value whatever the node kept). A node at version 1 of a kind at
+version 3 takes the step to 2, then the step to 3. When the manifest is read, the engine checks
+that the steps go up in order, from 2 to the kind's version, that each makes 1 to 64 changes, and
+that what the last one gives is a setting or an input of the kind as it is now; the graph then
+checks the values as it checks any node's. Links keep their pins: a kind keeps its pins' names
+across versions (add a pin rather than rename one), and a step does not run code.
 
 **Importers.** The manifest's `importers` describe the plugin's importers: `name`, `label`,
 `extensions` (lower case, without the dot), `description` and `settings` (fields, as a
@@ -212,11 +235,43 @@ checked against the importer's fields; setting them imports the file again.
 (`grant: {writeProjectFiles: true}`), `Ctx::write_file(path, bytes)` writes one, from the project
 folder, making its folders, for importers, commands and systems alike. Every write is checked as a
 command's are (inside the project, and inside the write roots of an agent's request), never into a
-hidden file or folder or over the project file, and is logged. Written files are not undone with
-the scene's edits. Files are bytes both ways, so binary data (a height map, say) is read with
+hidden file or folder or over the project file, and is logged. A command that changes the scene
+(an undo step, a tool's press and drag among them) keeps each file it writes as it was, the first
+time it writes it, and its undo step puts them back with the scene's edits: undo writes the old
+bytes again, or takes away a file the command made, and redo writes the new ones; a command that
+fails puts them back at once. A file over 64 MB cannot be kept, so a command does not write over
+one. Writes in play mode, by systems, importers and commands that change nothing are not undone;
+the files undo put back count in the undo history's bytes, and the plugins' geometry is made again
+after them, as it may be made from those files. Files are bytes both ways, so binary data (a height map, say) is read with
 `read_file` and written with `write_file` as text is, up to 64 MB a file; `plugins/ground` keeps its
-heights as 16-bit numbers in a file of its own. The network cannot be granted yet: no part of the engine passes plugins a way to
-it, and `project.plugin.set` refuses it, saying so.
+heights as 16-bit numbers in a file of its own.
+
+**The network.** `reach.network` asks to make web requests (HTTP and HTTPS), and `reach.hosts` may
+name the hosts the plugin needs. The person grants it with `grant: {network: true, hosts: [...]}`
+(Project Settings > Modules > Plugins: The network (to the hosts listed), and Hosts): requests
+go only to the hosts the project lists for it, as `api.example.com` (its usual port),
+`api.example.com:8443` (that port) or `*.example.com` (its subdomains), and only to those the
+manifest names when it names any; none listed, every request is refused, saying so. The code asks
+with `ctx.fetch(&net::Request::get(url).header("accept", "application/json"))` (or `post`,
+`method`, `body`) and gets a `net::Response` (`status`, `headers`, `body`, `text()`), or why not:
+not granted, a host the project does not list, an address that is not `http://` or `https://`
+(no user name or password in it, no IPv6 address yet), a header the client sets itself (`Host`,
+`Content-Length` and such), a body over 16 MB or an answer over 32 MB. The engine checks it all
+the same way isolated and built in, as the call goes through the API; a built-in plugin's own
+crates could still reach the network, which is why built in asks for trust. Redirects are not
+followed (the answer comes back with its `location`), so a request never ends at a host the
+project does not list; a request takes at most 30 seconds. Each request is noted in the plugin's
+log by its method and address without the query, so what a query carries (a key, say) does not go
+into the log; keys belong in the project's settings or the person's own files, never in the
+plugin's code.
+
+Commands and importers reach the network; systems and geometry do not, as a frame would wait for
+the answer, and a game (desktop or web) has no part that can wait for it, so a game's plugins do not
+reach the network: exporting a game with a plugin granted the network says so. The requests are
+made by the engine's `network` feature (ureq over rustls with the Mozilla roots, no system TLS
+library),
+which the editor and the command line have; `project.plugins` says in `network` whether this
+program can make them.
 
 **The code.** Each component is a `serde` type with `Default` that implements
 `bayleaf_plugin_api::Component` (`const NAME: &str = "spin"`). A system is a `fn(&mut Ctx)` run each
@@ -371,17 +426,46 @@ beside `index.html`:
   asks for the build. A failure says which plugin did not compile, with cargo's last lines. It needs
   Rust, `rustup target add wasm32-unknown-unknown` and `wasm-bindgen-cli` at the engine's version;
   without them the check says so, and the plugins can run isolated instead.
-- A plugin that asks for the network is refused for the web, saying why: no part of the engine can
-  give it the network yet. A built-in plugin whose crate does not build for WebAssembly fails the
-  build with cargo's reason.
+- A plugin granted the network goes into the game, which says that its systems do not reach the
+  network there (they do not in any game; see "The network"). A built-in plugin whose crate does
+  not build for WebAssembly fails the build with cargo's reason.
 
-**Not yet** (later parts of M17): the network, an upgrade step for plugin node kinds, the
+**Not yet** (later parts of M17): requests from systems while a game plays (an answer that
+comes in a later frame), and so the network in games and in browsers, the
 Inspector's editor for a plugin import's settings (the commands set them), and a licence check of
-isolated plugins that go into a game (built-in ones are checked when they are turned on). Terrain
-has what it needs to move onto the API (the example `plugins/ground` uses each piece: binary height
-maps it writes, meshes drawn, height-field and triangle colliders, a tool told where the pointer
-meets the surface, objects made and taken away); moving it is the next step. What the API still
-leaves out for it: written files are not undone with the scene's edits (Terrain's own brushes undo
-their strokes), a collider made during play is not given to the running physics world, and
-geometry goes through the call's encoded answer whole, so a mesh is made again whole when its data
-changes (no chunks or levels of detail).
+isolated plugins that go into a game (built-in ones are checked when they are turned on), and moving
+Terrain onto the API (below).
+
+**Terrain on the API** (decision 1's test, not done yet). `plugins/ground` shows the pieces the API
+has for it: binary height maps a plugin reads and writes (and undo puts back), meshes the views
+draw, height-field and triangle colliders, a tool told where the pointer meets the surface, and
+objects made and taken away. Moving `crates/terrain` and its engine and editor parts onto the API
+with no change in what they do still needs these, each to be added to the API first:
+
+- *Its own keys and ids.* A plugin's components are keyed and its commands named under its id
+  (`author.plugin.name`), but scene files store `terrain` and `scatter`, and the commands are
+  `terrain.*` and `scatter.*`. A plugin that ships with the engine needs to keep the keys and
+  command ids it had as a module, and the project's `modules` list (`terrain`) has to turn it on.
+- *Fields.* Component fields have no list of records (Terrain's and Scatter's `layers`), no pair
+  of numbers (`size`, a layer's `scale` and `fade`) and no long arrays of numbers (painted
+  things, `[layer, x, y, z, turn, scale]` each).
+- *Files kept until the scene is saved.* A plugin's writes go to disk at once; Terrain keeps the
+  height maps a brush changed in memory, saves them with the scene (and with a prefab edit, or
+  drops them with one), and its stroke's later calls only add the tiles beside it they reach to
+  the stroke's undo step.
+- *Drawing.* Geometry comes back whole in the call's answer, and is made again whole when its
+  data changes. Terrain draws chunks culled and made simpler with distance, blends its layers'
+  materials by the map's weights (`render/src/splat.rs`), and draws scattered models as instances
+  of their own models with far cards (`terrain/src/card.rs`), none of which a given mesh can do.
+- *Physics and navigation.* Colliders for objects that join the scene during play (a streamed
+  tile) do not reach the running physics world, the upright colliders of scattered things are many
+  per object, and navigation does not take plugins' colliders as ground, while it takes
+  Terrain's.
+- *The editor.* The Inspector shows a plugin component's fields as they are; Terrain's has its
+  layer list (materials, images, tiling), a height map picker and an import. Its brushes (sculpt,
+  paint, scatter) have options and a drawn circle, which plugin tools already have.
+- *Games.* Prebuilt players carry Terrain as a module; a built-in plugin goes into a game only
+  through a native or web build of its own, so the players would need it built in, as the editor
+  would, without asking for a rebuild.
+
+Until then Terrain stays a module of the engine, and its tests and golden files are unchanged.

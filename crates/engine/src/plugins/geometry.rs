@@ -77,6 +77,14 @@ impl Kept {
         }
     }
 
+    /// Marks all of it to be made again: files it may be made from changed (an undo step put back
+    /// what a plugin's command wrote).
+    pub(crate) fn stale_all(&mut self) {
+        for built in self.built.values_mut() {
+            built.stale = true;
+        }
+    }
+
     /// What object `id` has, by component key.
     pub fn of(&self, id: StableId) -> impl Iterator<Item = (&str, &Built)> {
         self.built.range((id, String::new())..).take_while(move |((object, _), _)| *object == id).map(|((_, key), built)| (key.as_str(), built))

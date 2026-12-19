@@ -1079,9 +1079,12 @@ What a larger 3D scene needs to stay fast and look finished.
   nodes are kept and reported when it is off; `check_kinds` and a compile of each kind alone run
   over every catalog; `graph.catalog` describes it all and `graph.nodes.set` sets several nodes in
   one step; the Inspector shows the selected nodes' settings with mixed values and Show in Graph.
-  Left: compile hooks for added kinds in materials, animation states and behaviour trees, which
-  take only their own kinds so far; the Inspector edits settings, not unlinked input values, which
-  stay on the card.)
+  Compile hooks for added kinds in materials (WGSL expressions), animation states (motions and
+  conditions) and behaviour trees (tasks and values), as visual scripts had, each domain's
+  every-node tests running over plugin kinds too. Plugin kinds upgrade older nodes with steps
+  their manifest describes (`upgrades`: rename, remove, replace, scale, fill, set), applied when
+  a graph is read, whether the plugin runs or not. Left: the Inspector edits settings, not unlinked
+  input values, which stay on the card.)
 - **Third-party plugins** (decided in `docs/plugins.md`). A plugin is a Rust crate written against
   `bayleaf-plugin-api`, which the engine's own modules move onto too (Terrain first, as the test
   that the API is complete). In the editor it runs isolated as WebAssembly (no rebuild, reloads
@@ -1109,7 +1112,15 @@ What a larger 3D scene needs to stay fast and look finished.
   pointer meets the surface (`plugins/ground`, tested both ways). Web games with plugins: isolated
   ones from the game's pack in the browser's sandbox, built-in ones compiled into a web player of the
   game's own, built only when asked and kept per set.
-  Left: the network grant, an upgrade step for plugin node kinds, and Terrain on the API.)
+  Plugin node kinds' upgrade steps for their older nodes (manifest version 4, API 0.1.2). The
+  network grant: commands and importers make HTTP requests through `Ctx::fetch`, only to the
+  hosts the project lists for the plugin (`grant.hosts`, project version 28), checked the same
+  isolated and built in, without redirects, logged without their queries; the engine's `network`
+  feature makes them. Decision: systems and geometry do not reach the network, as a frame would
+  wait, so games (desktop and web) give plugins none. Files a plugin's command writes go back
+  with its undo step (and a failed command's at once). Left: Terrain on the API (the pieces it
+  still lacks are in `docs/plugins.md`, "Terrain on the API"), and requests from systems
+  answered in a later frame (the network in games).)
 - **Undo for very large scenes.** Steps that store each command's inverse instead of a snapshot of the
   whole scene (an open question in `docs/vision.md`). (Done: the scene records how each object,
   component, hierarchy place and its settings were the first time an edit touches them
@@ -1180,8 +1191,13 @@ Y, while the characters share a folder and the sounds another.
   (Done: Scene Settings lists them (scene format 53, `settings.packs`, also through
   `scene.settings.set`), renaming or deleting a pack follows into every scene, and in an exported
   game loading a scene (as the game starts, and from scripts) first loads the pack holding the scene
-  and those it lists, and loading another in its place or unloading it lets them go. Still to come:
-  loading on worker threads with progress for a loading screen, and Streamed Areas loading packs.)
+  and those it lists, and loading another in its place or unloading it lets them go; the packs load
+  on a worker thread while the scene playing goes on, and the scene starts once they have arrived,
+  how far they are read by scripts for a loading screen (Scene Load Progress, `scene_load_progress`)
+  and by agents (`pack.status`, `play.scene.load`'s `waiting` and `progress`, `pack.wait`); a
+  Streamed Area asks for its scene's packs before reading the scene, and lets them go when it goes.
+  A browser game runs no worker threads: there a pack loads within the frame that asks for it, and a
+  web export has no named packs yet, its files all in `game.pack`.)
 - **Loading and unloading by hand.** Scripts (SDK calls and visual script nodes) and agents load a
   pack ahead (before a level, behind a menu), read its progress, wait for it, and unload it. A pack
   stays while anything holds it (a scene, a script's load); when the last lets go, its files are
@@ -1189,7 +1205,16 @@ Y, while the characters share a folder and the sounds another.
   refused, saying which scene. Within a loaded pack, files still load when first needed and are freed
   when nothing uses them, within memory budgets for images, models and sounds, the profiler showing
   what is loaded, by pack, and its size.
-  (Still to come: all of it; the engine keeps who holds each loaded pack, which this builds on.)
+  (Done: `pack.load`, `pack.unload`, `pack.status`, `pack.wait` for agents; `pack_load`,
+  `pack_unload`, `pack_progress` and the `packLoaded` message for scripts, with the Load Pack, Unload
+  Pack, Pack Progress and On Pack Loaded nodes; a pack stays while a scene or a load by hand holds
+  it, and unloading one a loaded scene uses is refused, naming the scene; memory budgets for images,
+  models and sounds (Project Settings > Game > Memory, project format 28, `settings.game.memory`),
+  above which the files used longest ago that nothing draws or plays are let go, and a file whose
+  pack is unloaded is let go whatever the budget; the profiler's Loaded by Pack and `pack.status`'s
+  `memory`; a loaded pack's files are read from it when first asked for. Loading a pack reads its
+  file through once on the worker thread, so the files then come from the system's file cache; the
+  bytes are not kept by the engine.)
 - **Checking what scenes use.** The editor works out every file a scene uses: through its objects,
   prefabs, materials, models, interfaces, animations, data files, script properties and visual
   script nodes that name a file. A check (a panel, `pack.check` for agents, and part of the export
@@ -1201,8 +1226,10 @@ Y, while the characters share a folder and the sounds another.
   (Done: `asset.uses` and the walk behind it, following materials, models (glTF, OBJ and its
   materials), prefabs, interfaces, data files, visual scripts and import settings; the export check
   names a missing file and what it is used through; `pack.check`, also in the export check and
-  Project Settings > Packs, with a way to tag the file. Still to come: the play-as-exported toggle and
-  the console error naming the packs that hold a file.)
+  Project Settings > Packs, with a way to tag the file; Play with Packs as Exported (the Play menu,
+  `play.packsAsExported`), where Play reads only what the base and the packs loaded hold, and a file
+  asked for from a pack not loaded is an error in the console naming the file and the packs holding
+  it, in exported games too.)
 - **Packs on disk.** Each pack exports to its own file, with a table of contents at its start and
   each file compressed on its own, read in parts and never whole (the web reads them by range). A
   file in several packs goes once into a shared pack that they build on, or is copied into each,
@@ -1214,18 +1241,18 @@ Y, while the characters share a folder and the sounds another.
   pack by range requests: the table of contents as the page loads, then each file when the game asks
   for it; a server that does not answer them sends the whole pack, which the page and the console
   say, and `cargo xtask serve` answers them (`--whole` serves without, to try that). The
-  shared-pack-or-copy choice: Project Settings > Packs and `pack.sharedFiles` (project format 28,
+  shared-pack-or-copy choice: Project Settings > Packs and `pack.sharedFiles` (project format 30,
   `packs.sharedFiles`) put a file two packs hold that neither builds on into each, or once into a
   pack made for the packs sharing it (`Shared by A and B`), which they build on; the export report
-  marks shared packs and lists the files copied (`copied`). A game for the web keeps its files in
-  one pack.)
+  marks shared packs and lists the files copied (`copied`); Play with Packs as Exported makes the
+  same shared packs. A game for the web keeps its files in one pack.)
 - **Packs added later.** Packs installed after the game (extra content) that it finds and opens,
   their scenes then listed; updates that replace only the packs that changed, each pack carrying a
   version and a hash of its contents so the game refuses one that does not match.
   (Done: packs say what they are (pack format 3, `BLPACK3`: name, version, game, what they build on,
   their scenes) and carry a SHA-256 of each file, checked when it is read, and of their table of
   contents, checked when they open; the base lists the packs exported with it. Each pack has a
-  version (Project Settings > Packs, `pack.version`, project format 28), and `project.export.pack`
+  version (Project Settings > Packs, `pack.version`, project format 30), and `project.export.pack`
   writes one pack alone. A game looks in its `packs` folder beside its program as it starts and
   opens the packs exported with it, packs added later and newer versions of single packs; it
   refuses, saying why in its console and `pack.installed`, a pack damaged or changed after export, of

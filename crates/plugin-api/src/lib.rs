@@ -19,6 +19,7 @@ pub mod geometry;
 pub mod guest;
 pub mod importers;
 pub mod manifest;
+pub mod net;
 pub mod nodes;
 pub mod ui;
 pub mod wire;
@@ -246,6 +247,12 @@ pub trait Host {
     fn write_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
         let _ = (path, bytes);
         Err("this program does not let plugins write files".to_owned())
+    }
+    /// Makes the HTTP request `request` when the person granted the network and the project lists
+    /// its host ([`net`]), and answers what came back.
+    fn fetch(&mut self, request: &net::Request) -> Result<net::Response, String> {
+        let _ = request;
+        Err("this program does not let plugins reach the network".to_owned())
     }
 }
 
@@ -492,12 +499,27 @@ impl<'w> Ctx<'w> {
     }
 
     /// Writes `bytes` as a project file (from the project folder, `/` between folders), making the
-    /// folders it is in, when the person granted the plugin writing the project's files. Written
-    /// files are not undone with the scene's edits.
+    /// folders it is in, when the person granted the plugin writing the project's files. In a
+    /// command that changes the scene, undo puts the file back as it was (or takes away one the
+    /// command made), with the command's other edits.
     pub fn write_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
         self.host.write_file(path, bytes)?;
         self.written.push(path.to_owned());
         Ok(())
+    }
+
+    /// Makes the HTTP request `request` through the engine and waits for its answer, when the
+    /// person granted the plugin the network and the project lists the request's host for it
+    /// ([`net`]); a refused request says why. Commands and importers reach the network; systems
+    /// and geometry do not, as a frame would wait for it. Each request is noted in the plugin's
+    /// log, by its method and address without the query.
+    pub fn fetch(&mut self, request: &net::Request) -> Result<net::Response, String> {
+        let outcome = request.check().and_then(|_| self.host.fetch(request));
+        match &outcome {
+            Ok(answer) => self.log.push(format!("{} answered {}", request.logged(), answer.status)),
+            Err(why) => self.log.push(format!("{} was refused: {why}", request.logged())),
+        }
+        outcome
     }
 
     /// Makes an object: `new`'s name, parent, transform and components (the plugin's own, and
@@ -584,6 +606,23 @@ macro_rules! __export_as {
             fn bayleaf_plugin_host_take_file(into: i32);
             #[link_name = "write_file"]
             fn bayleaf_plugin_host_write_file(path: i32, len: i32, bytes: i32, count: i32) -> i64;
+            #[link_name = "fetch"]
+            fn bayleaf_plugin_host_fetch(head: i32, len: i32, body: i32, count: i32) -> i64;
+        }
+
+        /// Makes an HTTP request through the engine, which checks what the person granted and the
+        /// hosts the project lists.
+        fn bayleaf_plugin_fetch(request: &$crate::net::Request) -> Result<$crate::net::Response, String> {
+            let head = $crate::net::head(request);
+            // SAFETY: the engine reads `len` bytes at `head` and `count` at `body` in this
+            // module's memory, which the vector and the request's body hold, and answers how long
+            // the answer (or the reason it failed) is.
+            let answer = unsafe { bayleaf_plugin_host_fetch(head.as_ptr() as i32, head.len() as i32, request.body.as_ptr() as i32, request.body.len() as i32) };
+            let mut bytes = vec![0u8; answer.unsigned_abs().min(u64::from(u32::MAX)) as usize];
+            // SAFETY: the engine writes the answer's bytes, as many as it said, at `into`, which
+            // this vector holds.
+            unsafe { bayleaf_plugin_host_take_file(bytes.as_mut_ptr() as i32) };
+            if answer >= 0 { $crate::net::unpack(&bytes) } else { Err(String::from_utf8_lossy(&bytes).into_owned()) }
         }
 
         /// Reads a project file through the engine, which checks what the person granted.
@@ -635,7 +674,7 @@ macro_rules! __export_as {
         /// answer is and how long, packed.
         #[unsafe(no_mangle)]
         pub extern "C" fn bayleaf_plugin_call(len: i32) -> i64 {
-            $crate::guest::call_buffer_with(bayleaf_plugin_instance(), len, bayleaf_plugin_read_file, bayleaf_plugin_write_file)
+            $crate::guest::call_buffer_net(bayleaf_plugin_instance(), len, bayleaf_plugin_read_file, bayleaf_plugin_write_file, bayleaf_plugin_fetch)
         }
     };
 }

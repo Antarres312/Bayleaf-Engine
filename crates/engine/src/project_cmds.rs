@@ -39,11 +39,13 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// how it runs in the editor and what it was granted (`plugins`, see `crate::plugins`); version 26
 /// a plugin granted writing the project's files (`writeProjectFiles`); version 27 Scene Reflections
 /// turned off or drawn at another size (`settings.graphics.sceneReflections` and
-/// `sceneReflectionSize`, each written only when not as it starts); version 28 where files several
-/// packs hold go (`packs.sharedFiles`) and each pack's version (`packs.list[].version`,
-/// `packs.baseVersion`), written only when not as they start.
+/// `sceneReflectionSize`, each written only when not as it starts); version 28 how much memory the
+/// playing game keeps of images, models and sounds no longer used (`settings.game.memory`); version
+/// 29 a plugin granted the network, with the hosts its requests may go to (`network`, `hosts`);
+/// version 30 where files several packs hold go (`packs.sharedFiles`) and each pack's version
+/// (`packs.list[].version`, `packs.baseVersion`), written only when not as they start.
 /// Older files still open; opening one moves its actions and writes the shapes' files it lacks.
-pub(crate) const PROJECT_VERSION: u32 = 28;
+pub(crate) const PROJECT_VERSION: u32 = 30;
 /// The first project version whose projects hold the basic shapes' files.
 const SHAPES_SINCE: u32 = 20;
 /// The modules a list written before they existed gains, as what they hold was always on then:
@@ -416,6 +418,44 @@ pub struct GameSettings {
     /// scene of the project. The start scene is always one of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scenes: Option<Vec<String>>,
+    /// How much of the files it has read the playing game keeps in memory once no longer used.
+    #[serde(default, skip_serializing_if = "MemoryBudgets::is_none")]
+    pub memory: MemoryBudgets,
+}
+
+/// The most megabytes a budget may be: a terabyte.
+pub const MAX_BUDGET_MB: u32 = 1 << 20;
+
+/// How many megabytes (MiB) of images, models and sounds the playing game keeps in memory; 0 keeps
+/// all it has read. Above a budget the files used longest ago that nothing draws or plays are let
+/// go, read again when next needed; a file whose pack is unloaded is let go whatever the budget.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryBudgets {
+    #[serde(default)]
+    pub images: u32,
+    #[serde(default)]
+    pub models: u32,
+    #[serde(default)]
+    pub sounds: u32,
+}
+
+impl MemoryBudgets {
+    fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// A budget in bytes; 0 for none.
+    pub fn bytes(megabytes: u32) -> u64 {
+        u64::from(megabytes) << 20
+    }
+
+    fn check(&self) -> Result<(), CommandError> {
+        if [self.images, self.models, self.sounds].iter().any(|mb| *mb > MAX_BUDGET_MB) {
+            return Err(CommandError::BadParams(format!("game.memory budgets are at most {MAX_BUDGET_MB} megabytes (0 for no limit)")));
+        }
+        Ok(())
+    }
 }
 
 impl Default for GameSettings {
@@ -427,6 +467,7 @@ impl Default for GameSettings {
             script_fuel: default_fuel(),
             start_scene: String::new(),
             scenes: None,
+            memory: MemoryBudgets::default(),
         }
     }
 }
@@ -549,6 +590,7 @@ impl ProjectSettings {
         self.layers.check().map_err(|e| CommandError::BadParams(format!("layers: {e}")))?;
         self.text.check().map_err(|e| CommandError::BadParams(format!("text: {e}")))?;
         self.sound.check().map_err(|e| CommandError::BadParams(format!("sound: {e}")))?;
+        self.game.memory.check()?;
         let icon = &self.game.icon;
         if !(icon.is_empty() || (icon.len() <= 512 && icon.to_ascii_lowercase().ends_with(".png"))) {
             return Err(CommandError::BadParams("game.icon must be the path of a .png file".to_owned()));

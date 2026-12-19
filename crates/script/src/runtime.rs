@@ -243,6 +243,11 @@ impl ScriptHost {
         each!(&self.0, host => host.save_slots())
     }
 
+    /// The game's content packs as scripts read them; setting them in it reaches every script.
+    pub fn packs(&self) -> crate::SharedPacks {
+        each!(&self.0, host => host.packs())
+    }
+
     /// The properties holding one value of the running scripts of `object`, by each script's
     /// place on the object: its module's file name and the values now.
     pub fn script_properties(&self, object: StableId) -> Vec<(usize, String, std::collections::BTreeMap<String, bayleaf_scene::components::PropertyValue>)> {

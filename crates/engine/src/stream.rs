@@ -217,6 +217,16 @@ fn split_command(session: &mut Session, params: &Value) -> Result<Value, Command
 
 pub(crate) use imp::{clear, update};
 
+/// A Streamed Area whose scene waits for its content packs before its file is read: the area,
+/// its scene (relative to the project), the file, and the packs.
+#[cfg(feature = "streaming")]
+pub(crate) struct AreaWait {
+    id: StableId,
+    scene: String,
+    path: std::path::PathBuf,
+    packs: Vec<String>,
+}
+
 #[cfg(feature = "streaming")]
 mod imp {
     use std::collections::HashMap;
@@ -225,7 +235,7 @@ mod imp {
     use bayleaf_core::StableId;
     use bayleaf_streaming::{Area, Arrival, State};
 
-    use super::{Play, gather};
+    use super::{AreaWait, Play, gather};
     use crate::confine::Access;
     use crate::{Level, Session};
 
@@ -234,6 +244,7 @@ mod imp {
 
     pub(crate) fn clear(play: &mut Play) {
         play.streamer.clear();
+        play.area_packs.clear();
     }
 
     /// Adds the areas that arrived, then brings and takes areas as the cameras moved; nothing when
@@ -258,24 +269,52 @@ mod imp {
             .into_iter()
             .map(|(id, at, area)| Area { id, at, scene: area.scene, load_distance: area.load_distance, keep_margin: area.keep_margin })
             .collect();
+        let scenes: HashMap<StableId, String> = streamer.states().map(|(id, scene, _)| (id, scene.to_owned())).collect();
         let plan = streamer.plan(&areas, &cameras);
+        let removed: Vec<StableId> = plan.remove.iter().map(|(id, _)| *id).collect();
         for root in plan.remove.into_iter().flat_map(|(_, roots)| roots) {
             if session.scene.contains(root) {
                 let _ = session.scene.delete_object(root);
             }
         }
         let base = session.script_dir();
+        let mut waits = session.play.as_mut().map(|p| std::mem::take(&mut p.area_packs)).unwrap_or_default();
+        waits.retain(|w| !removed.contains(&w.id));
+        // An area gone lets its scene's packs go, unless another area of that scene is still here.
+        for scene in removed.iter().filter_map(|id| scenes.get(id)) {
+            if !streamer.states().any(|(_, other, _)| other == scene) {
+                crate::pack::release_all(&base, &crate::pack::scene_holder(scene));
+            }
+        }
+        // An area's scene first loads the packs it needs (in an exported game with packs), then
+        // its file is read.
         for (id, scene) in plan.read {
-            match session.allowed(&base.join(&scene), Access::Read) {
-                Ok(path) => streamer.read(id, path),
-                Err(e) => {
-                    log_failure(session, id, &scene, &e.to_string());
-                    streamer.fail(id, e.to_string());
+            let asked = session.allowed(&base.join(&scene), Access::Read).map_err(|e| e.to_string()).and_then(|path| {
+                let packs = crate::pack::ask_for_scene(&base, &scene)?;
+                Ok(AreaWait { id, scene: scene.clone(), path, packs })
+            });
+            match asked {
+                Ok(wait) => waits.push(wait),
+                Err(why) => {
+                    log_failure(session, id, &scene, &why);
+                    streamer.fail(id, why);
+                }
+            }
+        }
+        let mut still = Vec::new();
+        for mut wait in waits {
+            match crate::pack_play::scene_ready(&base, &wait.scene, &mut wait.packs) {
+                None => still.push(wait),
+                Some(Ok(())) => streamer.read(wait.id, wait.path),
+                Some(Err(why)) => {
+                    log_failure(session, wait.id, &wait.scene, &why);
+                    streamer.fail(wait.id, why);
                 }
             }
         }
         if let Some(play) = session.play.as_mut() {
             play.streamer = streamer;
+            play.area_packs = still;
         }
     }
 

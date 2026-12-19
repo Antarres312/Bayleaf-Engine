@@ -143,7 +143,7 @@ fn card(ui: &mut egui::Ui, t: &theme::Tokens, plugin: &Loaded, unavailable: Opti
                 }
             }
             if asks.network {
-                ui.label(tl("The network: plugins cannot reach it yet, so it is not granted"));
+                network_rows(ui, t, plugin, &asks.hosts, asked);
             }
             for key in &asks.components {
                 let mut granted = plugin.entry.granted.components.contains(key);
@@ -166,6 +166,51 @@ fn card(ui: &mut egui::Ui, t: &theme::Tokens, plugin: &Loaded, unavailable: Opti
             }
         });
     });
+}
+
+/// The network grant: a switch, then the hosts its requests may go to, as one field of names
+/// separated by commas, set when Enter is pressed or the field is left.
+fn network_rows(ui: &mut egui::Ui, t: &theme::Tokens, plugin: &Loaded, asked_hosts: &[String], asked: &mut Vec<Asked>) {
+    let id = plugin.entry.id.clone();
+    let name = plugin.name().to_owned();
+    let mut granted = plugin.entry.granted.network;
+    let switch = ui
+        .checkbox(&mut granted, tl("The network (to the hosts listed)"))
+        .on_hover_text(tl("Its commands and importers make web requests through the editor, only to the hosts listed here"));
+    ui.ctx().accesskit_node_builder(switch.id, |node| node.set_label(tf("The network (to the hosts listed): {name}", &[("name", &name)])));
+    if switch.changed() {
+        asked.push(Asked::Command("project.plugin.set", json!({"id": id, "grant": {"network": granted}})));
+    }
+    if !granted {
+        return;
+    }
+    let key = egui::Id::unique(("plugin hosts", id.as_str()));
+    let listed = plugin.entry.granted.hosts.join(", ");
+    let mut text: String = ui.data_mut(|d| d.get_temp::<String>(key)).unwrap_or_else(|| listed.clone());
+    ui.horizontal(|ui| {
+        ui.label(tl("Hosts"));
+        let width = (ui.available_width() - theme::GAP).max(80.0);
+        let field = ui.add_sized([width, ROW_HEIGHT], egui::TextEdit::singleline(&mut text).hint_text(tl("api.example.com, *.example.org")));
+        ui.ctx().accesskit_node_builder(field.id, |node| node.set_label(tf("Hosts {name} may reach, separated by commas", &[("name", &name)])));
+        let entered = field.lost_focus();
+        if entered && text != listed {
+            let hosts: Vec<&str> = text.split([',', ' ']).map(str::trim).filter(|h| !h.is_empty()).collect();
+            asked.push(Asked::Command("project.plugin.set", json!({"id": id, "grant": {"hosts": hosts}})));
+        }
+        if entered || !field.has_focus() {
+            ui.data_mut(|d| d.remove::<String>(key));
+        } else {
+            ui.data_mut(|d| d.insert_temp(key, text.clone()));
+        }
+    });
+    if !asked_hosts.is_empty() {
+        muted(ui, t.text_muted, &tf("It asks for: {hosts}", &[("hosts", &asked_hosts.join(", "))]));
+    } else if plugin.entry.granted.hosts.is_empty() {
+        muted(ui, t.warning, tl("No hosts are listed, so its requests are refused."));
+    }
+    if let Err(why) = bayleaf_engine::plugins::network_available() {
+        muted(ui, t.warning, &tf("This editor cannot make its requests: {why}", &[("why", why)]));
+    }
 }
 
 /// Where the section keeps that it asks whether to trust the plugin `id`.

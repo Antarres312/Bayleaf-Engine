@@ -21,7 +21,8 @@
     {
       "objects": [
         "<id 2>"
-      ]
+      ],
+      "waiting": false
     },
     {
       "added": [
@@ -65,7 +66,8 @@
     {
       "objects": [
         "<id 0>"
-      ]
+      ],
+      "waiting": false
     },
     {
       "game": {

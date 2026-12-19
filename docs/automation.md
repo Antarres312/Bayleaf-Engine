@@ -25,7 +25,7 @@ Relative paths in commands start at the first write root. Paths are resolved bef
 path and the allowed folders, and nothing is written. While playing, `audio.playing` lists the sounds playing, and `audio.play` and `audio.stop` play
 or stop an object's Audio Source; agents' sessions play them silently, in time. `stream.areas` lists the
 Streamed Areas with their state (away, waiting, reading, here or failed), and `stream.wait` waits until none is
-being read, so an agent can step play and know what is there; `stream.split` (not while playing) cuts the
+being read, so an agent can step play and know what is there; `pack.status` tells how the game's content packs stand (unloaded, loading, loaded or failed, how far, and what holds each) and which scene loads wait for their packs, `pack.load` and `pack.unload` load a pack ahead and let it go (refused, naming the scene, while a loaded scene uses it), and `pack.wait` waits until packs being read have arrived and starts the scenes that waited for them; packs load only in an exported game and with `play.packsAsExported` on, where Play reads only what the packs loaded hold and the console names a file asked for from a pack not loaded with the packs holding it; `stream.split` (not while playing) cuts the
 open scene into Streamed Areas and writes their scene files, which must be inside the write roots. While playing, `play.scene.load` (`{path, additive}`), `play.scene.unload` and `play.scene.list`
 load scenes in place of the playing one or on top of it, as scripts can; the scene file and its
 scripts must be inside the readable folders. Scripts that `play.start` would load must also
@@ -348,9 +348,9 @@ first, with `sharedFiles` and `copied` (the files copied into more than one pack
 `pack.sharedFiles` (`{mode: copy|sharedPack}`) chooses where a file goes that two packs hold and
 neither builds on: into each (`copy`, as projects start) or once into a shared pack made for the
 packs sharing it (`Shared by A and B`), which they build on and load with them; `pack.list` shows
-the shared packs (`shared: true`). `pack.version` (`{name, version}`, `Base` for the base pack) sets a
-pack's version, a whole number from 1; a shared pack takes the highest version of the packs building
-on it. `project.export.pack` (`{pack, folder, platform?, mode?}`) writes one pack alone, as the
+the shared packs (`shared: true`), and Play with Packs as Exported offers them too. `pack.version`
+(`{name, version}`, `Base` for the base pack) sets a pack's version, a whole number from 1; a shared
+pack takes the highest version of the packs building on it. `project.export.pack` (`{pack, folder, platform?, mode?}`) writes one pack alone, as the
 export writes it, to `folder/<pack>.pack` (inside the write roots and outside the project, replacing
 a file there; `replaced` says so): extra content installed after the game, or an update that replaces
 only that pack. A game looks in its `packs` folder as it starts and opens the packs exported with it,

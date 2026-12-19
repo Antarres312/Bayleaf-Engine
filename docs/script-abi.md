@@ -130,7 +130,7 @@ scripts set each property's options in their panel.
 | `cutscene_seek` | `(handle: i32, seconds: f32) -> i32` | moves it to `seconds` from its start (below 0 is 0, past its end its end), after the step; a value that is not finite faults. Going forward sends the messages and calls of its event tracks it passes, in order, and plays none of its sounds; going back sends nothing. Rust: `Object::seek_cutscene` |
 | `cutscene_playing` | `(handle: i32) -> i32` | `1` while its cutscene plays, as of the last step; `0` once stopped, paused or at its end (also while it holds its last moment). Rust: `Object::cutscene_playing` |
 | `sound_play_at` | `(path_ptr: i32, path_len: i32, x: f32, y: f32, z: f32, volume: f32) -> i32` | plays a sound file (relative to the project folder) once from a world position after the step, at a volume from 0 to 4; `1` or `0` as above |
-| `scene_load` | `(path_ptr: i32, path_len: i32, additive: i32) -> i32` | asks to load a `.bscene` file (relative to the project folder) after the step: in place of the playing scene (every script starts again with the game's state kept; physics starts over), or, when `additive` is not `0`, its objects join the playing scene and their scripts init and start. `1` when asked, `0` when this call already asked 64 times |
+| `scene_load` | `(path_ptr: i32, path_len: i32, additive: i32) -> i32` | asks to load a `.bscene` file (relative to the project folder) after the step, once the content packs it needs are there (see *Content packs*): in place of the playing scene (every script starts again with the game's state kept; physics starts over), or, when `additive` is not `0`, its objects join the playing scene and their scripts init and start. `1` when asked, `0` when this call already asked 64 times |
 | `scene_unload` | `(path_ptr: i32, path_len: i32) -> i32` | asks to remove, after the step, the objects of the scenes added from that file while playing; `1` or `0` as above |
 | `destroy` | `(handle: i32) -> i32` | asks to delete the object and its children after the step; `1` or `0` as for `spawn` |
 | `send` | `(handle: i32, name_ptr: i32, name_len: i32, value: f32) -> i32` | sends a message (a name of 1 to 64 bytes and a finite number) to the scripts of the object, or of every object when `handle` is `-1`; `1` when sent, `0` when this call already sent 64 |
@@ -252,6 +252,25 @@ volumes: the sounds follow at once, and the game keeps the volumes in the projec
 | --- | --- | --- |
 | `sound_group_volume` | `(ptr: i32, len: i32) -> f32` | the group's volume as the game's settings have it, from 0 to 1; `-1` when the project has no group so named (letter case counts). A name over 128 bytes is a fault. Rust: `group_volume` (`None` for no such group). Visual: Group Volume (0 for no such group) |
 | `sound_group_set_volume` | `(ptr: i32, len: i32, volume: f32) -> i32` | sets the group's volume (clamped to 0 to 1) from now on; `1` when the project has the group, else `0` and nothing changes. A name over 128 bytes, or a volume that is not finite, is a fault. Rust: `set_group_volume`. Visual: Set Group Volume |
+
+### Content packs
+
+An exported game's files are in content packs (Project Settings > Packs): the base pack is always
+there, and a named pack is loaded when a scene that lists it loads (`scene_load` waits for its
+packs, the scene playing going on until they have arrived) or when a script loads it ahead. A
+pack loads on a worker thread; a pack loaded by hand stays until a script unloads it, and one a
+loaded scene uses stays while the scene does. Every script gets the message `packLoaded` (value
+0) when a pack has arrived. The packs a script reads are those of the game as the step began, by
+name (letter case counts). Packs load only in an exported game and in the editor's Play with
+packs as exported; elsewhere every file is there, and every pack the project names reads as
+loaded (loading and unloading then do nothing, and the console says so once).
+
+| Import | Signature | What it does |
+| --- | --- | --- |
+| `pack_load` | `(ptr: i32, len: i32) -> i32` | after the step, starts loading the pack (and those it builds on), held by hand until `pack_unload`; `1` when asked, `0` for a pack the game does not have, during a drawing event, or after 64 asks in one call. A name over 256 bytes is a fault. Rust: `load_pack`. Visual: Load Pack |
+| `pack_unload` | `(ptr: i32, len: i32) -> i32` | after the step, lets go of the pack loaded by hand; it is unloaded once nothing else holds it. While a loaded scene uses it, it stays and the console names the scene. `1` or `0` as `pack_load`. Rust: `unload_pack`. Visual: Unload Pack |
+| `pack_progress` | `(ptr: i32, len: i32) -> f32` | how far the pack is loaded, from 0 to 1 (1 only once it is); `-1` for a pack the game does not have. A name over 256 bytes is a fault. Rust: `pack_progress`, `pack_loaded`. Visual: Pack Progress (0 for no such pack) |
+| `scene_load_progress` | `() -> f32` | while a `scene_load` waits for its packs, how far they are, from 0 to 1, for a loading screen; `-1` while none waits. Rust: `scene_load_progress`. Visual: Scene Load Progress |
 
 ### Save games
 

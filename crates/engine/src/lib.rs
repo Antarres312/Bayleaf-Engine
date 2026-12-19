@@ -42,6 +42,7 @@ pub mod native_export;
 pub mod navigation;
 pub mod outside_files;
 pub mod pack;
+pub mod pack_play;
 pub mod packs;
 mod picture_cmds;
 mod placing;
@@ -284,6 +285,16 @@ struct HistoryStep {
     /// Given anew each time the step is made or changes (a merged edit), never reused: a document
     /// is as it was saved when the newest of its steps still applied is the one it was saved at.
     serial: u64,
+    /// Project files a plugin's command wrote, each by its full path as it was before the step
+    /// (`None`: there was none); put back with the step, after its document.
+    files: Vec<(PathBuf, Option<Vec<u8>>)>,
+}
+
+impl HistoryStep {
+    /// Bytes the step keeps.
+    fn len(&self) -> usize {
+        self.before.len() + self.files.iter().map(|(_, bytes)| bytes.as_ref().map_or(0, Vec::len)).sum::<usize>()
+    }
 }
 
 /// A document the undo history changes, for knowing when undo or redo takes it back to the
@@ -314,6 +325,9 @@ pub enum Mutates {
     /// scene is marked modified (saving it writes the map).
     Terrain,
 }
+
+/// Frames between trims of the images and models a view keeps ([`Session::keep_within_budgets`]).
+const TRIM_EVERY_FRAMES: u64 = 30;
 
 /// State that commands read and change: the open scene, its file, the undo history and play mode.
 #[derive(Default)]
@@ -395,6 +409,8 @@ pub struct Session {
     script_debug: script_debug::ScriptDebug,
     /// Play mode loads visual scripts without trace points: a program that only runs games.
     plain_scripts: bool,
+    /// Play reads only what the content packs loaded hold, as the exported game does.
+    pub(crate) packs_as_exported: bool,
     /// The project's plugins (`docs/plugins.md`): what each adds and whether it runs.
     plugins: plugins::Plugins,
 }
@@ -641,6 +657,46 @@ impl Session {
     /// (the player) turns it off, and its scripts then carry none.
     pub fn set_script_tracing(&mut self, on: bool) {
         self.plain_scripts = !on;
+    }
+
+    /// The images and models a view keeps in memory while the game plays, for the profiler and
+    /// `pack.status`; the last view to say is the one counted. Does nothing outside play mode.
+    pub fn report_kept(&mut self, kept: Vec<pack_play::Kept>) {
+        if let Some(play) = self.play.as_mut() {
+            play.kept = kept;
+        }
+    }
+
+    /// After a view drew a frame of the playing game from `cache`: now and then lets go of the
+    /// images and models past the project's memory budgets or whose pack is unloaded, and says
+    /// what the cache keeps ([`Session::report_kept`]). Does nothing outside play mode.
+    pub fn keep_within_budgets(&mut self, cache: &mut bayleaf_render::assets::AssetCache) {
+        let Some(budgets) = self.memory_budgets() else { return };
+        cache.next_frame();
+        // Checking every kept file each frame would cost more than it saves.
+        if !cache.frame().is_multiple_of(TRIM_EVERY_FRAMES) {
+            return;
+        }
+        let bytes = project_cmds::MemoryBudgets::bytes;
+        cache.trim(bytes(budgets.images), bytes(budgets.models));
+        let kept = cache.kept().into_iter().map(|k| pack_play::Kept { path: k.path, kind: k.kind, bytes: k.bytes }).collect();
+        self.report_kept(kept);
+    }
+
+    /// What the playing game keeps in memory, by content pack; empty outside play mode.
+    pub fn memory_by_pack(&self) -> Vec<pack_play::PackMemory> {
+        pack_play::memory(self)
+    }
+
+    /// How much of the files it read the playing game keeps (`settings.game.memory`), while it plays.
+    pub fn memory_budgets(&self) -> Option<project_cmds::MemoryBudgets> {
+        self.play.as_ref().map(|p| p.memory)
+    }
+
+    /// Whether Play reads only what the content packs loaded hold, as the exported game does
+    /// (`play.packsAsExported`).
+    pub fn packs_as_exported(&self) -> bool {
+        self.packs_as_exported
     }
 
     /// Advances play mode by `dt` seconds unless it is paused. Does nothing outside play mode.
@@ -924,10 +980,10 @@ impl Session {
     /// Drops the oldest undo steps beyond [`MAX_UNDO_STEPS`] or [`UNDO_BUDGET_BYTES`]. The newest
     /// step always stays, so the last change can be undone however big the scene is.
     fn trim_history(&mut self) {
-        let mut total: usize = self.undo.iter().chain(&self.redo).map(|s| s.before.len()).sum();
+        let mut total: usize = self.undo.iter().chain(&self.redo).map(HistoryStep::len).sum();
         let mut drop = 0;
         while self.undo.len() - drop > 1 && (self.undo.len() - drop > MAX_UNDO_STEPS || total > UNDO_BUDGET_BYTES) {
-            total -= self.undo[drop].before.len();
+            total -= self.undo[drop].len();
             drop += 1;
         }
         // The dropped steps stay done: each document's newest of them is where undo stops.
@@ -938,7 +994,7 @@ impl Session {
 
     /// Bytes the undo and redo steps keep.
     pub fn history_bytes(&self) -> usize {
-        self.undo.iter().chain(&self.redo).map(|s| s.before.len()).sum()
+        self.undo.iter().chain(&self.redo).map(HistoryStep::len).sum()
     }
 
     /// Files what the scene changed since the last command (outside the history: prefab copies
@@ -985,12 +1041,33 @@ impl Session {
                     *at = serial;
                 }
             }
-            _ => {
-                self.undo.push(HistoryStep { command: id.to_owned(), before: Snapshot::Scene(vec![changes]), merge_key: merge_key.map(str::to_owned), serial })
-            }
+            _ => self.undo.push(HistoryStep {
+                command: id.to_owned(),
+                before: Snapshot::Scene(vec![changes]),
+                merge_key: merge_key.map(str::to_owned),
+                serial,
+                files: Vec::new(),
+            }),
         }
         self.trim_history();
         self.follow_scene();
+    }
+
+    /// Joins the files the command's plugin wrote to the scene step its changes went into (a
+    /// merged edit keeps the first copy of a file), so undo puts them back with it. A play-mode
+    /// command keeps none.
+    fn keep_written_files(&mut self) {
+        let written = std::mem::take(&mut self.plugins.written);
+        if written.is_empty() || self.is_playing() {
+            return;
+        }
+        let Some(step) = self.undo.iter_mut().rev().find(|s| matches!(s.before, Snapshot::Scene(_))) else { return };
+        for (path, before) in written {
+            if !step.files.iter().any(|(p, _)| *p == path) {
+                step.files.push((path, before));
+            }
+        }
+        self.trim_history();
     }
 
     /// The scene records what changes it outside play mode; play mode's changes are thrown away
@@ -1192,6 +1269,7 @@ impl CommandRegistry {
         commands.extend(outside_files::commands());
         commands.extend(packs::commands());
         commands.extend(installed::commands());
+        commands.extend(pack_play::commands());
         commands.extend(folder_styles::commands());
         commands.extend(asset_cmds::commands());
         commands.extend(import::commands());
@@ -1281,9 +1359,12 @@ impl CommandRegistry {
         timeline_cmds::before_command(session, id);
         modules::command_allowed(session, id).and_then(|()| (spec.enabled)(session)).map_err(|reason| CommandError::Disabled { id: id.to_owned(), reason })?;
         session.file_scene_changes();
+        session.plugins.written.clear();
         let before = match spec.mutates {
+            // What a plugin wrote in a command that is no undo step stays written.
             Mutates::No => {
                 let result = (spec.run)(session, params);
+                session.plugins.written.clear();
                 session.follow_scene();
                 return result;
             }
@@ -1342,9 +1423,10 @@ impl CommandRegistry {
                 session.redo.clear();
                 if spec.mutates == Mutates::Scene {
                     session.record_scene_step(id, merges, merge_key);
+                    session.keep_written_files();
                 } else if !merges {
                     let serial = session.fresh_serial();
-                    session.undo.push(HistoryStep { command: id.to_owned(), before, merge_key: merge_key.map(str::to_owned), serial });
+                    session.undo.push(HistoryStep { command: id.to_owned(), before, merge_key: merge_key.map(str::to_owned), serial, files: Vec::new() });
                     session.trim_history();
                 } else {
                     // The step it merged into now ends somewhere else.
@@ -1375,7 +1457,16 @@ impl CommandRegistry {
                 Ok(result)
             }
             Err(error) => {
-                // A failed command leaves its document as it was.
+                // A failed command leaves its document as it was, and the files its plugin wrote.
+                let written = std::mem::take(&mut session.plugins.written);
+                if !written.is_empty() {
+                    session.plugins.geometry.stale_all();
+                }
+                for (path, before) in written.into_iter().rev() {
+                    if let Err(why) = put_file_back(&path, before.as_deref()) {
+                        session.log(Level::Error, why);
+                    }
+                }
                 if spec.mutates == Mutates::Scene {
                     if let Some(changes) = session.scene.take_changes() {
                         let _ = session.scene.undo_changes(&changes);
@@ -1398,6 +1489,18 @@ impl CommandRegistry {
             }
         }
     }
+}
+
+/// Puts the project file at `path` back as `before` held it, or takes it away when there was none
+/// (a plugin's command made it): for undo, redo and a failed command. Answers what it holds now.
+fn put_file_back(path: &Path, before: Option<&[u8]>) -> Result<Option<Vec<u8>>, String> {
+    let now = if bayleaf_core::files::is_file(path) { bayleaf_core::files::read(path).ok() } else { None };
+    let done = match before {
+        Some(bytes) => path.parent().map_or(Ok(()), bayleaf_core::files::create_dir_all).and_then(|()| bayleaf_core::files::write(path, bytes)),
+        None if now.is_some() => bayleaf_core::files::remove_file(path),
+        None => Ok(()),
+    };
+    done.map(|()| now).map_err(|e| format!("cannot put {} back: {e}", path.display()))
 }
 
 /// Parses a params object (null counts as `{}`) into `T`.

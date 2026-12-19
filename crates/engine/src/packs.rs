@@ -35,10 +35,10 @@ pub struct Packs {
     /// Files, relative to the project folder with `/`, and the packs each is tagged with.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub files: BTreeMap<String, Vec<String>>,
-    /// Where a file goes that two packs hold and neither builds on (project format 28).
+    /// Where a file goes that two packs hold and neither builds on (project format 30).
     #[serde(default, skip_serializing_if = "SharedFiles::is_copy")]
     pub shared_files: SharedFiles,
-    /// The base pack's version (project format 28), as each pack's is.
+    /// The base pack's version (project format 30), as each pack's is.
     #[serde(default = "first_version", skip_serializing_if = "is_first_version")]
     pub base_version: u32,
 }
@@ -87,7 +87,7 @@ pub struct PackDef {
     /// The packs it builds on: what they hold it does not hold again, and they are loaded with it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub builds_on: Vec<String>,
-    /// Its version (project format 28), raised when the pack ships again changed: a game refuses a
+    /// Its version (project format 30), raised when the pack ships again changed: a game refuses a
     /// pack older than the one it was exported with, or of that version with other contents.
     #[serde(default = "first_version", skip_serializing_if = "is_first_version")]
     pub version: u32,
@@ -1322,8 +1322,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The pack shelf is the game's own, one per program: tests that offer packs take turns.
-    static SHELF_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::pack::SHELF_TURN;
 
     #[test]
     fn a_rename_the_project_file_cannot_take_changes_no_scene() {
@@ -1461,7 +1460,7 @@ mod tests {
         assert_eq!(crate::pack::load_for_scene(&game, one).unwrap(), ["Levels"]);
         // Level one goes on to level two, which takes its place.
         crate::pack::load_for_scene(&game, two).unwrap();
-        crate::pack::release_scenes_except(&game, two);
+        crate::pack::release_scenes_except(&game, &[two.to_owned()]);
         assert!(bayleaf_core::files::is_file(crate::uses::inside(&game, two)) && bayleaf_core::files::is_file(&picture), "level two's files stay");
         let holders = crate::pack::loaded().into_iter().find(|(name, _)| name == "Levels").map(|(_, h)| h).unwrap_or_default();
         assert_eq!(holders, [crate::pack::scene_holder(two)]);

@@ -1923,6 +1923,55 @@
     "disabledReason": "open a project first"
   },
   {
+    "id": "pack.load",
+    "label": "Load Pack",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name}: while playing, starts loading the content pack named so (and the packs it builds on) on worker threads, held by hand until pack.unload; returns the pack's state {name, state, progress, bytes, files, holders, buildsOn, problem?} (state unloaded, loading, loaded or failed; progress 0 to 1) and offered. Packs load only in an exported game and in Play with packs as exported (play.packsAsExported): elsewhere every file is there, so the pack reads as loaded, with offered false and a note saying so",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "pack.unload",
+    "label": "Unload Pack",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name}: lets go of the content pack loaded with pack.load (and of the packs it builds on, as far as only that held them); a pack nothing holds any more is unloaded and its files freed. Refused while a loaded scene uses the pack, naming the scene. Returns {unloaded: [names]}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "pack.status",
+    "label": "Pack Status",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name?}: how the game's content packs stand while playing: {offered, asExported, packs: [{name, state, progress, bytes, files, holders, buildsOn, problem?}], waiting: [{scene, additive, packs, progress}]}; waiting lists the scene loads that wait for their packs (the scene playing goes on meanwhile). With name, only that pack",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "pack.wait",
+    "label": "Wait for Packs",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name?, seconds?}: waits (at most seconds, default 10, up to 60) until the pack named so (else every pack being loaded) is loaded or failed, then starts the scene loads that waited for them; returns {done} and what pack.status returns",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "play.packsAsExported",
+    "label": "Play with Packs as Exported",
+    "menu": "",
+    "shortcut": "",
+    "params": "{on?}: turns Play with packs as exported on or off (or leaves it), from the next Play: the game then reads only the files of the base pack and of the packs loaded (those the scene lists, the pack holding it, and those loaded by hand), as the exported game does, and a file asked for from a pack not loaded is an error in the console that names the file and the packs holding it. Returns {on}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "project.folder.style",
     "label": "Set Folder Style",
     "menu": "",
@@ -3137,7 +3186,7 @@
     "label": "Project Plugins",
     "menu": "",
     "shortcut": "",
-    "params": "none; returns {api, safeStart, plugins: [{id, name, version, description, author, path, on, mode (isolated or builtin), suggested, running, failure, needs, asks (what it asks to reach: projectFiles, writeProjectFiles, network, components), granted, trusted, built (its WebAssembly is built), builtIn (this program has it compiled in), components: [{key, label, menu, description, fields}], systems, commands, nodes: [{kind, domain, label}], importers: [{id, label, extensions, settings}]}], problems, editor: {available, note}}: the open project's plugins (docs/plugins.md), whether each runs and why not, and what the scene keeps of plugins that do not run",
+    "params": "none; returns {api, safeStart, plugins: [{id, name, version, description, author, path, on, mode (isolated or builtin), suggested, running, failure, needs, asks (what it asks to reach: projectFiles, writeProjectFiles, network, hosts, components), granted, trusted, built (its WebAssembly is built), builtIn (this program has it compiled in), components: [{key, label, menu, description, fields}], systems, commands, nodes: [{kind, domain, label}], importers: [{id, label, extensions, settings}]}], problems, editor: {available, note}, network: {available, note}}: the open project's plugins (docs/plugins.md), whether each runs and why not, and what the scene keeps of plugins that do not run",
     "prompt": "none",
     "enabled": true
   },
@@ -3146,7 +3195,7 @@
     "label": "Add Plugin",
     "menu": "",
     "shortcut": "",
-    "params": "{path, on?: bool, mode?: isolated|builtin, grant?: {projectFiles?, writeProjectFiles?, components?}, trust?: bool}: adds the plugin whose folder (with plugin.json and its crate) is path to the project, off unless on is given; the other params are project.plugin.set's",
+    "params": "{path, on?: bool, mode?: isolated|builtin, grant?: {projectFiles?, writeProjectFiles?, network?, hosts?, components?}, trust?: bool}: adds the plugin whose folder (with plugin.json and its crate) is path to the project, off unless on is given; the other params are project.plugin.set's",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open a project first; plugins are added to a project"
@@ -3166,7 +3215,7 @@
     "label": "Change Plugin",
     "menu": "",
     "shortcut": "",
-    "params": "{id, on?: bool, mode?: isolated|builtin, grant?: {projectFiles?: bool, writeProjectFiles?: bool, network?: bool, components?: [key]}, trust?: bool}: turns the plugin on or off for the project, chooses how it runs in the editor (isolated: WebAssembly in a sandbox; builtin: compiled into the editor, with every right the editor has, which needs trust: true and licences on the list games may ship), and grants what it asks to reach (never more than its manifest asks; the network is refused, as plugins cannot reach it yet). Returns the plugin as project.plugins lists it",
+    "params": "{id, on?: bool, mode?: isolated|builtin, grant?: {projectFiles?: bool, writeProjectFiles?: bool, network?: bool, hosts?: [host], components?: [key]}, trust?: bool}: turns the plugin on or off for the project, chooses how it runs in the editor (isolated: WebAssembly in a sandbox; builtin: compiled into the editor, with every right the editor has, which needs trust: true and licences on the list games may ship), and grants what it asks to reach (never more than its manifest asks). network lets its commands and importers make HTTP requests through the engine, only to the hosts listed (api.example.com, api.example.com:8443 or *.example.com; only those its manifest names, when it names any), the same isolated and built in. Returns the plugin as project.plugins lists it",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open a project first; plugins are added to a project"

@@ -176,7 +176,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"path": "../../outside.bscene", "pick": "both"}),
         json!({"cli": "../../etc", "attributes": 1}),
         json!({"undo": -1, "redo": "all", "steps": u64::MAX}),
-        json!({"id": "../../etc", "path": "../../outside", "on": "yes", "mode": "root", "grant": {"components": ["../../etc"], "network": true}, "trust": 5}),
+        json!({"id": "../../etc", "path": "../../outside", "on": "yes", "mode": "root", "grant": {"components": ["../../etc"], "network": true, "hosts": ["../../etc", "*", "a.com:99999"]}, "trust": 5}),
+        json!({"id": "example.spinner", "grant": {"network": "yes", "hosts": [5, null, "x".repeat(100_000)]}, "url": "file:///etc/passwd"}),
         json!({"id": "example.spinner", "path": "C:/Windows", "on": true, "mode": "builtin", "trust": true, "build": true, "folder": "C:/Windows"}),
         json!({"plugin": "../../etc", "panel": 5, "tool": "", "phase": "explode", "ray": {"origin": [f64::MAX, 0, 0], "direction": [0, 0, 0]}}),
         json!({"plugin": "example.spinner", "tool": "give", "phase": "press", "ray": {"origin": "here", "direction": [1, 2]}, "hit": {"point": [f64::NAN, 0, 0], "object": "not-hex"}, "options": [], "selected": [5]}),
@@ -189,6 +190,11 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"path": "C:/Windows/screen.bpicture", "width": 64, "height": 64}),
         json!({"path": "screen.png", "width": 64, "height": 64}),
         json!({"id": real, "path": "C:/Windows/picture.png"}),
+        // pack.load, pack.unload, pack.status, pack.wait and play.packsAsExported: names no pack
+        // could have, waits out of range, and a switch that is not one.
+        json!({"name": "x".repeat(10_000), "seconds": -1, "on": "yes"}),
+        json!({"name": "../../etc", "seconds": 1e300}),
+        json!({"name": "", "on": 5}),
         // project.files.bringIn: a path of the wrong type, and a folder for one.
         json!({"path": ["C:/\\/bayleaf-no-such-folder/x.png"]}),
         json!({"path": {"folder": "assets/imported"}}),

@@ -563,6 +563,40 @@ pub fn unload_scene(path: &str) -> bool {
     abi::scene_unload(path)
 }
 
+/// After this step, starts loading the content pack `name` (and the packs it builds on) ahead,
+/// before a level or behind a menu; it stays loaded until [`unload_pack`]. Loading a scene loads
+/// the packs it lists on its own. False for a pack the game does not have. Read
+/// [`pack_progress`] to see it arrive; every script gets the message [`PACK_LOADED`] when a
+/// pack has. Packs load only in an exported game and in Play with packs as exported; elsewhere every
+/// file is there and each pack reads as loaded.
+pub fn load_pack(name: &str) -> bool {
+    abi::pack_ask(name, true)
+}
+
+/// After this step, lets go of the content pack `name` loaded with [`load_pack`]: it is unloaded
+/// once nothing else holds it. Refused (the console says so) while a loaded scene uses it. False
+/// for a pack the game does not have.
+pub fn unload_pack(name: &str) -> bool {
+    abi::pack_ask(name, false)
+}
+
+/// How far the content pack `name` is loaded, from 0 to 1 (1 once it is), as the step began;
+/// `None` for a pack the game does not have.
+pub fn pack_progress(name: &str) -> Option<f32> {
+    abi::pack_progress(name)
+}
+
+/// Whether the content pack `name` is loaded, as the step began.
+pub fn pack_loaded(name: &str) -> bool {
+    pack_progress(name).is_some_and(|p| p >= 1.0)
+}
+
+/// How far a scene load that waits for its packs is, from 0 to 1, for a loading screen; `None`
+/// while no scene load waits. The scene that asked keeps playing until the new one starts.
+pub fn scene_load_progress() -> Option<f32> {
+    abi::scene_load_progress()
+}
+
 /// The game text of `key` (from the project's text tables, `.btext`) in the language the game
 /// plays in; a key without text in it gives the default language's text, and an unknown key gives
 /// the key itself.
@@ -646,6 +680,9 @@ pub struct SaveSlot {
 /// The message every script gets once a save was loaded (value 0), after the objects took the
 /// state it kept.
 pub const GAME_LOADED: &str = "gameLoaded";
+
+/// The message every script gets (value 0) when a content pack has arrived; see [`load_pack`].
+pub const PACK_LOADED: &str = "packLoaded";
 
 /// Saves the game to the slot `name` after this step, with `label` to show in a list of saves:
 /// each object with a Saved Object keeps what it says (its components, its scripts' properties, a

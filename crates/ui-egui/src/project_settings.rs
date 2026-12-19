@@ -586,6 +586,19 @@ fn game_section(ui: &mut egui::Ui, t: &theme::Tokens, images: &[String], setting
             }
         });
     });
+    ui.add_space(theme::SECTION_GAP);
+    theme::headed(t, "Memory")
+        .about(tl("How much of the images, models and sounds it has read the playing game keeps once nothing draws or plays them; above it, those used longest ago are let go and read again when next needed. 0 keeps everything. A file whose pack is unloaded is let go in any case. Takes effect when play starts."))
+        .show(ui, |ui| {
+            let budgets = &mut settings.game.memory;
+            for (name, budget) in [("Images", &mut budgets.images), ("Models", &mut budgets.models), ("Sounds", &mut budgets.sounds)] {
+                crate::value_editor::row(ui, t, name, |ui, label, _| {
+                    ui.add(egui::DragValue::new(budget).range(0..=bayleaf_engine::project_cmds::MAX_BUDGET_MB).speed(4.0).suffix(tl(" MB")))
+                        .labelled_by(label)
+                        .on_hover_text(tl("Megabytes kept at most; 0 for no limit"));
+                });
+            }
+        });
 }
 
 /// The project's sound groups, each in a card of its own: its name, the group it plays into, its

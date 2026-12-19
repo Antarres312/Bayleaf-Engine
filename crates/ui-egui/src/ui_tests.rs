@@ -10208,6 +10208,20 @@ fn a_plugin_is_turned_on_in_project_settings_and_its_component_is_added_and_edit
     assert!(harness.query_by_label_contains("Trust it only if you trust who made it").is_some(), "built in asks for trust first");
     assert!(harness.query_by_label("Rebuild the editor with this project's plugins?").is_none(), "nothing asks to rebuild before it is trusted");
 
+    // The network it asks for: granted by its switch, then the hosts typed in, through the command.
+    harness.get_by_label("The network (to the hosts listed): Spinner").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("No hosts are listed").is_some(), "it says requests are refused until hosts are listed");
+    harness.get_by_label("Hosts Spinner may reach, separated by commas").click();
+    harness.run();
+    harness.get_by_label("Hosts Spinner may reach, separated by commas").type_text("API.example.com, *.tiles.example.org");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let listed = harness.state_mut().dispatch("project.plugins", &json!({}), None).unwrap();
+    let granted = &listed["plugins"][0]["granted"];
+    assert_eq!((granted["network"].clone(), granted["hosts"].clone()), (json!(true), json!(["api.example.com", "*.tiles.example.org"])), "{listed}");
+
     // Its component, from its description: offered in Add Component, then edited in its card.
     create_named(&mut harness, "Top");
     harness.state_mut().show_panel(crate::Panel::Inspector);
@@ -10584,4 +10598,25 @@ fn with_a_gpu_a_camera_picture_shows_in_the_scene_view_while_editing_and_in_an_i
     keep_for_review(&playing, "camera-picture-interface");
     assert!(red(&playing, view) > 500, "the interface image shows the red cube over the game: {} red", red(&playing, view));
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_play_menu_turns_play_with_packs_as_exported_on_as_a_checkbox() {
+    let mut harness = harness();
+    // The menu bar's Play, above the Scene view's button.
+    let open_play = |harness: &mut Harness<'static, Editor>| {
+        harness.query_all_by_label("Play").min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
+        harness.run();
+    };
+    open_play(&mut harness);
+    let toggle = harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Play with Packs as Exported");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&toggle).toggled(), Some(egui::accesskit::Toggled::False), "off at first, and says so");
+    toggle.click();
+    harness.run();
+    assert!(harness.state().session.packs_as_exported(), "it turns on through play.packsAsExported");
+    if harness.query_by_label("Play with Packs as Exported").is_none() {
+        open_play(&mut harness);
+    }
+    let toggle = harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Play with Packs as Exported");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&toggle).toggled(), Some(egui::accesskit::Toggled::True));
 }

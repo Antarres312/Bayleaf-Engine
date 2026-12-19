@@ -94,6 +94,10 @@ mod raw {
         pub fn sound_group_volume(name_ptr: *const u8, name_len: usize) -> f32;
         pub fn sound_group_set_volume(name_ptr: *const u8, name_len: usize, volume: f32) -> i32;
         pub fn scene_unload(path_ptr: *const u8, path_len: usize) -> i32;
+        pub fn pack_load(name_ptr: *const u8, name_len: usize) -> i32;
+        pub fn pack_unload(name_ptr: *const u8, name_len: usize) -> i32;
+        pub fn pack_progress(name_ptr: *const u8, name_len: usize) -> f32;
+        pub fn scene_load_progress() -> f32;
         pub fn object_of(reference: i32) -> i32;
         pub fn component_get(handle: i32, c_ptr: *const u8, c_len: usize, f_ptr: *const u8, f_len: usize, out: *mut f32) -> i32;
         pub fn component_set(handle: i32, c_ptr: *const u8, c_len: usize, f_ptr: *const u8, f_len: usize, value: *const f32) -> i32;
@@ -898,6 +902,26 @@ mod raw {
     pub unsafe fn scene_unload(ptr: *const u8, n: usize) -> i32 {
         // SAFETY: the safe wrappers pass a live slice.
         text_call("scene_unload", unsafe { bytes(ptr, n) }, &[])
+    }
+    pub unsafe fn pack_load(ptr: *const u8, n: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        text_call("pack_load", unsafe { bytes(ptr, n) }, &[])
+    }
+    pub unsafe fn pack_unload(ptr: *const u8, n: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        text_call("pack_unload", unsafe { bytes(ptr, n) }, &[])
+    }
+    pub unsafe fn pack_progress(ptr: *const u8, n: usize) -> f32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        let name = unsafe { bytes(ptr, n) };
+        run(|x| {
+            let at = x.put(name)?;
+            x.call("pack_progress", &[at, len(name.len())])?.f32()
+        })
+        .unwrap_or(-1.0)
+    }
+    pub unsafe fn scene_load_progress() -> f32 {
+        run(|x| x.call("scene_load_progress", &[])?.f32()).unwrap_or(-1.0)
     }
     pub unsafe fn object_of(reference: i32) -> i32 {
         plain("object_of", &[I32(reference)])
@@ -2305,6 +2329,37 @@ pub(crate) fn scene_unload(path: &str) -> bool {
     crate::batch::sync();
     // SAFETY: the pointer and length describe `path`; the host only reads.
     unsafe { raw::scene_unload(path.as_ptr(), path.len()) != 0 }
+}
+
+/// Longest pack name the host reads, in bytes; no pack has a longer one.
+const MAX_PACK_NAME_BYTES: usize = 256;
+
+/// False, without asking the host, for a name no pack has.
+pub(crate) fn pack_ask(name: &str, load: bool) -> bool {
+    if name.len() > MAX_PACK_NAME_BYTES {
+        return false;
+    }
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`; the host only reads.
+    unsafe { if load { raw::pack_load(name.as_ptr(), name.len()) != 0 } else { raw::pack_unload(name.as_ptr(), name.len()) != 0 } }
+}
+
+/// `None`, without asking the host, for a name no pack has.
+pub(crate) fn pack_progress(name: &str) -> Option<f32> {
+    if name.len() > MAX_PACK_NAME_BYTES {
+        return None;
+    }
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`; the host only reads.
+    let progress = unsafe { raw::pack_progress(name.as_ptr(), name.len()) };
+    (progress >= 0.0).then_some(progress)
+}
+
+pub(crate) fn scene_load_progress() -> Option<f32> {
+    crate::batch::sync();
+    // SAFETY: the call takes nothing and returns a number.
+    let progress = unsafe { raw::scene_load_progress() };
+    (progress >= 0.0).then_some(progress)
 }
 
 pub(crate) fn object_ref(handle: i32) -> i32 {

@@ -106,6 +106,30 @@ fn silent_audio_reads_clips_once_and_keeps_time() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Over its budget, the clips no sound plays go, asked for longest ago first; one playing stays.
+#[test]
+fn trimming_lets_go_of_clips_not_playing_oldest_first_and_keeps_a_playing_one() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-audio-trim-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files: Vec<_> = ["a", "b", "c"].iter().map(|n| dir.join(format!("{n}.wav"))).collect();
+    for file in &files {
+        std::fs::write(file, wav(8_000, 0.25)).unwrap();
+    }
+    let mut audio = Audio::silent(8_000);
+    let playing = audio.clip(&files[0]).unwrap();
+    audio.with(|mixer| mixer.play(playing, "a.wav", None, 1.0, true, None));
+    let one = audio.clip(&files[1]).unwrap().bytes();
+    audio.clip(&files[2]).unwrap();
+    assert_eq!(audio.trim(0), 0, "no budget, all files there: all stay");
+    assert_eq!(audio.trim(one), 2, "down to one clip's bytes, but the playing clip stays");
+    let kept: Vec<_> = audio.kept().into_iter().map(|(path, _)| path).collect();
+    assert_eq!(kept, vec![files[0].clone()], "the one playing");
+    audio.with(|mixer| mixer.stop_all());
+    std::fs::remove_file(&files[0]).unwrap();
+    assert_eq!(audio.trim(0), 1, "its file gone and no longer playing, it goes whatever the budget");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A sound read once before its file got a stand-in (a sound in the language the game plays in)
 /// plays the stand-in from then on, loaded whole or streamed, and the file again once the stand-in
 /// is taken away.

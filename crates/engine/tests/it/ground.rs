@@ -142,6 +142,7 @@ fn phase(registry: &CommandRegistry, session: &mut Session, project: &Path, scen
     let map = session.scene().component(hill, PATCH).unwrap()["map"].as_str().unwrap().to_owned();
     let bytes = std::fs::read(project.join(&map)).unwrap();
     assert_eq!(bytes.len(), 17 * 17 * 2, "{mode}: 16 bits a sample");
+    undo_written(registry, session, &project.join(&map), &bytes, mode);
     let lifted = geometry(registry, session);
     assert!(lifted[0]["mesh"]["max"][1].as_f64().unwrap() > 0.1, "{mode}: the mesh was made again from the map: {lifted:?}");
     assert!(lifted[0]["collider"]["highest"].as_f64().unwrap() > 0.05, "{mode}: and the collider: {lifted:?}");
@@ -170,6 +171,27 @@ fn phase(registry: &CommandRegistry, session: &mut Session, project: &Path, scen
     assert_eq!(children(session, "Hill"), 3, "{mode}: undo brings them all back");
     assert!(!session.console().iter().any(|l| l.level == bayleaf_engine::Level::Error), "{mode}: {:?}", session.console());
     Value::Object(out)
+}
+
+/// The height map a tool's press wrote goes back with its undo step: a second press is undone
+/// to the first one's map and done again, and undoing the first takes the map it made away (and
+/// its name off the patch), which redo brings back.
+fn undo_written(registry: &CommandRegistry, session: &mut Session, map: &Path, first: &[u8], mode: &str) {
+    let read = || std::fs::read(map).ok();
+    raise(registry, session, "plugin.tool.apply", 0.5, 0.5, 0.5);
+    let second = read().unwrap();
+    assert_ne!(second, first, "{mode}: a second press raises it further");
+    run(registry, session, "edit.undo", Value::Null);
+    assert_eq!(read().as_deref(), Some(first), "{mode}: undo puts the map back as the first press left it");
+    run(registry, session, "edit.redo", Value::Null);
+    assert_eq!(read(), Some(second), "{mode}: redo writes the second press's map again");
+    run(registry, session, "edit.undo", Value::Null);
+    run(registry, session, "edit.undo", Value::Null);
+    assert_eq!(read(), None, "{mode}: undoing the press that made the map takes it away");
+    let history = run(registry, session, "edit.history", Value::Null);
+    assert!(history["redo"][0]["bytes"].as_u64().unwrap() >= first.len() as u64, "{mode}: the redo step keeps the map: {history}");
+    run(registry, session, "edit.redo", Value::Null);
+    assert_eq!(read().as_deref(), Some(first), "{mode}: and redo brings it back");
 }
 
 /// The API pieces a terrain needs give the same results isolated and built in.

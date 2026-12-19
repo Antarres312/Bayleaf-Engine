@@ -9,8 +9,8 @@ use serde_json::{Map, Value};
 /// What a manifest's `format` says.
 pub const FORMAT: &str = "bayleaf.plugin";
 /// The manifest's own format version: 2 added `nodes`, `importers` and `writeProjectFiles`, 3 a
-/// tool's `surface`.
-pub const MANIFEST_VERSION: u32 = 3;
+/// tool's `surface`, 4 a node kind's `upgrades` and the network's `hosts`.
+pub const MANIFEST_VERSION: u32 = 4;
 /// Most components, fields of a component and choices of a field a manifest may list.
 const MAX_COMPONENTS: usize = 64;
 const MAX_FIELDS: usize = 64;
@@ -85,9 +85,14 @@ pub struct Reach {
     /// Writing the project's files (an importer's output, a command's).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub write_project_files: bool,
-    /// The network.
+    /// The network: HTTP requests through the engine ([`crate::net`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub network: bool,
+    /// With the network, the hosts requests may go to (`api.example.com`, `api.example.com:8443`,
+    /// `*.example.com`): in a manifest those the plugin asks for (none: the person lists them), in
+    /// a grant those the project lists for it (manifest version 4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
     /// Other modules' components, by key, to read and change.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<String>,
@@ -96,14 +101,17 @@ pub struct Reach {
 impl Reach {
     /// Whether this asks for nothing.
     pub fn is_empty(&self) -> bool {
-        !self.project_files && !self.write_project_files && !self.network && self.components.is_empty()
+        !self.project_files && !self.write_project_files && !self.network && self.hosts.is_empty() && self.components.is_empty()
     }
 
-    /// Whether everything `self` holds, `asked` asks for.
+    /// Whether everything `self` holds, `asked` asks for: hosts only with the network, and only
+    /// those it names when it names any.
     pub fn within(&self, asked: &Reach) -> bool {
         (!self.project_files || asked.project_files)
             && (!self.write_project_files || asked.write_project_files)
             && (!self.network || asked.network)
+            && (self.hosts.is_empty() || asked.network)
+            && (asked.hosts.is_empty() || self.hosts.iter().all(|h| asked.hosts.iter().any(|a| a.eq_ignore_ascii_case(h))))
             && self.components.iter().all(|c| asked.components.contains(c))
     }
 }
@@ -337,6 +345,10 @@ impl Manifest {
                 return Err(format!("{key:?} is not a component's key"));
             }
         }
+        if !self.reach.hosts.is_empty() && !self.reach.network {
+            return Err("the plugin lists hosts in reach without asking for the network (\"network\": true)".to_owned());
+        }
+        crate::net::check_hosts(&self.reach.hosts)?;
         Ok(())
     }
 

@@ -100,6 +100,86 @@ fn compiled(registry: &CommandRegistry, session: &mut Session) -> String {
     }
 }
 
+/// The material `reaches` saved, as version 1 of Spin Pulse kept it (Low and High as percentages
+/// named floor and peak): the plugin's upgrade brings the node up to date when the file opens.
+fn upgraded_pulse(registry: &CommandRegistry, session: &mut Session, project: &Path, mode: &str) {
+    let saved = std::fs::read_to_string(project.join("pulse.bmaterial")).unwrap();
+    let mut old: Value = serde_json::from_str(&saved).unwrap();
+    let node = old["nodes"].as_array_mut().unwrap().iter_mut().find(|n| n["kind"] == "example.spinner.pulse").unwrap();
+    assert_eq!(node["version"], 2, "a new node is of its kind's version: {node}");
+    node.as_object_mut().unwrap().remove("version");
+    node["values"] = json!({"floor": 25.0, "peak": 80.0, "rate": 2.0});
+    std::fs::write(project.join("old-pulse.bmaterial"), old.to_string()).unwrap();
+    let opened = run(registry, session, "graph.open", json!({"path": project.join("old-pulse.bmaterial")}));
+    let node = opened["graph"]["nodes"].as_array().unwrap().iter().find(|n| n["kind"] == "example.spinner.pulse").unwrap().clone();
+    assert_eq!(node["version"], 2, "{mode}: upgraded on opening: {node}");
+    assert_eq!((node["values"]["low"].as_f64(), node["values"]["high"].as_f64()), (Some(0.25), Some(0.8)), "{mode}: {node}");
+    assert!(node["values"].get("floor").is_none() && node["values"].get("peak").is_none(), "{mode}: {node}");
+    let upgraded = compiled(registry, session);
+    assert!(upgraded.contains("0.25") && upgraded.contains("0.8"), "{mode}: the upgraded node compiles with its settings: {upgraded}");
+    run(registry, session, "graph.close", json!({}));
+}
+
+/// A server on this machine that answers one request with `body` as JSON, and tells the request's
+/// first line.
+fn serve_once(body: String) -> (u16, std::thread::JoinHandle<String>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut read = Vec::new();
+        let mut buffer = [0u8; 1024];
+        while !read.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = stream.read(&mut buffer).unwrap();
+            if n == 0 {
+                break;
+            }
+            read.extend_from_slice(&buffer[..n]);
+        }
+        let answer = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        stream.write_all(answer.as_bytes()).unwrap();
+        String::from_utf8_lossy(&read).lines().next().unwrap_or_default().to_owned()
+    });
+    (port, handle)
+}
+
+/// The plugin's command that fetches speeds from the network, through commands alone: refused
+/// until the person grants the network, then for any host the project does not list, then (where
+/// this program can make requests) fetched from a server on this machine the project lists.
+fn fetches(registry: &CommandRegistry, session: &mut Session, mode: &str) -> Value {
+    let url = |port: u16| format!("http://127.0.0.1:{port}/speeds.json?key=kept-out-of-logs");
+    let fetch = |session: &mut Session, url: &str| registry.execute(session, "example.spinner.fetchSpeeds", &json!({"url": url}));
+    let refused = fetch(session, &url(9));
+    assert!(refused.is_err_and(|e| e.to_string().contains("not granted the network")), "{mode}: the network only once granted");
+    run(registry, session, "project.plugin.set", json!({"id": "example.spinner", "grant": {"network": true, "hosts": ["api.example.com"]}}));
+    let refused = fetch(session, &url(9));
+    assert!(refused.is_err_and(|e| e.to_string().contains("not one of the hosts")), "{mode}: only to the hosts listed");
+    let bad = registry.execute(session, "project.plugin.set", &json!({"id": "example.spinner", "grant": {"hosts": ["https://api.example.com/"]}}));
+    assert!(bad.is_err(), "{mode}: a host is listed by its name");
+    let listed = run(registry, session, "project.plugins", Value::Null);
+    let available = listed["network"]["available"].as_bool().unwrap();
+    let fast = object(session, "Fast").to_hex();
+    let mut out = json!({"available": available});
+    if available {
+        let (port, server) = serve_once(json!({&fast: 45}).to_string());
+        run(registry, session, "project.plugin.set", json!({"id": "example.spinner", "grant": {"hosts": [format!("127.0.0.1:{port}")]}}));
+        let fetched = run(registry, session, "example.spinner.fetchSpeeds", json!({"url": url(port)}));
+        assert_eq!(fetched["changed"], 1, "{mode}: {fetched}");
+        assert_eq!(session.scene().component(object(session, "Fast"), SPIN).unwrap()["speed"], 45.0);
+        assert!(server.join().unwrap().starts_with("GET /speeds.json"), "{mode}: the request reached the server");
+        let logged: Vec<String> = session.console().iter().map(|l| l.text.clone()).filter(|t| t.contains("speeds.json")).collect();
+        assert!(logged.iter().any(|t| t.contains("answered 200")), "{mode}: {logged:?}");
+        assert!(!logged.iter().any(|t| t.contains("kept-out-of-logs")), "{mode}: what a query carries stays out of the log: {logged:?}");
+        run(registry, session, "edit.undo", Value::Null);
+        out["fetched"] = fetched;
+    } else {
+        assert!(fetch(session, &url(9)).is_err());
+    }
+    run(registry, session, "project.plugin.set", json!({"id": "example.spinner", "grant": {"network": false, "hosts": []}}));
+    out
+}
+
 /// The plugin's node kinds in every domain, its importer and its file writes, through commands
 /// alone as an agent reaches them over MCP; what they give, to compare between the two ways of
 /// running.
@@ -137,6 +217,8 @@ fn reaches(registry: &CommandRegistry, session: &mut Session, project: &Path, mo
     assert!(material.contains("sin(") && material.contains("0.25"), "{mode}: the plugin's code with its settings: {material}");
     run(registry, session, "graph.save", json!({"path": project.join("pulse.bmaterial")}));
     out.insert("material".to_owned(), json!(material));
+
+    upgraded_pulse(registry, session, project, mode);
 
     // A script: on start, an action of the plugin, then a log of a value of the plugin.
     run(registry, session, "graph.new", json!({"domain": "script"}));
@@ -222,6 +304,7 @@ fn reaches(registry: &CommandRegistry, session: &mut Session, project: &Path, mo
     }
     assert!(!project.join("..").join("outside.json").exists());
     out.insert("imported".to_owned(), imported);
+    out.insert("fetched".to_owned(), fetches(registry, session, mode));
     // The next phase starts as this one did.
     run(registry, session, "project.plugin.set", json!({"id": "example.spinner", "grant": {"writeProjectFiles": false}}));
     std::fs::remove_dir_all(project.join("data")).unwrap();
@@ -388,9 +471,19 @@ fn the_example_plugin_gives_the_same_results_isolated_and_built_in() {
     assert!(session.scene().registry().find(SPIN).is_some(), "built in, the component is stored as its type");
     assert_eq!(isolated, built_in, "the same results isolated and built in");
 
-    // The network cannot be granted: plugins have no way to it yet, which the refusal says.
-    let network = registry.execute(&mut session, "project.plugin.set", &json!({"id": "example.spinner", "grant": {"network": true}}));
-    assert!(network.is_err_and(|e| e.to_string().contains("network")));
+    // The network and its hosts are granted in the project's file, read back as they were set.
+    run(
+        &registry,
+        &mut session,
+        "project.plugin.set",
+        json!({"id": "example.spinner", "grant": {"network": true, "hosts": ["API.example.com", "*.tiles.example.org"]}}),
+    );
+    let file = std::fs::read_dir(&project).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|e| e == "bproject")).unwrap();
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    assert_eq!(written["plugins"][0]["granted"]["hosts"], json!(["api.example.com", "*.tiles.example.org"]), "{written}");
+    let listed = run(&registry, &mut session, "project.plugins", Value::Null);
+    assert_eq!(listed["plugins"][0]["granted"]["network"], true, "{listed}");
+    run(&registry, &mut session, "project.plugin.set", json!({"id": "example.spinner", "grant": {"network": false, "hosts": []}}));
 
     // Turned off, the plugin's commands are refused and its components kept and reported.
     run(&registry, &mut session, "project.plugin.set", json!({"id": "example.spinner", "on": false}));

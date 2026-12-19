@@ -71,7 +71,7 @@ fn stop_command(session: &mut Session, params: &Value) -> Result<Value, CommandE
     Ok(json!({ "stopped": stopped }))
 }
 
-pub(crate) use imp::{play_at, play_flat, play_object, play_placed, set_group_volumes, start_sources, stop_object, stop_sound, update};
+pub(crate) use imp::{kept, play_at, play_flat, play_object, play_placed, set_group_volumes, start_sources, stop_object, stop_sound, update};
 
 #[cfg(feature = "audio")]
 mod imp {
@@ -269,7 +269,22 @@ mod imp {
             .collect();
         audio.with(|mixer| mixer.set_areas(&areas));
         audio.advance(seconds);
+        // Sounds no longer played, past the budget or with their pack unloaded, are let go now
+        // and then: a check of their files each step would cost more than it saves.
+        let budget = crate::project_cmds::MemoryBudgets::bytes(play.memory.sounds);
+        let due = (play.time / TRIM_EVERY).floor() != ((play.time - seconds) / TRIM_EVERY).floor();
+        if due && let Some(audio) = session.play.as_mut().and_then(|p| p.audio.as_mut()) {
+            audio.trim(budget);
+        }
     }
+
+    /// The kept sounds, each with its bytes in memory.
+    pub(crate) fn kept(session: &Session) -> Vec<(std::path::PathBuf, u64)> {
+        session.play.as_ref().and_then(|p| p.audio.as_ref()).map(Audio::kept).unwrap_or_default()
+    }
+
+    /// Seconds of play between trims of the sounds kept.
+    const TRIM_EVERY: f64 = 0.5;
 
     pub(crate) fn playing(session: &mut Session) -> Result<Value, String> {
         let audio = audio(session)?;
@@ -297,6 +312,10 @@ mod imp {
     use crate::Session;
 
     const NO_SOUND: &str = "this build of Bayleaf has no sound (the `audio` feature)";
+
+    pub(crate) fn kept(_: &Session) -> Vec<(std::path::PathBuf, u64)> {
+        Vec::new()
+    }
 
     pub(crate) fn play_object(_: &mut Session, _: StableId) -> Result<u64, String> {
         Err(NO_SOUND.to_owned())

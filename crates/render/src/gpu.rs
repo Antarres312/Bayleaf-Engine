@@ -707,7 +707,11 @@ impl Renderer {
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    ty: wgpu::BindingType::Sampler(if shadow_compare_in_shader(device) {
+                        wgpu::SamplerBindingType::NonFiltering
+                    } else {
+                        wgpu::SamplerBindingType::Comparison
+                    }),
                     count: None,
                 },
             ],
@@ -1811,7 +1815,15 @@ fn is_gl(device: &wgpu::Device) -> bool {
 }
 
 /// The comparison sampler shadow maps are read with.
+/// The sampler the shapes read the shadow map with: comparing, with linear filtering; where they
+/// compare themselves ([`shadow_compare_in_shader`]), a plain one reading the nearest texel. The
+/// shader reads through it rather than loading texels without a sampler: WebGL (seen in Chrome on
+/// Windows) then finds no usable sampler on the depth map's slot and reads 0 everywhere, every
+/// shape in shadow.
 pub fn shadow_sampler(device: &wgpu::Device) -> wgpu::Sampler {
+    if shadow_compare_in_shader(device) {
+        return device.create_sampler(&wgpu::SamplerDescriptor { label: Some("bayleaf shadow sampler"), ..Default::default() });
+    }
     device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("bayleaf shadow sampler"),
         mag_filter: wgpu::FilterMode::Linear,
