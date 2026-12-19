@@ -1117,8 +1117,10 @@ What a larger 3D scene needs to stay fast and look finished.
   hosts the project lists for the plugin (`grant.hosts`, project version 28), checked the same
   isolated and built in, without redirects, logged without their queries; the engine's `network`
   feature makes them. Decision: systems and geometry do not reach the network, as a frame would
-  wait, so games (desktop and web) give plugins none. Left: Terrain on the API, and requests
-  from systems answered in a later frame (the network in games).)
+  wait, so games (desktop and web) give plugins none. Files a plugin's command writes go back
+  with its undo step (and a failed command's at once). Left: Terrain on the API (the pieces it
+  still lacks are in `docs/plugins.md`, "Terrain on the API"), and requests from systems
+  answered in a later frame (the network in games).)
 - **Undo for very large scenes.** Steps that store each command's inverse instead of a snapshot of the
   whole scene (an open question in `docs/vision.md`). (Done: the scene records how each object,
   component, hierarchy place and its settings were the first time an edit touches them

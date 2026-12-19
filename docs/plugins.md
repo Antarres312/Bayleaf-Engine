@@ -235,8 +235,14 @@ checked against the importer's fields; setting them imports the file again.
 (`grant: {writeProjectFiles: true}`), `Ctx::write_file(path, bytes)` writes one, from the project
 folder, making its folders, for importers, commands and systems alike. Every write is checked as a
 command's are (inside the project, and inside the write roots of an agent's request), never into a
-hidden file or folder or over the project file, and is logged. Written files are not undone with
-the scene's edits. Files are bytes both ways, so binary data (a height map, say) is read with
+hidden file or folder or over the project file, and is logged. A command that changes the scene
+(an undo step, a tool's press and drag among them) keeps each file it writes as it was, the first
+time it writes it, and its undo step puts them back with the scene's edits: undo writes the old
+bytes again, or takes away a file the command made, and redo writes the new ones; a command that
+fails puts them back at once. A file over 64 MB cannot be kept, so a command does not write over
+one. Writes in play mode, by systems, importers and commands that change nothing are not undone;
+the files undo put back count in the undo history's bytes, and the plugins' geometry is made again
+after them, as it may be made from those files. Files are bytes both ways, so binary data (a height map, say) is read with
 `read_file` and written with `write_file` as text is, up to 64 MB a file; `plugins/ground` keeps its
 heights as 16-bit numbers in a file of its own.
 
@@ -427,11 +433,39 @@ beside `index.html`:
 **Not yet** (later parts of M17): requests from systems while a game plays (an answer that
 comes in a later frame), and so the network in games and in browsers, the
 Inspector's editor for a plugin import's settings (the commands set them), and a licence check of
-isolated plugins that go into a game (built-in ones are checked when they are turned on). Terrain
-has what it needs to move onto the API (the example `plugins/ground` uses each piece: binary height
-maps it writes, meshes drawn, height-field and triangle colliders, a tool told where the pointer
-meets the surface, objects made and taken away); moving it is the next step. What the API still
-leaves out for it: written files are not undone with the scene's edits (Terrain's own brushes undo
-their strokes), a collider made during play is not given to the running physics world, and
-geometry goes through the call's encoded answer whole, so a mesh is made again whole when its data
-changes (no chunks or levels of detail).
+isolated plugins that go into a game (built-in ones are checked when they are turned on), and moving
+Terrain onto the API (below).
+
+**Terrain on the API** (decision 1's test, not done yet). `plugins/ground` shows the pieces the API
+has for it: binary height maps a plugin reads and writes (and undo puts back), meshes the views
+draw, height-field and triangle colliders, a tool told where the pointer meets the surface, and
+objects made and taken away. Moving `crates/terrain` and its engine and editor parts onto the API
+with no change in what they do still needs these, each to be added to the API first:
+
+- *Its own keys and ids.* A plugin's components are keyed and its commands named under its id
+  (`author.plugin.name`), but scene files store `terrain` and `scatter`, and the commands are
+  `terrain.*` and `scatter.*`. A plugin that ships with the engine needs to keep the keys and
+  command ids it had as a module, and the project's `modules` list (`terrain`) has to turn it on.
+- *Fields.* Component fields have no list of records (Terrain's and Scatter's `layers`), no pair
+  of numbers (`size`, a layer's `scale` and `fade`) and no long arrays of numbers (painted
+  things, `[layer, x, y, z, turn, scale]` each).
+- *Files kept until the scene is saved.* A plugin's writes go to disk at once; Terrain keeps the
+  height maps a brush changed in memory, saves them with the scene (and with a prefab edit, or
+  drops them with one), and its stroke's later calls only add the tiles beside it they reach to
+  the stroke's undo step.
+- *Drawing.* Geometry comes back whole in the call's answer, and is made again whole when its
+  data changes. Terrain draws chunks culled and made simpler with distance, blends its layers'
+  materials by the map's weights (`render/src/splat.rs`), and draws scattered models as instances
+  of their own models with far cards (`terrain/src/card.rs`), none of which a given mesh can do.
+- *Physics and navigation.* Colliders for objects that join the scene during play (a streamed
+  tile) do not reach the running physics world, the upright colliders of scattered things are many
+  per object, and navigation does not take plugins' colliders as ground, while it takes
+  Terrain's.
+- *The editor.* The Inspector shows a plugin component's fields as they are; Terrain's has its
+  layer list (materials, images, tiling), a height map picker and an import. Its brushes (sculpt,
+  paint, scatter) have options and a drawn circle, which plugin tools already have.
+- *Games.* Prebuilt players carry Terrain as a module; a built-in plugin goes into a game only
+  through a native or web build of its own, so the players would need it built in, as the editor
+  would, without asking for a rebuild.
+
+Until then Terrain stays a module of the engine, and its tests and golden files are unchanged.

@@ -499,8 +499,9 @@ impl<'w> Ctx<'w> {
     }
 
     /// Writes `bytes` as a project file (from the project folder, `/` between folders), making the
-    /// folders it is in, when the person granted the plugin writing the project's files. Written
-    /// files are not undone with the scene's edits.
+    /// folders it is in, when the person granted the plugin writing the project's files. In a
+    /// command that changes the scene, undo puts the file back as it was (or takes away one the
+    /// command made), with the command's other edits.
     pub fn write_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
         self.host.write_file(path, bytes)?;
         self.written.push(path.to_owned());

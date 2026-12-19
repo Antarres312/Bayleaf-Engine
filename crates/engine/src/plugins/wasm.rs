@@ -37,7 +37,13 @@ pub(crate) struct Files {
     pub source: Option<String>,
     /// How it may reach the network in this call.
     pub net: super::net::Net,
+    /// Where a command that is an undo step keeps each file it writes as it was before (`None`:
+    /// there was none), the first time it writes it; `None` for a call that is no undo step.
+    pub kept: Option<Kept>,
 }
+
+/// Files as they were before a command wrote them, each by its full path, for its undo step.
+pub(crate) type Kept = std::sync::Arc<std::sync::Mutex<Vec<(PathBuf, Option<Vec<u8>>)>>>;
 
 /// Extensions of files a plugin may not write: the project's own file.
 const UNWRITABLE: [&str; 1] = ["bproject"];
@@ -90,11 +96,31 @@ impl Files {
         if bayleaf_core::files::is_dir(&full) {
             return Err(format!("{path} is a folder"));
         }
+        if let Some(kept) = &self.kept {
+            let mut kept = kept.lock().map_err(|_| format!("cannot keep {path} for undo"))?;
+            if !kept.iter().any(|(p, _)| *p == full) {
+                kept.push((full.clone(), before(path, &full)?));
+            }
+        }
         if let Some(parent) = full.parent() {
             bayleaf_core::files::create_dir_all(parent).map_err(|e| format!("cannot make the folder of {path}: {e}"))?;
         }
         bayleaf_core::files::write(&full, bytes).map_err(|e| format!("cannot write {path}: {e}"))
     }
+}
+
+/// The file at `full` (`path` in the project) as it is before a command writes it, for its undo
+/// step: `None` when there is none. One too large to keep is refused, as its writing could not be
+/// undone.
+fn before(path: &str, full: &Path) -> Result<Option<Vec<u8>>, String> {
+    if !bayleaf_core::files::is_file(full) {
+        return Ok(None);
+    }
+    let size = bayleaf_core::files::len(full).map_err(|e| format!("cannot read {path}: {e}"))?;
+    if size > MAX_BYTES as u64 {
+        return Err(format!("{path} is larger than {} MB, so writing it could not be undone", MAX_BYTES >> 20));
+    }
+    bayleaf_core::files::read(full).map(Some).map_err(|e| format!("cannot read {path}: {e}"))
 }
 
 struct State {

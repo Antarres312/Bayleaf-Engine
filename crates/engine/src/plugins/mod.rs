@@ -205,6 +205,9 @@ pub struct Plugins {
     pub(crate) rebuild: rebuild::Rebuild,
     /// The meshes and colliders plugins made for the scene's objects.
     pub(crate) geometry: geometry::Kept,
+    /// The files the running command's plugin calls wrote, each by its full path as it was before
+    /// (`None`: there was none), for the command's undo step.
+    pub(crate) written: Vec<(PathBuf, Option<Vec<u8>>)>,
 }
 
 impl Plugins {
@@ -334,6 +337,7 @@ fn files(session: &Session, entry: &Entry) -> wasm::Files {
         source: None,
         // Open only for a call that may wait for an answer (`call`).
         net: net::Net { granted: entry.granted.network, hosts: entry.granted.hosts.clone(), closed: Some(net::CLOSED_IN_FRAMES) },
+        kept: None,
     }
 }
 
@@ -1028,6 +1032,9 @@ fn call(session: &mut Session, index: usize, input: &Value, source: Option<Strin
     if matches!(input["call"].as_str(), Some("command" | "import")) {
         files.net.closed = None;
     }
+    // A command outside play keeps the files it writes as they were, for its undo step.
+    let kept = (input["call"] == "command" && !session.is_playing()).then(wasm::Kept::default);
+    files.kept.clone_from(&kept);
     let answer = match &mut session.plugins.loaded[index].run {
         Run::Builtin(found) => {
             let plugin = &found.plugin;
@@ -1046,7 +1053,17 @@ fn call(session: &mut Session, index: usize, input: &Value, source: Option<Strin
             answer
         }
         _ => Err("it does not run".to_owned()),
-    }?;
+    };
+    // Also those of a failed call, which the command's failure puts back.
+    if let Some(kept) = kept {
+        let kept = std::mem::take(&mut *kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        for (path, before) in kept {
+            if !session.plugins.written.iter().any(|(p, _)| *p == path) {
+                session.plugins.written.push((path, before));
+            }
+        }
+    }
+    let answer = answer?;
     let name = session.plugins.loaded[index].name().to_owned();
     for path in answer["written"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         session.log(Level::Info, format!("[{name}] wrote {path}"));
