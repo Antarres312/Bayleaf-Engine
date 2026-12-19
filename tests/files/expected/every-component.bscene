@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 83,
+  "version": 84,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -33,6 +33,12 @@
         "mesh": {
           "color": [0.800000011920929, 0.10000000149011612, 0.20000000298023224, 1.0],
           "material": "materials/a.bmaterial",
+          "materialValues": {
+            "baseMap": "textures/wood.png",
+            "normalMap": "",
+            "shine": 0.25,
+            "tint": [1, 0.5, 0]
+          },
           "metallic": 0.25,
           "model": "models/a.glb",
           "roughness": 0.5,
