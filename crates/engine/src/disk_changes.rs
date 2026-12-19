@@ -1,0 +1,586 @@
+//! Open documents whose files another program changed (`docs/automation.md`, "Files changed on
+//! disk"). The scene, the prefab open on its own, the open graphs and the open timeline each keep
+//! what their file held when they were opened or last saved ([`OnDisk`]): its time and size, and a
+//! hash of its bytes, so the editor's own saves never count and two writes within one tick of a
+//! coarse clock still do.
+//!
+//! - `edit.changedOnDisk` lists the open documents whose files changed since.
+//! - `edit.reloadFromDisk` reads one again in place of what is open. Its undo steps go: they were
+//!   made on what it held before, and would not apply to what it holds now.
+//! - `edit.keepMine` keeps what is open: the file as it is now counts as seen, so the next save
+//!   writes over it.
+//! - Saving a document to its own file is refused while the file changed since, unless forced
+//!   ([`crate::CommandError::ChangedOnDisk`]).
+
+use std::path::{Path, PathBuf};
+
+use bayleaf_core::files::{OnDisk, Since};
+use bayleaf_scene::Scene;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::confine::Access;
+use crate::{CommandError, CommandSpec, Doc, Level, Mutates, Prompt, Session, Snapshot, always, not_playing, parse};
+
+pub(crate) fn commands() -> Vec<CommandSpec> {
+    let spec =
+        |id, label, params, enabled, run| CommandSpec { id, label, menu: "", shortcut: "", params, prompt: Prompt::None, mutates: Mutates::No, enabled, run };
+    vec![
+        spec(
+            "edit.changedOnDisk",
+            "Files Changed on Disk",
+            "none; returns {changed: [{kind, id?, path, dirty, underneath, version}]}: the open documents (kind scene, prefab, graph \
+             with its id, or timeline) whose files another program changed since they were opened or last saved. dirty: it has \
+             unsaved changes here; underneath: the scene waits under an open prefab; version: the same text for the same file \
+             contents, while this program runs. Asks each file's time and size, and reads it only when they differ or are too new to trust",
+            always,
+            changed_on_disk,
+        ),
+        spec(
+            "edit.reloadFromDisk",
+            "Reload from Disk",
+            "{kind, id?, discard?}: reads the document (kind scene, prefab (the innermost one open), graph with its id, or timeline) \
+             again from its file, in place of what is open; its undo and redo steps go. Refuses unsaved changes unless discard. \
+             Returns {kind, path, warnings}",
+            not_playing,
+            reload_from_disk,
+        ),
+        spec(
+            "edit.keepMine",
+            "Keep Mine",
+            "{kind, id?}: keeps the document as it is open although its file changed on disk: the file as it is now counts as seen, \
+             the document has unsaved changes, and the next save writes over the file",
+            not_playing,
+            keep_mine,
+        ),
+    ]
+}
+
+/// An open document that has a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// The scene (also while it waits under an open prefab).
+    Scene,
+    /// The innermost prefab open on its own.
+    Prefab,
+    /// An open graph, by its id.
+    Graph(u64),
+    /// The open timeline.
+    Timeline,
+}
+
+impl Held {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Scene => "scene",
+            Self::Prefab => "prefab",
+            Self::Graph(_) => "graph",
+            Self::Timeline => "timeline",
+        }
+    }
+
+    fn json(self) -> Value {
+        match self {
+            Self::Graph(id) => json!({ "kind": self.kind(), "id": id }),
+            _ => json!({ "kind": self.kind() }),
+        }
+    }
+}
+
+/// An open document whose file another program changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    pub held: Held,
+    pub path: PathBuf,
+    /// It has unsaved changes here.
+    pub dirty: bool,
+    /// The scene, waiting under an open prefab: it is read again after going back.
+    pub underneath: bool,
+    /// The same for the same file contents, while this program runs.
+    pub version: u64,
+}
+
+impl Changed {
+    fn json(&self) -> Value {
+        let mut out = self.held.json();
+        out["path"] = json!(self.path);
+        out["dirty"] = json!(self.dirty);
+        out["underneath"] = json!(self.underneath);
+        out["version"] = json!(format!("{:016x}", self.version));
+        out
+    }
+}
+
+/// One spelling per file, to tell whether a save goes to a document's own file.
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
+    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    a == b || canonical(a) == canonical(b)
+}
+
+/// The file's name, as messages name it.
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// The scene file at `path`, and what it held.
+pub(crate) fn read_scene(path: &Path) -> Result<(Scene, OnDisk), CommandError> {
+    let (bytes, disk) = OnDisk::read(path).map_err(|e| CommandError::Failed(format!("cannot read {}: {e}", path.display())))?;
+    let text = String::from_utf8(bytes).map_err(|e| CommandError::Failed(format!("cannot read {}: {e}", path.display())))?;
+    Ok((Scene::from_text(&text)?, disk))
+}
+
+/// Writes `scene` to `path` through a temporary file, so a failed write keeps the old file; what
+/// the file holds now.
+pub(crate) fn write_scene_file(scene: &Scene, path: &Path) -> Result<OnDisk, CommandError> {
+    let text = scene.to_text();
+    let tmp = path.with_extension("bscene.tmp");
+    std::fs::write(&tmp, &text).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", tmp.display())))?;
+    std::fs::rename(&tmp, path).map_err(|e| CommandError::Failed(format!("cannot replace {}: {e}", path.display())))?;
+    Ok(OnDisk::written(path, text.as_bytes()))
+}
+
+/// Refuses to write over `path` when another program changed it since `disk` was taken.
+pub(crate) fn refuse_changed(disk: &mut Option<OnDisk>, path: &Path) -> Result<(), CommandError> {
+    match disk.as_mut().map(|d| d.check(path)) {
+        Some(Since::Changed(_)) => Err(CommandError::ChangedOnDisk(crate::msg!(
+            "{file} changed on disk since it was opened or last saved: another program wrote it. Read it again (edit.reloadFromDisk), or save with force to write over it",
+            file = file_name(path)
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// The open documents whose files another program changed since they were opened or last saved.
+/// A file that is gone is not one: saving writes it again.
+pub fn changed(session: &mut Session) -> Vec<Changed> {
+    let mut out = Vec::new();
+    if let (Some(path), Some(disk)) = (session.scene_path.clone(), session.scene_disk.as_mut())
+        && let Since::Changed(version) = disk.check(&path)
+    {
+        let (dirty, underneath) = match session.prefab_edits.first() {
+            Some(edit) => (edit.underneath_dirty(), true),
+            None => (session.dirty, false),
+        };
+        out.push(Changed { held: Held::Scene, path, dirty, underneath, version });
+    }
+    let base = session.script_dir();
+    if let Some(edit) = session.prefab_edits.last_mut()
+        && let Some(disk) = edit.disk.as_mut()
+    {
+        let path = base.join(&edit.source);
+        if let Since::Changed(version) = disk.check(&path) {
+            out.push(Changed { held: Held::Prefab, path, dirty: session.dirty, underneath: false, version });
+        }
+    }
+    let mut graphs: Vec<Changed> = session
+        .graph
+        .iter_mut()
+        .chain(session.other_graphs.iter_mut())
+        .filter_map(|doc| {
+            let path = doc.path.clone()?;
+            match doc.disk.as_mut()?.check(&path) {
+                Since::Changed(version) => Some(Changed { held: Held::Graph(doc.id), path, dirty: doc.dirty, underneath: false, version }),
+                _ => None,
+            }
+        })
+        .collect();
+    graphs.sort_by_key(|c| match c.held {
+        Held::Graph(id) => id,
+        _ => 0,
+    });
+    out.extend(graphs);
+    if let Some(doc) = session.timeline.as_mut()
+        && let (Some(path), Some(disk)) = (doc.path.clone(), doc.disk.as_mut())
+        && let Since::Changed(version) = disk.check(&path)
+    {
+        out.push(Changed { held: Held::Timeline, path, dirty: doc.dirty, underneath: false, version });
+    }
+    out
+}
+
+/// Reads again each open document whose file changed and that has no unsaved changes, saying so
+/// in the console: what a session an agent drives does before each of its commands, so it never
+/// edits an old copy of a file the editor saved. Gives those read again, and those that wait
+/// because they have unsaved changes here (their next save is refused unless forced).
+pub fn follow(session: &mut Session) -> (Vec<Changed>, Vec<Changed>) {
+    if session.is_playing() {
+        return (Vec::new(), Vec::new());
+    }
+    let (mut read, mut waiting) = (Vec::new(), Vec::new());
+    for changed in changed(session) {
+        if changed.dirty || changed.underneath {
+            waiting.push(changed);
+            continue;
+        }
+        match reload(session, changed.held) {
+            Ok(_) => read.push(changed),
+            Err(error) => {
+                session.log(Level::Error, error.to_string());
+                waiting.push(changed);
+            }
+        }
+    }
+    (read, waiting)
+}
+
+fn changed_on_disk(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let _: serde_json::Map<String, Value> = parse(params)?;
+    let changed: Vec<Value> = changed(session).iter().map(Changed::json).collect();
+    Ok(json!({ "changed": changed }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HeldParams {
+    kind: String,
+    #[serde(default)]
+    id: Option<u64>,
+    #[serde(default)]
+    discard: bool,
+}
+
+impl HeldParams {
+    fn held(&self, session: &Session) -> Result<Held, CommandError> {
+        let held = match (self.kind.as_str(), self.id) {
+            ("scene", None) => Held::Scene,
+            ("prefab", None) => Held::Prefab,
+            ("graph", Some(id)) => Held::Graph(id),
+            ("timeline", None) => Held::Timeline,
+            ("graph", None) => return Err(CommandError::BadParams("a graph is named by its id (graph.list)".to_owned())),
+            ("scene" | "prefab" | "timeline", Some(_)) => return Err(CommandError::BadParams("only a graph is named by an id".to_owned())),
+            _ => return Err(CommandError::BadParams("kind is scene, prefab, graph or timeline".to_owned())),
+        };
+        // The document must be open, with a file.
+        held_path(session, held)?;
+        Ok(held)
+    }
+}
+
+/// The file of `held`, and whether it has unsaved changes; refused for one not open or without a
+/// file, and for the scene while a prefab is open in front of it.
+fn held_path(session: &Session, held: Held) -> Result<(PathBuf, bool), CommandError> {
+    let no_file = || CommandError::Said(crate::msg!("it has no file yet"));
+    match held {
+        Held::Scene => {
+            session.no_prefab_open("the scene waits underneath")?;
+            Ok((session.scene_path.clone().ok_or_else(no_file)?, session.dirty))
+        }
+        Held::Prefab => {
+            let edit = session.prefab_edits.last().ok_or_else(|| CommandError::Said(crate::msg!("no prefab is open")))?;
+            Ok((session.script_dir().join(&edit.source), session.dirty))
+        }
+        Held::Graph(id) => {
+            let doc = session.graph_by_id(id).ok_or_else(|| CommandError::BadParams(format!("no open graph has id {id}")))?;
+            Ok((doc.path.clone().ok_or_else(no_file)?, doc.dirty))
+        }
+        Held::Timeline => {
+            let doc = session.timeline.as_ref().ok_or_else(|| CommandError::Failed(crate::timeline_cmds::NO_TIMELINE.to_owned()))?;
+            Ok((doc.path.clone().ok_or_else(no_file)?, doc.dirty))
+        }
+    }
+}
+
+fn reload_from_disk(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: HeldParams = parse(params)?;
+    let held = p.held(session)?;
+    let (path, dirty) = held_path(session, held)?;
+    if dirty && !p.discard {
+        return Err(CommandError::Said(crate::msg!(
+            "{file} has unsaved changes here: reload it with discard to lose them, or keep them (edit.keepMine)",
+            file = file_name(&path)
+        )));
+    }
+    let warnings = reload(session, held)?;
+    let mut out = held.json();
+    out["path"] = json!(path);
+    out["warnings"] = json!(warnings);
+    Ok(out)
+}
+
+/// Reads `held` again from its file in place of what is open, dropping its undo and redo steps,
+/// and says so in the console. The problems with files inside it are returned.
+fn reload(session: &mut Session, held: Held) -> Result<Vec<String>, CommandError> {
+    let (path, _) = held_path(session, held)?;
+    let path = session.allowed(&path, Access::Read)?;
+    let warnings = match held {
+        Held::Scene => {
+            let (scene, disk) = read_scene(&path)?;
+            session.replace_scene(scene, Some(path.clone()), Some(disk))
+        }
+        Held::Prefab => crate::prefab_cmds::reload(session)?,
+        Held::Graph(id) => {
+            let doc = session.graph_by_id(id).ok_or_else(|| CommandError::BadParams(format!("no open graph has id {id}")))?;
+            let catalog = doc.catalog().ok_or_else(|| CommandError::Said(crate::msg!("unknown graph domain")))?;
+            let (graph, dropped, disk) = crate::graph_cmds::read_graph(&path, catalog)?;
+            let dirty = !dropped.is_empty();
+            if let Some(doc) = session.graph.iter_mut().chain(session.other_graphs.iter_mut()).find(|g| g.id == id) {
+                doc.graph = graph;
+                doc.dirty = dirty;
+                doc.disk = Some(disk);
+            }
+            session.forget(|s| matches!(s, Snapshot::Graph(graph, _) if *graph == id));
+            if !dirty {
+                session.mark_saved(Doc::Graph(id));
+            }
+            dropped
+        }
+        Held::Timeline => {
+            crate::timeline_cmds::reload(session)?;
+            Vec::new()
+        }
+    };
+    session.say(Level::Info, crate::msg!("{file} changed on disk and was reloaded", file = file_name(&path)));
+    Ok(warnings)
+}
+
+fn keep_mine(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: HeldParams = parse(params)?;
+    if p.discard {
+        return Err(CommandError::BadParams("keepMine keeps the changes here; it takes no discard".to_owned()));
+    }
+    let held = p.held(session)?;
+    let (path, _) = held_path(session, held)?;
+    let path = session.allowed(&path, Access::Read)?;
+    let (_, disk) = OnDisk::read(&path).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?;
+    // What is open no longer matches its file: it has unsaved changes, and no undo or redo takes
+    // it back to a saved state.
+    let unsaved = session.fresh_serial();
+    match held {
+        Held::Scene => {
+            session.scene_disk = Some(disk);
+            session.dirty = true;
+            session.saved.insert(Doc::Scene, unsaved);
+        }
+        Held::Prefab => {
+            if let Some(edit) = session.prefab_edits.last_mut() {
+                edit.disk = Some(disk);
+            }
+            session.dirty = true;
+            session.saved.insert(Doc::Scene, unsaved);
+        }
+        Held::Graph(id) => {
+            if let Some(doc) = session.graph.iter_mut().chain(session.other_graphs.iter_mut()).find(|g| g.id == id) {
+                doc.disk = Some(disk);
+                doc.dirty = true;
+            }
+            session.saved.insert(Doc::Graph(id), unsaved);
+        }
+        Held::Timeline => {
+            if let Some(doc) = session.timeline.as_mut() {
+                doc.disk = Some(disk);
+                doc.dirty = true;
+            }
+            session.saved.insert(Doc::Timeline, unsaved);
+        }
+    }
+    let mut out = held.json();
+    out["path"] = json!(path);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use serde_json::{Value, json};
+
+    use crate::{CommandError, CommandRegistry, Session};
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bayleaf-disk-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Another program writes `bytes` to `path`, keeping the file's time and so also within one
+    /// tick of a coarse clock (16 ms on Windows, 2 s on FAT) of the editor's own write.
+    fn written_by_another(path: &Path, bytes: &[u8]) {
+        let time = std::fs::metadata(path).unwrap().modified().unwrap();
+        std::fs::write(path, bytes).unwrap();
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
+    }
+
+    /// The text of a scene file holding one object named `name`.
+    fn scene_text(registry: &CommandRegistry, name: &str) -> String {
+        let mut other = Session::default();
+        registry.execute(&mut other, "scene.object.create", &json!({ "name": name })).unwrap();
+        other.scene().to_text()
+    }
+
+    fn changed(registry: &CommandRegistry, session: &mut Session) -> Vec<Value> {
+        registry.execute(session, "edit.changedOnDisk", &Value::Null).unwrap()["changed"].as_array().unwrap().clone()
+    }
+
+    fn names(session: &Session) -> Vec<String> {
+        let scene = session.scene();
+        scene.children(None).iter().filter_map(|id| scene.name(*id).map(str::to_owned)).collect()
+    }
+
+    #[test]
+    fn an_outside_write_is_seen_even_in_the_same_tick_and_the_editor_s_own_save_is_not() {
+        let registry = CommandRegistry::with_builtins();
+        let dir = folder("seen");
+        let file = dir.join("main.bscene");
+        std::fs::write(&file, scene_text(&registry, "Ours")).unwrap();
+        let mut session = Session::default();
+        registry.execute(&mut session, "scene.open", &json!({ "path": file })).unwrap();
+        assert!(changed(&registry, &mut session).is_empty(), "just opened");
+        registry.execute(&mut session, "scene.object.create", &json!({ "name": "Mine" })).unwrap();
+        registry.execute(&mut session, "scene.save", &Value::Null).unwrap();
+        assert!(changed(&registry, &mut session).is_empty(), "the editor's own save is no outside change");
+
+        // Same size and time as the editor's save: only the bytes tell.
+        let ours = std::fs::read_to_string(&file).unwrap();
+        written_by_another(&file, ours.replace("Mine", "Them").as_bytes());
+        let seen = changed(&registry, &mut session);
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!((seen[0]["kind"].as_str(), seen[0]["dirty"].as_bool()), (Some("scene"), Some(false)));
+        assert!(changed(&registry, &mut session)[0]["version"] == seen[0]["version"], "the same file, the same version");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_scene_without_unsaved_changes_reloads_and_its_undo_steps_go() {
+        let registry = CommandRegistry::with_builtins();
+        let dir = folder("reload");
+        let file = dir.join("main.bscene");
+        std::fs::write(&file, scene_text(&registry, "Ours")).unwrap();
+        let mut session = Session::default();
+        registry.execute(&mut session, "scene.open", &json!({ "path": file })).unwrap();
+        registry.execute(&mut session, "scene.object.create", &json!({ "name": "Saved" })).unwrap();
+        registry.execute(&mut session, "scene.save", &Value::Null).unwrap();
+        assert!(session.can_undo());
+
+        written_by_another(&file, scene_text(&registry, "Theirs").as_bytes());
+        let (read, waiting) = super::follow(&mut session);
+        assert_eq!((read.len(), waiting.len()), (1, 0));
+        assert_eq!(names(&session), ["Theirs"]);
+        assert!(!session.is_dirty() && !session.can_undo() && !session.can_redo(), "a reload is a fresh start: no undo back into the old copy");
+        assert!(session.console().iter().any(|l| l.text == "main.bscene changed on disk and was reloaded"), "the console says so");
+        assert!(changed(&registry, &mut session).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn saving_over_a_changed_file_is_refused_unless_forced() {
+        let registry = CommandRegistry::with_builtins();
+        let dir = folder("refused");
+        let file = dir.join("main.bscene");
+        std::fs::write(&file, scene_text(&registry, "Ours")).unwrap();
+        let mut session = Session::default();
+        registry.execute(&mut session, "scene.open", &json!({ "path": file })).unwrap();
+        registry.execute(&mut session, "scene.object.create", &json!({ "name": "Mine" })).unwrap();
+        let theirs = scene_text(&registry, "Theirs");
+        written_by_another(&file, theirs.as_bytes());
+
+        // Unsaved changes here: nothing is read again by itself, and nothing written over.
+        let (read, waiting) = super::follow(&mut session);
+        assert_eq!((read.len(), waiting.len()), (0, 1));
+        assert!(matches!(registry.execute(&mut session, "scene.save", &Value::Null), Err(CommandError::ChangedOnDisk(_))));
+        assert!(matches!(registry.execute(&mut session, "scene.saveAs", &json!({ "path": file })), Err(CommandError::ChangedOnDisk(_))));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs, "their work stays");
+        assert!(registry.execute(&mut session, "edit.reloadFromDisk", &json!({ "kind": "scene" })).is_err(), "unsaved changes need discard");
+        assert!(session.is_dirty());
+
+        registry.execute(&mut session, "scene.save", &json!({ "force": true })).unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().contains("Mine"));
+        assert!(changed(&registry, &mut session).is_empty() && !session.is_dirty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn keep_mine_lets_the_next_save_write_over_and_reload_with_discard_takes_theirs() {
+        let registry = CommandRegistry::with_builtins();
+        let dir = folder("keep");
+        let file = dir.join("main.bscene");
+        std::fs::write(&file, scene_text(&registry, "Ours")).unwrap();
+        let mut session = Session::default();
+        registry.execute(&mut session, "scene.open", &json!({ "path": file })).unwrap();
+        written_by_another(&file, scene_text(&registry, "Theirs").as_bytes());
+        registry.execute(&mut session, "edit.keepMine", &json!({ "kind": "scene" })).unwrap();
+        assert!(session.is_dirty(), "what is open no longer matches the file");
+        assert!(changed(&registry, &mut session).is_empty());
+        registry.execute(&mut session, "scene.save", &Value::Null).unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().contains("Ours"));
+
+        registry.execute(&mut session, "scene.object.create", &json!({ "name": "Mine" })).unwrap();
+        written_by_another(&file, scene_text(&registry, "Theirs").as_bytes());
+        registry.execute(&mut session, "edit.reloadFromDisk", &json!({ "kind": "scene", "discard": true })).unwrap();
+        assert_eq!(names(&session), ["Theirs"]);
+        assert!(!session.is_dirty() && !session.can_undo());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn graphs_timelines_and_prefabs_are_seen_refused_and_reloaded_too() {
+        let registry = CommandRegistry::with_builtins();
+        let dir = folder("documents");
+        let mut session = Session::default();
+        let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);
+
+        // A graph.
+        let material = dir.join("look.bmaterial");
+        let graph = run(&mut session, "graph.new", json!({ "domain": "material" })).unwrap()["id"].as_u64().unwrap();
+        run(&mut session, "graph.save", json!({ "path": material })).unwrap();
+        let mut other = Session::default();
+        run(&mut other, "graph.new", json!({ "domain": "material" })).unwrap();
+        run(&mut other, "graph.node.add", json!({ "kind": "number", "position": [0, 0] })).unwrap();
+        let theirs = other.graph().unwrap().graph.to_json();
+        written_by_another(&material, theirs.as_bytes());
+        run(&mut session, "graph.node.add", json!({ "kind": "number", "position": [5, 5] })).unwrap();
+        let seen = changed(&registry, &mut session);
+        assert_eq!((seen[0]["kind"].as_str(), seen[0]["id"].as_u64()), (Some("graph"), Some(graph)));
+        assert!(matches!(run(&mut session, "graph.save", Value::Null), Err(CommandError::ChangedOnDisk(_))));
+        run(&mut session, "edit.reloadFromDisk", json!({ "kind": "graph", "id": graph, "discard": true })).unwrap();
+        assert_eq!(session.graph_by_id(graph).unwrap().graph.to_json(), theirs);
+        assert!(!session.graph_by_id(graph).unwrap().dirty);
+
+        // A timeline.
+        let animation = dir.join("intro.btimeline");
+        run(&mut session, "timeline.new", json!({ "cutscene": true, "path": animation })).unwrap();
+        let mut other = Session::default();
+        let theirs = dir.join("other.btimeline");
+        run(&mut other, "timeline.new", json!({ "cutscene": true, "length": 4, "path": theirs })).unwrap();
+        written_by_another(&animation, &std::fs::read(&theirs).unwrap());
+        assert!(changed(&registry, &mut session).iter().any(|c| c["kind"] == "timeline" && c["dirty"] == false));
+        assert!(matches!(run(&mut session, "timeline.save", json!({})), Err(CommandError::ChangedOnDisk(_))));
+        run(&mut session, "edit.reloadFromDisk", json!({ "kind": "timeline" })).unwrap();
+        assert!((session.timeline().unwrap().timeline.length - 4.0).abs() < 1e-6, "their length");
+        run(&mut session, "timeline.save", json!({})).unwrap();
+
+        // A prefab open on its own.
+        run(&mut session, "scene.saveAs", json!({ "path": dir.join("main.bscene") })).unwrap();
+        let made = run(&mut session, "scene.object.create", json!({ "name": "Box" })).unwrap();
+        run(&mut session, "scene.prefab.create", json!({ "id": made["id"], "path": "box.bprefab" })).unwrap();
+        run(&mut session, "prefab.open", json!({ "path": "box.bprefab" })).unwrap();
+        let prefab = dir.join("box.bprefab");
+        let text = std::fs::read_to_string(&prefab).unwrap();
+        written_by_another(&prefab, text.replace("\"Box\"", "\"Bin\"").as_bytes());
+        let seen = changed(&registry, &mut session);
+        assert!(seen.iter().any(|c| c["kind"] == "prefab"), "{seen:?}");
+        assert!(matches!(run(&mut session, "prefab.save", Value::Null), Err(CommandError::ChangedOnDisk(_))));
+        assert!(run(&mut session, "edit.reloadFromDisk", json!({ "kind": "scene" })).is_err(), "the scene waits under the prefab");
+        run(&mut session, "edit.reloadFromDisk", json!({ "kind": "prefab" })).unwrap();
+        assert_eq!(names(&session), ["Bin"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_reload_outside_the_allowed_folders_is_refused() {
+        let registry = CommandRegistry::with_builtins();
+        let (dir, allowed) = (folder("confined"), folder("confined-root"));
+        let file = dir.join("main.bscene");
+        std::fs::write(&file, scene_text(&registry, "Ours")).unwrap();
+        let mut session = Session::default();
+        registry.execute(&mut session, "scene.open", &json!({ "path": file })).unwrap();
+        written_by_another(&file, scene_text(&registry, "Theirs").as_bytes());
+        let roots = std::slice::from_ref(&allowed);
+        session.set_confinement(Some(crate::confine::Confinement::new(roots, roots).unwrap()));
+        assert!(registry.execute(&mut session, "edit.reloadFromDisk", &json!({ "kind": "scene" })).is_err());
+        assert!(registry.execute(&mut session, "edit.keepMine", &json!({ "kind": "scene" })).is_err());
+        assert_eq!(names(&session), ["Ours"], "nothing was read");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&allowed).ok();
+    }
+}

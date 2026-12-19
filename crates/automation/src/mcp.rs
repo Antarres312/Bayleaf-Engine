@@ -51,7 +51,11 @@ impl Backend for LocalBackend {
         self.registry.list(&self.session).into_iter().map(|c| serde_json::to_value(c).map_err(|e| e.to_string())).collect()
     }
 
+    /// An open document whose file another program (the editor) saved since is read again first,
+    /// when it has no unsaved changes here, so the agent never edits an old copy of it; one with
+    /// unsaved changes stays, and its next save is refused unless forced (`edit.changedOnDisk`).
     fn execute(&mut self, command: &str, params: &Value) -> Result<Value, String> {
+        bayleaf_engine::disk_changes::follow(&mut self.session);
         self.registry.execute(&mut self.session, command, params).map_err(|e| e.to_string())
     }
 }
@@ -325,6 +329,36 @@ mod tests {
 
     fn call(backend: &mut LocalBackend, message: Value) -> Value {
         serde_json::from_str(&handle(backend, &message.to_string()).unwrap()).unwrap()
+    }
+
+    /// The editor saves a scene the agent's session holds: with nothing unsaved there, the agent's
+    /// next call sees the editor's version; with unsaved changes, its save does not write over the
+    /// editor's unless forced.
+    #[test]
+    fn an_agent_never_edits_or_saves_over_an_old_copy_of_a_file_the_editor_saved() {
+        use super::Backend;
+        let (mut b, dir) = backend("disk");
+        let file = dir.join("main.bscene");
+        let editor_saves = |name: &str| {
+            let mut editor = bayleaf_engine::Session::default();
+            let registry = bayleaf_engine::CommandRegistry::with_builtins();
+            registry.execute(&mut editor, "scene.object.create", &json!({ "name": name })).unwrap();
+            registry.execute(&mut editor, "scene.saveAs", &json!({ "path": file })).unwrap();
+        };
+        editor_saves("First");
+        b.execute("scene.open", &json!({ "path": file })).unwrap();
+        editor_saves("Second");
+        let objects = b.execute("scene.objects", &json!({})).unwrap().to_string();
+        assert!(objects.contains("Second") && !objects.contains("First"), "{objects}");
+
+        b.execute("scene.object.create", &json!({ "name": "Agent's" })).unwrap();
+        editor_saves("Third");
+        let refused = b.execute("scene.save", &json!({})).unwrap_err();
+        assert!(refused.contains("changed on disk"), "{refused}");
+        assert!(std::fs::read_to_string(&file).unwrap().contains("Third"), "the editor's work stays");
+        b.execute("scene.save", &json!({ "force": true })).unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().contains("Agent's"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -491,6 +491,77 @@ impl Stamp {
     }
 }
 
+/// What a file held when the editor last read or wrote it, to tell whether another program wrote
+/// it since: its time and size, and a hash of its bytes. Time and size are asked each time, which
+/// is cheap; the bytes are read and hashed again only when they differ, or while the file's time
+/// is too new to trust ([`COARSE_TIME`]): two writes within one tick of a coarse clock, of the
+/// same size, keep the same time, and only the hash tells them apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OnDisk {
+    modified: Option<SystemTime>,
+    len: u64,
+    hash: u64,
+    /// When the time and size were taken.
+    at: SystemTime,
+}
+
+/// How a file stands against what [`OnDisk`] knows it held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Since {
+    /// It holds the same bytes.
+    Same,
+    /// It holds other bytes, whose hash is given (the same for the same bytes, while this program
+    /// runs).
+    Changed(u64),
+    /// It is gone, or cannot be read.
+    Gone,
+}
+
+fn content_hash(bytes: &[u8]) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = std::hash::DefaultHasher::new();
+    hasher.write(bytes);
+    hasher.finish()
+}
+
+impl OnDisk {
+    /// Reads `path`: its bytes, and what it holds as read. Its time is taken before it is read, so
+    /// a write while it is read shows as a change.
+    pub fn read(path: impl AsRef<Path>) -> io::Result<(Vec<u8>, Self)> {
+        let path = path.as_ref();
+        let modified = modified(path);
+        let at = SystemTime::now();
+        let bytes = read(path)?;
+        let disk = Self { modified, len: bytes.len() as u64, hash: content_hash(&bytes), at };
+        Ok((bytes, disk))
+    }
+
+    /// What `path` holds just after `bytes` were written to it.
+    pub fn written(path: impl AsRef<Path>, bytes: &[u8]) -> Self {
+        Self { modified: modified(path), len: bytes.len() as u64, hash: content_hash(bytes), at: SystemTime::now() }
+    }
+
+    /// How `path` stands against what it held. When it holds the same bytes, its time and size are
+    /// taken again, so a file whose time was too new to trust is trusted once it is old enough.
+    pub fn check(&mut self, path: impl AsRef<Path>) -> Since {
+        let path = path.as_ref();
+        let Ok(len) = len(path) else { return Since::Gone };
+        let modified = modified(path);
+        let settled = self.modified.and_then(|m| m.checked_add(COARSE_TIME)).is_some_and(|settled| settled <= self.at);
+        if settled && modified.is_some() && modified == self.modified && len == self.len {
+            return Since::Same;
+        }
+        let at = SystemTime::now();
+        let Ok(bytes) = read(path) else { return Since::Gone };
+        let hash = content_hash(&bytes);
+        if hash != self.hash || bytes.len() as u64 != self.len {
+            return Since::Changed(hash);
+        }
+        *self = Self { modified, len, hash, at };
+        Since::Same
+    }
+}
+
 pub fn is_file(path: impl AsRef<Path>) -> bool {
     let path = stand_in(path.as_ref());
     refused(&path).is_ok() && imp::is_file(&path)
@@ -657,6 +728,31 @@ mod tests {
         std::fs::write(&file, b"two").unwrap();
         assert!(!settled.unchanged(&file), "a write after the stamp is a change");
         assert!(!super::Stamp::of(dir.join("missing")).unchanged(dir.join("missing")), "no time, never trusted");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Another program's write is seen even when it keeps the file's time and size (two writes in
+    /// one tick of a coarse clock); the editor's own write, and a file only touched, are not.
+    #[test]
+    fn a_write_that_keeps_the_time_and_size_is_still_seen() {
+        use super::{OnDisk, Since};
+        let dir = std::env::temp_dir().join(format!("bayleaf-core-on-disk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("main.bscene");
+        std::fs::write(&file, b"ours").unwrap();
+        let mut ours = OnDisk::written(&file, b"ours");
+        assert_eq!(ours.check(&file), Since::Same, "the editor's own write is no outside change");
+        let time = std::fs::metadata(&file).unwrap().modified().unwrap();
+        std::fs::write(&file, b"them").unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(time).unwrap();
+        let Since::Changed(theirs) = ours.check(&file) else { panic!("a write keeping the time and size is a change") };
+        assert!(matches!(ours.check(&file), Since::Changed(again) if again == theirs), "the same bytes give the same version");
+        // Read again, then only touched: the bytes are the same.
+        let (_, mut read) = OnDisk::read(&file).unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(time + std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(read.check(&file), Since::Same);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(read.check(&file), Since::Gone);
         std::fs::remove_dir_all(&dir).ok();
     }
 
