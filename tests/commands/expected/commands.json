@@ -79,7 +79,7 @@
     "label": "Render Image…",
     "menu": "",
     "shortcut": "",
-    "params": "{path?, width?, height?, camera?, view?, mode?, grid?, time?, overlays?}; writes a PNG, or without a path returns it as {png: base64} (at most 2048 on a side), with the scene's particles and interfaces. camera: an object with a camera component; view: the name of a Scene view camera the scene keeps (scene.view.list); default: the first camera in the scene, else a view framing every object. mode: how the shapes are drawn, as the Scene view's palette offers: lit (default), unlit, wireframe, litWireframe, normals or lighting (all but the lit ones without post-processing). time: the moment drawn, in seconds (0 to 600); default: the game's while it plays, else 0. overlays: true draws every physics shape's lines and every point and spot light's reach over the picture, as the Scene view draws them, the parts behind a surface fainter and dashed, and returns how many parts showed in each look as {overlays: {seen, hidden}}. While the game plays, the images and models a picture reads are kept for the next as a game's view keeps them, within the project's memory budgets (pack.status's memory says what is kept)",
+    "params": "{path?, width?, height?, camera?, view?, mode?, grid?, time?, overlays?, withoutHidden?}; writes a PNG, or without a path returns it as {png: base64} (at most 2048 on a side), with the scene's particles and interfaces. camera: an object with a camera component; view: the name of a Scene view camera the scene keeps (scene.view.list); default: the first camera in the scene, else a view framing every object. mode: how the shapes are drawn, as the Scene view's palette offers: lit (default), unlit, wireframe, litWireframe, normals or lighting (all but the lit ones without post-processing). time: the moment drawn, in seconds (0 to 600); default: the game's while it plays, else 0. overlays: true draws every physics shape's lines and every point and spot light's reach over the picture, as the Scene view draws them, the parts behind a surface fainter and dashed, and returns how many parts showed in each look as {overlays: {seen, hidden}}. withoutHidden: true leaves out what the Scene view hides (scene.view.hide), as the Scene view does; by default every object is drawn. While the game plays, the images and models a picture reads are kept for the next as a game's view keeps them, within the project's memory budgets (pack.status's memory says what is kept)",
     "prompt": "none",
     "enabled": true
   },
@@ -3111,6 +3111,34 @@
     "params": "{ids: [id], active: true | false}: switches the objects on or off, as one undo step. An object switched off, and everything under it, is left out of the game: it is not drawn or heard, has no physics body, is not met by rays and areas, navigation and behaviour trees skip it, and its scripts wait (they get the message \"deactivated\" as it goes off and \"activated\" as it comes back). scene.object.inspect says {active, activeInWorld}. While the game plays it lasts until play stops. Returns {changed: how many objects' own switch changed}",
     "prompt": "none",
     "enabled": true
+  },
+  {
+    "id": "scene.view.hide",
+    "label": "Hide in Scene View",
+    "menu": "",
+    "shortcut": "",
+    "params": "{ids: [id], hidden: true | false}: hides the objects in the Scene view, with everything under them, or shows them again. Only the Scene view leaves them out (not drawn, not picked by a click or a selection rectangle, no handles, icons or outlines); they can still be selected in the Hierarchy and edited in the Inspector. It is the editor's choice for this session: not kept in the scene file, no undo step, the scene is not marked modified, and the game, the Game view, exports and scene.render (unless asked with withoutHidden) still draw them. Returns {changed: how many objects' own setting changed, hidden: [id]}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "scene.view.hidden",
+    "label": "List Hidden in Scene View",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; returns {hidden: [id]}: the objects hidden in the Scene view themselves (scene.view.hide), in no particular order; what is under them is hidden too",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "scene.view.showAll",
+    "label": "Show All in Scene View",
+    "menu": "Object/Show All in Scene View",
+    "shortcut": "",
+    "params": "none: shows every object hidden in the Scene view again; returns {shown: how many were hidden}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "nothing is hidden in the Scene view"
   },
   {
     "id": "terrain.create",
