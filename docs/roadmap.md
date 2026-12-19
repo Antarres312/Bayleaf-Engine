@@ -1210,12 +1210,31 @@ Y, while the characters share a folder and the sounds another.
   first.
   (Done: `packs/<name>.pack` beside the base `game.pack`, a table of contents first and each file
   compressed on its own (deflate, `miniz_oxide`); the player reads the table and each file only when
-  asked, and opens a pack only when loaded; the export report's `packs`. Still to come: reading by
-  range on the web (its packs are read whole), and the shared-pack-or-copy choice: a file two packs
-  hold that neither builds on is copied into both.)
+  asked, and opens a pack only when loaded; the export report's `packs`. The web player reads its
+  pack by range requests: the table of contents as the page loads, then each file when the game asks
+  for it; a server that does not answer them sends the whole pack, which the page and the console
+  say, and `cargo xtask serve` answers them (`--whole` serves without, to try that). The
+  shared-pack-or-copy choice: Project Settings > Packs and `pack.sharedFiles` (project format 28,
+  `packs.sharedFiles`) put a file two packs hold that neither builds on into each, or once into a
+  pack made for the packs sharing it (`Shared by A and B`), which they build on; the export report
+  marks shared packs and lists the files copied (`copied`). A game for the web keeps its files in
+  one pack.)
 - **Packs added later.** Packs installed after the game (extra content) that it finds and opens,
   their scenes then listed; updates that replace only the packs that changed, each pack carrying a
   version and a hash of its contents so the game refuses one that does not match.
+  (Done: packs say what they are (pack format 3, `BLPACK3`: name, version, game, what they build on,
+  their scenes) and carry a SHA-256 of each file, checked when it is read, and of their table of
+  contents, checked when they open; the base lists the packs exported with it. Each pack has a
+  version (Project Settings > Packs, `pack.version`, project format 28), and `project.export.pack`
+  writes one pack alone. A game looks in its `packs` folder beside its program as it starts and
+  opens the packs exported with it, packs added later and newer versions of single packs; it
+  refuses, saying why in its console and `pack.installed`, a pack damaged or changed after export, of
+  another game, older than the version it was exported with, of that version with other contents,
+  or building on a pack it does not have. `pack.installed` lists what a game found (each pack's
+  version, scenes, whether it was added or updated) and also checks an exported game's folder
+  without running it. Still to come: a script call and visual script node that list the scenes of
+  packs added later (scripts load them by path), and packs added later in a browser, which does not
+  look for them: a web game's files are one pack.)
 
 The feature's user-visible names are checked and recorded in `docs/feature-names.md` before it is
 built.
