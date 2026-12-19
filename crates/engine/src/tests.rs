@@ -1142,6 +1142,48 @@ fn prefab_copies_keep_their_own_changes_nest_and_update_when_the_scene_opens() {
 }
 
 #[test]
+fn objects_in_prefab_copies_keep_their_ids_when_the_scene_opens_again() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-prefab-ids-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("room.bscene")})).unwrap();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap();
+    // A room holding a lamp copy with a bulb, placed in the scene: copies nest.
+    let lamp = create(&registry, &mut session, json!({"name": "Lamp"}));
+    create(&registry, &mut session, json!({"name": "Bulb", "parent": lamp}));
+    create(&registry, &mut session, json!({"name": "Shade", "parent": lamp}));
+    run(&mut session, "scene.prefab.create", json!({"id": lamp, "path": "lamp.bprefab"}));
+    let room = create(&registry, &mut session, json!({"name": "Room"}));
+    run(&mut session, "scene.prefab.place", json!({"path": "lamp.bprefab", "parent": room}));
+    run(&mut session, "scene.prefab.create", json!({"id": room, "path": "room.bprefab"}));
+    run(&mut session, "scene.prefab.place", json!({"path": "room.bprefab"}));
+    run(&mut session, "scene.save", json!({}));
+    let ids = |session: &Session| session.scene().to_doc().objects.iter().map(|o| o.id).collect::<Vec<_>>();
+    let saved = ids(&session);
+    run(&mut session, "scene.open", json!({"path": dir.join("room.bscene")}));
+    assert_eq!(ids(&session), saved, "every object keeps the id the file gave it");
+    run(&mut session, "scene.open", json!({"path": dir.join("room.bscene")}));
+    assert_eq!(ids(&session), saved, "and again");
+
+    // The lamp file gains an object before the shade: the shade keeps its id by its path.
+    let shade = |session: &Session| {
+        session.scene().to_doc().objects.iter().filter(|o| o.components.get("name") == Some(&json!("Shade"))).map(|o| o.id).collect::<Vec<_>>()
+    };
+    let shades = shade(&session);
+    let file = dir.join("lamp.bprefab");
+    let mut prefab = bayleaf_scene::doc::read_text(&std::fs::read_to_string(&file).unwrap()).unwrap().value;
+    let mut stand = prefab["objects"][1].clone();
+    stand["id"] = json!("00000000000000000000000000000abc");
+    stand["components"]["name"] = json!("Stand");
+    prefab["objects"].as_array_mut().unwrap().insert(1, stand);
+    std::fs::write(&file, prefab.to_string()).unwrap();
+    run(&mut session, "scene.open", json!({"path": dir.join("room.bscene")}));
+    assert_eq!(shade(&session), shades, "an object moved along in its prefab keeps its id");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn reset_on_a_prefab_copy_returns_to_the_prefab_and_drops_the_override() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();

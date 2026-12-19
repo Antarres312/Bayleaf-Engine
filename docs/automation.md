@@ -757,6 +757,15 @@ innermost one to its file, and `prefab.close` (`{discard?}`) goes back a level, 
 changes unless `discard`; the copies underneath then follow the file, keeping their own changes.
 While a prefab is open, play mode, saving the scene and opening another scene or project wait.
 
+Object ids stay from session to session: the scene file holds every object's id, also those of the
+objects inside placed prefab copies, and an agent can keep them. When a scene opens, its copies
+update from their prefab files, and each object the file still has keeps its id: the one at the
+same place among the copy's objects (in hierarchy order) whose names' path from the copy's root
+(`Bulb`, `Shade/Cord`) is the same, or else the only one with that path. An object a prefab file
+gained since gets a new id, which the scene keeps once saved; one whose place and path both
+changed (renamed and moved in its prefab) gets a new one too. To find such an object again,
+`scene.object.find` (`{name, parent?}`) looks it up by name below the copy's root.
+
 A variant is a prefab made from another, its base (scene format 69). `prefab.variant.create`
 (`{base, path}`) writes a new `.bprefab` that names its `base` and keeps only its `changes`: changed
 fields of the base's components (`values`, each `{object, component, fields}`, or `value` for a

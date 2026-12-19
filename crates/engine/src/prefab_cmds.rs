@@ -1000,6 +1000,10 @@ pub(crate) fn refresh_all(session: &mut Session) -> Vec<String> {
 /// link and place in the hierarchy, so the copy stays where it was and keeps its id.
 fn replace_contents(scene: &mut Scene, id: StableId, objects: &[ObjectDoc]) -> Result<(), CommandError> {
     let Some((root, rest)) = objects.split_first() else { return Ok(()) };
+    // The objects below `id` before, by their place and their names' path from `id`: an object
+    // the file still has at the same place, or under the same unique path, keeps its id, so ids
+    // stay the same when a scene is opened again (its copies update from their files then).
+    let before: Vec<(StableId, String)> = order(scene, id).into_iter().skip(1).map(|o| (o, crate::model_objects::name_path(scene, id, o))).collect();
     for child in scene.children(Some(id)).to_vec() {
         scene.delete_object(child)?;
     }
@@ -1027,8 +1031,57 @@ fn replace_contents(scene: &mut Scene, id: StableId, objects: &[ObjectDoc]) -> R
             o
         })
         .collect();
-    scene.import(&children, Some(id), None)?;
+    let ids = kept_ids(&children, &before, id);
+    scene.import_as(&children, Some(id), None, &ids)?;
     Ok(())
+}
+
+/// The ids `children` (a copy's objects below its root, in the order a file lists them) take
+/// again from `before` (the objects that were there, in hierarchy order, with their name paths):
+/// the one at the same place in hierarchy order when its path matches, else the one with the same
+/// path when only one had it. The others get new ids ([`Scene::import_as`] gives those).
+fn kept_ids(children: &[ObjectDoc], before: &[(StableId, String)], root: StableId) -> Vec<StableId> {
+    // Hierarchy order of `children` (as the import places them) and the name path of each.
+    let mut below: std::collections::HashMap<Option<StableId>, Vec<usize>> = std::collections::HashMap::new();
+    for (at, object) in children.iter().enumerate() {
+        below.entry(object.parent).or_default().push(at);
+    }
+    let name = |o: &ObjectDoc| o.components.get("name").and_then(Value::as_str).unwrap_or("Object").to_owned();
+    let mut paths: Vec<String> = vec![String::new(); children.len()];
+    let mut placed: Vec<usize> = Vec::with_capacity(children.len());
+    let mut stack: Vec<(usize, String)> = below.get(&None).into_iter().flatten().rev().map(|at| (*at, String::new())).collect();
+    while let Some((at, above)) = stack.pop() {
+        let path = if above.is_empty() { name(&children[at]) } else { format!("{above}/{}", name(&children[at])) };
+        for child in below.get(&Some(children[at].id)).into_iter().flatten().rev() {
+            stack.push((*child, path.clone()));
+        }
+        paths[at] = path;
+        placed.push(at);
+    }
+    let mut ids: Vec<Option<StableId>> = vec![None; children.len()];
+    let mut taken: std::collections::HashSet<StableId> = std::collections::HashSet::new();
+    for (place, at) in placed.iter().enumerate() {
+        if let Some((old, path)) = before.get(place)
+            && *path == paths[*at]
+        {
+            ids[*at] = Some(*old);
+            taken.insert(*old);
+        }
+    }
+    for at in placed {
+        if ids[at].is_some() {
+            continue;
+        }
+        let mut same = before.iter().filter(|(_, path)| *path == paths[at]);
+        if let (Some((old, _)), None) = (same.next(), same.next())
+            && taken.insert(*old)
+        {
+            ids[at] = Some(*old);
+        }
+    }
+    // An object with no id kept takes a new one: the import does not give an id already in the
+    // scene, so the root's own stands in for "none".
+    ids.into_iter().map(|id| id.unwrap_or(root)).collect()
 }
 
 #[derive(Deserialize)]
