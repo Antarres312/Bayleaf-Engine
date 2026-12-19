@@ -7442,8 +7442,9 @@ fn screen_reflections_and_flat_mirrors_are_set_and_seen_by_command_alone() {
     let reds = |image: &bayleaf_render::assets::Image| {
         (0..image.height).flat_map(|y| (0..image.width).map(move |x| (x, y))).filter(|&(x, y)| red(pixel(image, x, y))).count()
     };
+    // Without the mirror's own pictures (Object Reflections), which would show the red cube too.
     let effects = |session: &mut Session, on: bool| {
-        run(session, "project.settings.set", json!({"settings": {"graphics": {"effects": {"reflections": on}}}}));
+        run(session, "project.settings.set", json!({"settings": {"graphics": {"effects": {"reflections": on}, "objectReflections": false}}}));
     };
 
     // Screen Reflections: the mirror cube's face toward the red cube shows it.

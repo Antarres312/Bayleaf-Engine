@@ -355,17 +355,19 @@ fn fs_trace(in: FullOut) -> @location(0) vec4<f32> {
                 r = spread;
             }
         }
-        sum = sum + ray_meets(start, r, roughness * roughness / sqrt(f32(rays)));
+        sum = sum + ray_meets(start, r, roughness * roughness / sqrt(f32(rays)), reflected.a - 1.0);
     }
     return sum / f32(rays);
 }
 
 // What a ray from `start` along `r` meets: rgb its colour times
-// how sure it is, a how sure. Its colour is blurred as wide as its cone (`cone` wide a unit along
+// how sure it is, a how sure. `met` is how far along it the shape's own pictures (Object
+// Reflections) found something: what the ray finds well beyond that lies behind something the
+// picture does not show (beside or behind the camera), and fades into the shape's own reflection. Its colour is blurred as wide as its cone (`cone` wide a unit along
 // it; 0 for a mirror's ray) is where it met. A ray coming back toward the eye is as sure as any
 // other: `trace` takes only what it crossed into from the front of a surface the picture shows, so
 // a mirror shows a shape beside it whole rather than faded into its own reflection.
-fn ray_meets(start: vec3<f32>, r: vec3<f32>, cone: f32) -> vec4<f32> {
+fn ray_meets(start: vec3<f32>, r: vec3<f32>, cone: f32, met: f32) -> vec4<f32> {
     let reach = reflect_info.a.y;
     let hit = trace(start, r, reach);
     if (hit.w <= 0.0) {
@@ -377,7 +379,8 @@ fn ray_meets(start: vec3<f32>, r: vec3<f32>, cone: f32) -> vec4<f32> {
         color = inside_outline(hit.xy, color);
     }
     let border = min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y));
-    let sure = hit.w * smoothstep(0.0, 0.06, border) * (1.0 - smoothstep(0.75, 1.0, hit.z / reach));
+    let blocked = smoothstep(met * 1.1 + 0.05, met * 1.4 + 0.2, hit.z);
+    let sure = hit.w * smoothstep(0.0, 0.06, border) * (1.0 - smoothstep(0.75, 1.0, hit.z / reach)) * (1.0 - blocked);
     return vec4<f32>(color * sure, sure);
 }
 
@@ -446,7 +449,7 @@ fn reflection_edge(at: vec2<i32>, found: vec4<f32>) -> bool {
     return false;
 }
 
-fn across_pixel(at: vec2<i32>, pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+fn across_pixel(at: vec2<i32>, pos: vec3<f32>, n: vec3<f32>, met: f32) -> vec4<f32> {
     let eye = globals.camera_pos.xyz;
     let size = picture_size();
     // Spread so that no two share a row or a column (sixteenths of a pixel from its middle).
@@ -464,7 +467,7 @@ fn across_pixel(at: vec2<i32>, pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
             point = eye + toward * (dot(pos - eye, n) / facing);
         }
         let start = point + n * (0.005 + distance(point, eye) * 0.002);
-        sum = sum + ray_meets(start, reflect(toward, n), 0.0);
+        sum = sum + ray_meets(start, reflect(toward, n), 0.0, met);
     }
     return sum * 0.125;
 }
@@ -524,7 +527,7 @@ fn fs_resolve(in: FullOut) -> @location(0) vec4<f32> {
             }
         } else if (reflection_edge(at, found)) {
             let depth = textureLoad(scene_depth, at, 0).x;
-            found = across_pixel(at, world_at(in.uv, depth), normalize(surface.xyz));
+            found = across_pixel(at, world_at(in.uv, depth), normalize(surface.xyz), textureLoad(surface_reflected, at, 0).a - 1.0);
         }
         out = out + change_at(at, found) * edge.share;
     }

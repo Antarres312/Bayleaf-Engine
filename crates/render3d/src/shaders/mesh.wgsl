@@ -274,6 +274,9 @@ fn reach_of(light: Light, index: i32, world_pos: vec3<f32>, geometric: vec3<f32>
 // reflected (unlit, the plain-value views, a material's own lighting). For ambient occlusion
 // (bayleaf_render's openness.wgsl), `around` is the share of the colour that it darkens: the
 // diffuse light from all around, and the reflection from around as much as the surface is rough.
+// `met` is how far along the mirror direction its own pictures (Object Reflections) found
+// something, SKY_DISTANCE where they found nothing or it has none: screen reflections trust what
+// they find further on less, as something the picture does not show stands in the way.
 struct Shaded {
     color: vec4<f32>,
     reflected: vec3<f32>,
@@ -281,10 +284,11 @@ struct Shaded {
     normal: vec3<f32>,
     roughness: f32,
     around: f32,
+    met: f32,
 };
 
 fn plain(color: vec4<f32>) -> Shaded {
-    return Shaded(color, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 1.0, 0.0);
+    return Shaded(color, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 1.0, 0.0, SKY_DISTANCE);
 }
 
 // The share of `color` that `part` of it is, by brightness, from 0 to 1.
@@ -302,7 +306,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 struct SurfaceOut {
     // xyz: the normal, w: roughness
     @location(0) normal: vec4<f32>,
-    // rgb: the reflection the colour holds, a: 1 where a shape is
+    // rgb: the reflection the colour holds, a: 1 where a shape is, plus how far along the mirror
+    // direction its own pictures found something (Shaded's `met`)
     @location(1) reflected: vec4<f32>,
     // rgb: how much of what lies in the mirror direction it shows, a: the share of the colour
     // that ambient occlusion darkens
@@ -312,7 +317,7 @@ struct SurfaceOut {
 @fragment
 fn fs_surface(in: VertexOut, @builtin(front_facing) front: bool) -> SurfaceOut {
     let s = shade(in, front, false);
-    return SurfaceOut(vec4<f32>(s.normal, s.roughness), vec4<f32>(s.reflected, 1.0), vec4<f32>(clamp(s.weight, vec3<f32>(0.0), vec3<f32>(1.0)), s.around));
+    return SurfaceOut(vec4<f32>(s.normal, s.roughness), vec4<f32>(s.reflected, 1.0 + s.met), vec4<f32>(clamp(s.weight, vec3<f32>(0.0), vec3<f32>(1.0)), s.around));
 }
 
 // A pixel of a shape; `lit` false leaves the lights out of its colour (all screen reflections need).
@@ -453,9 +458,11 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
     // A shiny object with pictures of its own (Object Reflections): what they show along the ray,
     // at its true place. Else inside a Reflection Volume, what it drew around it: the shapes
     // nearby, not only the sky.
-    let own = bl_object_reflected(u32(in.look.x), in.world_pos, mirror, roughness);
+    let own = bl_object_reflected(u32(in.look.x), in.world_pos, mirror, roughness, env);
+    var met = SKY_DISTANCE;
     if (own.w > 0.0) {
         env = own.rgb;
+        met = own.w - 1.0;
     } else {
         let volumes = bl_reflected(in.world_pos, mirror, roughness);
         if (volumes.w > 0.0) {
@@ -513,16 +520,16 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
     }
 
     if (lighting_only) {
-        return Shaded(vec4<f32>(color, alpha), vec3<f32>(0.0), weight, n, roughness, share_of(darkened, color));
+        return Shaded(vec4<f32>(color, alpha), vec3<f32>(0.0), weight, n, roughness, share_of(darkened, color), met);
     }
     if (unlit_view) {
         let shown = color + max(s.emissive, vec3<f32>(0.0));
-        return Shaded(vec4<f32>(shown, alpha), env * screen_weight, screen_weight, n, roughness, share_of(darkened, shown));
+        return Shaded(vec4<f32>(shown, alpha), env * screen_weight, screen_weight, n, roughness, share_of(darkened, shown), met);
     }
     // Fog hides as much of the darkened part as of the rest.
     color = fogged(color + max(s.emissive, vec3<f32>(0.0)), in.world_pos);
     let darkened_seen = darkened * (1.0 - fog_hidden(in.world_pos));
-    return Shaded(vec4<f32>(color, alpha), env * screen_weight, screen_weight, n, roughness, share_of(darkened_seen, color));
+    return Shaded(vec4<f32>(color, alpha), env * screen_weight, screen_weight, n, roughness, share_of(darkened_seen, color), met);
 }
 
 // Outlines (a material's outline option): the back faces, grown along their normals by the

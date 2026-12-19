@@ -467,8 +467,14 @@ from its own point through those distances, 20 points evenly round as seen from 
 then seven halvings of the step where the ray went from in front of what the pictures show to
 behind it, and reads the colour in the direction of the point it met (after Szirmay-Kalos et al.
 2005, "Approximate Ray-Tracing on the GPU with Distance Impostors"); where the distances jump across
-that step (the ray only passed behind an outline seen from the middle) it goes on, and a ray that
-meets nothing reads the pictures along its own direction, as far off as the sky. So a cube beside a
+that step, or between the four texels blended where it met (the ray only passed behind an outline
+seen from the middle), it goes on; a point already past what the pictures show (where the object
+stands on the floor) reads them toward itself, and a ray that meets nothing reads the pictures
+along its own direction where they show something far off there (8 times the object's reach or
+more), and the sky's reflection where they show something near (2 times or less; between, a
+blend), since it passes that by. What the middle cannot see (behind another shape's
+outline, as seen from it) the ray cannot meet: there it shows what lies further on, and where two
+shapes touch (a cube on the floor) their reflections can meet in a ragged edge. So a cube beside a
 mirror cube shows in it at its true place and size, and the floor meets the mirror where it does.
 Shiny means a lit, solid 3D shape (not a sprite, text, an unlit or see-through shape, nor a Flat
 Mirror's) with roughness 0.3 or less (`SHINY_ROUGHNESS`; a material graph's own Roughness when it is
@@ -478,7 +484,8 @@ reflections are blurred past where their place shows. Up to 8 objects a frame
 its distance in front of the eye); an object reaching more than 3 units from its middle
 (`LARGEST_OBJECT_REFLECTION`, a shiny floor) or inside a Reflection Volume, and those past the 8,
 keep Scene Reflections or the volume's, and `scene.render` names each shiny object outside volumes
-that does so, and why, in its `warnings`. Each object's pictures are drawn as Scene Reflections are:
+that does so, and why, in its `warnings` (the Inspector says so on its Mesh card, for what the Scene
+view shows). Each object's pictures are drawn as Scene Reflections are:
 when it is first seen, and after an edit once the scene has kept still for 150 ms (meanwhile its
 pictures before the edit, from where its middle was then), never because the camera moved or the
 game plays; `RenderStats.objects_captured` counts those drawn again and
@@ -503,7 +510,10 @@ it exactly where it crosses the piece's plane; failing that, a shape whose front
 in front of the ray, within a thickness of 4% of its distance (at least 0.04 units), counts too:
 a ray found deeper behind what a pixel shows passed behind it, and goes on. Hits are trusted less
 the deeper behind the front they were found, and fade by that into the reflection the shape has without them (its own pictures, a volume's, Scene
-Reflections' or the sky's) instead of ending at a hard line. So contact
+Reflections' or the sky's) instead of ending at a hard line. Where a shape's own pictures (Object
+Reflections) met something along the ray, what the ray finds more than a tenth further on lies
+behind something the picture does not show (beside or behind the camera), and fades into the
+pictures' reflection by 40% further on. So contact
 reflections are sharp, a mirror shows no stripes, and surfaces seen at a slant (a cube's top) are
 met along a straight edge. Where a mirror's neighbouring rays find sharply different colours (an
 edge in what it reflects), the pixel sends eight rays from across itself, so reflected edges are
