@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.plugin",
-  "manifest": 2,
+  "manifest": 4,
   "id": "example.spinner",
   "name": "Spinner",
   "version": "0.1.0",
@@ -8,7 +8,7 @@
   "author": "Bayleaf Engine contributors",
   "api": ["0.1"],
   "editor": "wasm",
-  "reach": { "projectFiles": true, "writeProjectFiles": true },
+  "reach": { "projectFiles": true, "writeProjectFiles": true, "network": true },
   "components": [
     {
       "name": "spin",
@@ -32,7 +32,11 @@
         { "name": "low", "label": "Low", "type": "number", "default": 0.2, "min": 0, "max": 1 },
         { "name": "high", "label": "High", "type": "number", "default": 1, "min": 0, "max": 1 }
       ],
-      "search": ["blink", "throb"]
+      "search": ["blink", "throb"],
+      "version": 2,
+      "upgrades": [
+        { "to": 2, "rename": { "floor": "low", "peak": "high" }, "scale": { "low": 0.01, "high": 0.01 } }
+      ]
     },
     {
       "domain": "script", "name": "degrees", "label": "Turns to Degrees", "category": "Spinner",

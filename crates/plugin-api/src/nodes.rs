@@ -13,11 +13,17 @@
 //! way built in and isolated, so both give the same results and the sandbox is not needed in the
 //! middle of a compile.
 //!
+//! A kind's version goes with its nodes. When a kind changes, its description says how a node made
+//! at an older version is brought up to date ([`UpgradeDesc`], `upgrades` in the manifest): data,
+//! as the rest of the description, so a graph is upgraded when it is read, whether the plugin runs
+//! or not, the same isolated and built in.
+//!
 //! [`register`] wraps `bayleaf_graph::register` for a plugin, with its id as the set's owner.
 
-use std::sync::{Mutex, PoisonError};
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError, RwLock};
 
-use bayleaf_graph::{Catalog, KindSet, NodeDef, PinDef, PinDefault, PinType, SettingDef, SettingKind};
+use bayleaf_graph::{Catalog, KindSet, Node, NodeDef, PinDef, PinDefault, PinType, SettingDef, SettingKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -63,6 +69,141 @@ pub struct NodeDesc {
     /// The kind's version, from 1; nodes saved at a newer version are refused.
     #[serde(default = "one")]
     pub version: u32,
+    /// How a node made at an older version is brought up to this one, a step for each version
+    /// that needs one (manifest version 4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upgrades: Vec<UpgradeDesc>,
+}
+
+/// What brings a node of a plugin's kind up to the version `to` from the one before, as data: the
+/// node's values (its settings and the values of inputs without a link) renamed, removed or
+/// changed. Applied in this order: `rename`, `remove`, `replace`, `scale`, `fill`, `set`. Links
+/// keep their pins: a kind keeps its pins' names across versions (a new pin, not a renamed one).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpgradeDesc {
+    /// The version this step brings a node to, from 2 to the kind's version.
+    pub to: u32,
+    /// Values kept under another name: the old name to the new.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rename: BTreeMap<String, String>,
+    /// Values no longer kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove: Vec<String>,
+    /// Text values (a choice's) renamed: for a value's name, its old text to the new.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub replace: BTreeMap<String, BTreeMap<String, String>>,
+    /// Numbers (or each part of a vector or colour) multiplied, as when a unit changes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scale: BTreeMap<String, f64>,
+    /// Values given where the node keeps none, so older nodes keep working as they did when a new
+    /// setting's default would change them.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub fill: Map<String, Value>,
+    /// Values set whatever the node kept.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub set: Map<String, Value>,
+}
+
+/// Most changes one upgrade step makes.
+const MAX_UPGRADE_CHANGES: usize = 64;
+
+impl UpgradeDesc {
+    /// Every name the step changes a value of, after it: what the kind has to have at `to`.
+    fn targets(&self) -> impl Iterator<Item = &String> {
+        self.rename.values().chain(self.replace.keys()).chain(self.scale.keys()).chain(self.fill.keys()).chain(self.set.keys())
+    }
+
+    fn changes(&self) -> usize {
+        self.rename.len() + self.remove.len() + self.replace.values().map(BTreeMap::len).sum::<usize>() + self.scale.len() + self.fill.len() + self.set.len()
+    }
+
+    fn check(&self, desc: &NodeDesc, at: &str) -> Result<(), String> {
+        let at = format!("{at}'s upgrade to version {}", self.to);
+        if self.to < 2 || self.to > desc.version {
+            return Err(format!("{at}: an upgrade goes to a version from 2 to the kind's ({})", desc.version));
+        }
+        if self.changes() == 0 || self.changes() > MAX_UPGRADE_CHANGES {
+            return Err(format!("{at} makes 1 to {MAX_UPGRADE_CHANGES} changes"));
+        }
+        for name in self.rename.keys().chain(self.rename.values()).chain(&self.remove).chain(self.targets()) {
+            check_name("value", name).map_err(|e| format!("{at}: {e}"))?;
+        }
+        if self.scale.values().any(|f| !f.is_finite()) {
+            return Err(format!("{at}: a scale is a finite number"));
+        }
+        let texts = self.replace.values().flat_map(|m| m.iter()).flat_map(|(a, b)| [a, b]);
+        if texts.into_iter().any(|t| t.len() > bayleaf_graph::MAX_TEXT || t.chars().any(char::is_control)) {
+            return Err(format!("{at}: a replaced text is too long or holds control characters"));
+        }
+        if self.fill.values().chain(self.set.values()).any(|v| v.to_string().len() > MAX_CODE) {
+            return Err(format!("{at}: a value it gives is longer than {MAX_CODE} bytes"));
+        }
+        // The last step leaves what the kind has now: each value it changes is one of its settings
+        // or inputs (the graph checks the values themselves when it reads the node).
+        if self.to == desc.version
+            && let Some(name) = self.targets().find(|n| desc.setting(n).is_none() && desc.input(n).is_none_or(|p| p.ty == PinType::Flow))
+        {
+            return Err(format!("{at} gives {name}, which is neither a setting nor an input of the kind"));
+        }
+        Ok(())
+    }
+
+    /// Brings `node`'s values to this step's version.
+    fn apply(&self, node: &mut Node) {
+        let values = &mut node.values;
+        for (old, new) in &self.rename {
+            if let Some(value) = values.remove(old) {
+                values.insert(new.clone(), value);
+            }
+        }
+        for name in &self.remove {
+            values.remove(name);
+        }
+        for (name, texts) in &self.replace {
+            if let Some(Value::String(text)) = values.get_mut(name)
+                && let Some(new) = texts.get(text.as_str())
+            {
+                *text = new.clone();
+            }
+        }
+        for (name, factor) in &self.scale {
+            let times = |v: &mut Value| {
+                if let Some(n) = v.as_f64() {
+                    let scaled = n * factor;
+                    if scaled.is_finite()
+                        && let Some(number) = serde_json::Number::from_f64(scaled)
+                    {
+                        *v = Value::Number(number);
+                    }
+                }
+            };
+            match values.get_mut(name) {
+                Some(Value::Array(parts)) => parts.iter_mut().for_each(times),
+                Some(value) => times(value),
+                None => {}
+            }
+        }
+        for (name, value) in &self.fill {
+            values.entry(name.clone()).or_insert_with(|| value.clone());
+        }
+        for (name, value) in &self.set {
+            values.insert(name.clone(), value.clone());
+        }
+    }
+}
+
+/// Each plugin kind's upgrade steps, by kind id, from its description as last made into a kind.
+static UPGRADES: RwLock<BTreeMap<String, Vec<UpgradeDesc>>> = RwLock::new(BTreeMap::new());
+
+/// The upgrade of every plugin kind ([`NodeDef::upgrade`]): the steps its description gives past
+/// the version the node was made at, in order.
+fn upgrade_node(node: &mut Node, from: u32) {
+    let upgrades = UPGRADES.read().unwrap_or_else(PoisonError::into_inner);
+    let Some(steps) = upgrades.get(&node.kind) else { return };
+    for step in steps.iter().filter(|s| s.to > from) {
+        step.apply(node);
+    }
 }
 
 fn one() -> u32 {
@@ -300,6 +441,15 @@ impl NodeDesc {
         if self.version == 0 {
             return Err(format!("{at}: a kind's version starts at 1"));
         }
+        if self.upgrades.len() >= self.version as usize {
+            return Err(format!("{at}: a kind at version {} has at most one upgrade for each version from 2", self.version));
+        }
+        for (i, upgrade) in self.upgrades.iter().enumerate() {
+            upgrade.check(self, &at)?;
+            if self.upgrades[..i].iter().any(|u| u.to >= upgrade.to) {
+                return Err(format!("{at}: its upgrades go up in order, one for each version"));
+            }
+        }
         for pin in self.inputs.iter().chain(&self.outputs) {
             pin.check(&self.domain, &at)?;
         }
@@ -322,7 +472,14 @@ impl NodeDesc {
     pub fn def(&self, plugin: &str) -> Option<NodeDef> {
         static MADE: Mutex<Vec<(String, NodeDesc, NodeDef)>> = Mutex::new(Vec::new());
         let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+        // The kind's upgrade steps, as this description gives them (a plugin read again may give
+        // others).
+        let keep_upgrades = || {
+            let mut upgrades = UPGRADES.write().unwrap_or_else(PoisonError::into_inner);
+            upgrades.insert(self.kind(plugin), self.upgrades.clone());
+        };
         if let Some((_, _, def)) = made.iter().find(|(p, d, _)| p == plugin && d == self) {
+            keep_upgrades();
             return Some(*def);
         }
         let pins = |pins: &[PinDesc]| -> Option<&'static [PinDef]> {
@@ -341,8 +498,10 @@ impl NodeDesc {
             settings: Box::leak(settings?.into_boxed_slice()),
             search: Box::leak(search.into_boxed_slice()),
             version: self.version,
+            upgrade: Some(upgrade_node),
             ..NodeDef::BASE
         };
+        keep_upgrades();
         made.push((plugin.to_owned(), self.clone(), def));
         Some(def)
     }
@@ -832,5 +991,63 @@ mod tests {
             assert!(check_compile(&script, &Compile::script().value("value", bad).to_json()).is_err(), "{bad}");
         }
         assert!(places("{in:a}{setting:b.y}{time}").is_ok() && places("{wat}").is_err() && places("{in:a").is_err());
+    }
+
+    #[test]
+    fn a_node_made_at_an_older_version_of_a_plugin_kind_is_upgraded_by_its_description_when_read() {
+        let mut desc = wave();
+        desc.version = 3;
+        desc.upgrades = serde_json::from_value(json!([
+            {"to": 2, "rename": {"speed": "pace"}},
+            {"to": 3, "rename": {"pace": "rate"}, "scale": {"rate": 0.5}, "replace": {"shape": {"Square wave": "Square"}}, "fill": {"scale": 4}}
+        ]))
+        .unwrap();
+        desc.check().unwrap();
+        let def = desc.def("test.upgrades").unwrap();
+        static BASE: bayleaf_graph::Catalog = bayleaf_graph::Catalog {
+            domain: "upgrades",
+            label: "Upgrades",
+            extension: "bupgrades",
+            nodes: std::borrow::Cow::Borrowed(&[]),
+            added: std::borrow::Cow::Borrowed(&[]),
+            converts: false,
+            starter: &[],
+            variant: bayleaf_graph::no_variant,
+            upgrade: bayleaf_graph::no_upgrade,
+            fractional: &[],
+        };
+        super::register(&BASE, "test.upgrades", vec![def], None).unwrap();
+        let catalog = bayleaf_graph::registered(&BASE);
+        let mut graph = bayleaf_graph::Graph::empty(catalog);
+        let id = graph.add_node(catalog, "test.upgrades.wave", [0.0, 0.0]).unwrap();
+        let saved = graph.to_json();
+        // As version 1 kept it: the rate as speed, the shape by its old name, no scale.
+        let old = saved.replace("\"version\": 3", "\"values\": { \"speed\": 4.0, \"shape\": \"Square wave\" }");
+        assert_ne!(old, saved, "{saved}");
+        let read = bayleaf_graph::Graph::from_json(&old, catalog).unwrap();
+        let node = read.node(id).unwrap();
+        assert_eq!(node.version, 3);
+        assert_eq!((node.values.get("rate"), node.values.get("shape"), node.values.get("scale")), (Some(&json!(2.0)), Some(&json!("Square")), Some(&json!(4))));
+        assert!(!node.values.contains_key("speed") && !node.values.contains_key("pace"), "{:?}", node.values);
+        // From version 2 only the last step runs.
+        let middle = saved.replace("\"version\": 3", "\"version\": 2, \"values\": { \"pace\": 1.0 }");
+        let read = bayleaf_graph::Graph::from_json(&middle, catalog).unwrap();
+        assert_eq!(read.node(id).unwrap().values.get("rate"), Some(&json!(0.5)));
+        // Steps that do not fit the kind are refused when the manifest is read.
+        for bad in [
+            json!([{"to": 1, "remove": ["rate"]}]),
+            json!([{"to": 4, "remove": ["rate"]}]),
+            json!([{"to": 3}]),
+            json!([{"to": 3, "rename": {"rate": "nothing"}}]),
+            json!([{"to": 3, "remove": ["x"]}, {"to": 2, "remove": ["y"]}]),
+            json!([{"to": 3, "set": {"rate": "x".repeat(5000)}}]),
+        ] {
+            let mut bad_desc = desc.clone();
+            match serde_json::from_value(bad.clone()) {
+                Ok(upgrades) => bad_desc.upgrades = upgrades,
+                Err(_) => continue,
+            }
+            assert!(bad_desc.check().is_err(), "{bad}");
+        }
     }
 }

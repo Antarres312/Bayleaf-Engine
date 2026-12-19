@@ -66,9 +66,9 @@ fn app_version(_: &mut Session, _: &Value) -> Result<Value, CommandError> {
 fn undo(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     let step = session.undo.pop().ok_or_else(|| CommandError::Said(crate::msg!("nothing to undo")))?;
     let command = step.command.clone();
-    let current = restore(session, step.before)?;
-    let doc = current.doc();
-    session.redo.push(HistoryStep { command: step.command, before: current, merge_key: None, serial: step.serial });
+    let opposite = take_back(session, step)?;
+    let doc = opposite.before.doc();
+    session.redo.push(opposite);
     session.settle(doc);
     Ok(json!({ "undone": command }))
 }
@@ -76,11 +76,30 @@ fn undo(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
 fn redo(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     let step = session.redo.pop().ok_or_else(|| CommandError::Said(crate::msg!("nothing to redo")))?;
     let command = step.command.clone();
-    let current = restore(session, step.before)?;
-    let doc = current.doc();
-    session.undo.push(HistoryStep { command: step.command, before: current, merge_key: None, serial: step.serial });
+    let opposite = take_back(session, step)?;
+    let doc = opposite.before.doc();
+    session.undo.push(opposite);
     session.settle(doc);
     Ok(json!({ "redone": command }))
+}
+
+/// Puts `step`'s document back, then the files a plugin's command wrote in it, and returns the
+/// step that goes the other way.
+fn take_back(session: &mut Session, step: HistoryStep) -> Result<HistoryStep, CommandError> {
+    let current = restore(session, step.before)?;
+    let mut files = Vec::with_capacity(step.files.len());
+    for (path, before) in step.files.into_iter().rev() {
+        match crate::put_file_back(&path, before.as_deref()) {
+            Ok(now) => files.push((path, now)),
+            // The document went back: a file that cannot is said, and drops out of the step.
+            Err(why) => session.log(crate::Level::Error, why),
+        }
+    }
+    files.reverse();
+    if !files.is_empty() {
+        session.plugins.geometry.stale_all();
+    }
+    Ok(HistoryStep { command: step.command, before: current, merge_key: None, serial: step.serial, files })
 }
 
 /// The steps that can be undone (oldest first) and redone (next first), each with the command,
@@ -88,7 +107,7 @@ fn redo(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
 fn history(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let _: crate::play::NoParams = parse(params)?;
     let row = |step: &HistoryStep| {
-        let mut row = json!({ "command": step.command, "kind": step.before.kind(), "bytes": step.before.len() });
+        let mut row = json!({ "command": step.command, "kind": step.before.kind(), "bytes": step.len() });
         if let Snapshot::Scene(changes) = &step.before {
             row["objects"] = json!(changes.iter().map(bayleaf_scene::changes::Changes::objects).sum::<usize>());
         }

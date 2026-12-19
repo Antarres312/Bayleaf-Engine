@@ -155,20 +155,22 @@ fn a_web_game_with_built_in_plugins_builds_its_own_player_only_when_asked_and_ke
 #[test]
 fn a_web_game_refuses_plugins_it_cannot_give_what_they_ask() {
     let (registry, mut session, dir, base) = project("refused", Arc::new(WebCargo::default()));
-    // The network cannot be given to plugins yet: a web game with such a plugin is refused, saying so.
+    // A plugin granted the network reaches it only from its commands in the editor: the game takes
+    // it, saying that its systems do not reach the network there.
     let manifest = dir.join("plugins").join("spinner").join("plugin.json");
     let mut asked: Value = serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
     asked["reach"]["network"] = json!(true);
     std::fs::write(&manifest, asked.to_string()).unwrap();
-    crate::plugins::load(&mut session);
-    let report = check(&registry, &mut session);
-    assert!(errors(&report).iter().any(|e| e.contains("network")), "{report}");
-    let refused =
-        registry.execute(&mut session, "project.export", &json!({"folder": base.join("out"), "platform": "web", "mode": "interpreted", "build": true}));
-    assert!(refused.is_err_and(|e| e.to_string().contains("network")));
-    // An isolated plugin not built yet is refused with the reason, not shipped without its code.
     let file = crate::project_cmds::project_file_in(&dir).unwrap();
     let mut written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    written["plugins"][0]["granted"] = json!({"network": true, "hosts": ["api.example.com"]});
+    std::fs::write(&file, serde_json::to_string_pretty(&written).unwrap()).unwrap();
+    crate::plugins::load(&mut session);
+    let report = check(&registry, &mut session);
+    assert!(!errors(&report).iter().any(|e| e.contains("network")), "{report}");
+    let said = report["findings"].as_array().unwrap().iter().filter_map(|f| f["message"].as_str()).any(|m| m.contains("network") && m.contains("systems"));
+    assert!(said, "{report}");
+    // An isolated plugin not built yet is refused with the reason, not shipped without its code.
     written["plugins"][0]["mode"] = json!("isolated");
     std::fs::write(&file, serde_json::to_string_pretty(&written).unwrap()).unwrap();
     asked["reach"]["network"] = json!(false);

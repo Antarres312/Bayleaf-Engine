@@ -1,7 +1,7 @@
 //! Plugins run isolated: their WebAssembly in a sandbox of its own (wasmi, metered with fuel and
 //! held to a memory limit), reached only through the calls of `bayleaf_plugin_api::guest`. The only
-//! ways out are reading and writing project files, which [`Files`] allows as far as the person
-//! granted. Files go through the game's files (`bayleaf_core::files`), so a web game's plugins read
+//! ways out are reading and writing project files and HTTP requests to the hosts the project lists,
+//! which [`Files`] allows as far as the person granted. Files go through the game's files (`bayleaf_core::files`), so a web game's plugins read
 //! its pack.
 
 use std::path::{Path, PathBuf};
@@ -18,6 +18,8 @@ const MEMORY_LIMIT: usize = 256 << 20;
 const FUEL_PER_CALL: u64 = 4_000_000_000;
 /// Largest answer, description or file read a call may carry.
 const MAX_BYTES: usize = 64 << 20;
+/// Largest request a plugin sends apart from its body: its method, address and headers.
+const MAX_REQUEST_HEAD: usize = 1 << 20;
 
 /// How a plugin may reach the project's files, isolated or built in.
 #[derive(Clone, Debug, Default)]
@@ -33,7 +35,15 @@ pub(crate) struct Files {
     pub confinement: Option<Confinement>,
     /// A file it may read whatever it was granted: the file its importer is importing.
     pub source: Option<String>,
+    /// How it may reach the network in this call.
+    pub net: super::net::Net,
+    /// Where a command that is an undo step keeps each file it writes as it was before (`None`:
+    /// there was none), the first time it writes it; `None` for a call that is no undo step.
+    pub kept: Option<Kept>,
 }
+
+/// Files as they were before a command wrote them, each by its full path, for its undo step.
+pub(crate) type Kept = std::sync::Arc<std::sync::Mutex<Vec<(PathBuf, Option<Vec<u8>>)>>>;
 
 /// Extensions of files a plugin may not write: the project's own file.
 const UNWRITABLE: [&str; 1] = ["bproject"];
@@ -86,11 +96,31 @@ impl Files {
         if bayleaf_core::files::is_dir(&full) {
             return Err(format!("{path} is a folder"));
         }
+        if let Some(kept) = &self.kept {
+            let mut kept = kept.lock().map_err(|_| format!("cannot keep {path} for undo"))?;
+            if !kept.iter().any(|(p, _)| *p == full) {
+                kept.push((full.clone(), before(path, &full)?));
+            }
+        }
         if let Some(parent) = full.parent() {
             bayleaf_core::files::create_dir_all(parent).map_err(|e| format!("cannot make the folder of {path}: {e}"))?;
         }
         bayleaf_core::files::write(&full, bytes).map_err(|e| format!("cannot write {path}: {e}"))
     }
+}
+
+/// The file at `full` (`path` in the project) as it is before a command writes it, for its undo
+/// step: `None` when there is none. One too large to keep is refused, as its writing could not be
+/// undone.
+fn before(path: &str, full: &Path) -> Result<Option<Vec<u8>>, String> {
+    if !bayleaf_core::files::is_file(full) {
+        return Ok(None);
+    }
+    let size = bayleaf_core::files::len(full).map_err(|e| format!("cannot read {path}: {e}"))?;
+    if size > MAX_BYTES as u64 {
+        return Err(format!("{path} is larger than {} MB, so writing it could not be undone", MAX_BYTES >> 20));
+    }
+    bayleaf_core::files::read(full).map(Some).map_err(|e| format!("cannot read {path}: {e}"))
 }
 
 struct State {
@@ -186,6 +216,34 @@ impl Instance {
                         -len.max(1)
                     }
                 }
+            })
+            .map_err(|e| e.to_string())?;
+        linker
+            .func_wrap("bayleaf_plugin", "fetch", |mut caller: Caller<'_, State>, at: i32, len: i32, from: i32, count: i32| -> i64 {
+                let result = (|| -> Result<Vec<u8>, String> {
+                    let memory = memory_of(&caller).ok_or("no memory")?;
+                    let len = usize::try_from(len).unwrap_or(0);
+                    if len > MAX_REQUEST_HEAD {
+                        return Err(format!("a request's address and headers take at most {} KB", MAX_REQUEST_HEAD >> 10));
+                    }
+                    let mut head = vec![0; len];
+                    memory.read(&caller, at as u32 as usize, &mut head).map_err(|_| "the request is outside its memory")?;
+                    let count = usize::try_from(count).unwrap_or(0);
+                    if count > bayleaf_plugin_api::net::MAX_SEND {
+                        return Err(format!("a request sends at most {} MB", bayleaf_plugin_api::net::MAX_SEND >> 20));
+                    }
+                    let mut body = vec![0; count];
+                    memory.read(&caller, from as u32 as usize, &mut body).map_err(|_| "the request's body is outside its memory")?;
+                    let request = bayleaf_plugin_api::net::request_from(&head, body)?;
+                    caller.data().files.net.fetch(&request).map(|answer| bayleaf_plugin_api::net::pack(&answer))
+                })();
+                let (bytes, ok) = match result {
+                    Ok(bytes) => (bytes, true),
+                    Err(why) => (why.into_bytes(), false),
+                };
+                let len = bytes.len() as i64;
+                caller.data_mut().pending = bytes;
+                if ok { len } else { -len.max(1) }
             })
             .map_err(|e| e.to_string())?;
         // What else it imports (the WebAssembly bindings a dependency brings, say) it may not use:

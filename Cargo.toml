@@ -82,6 +82,9 @@ web-time = "1"
 chrono = { version = "0.4", default-features = false, features = ["alloc"] }
 # Pure-Rust WebAssembly interpreter: runs inside the web build too, with fuel metering.
 wasmi = "2"
+# HTTP requests plugins make through the engine (its network feature), over rustls (its own
+# default cryptography, aws-lc) with the Mozilla roots: no system TLS library.
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 # Compiles scripts to machine code for exported desktop games (the `compiled` feature of bayleaf-script).
 wasmtime = { version = "51", default-features = false, features = ["runtime", "cranelift", "std"] }
 wat = "1"

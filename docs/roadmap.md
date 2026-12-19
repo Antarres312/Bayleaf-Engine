@@ -1079,9 +1079,12 @@ What a larger 3D scene needs to stay fast and look finished.
   nodes are kept and reported when it is off; `check_kinds` and a compile of each kind alone run
   over every catalog; `graph.catalog` describes it all and `graph.nodes.set` sets several nodes in
   one step; the Inspector shows the selected nodes' settings with mixed values and Show in Graph.
-  Left: compile hooks for added kinds in materials, animation states and behaviour trees, which
-  take only their own kinds so far; the Inspector edits settings, not unlinked input values, which
-  stay on the card.)
+  Compile hooks for added kinds in materials (WGSL expressions), animation states (motions and
+  conditions) and behaviour trees (tasks and values), as visual scripts had, each domain's
+  every-node tests running over plugin kinds too. Plugin kinds upgrade older nodes with steps
+  their manifest describes (`upgrades`: rename, remove, replace, scale, fill, set), applied when
+  a graph is read, whether the plugin runs or not. Left: the Inspector edits settings, not unlinked
+  input values, which stay on the card.)
 - **Third-party plugins** (decided in `docs/plugins.md`). A plugin is a Rust crate written against
   `bayleaf-plugin-api`, which the engine's own modules move onto too (Terrain first, as the test
   that the API is complete). In the editor it runs isolated as WebAssembly (no rebuild, reloads
@@ -1109,7 +1112,15 @@ What a larger 3D scene needs to stay fast and look finished.
   pointer meets the surface (`plugins/ground`, tested both ways). Web games with plugins: isolated
   ones from the game's pack in the browser's sandbox, built-in ones compiled into a web player of the
   game's own, built only when asked and kept per set.
-  Left: the network grant, an upgrade step for plugin node kinds, and Terrain on the API.)
+  Plugin node kinds' upgrade steps for their older nodes (manifest version 4, API 0.1.2). The
+  network grant: commands and importers make HTTP requests through `Ctx::fetch`, only to the
+  hosts the project lists for the plugin (`grant.hosts`, project version 28), checked the same
+  isolated and built in, without redirects, logged without their queries; the engine's `network`
+  feature makes them. Decision: systems and geometry do not reach the network, as a frame would
+  wait, so games (desktop and web) give plugins none. Files a plugin's command writes go back
+  with its undo step (and a failed command's at once). Left: Terrain on the API (the pieces it
+  still lacks are in `docs/plugins.md`, "Terrain on the API"), and requests from systems
+  answered in a later frame (the network in games).)
 - **Undo for very large scenes.** Steps that store each command's inverse instead of a snapshot of the
   whole scene (an open question in `docs/vision.md`). (Done: the scene records how each object,
   component, hierarchy place and its settings were the first time an edit touches them
