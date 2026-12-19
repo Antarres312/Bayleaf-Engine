@@ -361,6 +361,15 @@ pub(crate) fn apply(session: &mut Session, by: StableId, object: StableId, eleme
         },
         _ => None,
     };
+    // The focus goes only to an element the interface has (as last read for the scripts).
+    if matches!(change, bayleaf_script::InterfaceChange::Focus) && !element.is_empty() && !has_element(session, object, &element) {
+        let who = session.scene.name(by).unwrap_or("Object").to_owned();
+        session.say(
+            crate::Level::Error,
+            crate::msg!("[{who}] cannot move the focus to {element}: the interface has no element so named", who = who, element = format!("{element:?}")),
+        );
+        return;
+    }
     let Some(play) = session.play.as_mut() else { return };
     let state = play.interfaces.entry(object).or_default();
     if let bayleaf_script::InterfaceChange::Add { parent, .. } = &change {
@@ -424,6 +433,13 @@ pub(crate) fn apply(session: &mut Session, by: StableId, object: StableId, eleme
             crate::msg!("[{who}] cannot change {element} in the interface: {problem}", who = who, element = format!("{element:?}"), problem = problem),
         );
     }
+}
+
+/// Whether `object`'s interface, as it shows now, has an element named `name`; true when its
+/// layout was not read for the scripts yet, so nothing is refused for that.
+fn has_element(session: &Session, object: StableId, name: &str) -> bool {
+    let Some((_, Some(root))) = session.play.as_ref().and_then(|p| p.interface_roots.get(&object)) else { return true };
+    shown(root, session.interface_state(object), None, None).walk().iter().any(|e| e.name == name)
 }
 
 /// Sets `property` of an element to `value` over what its files say, or (an empty value) puts
