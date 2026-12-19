@@ -100,6 +100,26 @@ fn compiled(registry: &CommandRegistry, session: &mut Session) -> String {
     }
 }
 
+/// The material `reaches` saved, as version 1 of Spin Pulse kept it (Low and High as percentages
+/// named floor and peak): the plugin's upgrade brings the node up to date when the file opens.
+fn upgraded_pulse(registry: &CommandRegistry, session: &mut Session, project: &Path, mode: &str) {
+    let saved = std::fs::read_to_string(project.join("pulse.bmaterial")).unwrap();
+    let mut old: Value = serde_json::from_str(&saved).unwrap();
+    let node = old["nodes"].as_array_mut().unwrap().iter_mut().find(|n| n["kind"] == "example.spinner.pulse").unwrap();
+    assert_eq!(node["version"], 2, "a new node is of its kind's version: {node}");
+    node.as_object_mut().unwrap().remove("version");
+    node["values"] = json!({"floor": 25.0, "peak": 80.0, "rate": 2.0});
+    std::fs::write(project.join("old-pulse.bmaterial"), old.to_string()).unwrap();
+    let opened = run(registry, session, "graph.open", json!({"path": project.join("old-pulse.bmaterial")}));
+    let node = opened["graph"]["nodes"].as_array().unwrap().iter().find(|n| n["kind"] == "example.spinner.pulse").unwrap().clone();
+    assert_eq!(node["version"], 2, "{mode}: upgraded on opening: {node}");
+    assert_eq!((node["values"]["low"].as_f64(), node["values"]["high"].as_f64()), (Some(0.25), Some(0.8)), "{mode}: {node}");
+    assert!(node["values"].get("floor").is_none() && node["values"].get("peak").is_none(), "{mode}: {node}");
+    let upgraded = compiled(registry, session);
+    assert!(upgraded.contains("0.25") && upgraded.contains("0.8"), "{mode}: the upgraded node compiles with its settings: {upgraded}");
+    run(registry, session, "graph.close", json!({}));
+}
+
 /// The plugin's node kinds in every domain, its importer and its file writes, through commands
 /// alone as an agent reaches them over MCP; what they give, to compare between the two ways of
 /// running.
@@ -137,6 +157,8 @@ fn reaches(registry: &CommandRegistry, session: &mut Session, project: &Path, mo
     assert!(material.contains("sin(") && material.contains("0.25"), "{mode}: the plugin's code with its settings: {material}");
     run(registry, session, "graph.save", json!({"path": project.join("pulse.bmaterial")}));
     out.insert("material".to_owned(), json!(material));
+
+    upgraded_pulse(registry, session, project, mode);
 
     // A script: on start, an action of the plugin, then a log of a value of the plugin.
     run(registry, session, "graph.new", json!({"domain": "script"}));

@@ -159,7 +159,7 @@ The crate is a plain library depending on `bayleaf-plugin-api`, by path to the e
   (reading the project's files), `writeProjectFiles` (writing them), `components` (other modules'
   components by key, read and changed). `network` is accepted but cannot be granted yet.
 - Manifest version 2 added `nodes`, `importers` and `writeProjectFiles`, version 3 a tool's
-  `surface`; older manifests still read.
+  `surface`, version 4 a node kind's `upgrades`; older manifests still read.
 - Each component's `fields` describe its values: `type` is `number`, `whole`, `bool`, `text`,
   `choice` (with `choices`), `vector` (three numbers), `color` (four, 0 to 1), `object` (an
   object's id) or `file` (a path in the project); `min` and `max` clamp numbers. The editor shows,
@@ -172,7 +172,7 @@ keep and edit them without its code: each has a `domain` (`material`, `script`, 
 `example.spinner.pulse`), `label`, `category`, `description`, `inputs` and `outputs` (`name`,
 `label`, `type`, an input's `default`), `settings` (`name`, `label`, `type`: `number`, `color`,
 `vector`, `text`, `name` or `choice`; `default`, `min` and `max`, `unit`, `choices`, `files`),
-`search` words and a `version`. How each compiles is the plugin's code: `.node("pulse",
+`search` words, a `version` and its `upgrades`. How each compiles is the plugin's code: `.node("pulse",
 Compile::material().value("value", "..."))`. A compile step is the domain's own code with places
 for the node's inputs and settings, which the engine fills in when it compiles a graph:
 
@@ -195,8 +195,29 @@ not fit. Steps are data the plugin's code gives when loaded, not code run while 
 plugin's nodes compile the same isolated and built in, without the sandbox in the middle of a
 compile. Every plugin the project lists registers its kinds, on or not, so graphs with them open;
 the kinds of one that does not run are kept, reported and listed as off, and not added (as a
-module's). A kind's version is kept on its nodes and newer ones are refused; plugin kinds have no
-upgrade step yet. A graph holding kinds of a plugin the project does not list does not open.
+module's). A graph holding kinds of a plugin the project does not list does not open.
+
+**Changing a node kind.** A kind's `version` (from 1) is kept on its nodes, and nodes of a newer
+version than the plugin's are refused. When a kind changes, its `upgrades` say how a node made at an
+older version is brought up to date, one step for each version that needs one, as data like the
+rest of the description, so a graph is upgraded when it is read (opened, compiled, drawn), whether
+the plugin runs or not, the same isolated and built in:
+
+```json
+{ "domain": "material", "name": "pulse", "version": 2, "...": "...",
+  "upgrades": [{ "to": 2, "rename": { "floor": "low", "peak": "high" }, "scale": { "low": 0.01, "high": 0.01 } }] }
+```
+
+A step changes the node's values (its settings and the values of inputs without a link), in this
+order: `rename` (old name to new), `remove` (names), `replace` (a text or choice's old text to the
+new, by name), `scale` (a number, or each part of a vector or colour, multiplied), `fill` (a value
+where the node keeps none, so older nodes keep working as they did when a new setting's default
+would change them) and `set` (a value whatever the node kept). A node at version 1 of a kind at
+version 3 takes the step to 2, then the step to 3. When the manifest is read, the engine checks
+that the steps go up in order, from 2 to the kind's version, that each makes 1 to 64 changes, and
+that what the last one gives is a setting or an input of the kind as it is now; the graph then
+checks the values as it checks any node's. Links keep their pins: a kind keeps its pins' names
+across versions (add a pin rather than rename one), and a step does not run code.
 
 **Importers.** The manifest's `importers` describe the plugin's importers: `name`, `label`,
 `extensions` (lower case, without the dot), `description` and `settings` (fields, as a
@@ -375,7 +396,7 @@ beside `index.html`:
   give it the network yet. A built-in plugin whose crate does not build for WebAssembly fails the
   build with cargo's reason.
 
-**Not yet** (later parts of M17): the network, an upgrade step for plugin node kinds, the
+**Not yet** (later parts of M17): the network, the
 Inspector's editor for a plugin import's settings (the commands set them), and a licence check of
 isolated plugins that go into a game (built-in ones are checked when they are turned on). Terrain
 has what it needs to move onto the API (the example `plugins/ground` uses each piece: binary height
