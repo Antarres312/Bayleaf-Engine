@@ -3329,7 +3329,7 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             if name.is_empty() {
                 return Ok(0);
             }
-            Ok(state.world.find(name))
+            Ok(state.world.find_near(state.object, name))
         })?;
         linker.func_wrap("bayleaf", "time", |caller: Caller<'_, HostState>| -> f64 { caller.data().time })?;
         linker.func_wrap("bayleaf", "key_down", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
@@ -4722,13 +4722,14 @@ fn with_stored<R>(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32, list: 
 }
 
 /// A list or map as a property or variable starts it, its values as the script reads them: an
-/// object by its name, found in the scene as the step began (none when there is no such object).
+/// object by its name, found as the step began nearest the script's object (see
+/// [`WorldView::find_near`]; none when there is no such object).
 fn seeded(caller: &Caller<'_, HostState>, seed: &DeclaredProperty) -> Stored {
-    let world = &caller.data().world;
+    let (world, owner) = (&caller.data().world, caller.data().object);
     let arg = |value: &PropertyValue| -> EventArg {
         match (seed.ty, value) {
             (PropertyType::WholeNumber, PropertyValue::Number(n)) => EventArg::Whole(*n as i32),
-            (PropertyType::Object, PropertyValue::Text(name)) => EventArg::Object(world.get(world.find(name)).map(|(id, _)| id)),
+            (PropertyType::Object, PropertyValue::Text(name)) => EventArg::Object(world.get(world.find_near(owner, name)).map(|(id, _)| id)),
             (_, PropertyValue::Number(n)) => EventArg::Number(*n as f32),
             (_, PropertyValue::Flag(b)) => EventArg::Flag(*b),
             (_, PropertyValue::Triple(v)) => EventArg::Vector(*v),
@@ -4738,7 +4739,7 @@ fn seeded(caller: &Caller<'_, HostState>, seed: &DeclaredProperty) -> Stored {
     };
     match (&seed.shape, &seed.default) {
         (PropertyShape::Map(key), PropertyValue::Map { map }) => {
-            Stored::Map(map.iter().filter_map(|(k, v)| Some((seeded_key(world, *key, k)?, arg(v)))).collect())
+            Stored::Map(map.iter().filter_map(|(k, v)| Some((seeded_key(world, owner, *key, k)?, arg(v)))).collect())
         }
         (PropertyShape::Map(_), _) => Stored::Map(Default::default()),
         (_, PropertyValue::List { list }) => Stored::List(list.iter().map(arg).collect()),
@@ -4747,13 +4748,13 @@ fn seeded(caller: &Caller<'_, HostState>, seed: &DeclaredProperty) -> Stored {
 }
 
 /// A map key of type `ty` as a property or variable starts it (always text: `3`, `true`, `1,2,3`, an
-/// object's name); `None` when it is no such key, or names no object in the scene.
-fn seeded_key(world: &WorldView, ty: PropertyType, key: &str) -> Option<MapKey> {
+/// object's name, found nearest `owner`); `None` when it is no such key, or names no object in the scene.
+fn seeded_key(world: &WorldView, owner: StableId, ty: PropertyType, key: &str) -> Option<MapKey> {
     let number = |t: &str| t.trim().parse::<f32>().ok().filter(|v| v.is_finite());
     Some(match ty {
         // A file's path is text to a script.
         PropertyType::Text | PropertyType::Prefab | PropertyType::Sound | PropertyType::Material | PropertyType::Data => MapKey::Text(key.to_owned()),
-        PropertyType::Object => MapKey::Object(world.get(world.find(key)).map(|(id, _)| id)?),
+        PropertyType::Object => MapKey::Object(world.get(world.find_near(owner, key)).map(|(id, _)| id)?),
         PropertyType::Number => MapKey::Number(Ordered::new(number(key)?)),
         PropertyType::WholeNumber => MapKey::Whole(key.trim().parse().ok()?),
         PropertyType::TrueFalse => MapKey::Flag(key.parse().ok()?),

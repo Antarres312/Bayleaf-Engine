@@ -341,6 +341,60 @@ fn scripts_move_other_objects_read_the_mouse_and_ask_for_spawns_and_destroys() {
 }
 
 #[test]
+fn an_object_property_points_into_its_own_prefab_copy_before_the_whole_scene() {
+    // Moves the object its `target` property names 1 along X each step.
+    let json = r#"{\"properties\": [[\"target\", \"\", \"object\"]]}"#;
+    let len = json.replace("\\\"", "\"").len();
+    let text = format!(
+        r#"(module
+        (import "bayleaf" "property_object" (func $object (param i32 i32) (result i32)))
+        (import "bayleaf" "transform_get_of" (func $get_of (param i32 i32)))
+        (import "bayleaf" "transform_set_of" (func $set_of (param i32 i32)))
+        (memory (export "memory") 1)
+        (data (i32.const 100) "target")
+        (data (i32.const 400) "{json}")
+        (func (export "bayleaf_abi") (result i32) i32.const 1)
+        (func (export "bayleaf_describe") (result i64) (i64.or (i64.shl (i64.const 400) (i64.const 32)) (i64.const {len})))
+        (func (export "bayleaf_update") (param $dt f32) (local $h i32)
+          (local.set $h (call $object (i32.const 100) (i32.const 6)))
+          (if (local.get $h)
+            (then
+              (call $get_of (local.get $h) (i32.const 0))
+              (f32.store (i32.const 0) (f32.add (f32.load (i32.const 0)) (f32.const 1)))
+              (call $set_of (local.get $h) (i32.const 0))))))"#
+    );
+    let bytes = wat::parse_str(text).unwrap();
+    let mut scene = Scene::new();
+    // An object of the same name outside the copies, first in the hierarchy.
+    let outside = scene.create_object(None, "Lid").unwrap();
+    let pointing =
+        |name: &str| ScriptRef { module: "test.wasm".into(), properties: BTreeMap::from([("target".to_owned(), PropertyValue::Text(name.to_owned()))]) };
+    let mut host = super::test_host();
+    let mut lids = Vec::new();
+    for _ in 0..2 {
+        let copy = scene.create_object(None, "Crate").unwrap();
+        scene.set(copy, bayleaf_scene::components::Prefab::new("crate.bprefab")).unwrap();
+        // The script sits on the copy's root and on a child beside the lid.
+        let handle = scene.create_object(Some(copy), "Handle").unwrap();
+        lids.push(scene.create_object(Some(copy), "Lid").unwrap());
+        load(&mut host, &mut scene, copy, &pointing("Lid"), &bytes).unwrap();
+        load(&mut host, &mut scene, handle, &pointing("Lid"), &bytes).unwrap();
+    }
+    // A script outside any copy points at a name only one object has, as before.
+    let loner = scene.create_object(None, "Loner").unwrap();
+    let away = scene.create_object(None, "Away").unwrap();
+    load(&mut host, &mut scene, loner, &pointing("Away"), &bytes).unwrap();
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    assert!(host.take_faults().is_empty());
+    let x = |id: StableId| scene.get::<Transform>(id).unwrap().position[0];
+    for lid in &lids {
+        assert!(x(*lid) > 0.0, "the scripts of each copy moved that copy's own lid");
+    }
+    assert_eq!(x(outside), 0.0, "the first object of that name in the scene is not the copies' lid");
+    assert!(x(away) > 0.0, "a name only one object has still finds it");
+}
+
+#[test]
 fn bad_handles_stop_the_script_with_a_reason() {
     let text = r#"(module
         (import "bayleaf" "transform_get_of" (func $get_of (param i32 i32)))

@@ -1055,6 +1055,10 @@ struct Layout {
     index: bayleaf_core::hash::IdMap<StableId, usize>,
     /// The first object of each name, in hierarchy order.
     by_name: bayleaf_core::hash::IdMap<Arc<str>, usize>,
+    /// Every object of each name more than one object has, in hierarchy order.
+    shared_names: bayleaf_core::hash::IdMap<Arc<str>, Vec<usize>>,
+    /// Whether each object is a placed copy of a prefab (it has a [`Prefab`](bayleaf_scene::components::Prefab) link).
+    prefab_copies: Vec<bool>,
     kinds: Vec<Vec<String>>,
     players: Vec<StableId>,
     script_names: Vec<Vec<String>>,
@@ -1080,8 +1084,14 @@ impl Layout {
     fn of(scene: &Scene, ids: Vec<StableId>, files: &ShapeFiles) -> Self {
         let names: Vec<Arc<str>> = ids.iter().map(|id| Arc::from(scene.name(*id).unwrap_or_default())).collect();
         let mut by_name = bayleaf_core::hash::IdMap::with_capacity_and_hasher(names.len(), Default::default());
+        let mut shared_names: bayleaf_core::hash::IdMap<Arc<str>, Vec<usize>> = Default::default();
         for (i, name) in names.iter().enumerate() {
-            by_name.entry(Arc::clone(name)).or_insert(i);
+            match by_name.entry(Arc::clone(name)) {
+                std::collections::hash_map::Entry::Vacant(free) => {
+                    free.insert(i);
+                }
+                std::collections::hash_map::Entry::Occupied(first) => shared_names.entry(Arc::clone(name)).or_insert_with(|| vec![*first.get()]).push(i),
+            }
         }
         let index: bayleaf_core::hash::IdMap<StableId, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
         Self {
@@ -1090,6 +1100,8 @@ impl Layout {
             parents: ids.iter().map(|id| scene.parent(*id).and_then(|p| index.get(&p).copied())).collect(),
             index,
             by_name,
+            shared_names,
+            prefab_copies: ids.iter().map(|id| scene.get::<bayleaf_scene::components::Prefab>(*id).is_some()).collect(),
             names,
             kinds: ids.iter().map(|id| object_kinds(scene, *id)).collect(),
             players: ids.iter().copied().filter(|id| scene.get::<bayleaf_scene::components::PlayerControl>(*id).is_some()).collect(),
@@ -1199,6 +1211,35 @@ impl WorldView {
     /// The handle of the first object named `name`, in hierarchy order; 0 for none.
     fn find(&self, name: &str) -> i32 {
         self.layout().and_then(|l| l.by_name.get(name)).map_or(0, |i| *i as i32 + 1)
+    }
+
+    /// The handle of the object named `name` nearest `owner`, as an object property names one: the
+    /// first among `owner` and its descendants, else among the copy of a prefab `owner` is part of
+    /// (the nearest copy first, for a copy inside another), else the first in the whole scene; 0 for
+    /// none. So each copy of a prefab points at its own objects.
+    fn find_near(&self, owner: StableId, name: &str) -> i32 {
+        let Some(layout) = self.layout() else { return 0 };
+        let Some(first) = layout.by_name.get(name).copied() else { return 0 };
+        let (Some(all), Some(&at)) = (layout.shared_names.get(name), layout.index.get(&owner)) else { return first as i32 + 1 };
+        let within = |mut place: usize, root: usize| loop {
+            if place == root {
+                break true;
+            }
+            match layout.parents.get(place).copied().flatten() {
+                Some(parent) => place = parent,
+                None => break false,
+            }
+        };
+        let scopes = std::iter::successors(Some(at), |place| layout.parents.get(*place).copied().flatten())
+            .enumerate()
+            .filter(|(depth, place)| *depth == 0 || layout.prefab_copies.get(*place).copied().unwrap_or(false))
+            .map(|(_, place)| place);
+        for scope in scopes {
+            if let Some(found) = all.iter().copied().find(|place| within(*place, scope)) {
+                return found as i32 + 1;
+            }
+        }
+        first as i32 + 1
     }
 
     /// The nearest collider a ray hits within `max`, other than `skip`: its index and the distance.

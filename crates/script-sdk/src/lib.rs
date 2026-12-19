@@ -305,7 +305,9 @@ pub fn property_text(name: &str) -> String {
     abi::property_text(name)
 }
 
-/// The object an object property ([`Property::Object`]) names, if it is chosen and in the scene.
+/// The object an object property ([`Property::Object`]) names, if it is chosen and in the scene:
+/// the first of that name under this object, else in the prefab copy this object is part of, else
+/// in the whole scene, so each copy of a prefab points at its own objects.
 pub fn property_object(name: &str) -> Option<Object> {
     Some(abi::property_object(name)).filter(|h| *h != 0).map(Object)
 }

@@ -381,7 +381,9 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   with a name, a type (number, whole number, true/false, vector, colour, text or object) and a
   default (graph version 5; older scripts' Property nodes move their defaults there when opened).
   A **Property** node reads one (for an object property, the object of the scene chosen per object,
-  from a list or by dragging it from the hierarchy; Found is false while none is chosen), and a
+  from a list or by dragging it from the hierarchy; Found is false while none is chosen; the name is
+  looked for first under the script's object, then in its prefab copy, then in the whole scene, so
+  each copy of a prefab points at its own objects), and a
   **Set Property** node sets it on this object for the rest of play. Each is one node for every
   type: its Value takes the type of the property it names.
 - **Negate** turns the sign of a number, a whole number or a vector. **Power** raises a number, a whole
