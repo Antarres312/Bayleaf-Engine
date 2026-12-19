@@ -280,6 +280,20 @@ fn graph(path: &Path, extension: &str) -> Info {
         _ => "Visual Script",
     };
     let mut info = Info { kind, ..Info::default() };
+    // A material variant: its base and the values it sets.
+    if extension == "bmaterial"
+        && let Some(variant) = crate::material_props::read_variant_file(path)
+    {
+        info.kind = "Material Variant";
+        match variant {
+            Ok(variant) => {
+                info.row("Base", &variant.base);
+                info.row("Values", variant.values.len());
+            }
+            Err(e) => info.problems.push(e),
+        }
+        return info;
+    }
     let Some(catalog) = crate::catalog_for_path(path) else { return info };
     let loaded = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| bayleaf_graph::Graph::from_json(&t, catalog).map_err(|e| e.to_string()));
     match loaded {

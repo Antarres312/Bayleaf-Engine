@@ -154,6 +154,21 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         .and_then(|mesh| editor.scene_view.assets.model_node(&script_dir.join(&mesh.model), &mesh.node).ok())
         .map(|model| model.morphs.iter().zip(&model.morph_weights).map(|(m, w)| (m.name.clone(), *w)).collect())
         .unwrap_or_default();
+    // The properties of a mesh's material, which the mesh may set for itself, and the project's
+    // images an image property may take.
+    let material_properties: Vec<bayleaf_render::material::MaterialProperty> = editor
+        .session
+        .scene()
+        .get::<bayleaf_engine::scene::components::Mesh>(id)
+        .filter(|mesh| !mesh.material.is_empty())
+        .and_then(|mesh| bayleaf_engine::material_props::material_at(&editor.session, &mesh.material).ok())
+        .map(|material| material.properties.clone())
+        .unwrap_or_default();
+    let property_images = if material_properties.iter().any(|p| p.ty == bayleaf_engine::graph::VariableType::Image) {
+        editor.project.image_files()
+    } else {
+        Vec::new()
+    };
     // Whether Transform's Scale keeps its proportions; the editor remembers it.
     let mut link_scale = editor.personalization.link_scale;
     let preview = preview_of(editor, id, &script_dir);
@@ -412,6 +427,15 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                         pending = Some(Pending::Set { component: kind.name, value });
                     }
                 }
+                if *name == "mesh" && !material_properties.is_empty() {
+                    let (made, ended) = material_rows(ui, t, &material_properties, value.get("materialValues"), &property_images);
+                    gesture_ended |= ended;
+                    if let Some(made) = made {
+                        let mut value = value.clone();
+                        value["materialValues"] = made;
+                        pending = Some(Pending::Set { component: "mesh", value });
+                    }
+                }
                 if *name == "mesh" && model_material {
                     let make = ui
                         .add(egui::Button::new(tl("Material Graph from Model")))
@@ -652,6 +676,8 @@ fn kept_from_editing(name: &str, edited: &mut Value) -> Vec<(&'static str, Value
         "tileMap" => &["tileLayers"],
         "scatter" => &["painted"],
         "savedObject" => &["components", "properties"],
+        // A mesh's own values of its material's properties have rows of their own.
+        "mesh" => &["materialValues"],
         _ => &[],
     };
     let Some(object) = edited.as_object_mut() else { return Vec::new() };
@@ -2325,6 +2351,93 @@ fn bake_button(ui: &mut egui::Ui, component: &str, params: Value) -> Option<Pend
         _ => return None,
     };
     ui.add(egui::Button::new(label)).on_hover_text(hover).clicked().then_some(Pending::Command(command, params))
+}
+
+/// The rows of a mesh's material's properties: each shows the mesh's own value, or the
+/// material's (muted) where the mesh sets none, and Reset gives an own value back to the material.
+/// Returns the mesh's values when they changed, and whether a drag or edit ended.
+pub(crate) fn material_rows(
+    ui: &mut egui::Ui,
+    t: &crate::theme::Tokens,
+    properties: &[bayleaf_render::material::MaterialProperty],
+    held: Option<&Value>,
+    images: &[String],
+) -> (Option<Value>, bool) {
+    use bayleaf_engine::graph::VariableType;
+    let mut held: serde_json::Map<String, Value> = held.and_then(Value::as_object).cloned().unwrap_or_default();
+    let (mut changed, mut ended) = (false, false);
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(tl("Material Properties")).strong());
+    for property in properties {
+        let name = property.name.as_str();
+        ui.push_id(("material property", name), |ui| {
+            ui.horizontal(|ui| {
+                let own = held.get(name).filter(|v| property.ty.fits(v)).cloned();
+                let label = ui.add_sized(
+                    [110.0, crate::theme::ROW_HEIGHT],
+                    egui::Label::new(egui::RichText::new(name).color(if own.is_some() { t.text } else { t.text_muted })).truncate(),
+                );
+                let hint = if own.is_some() {
+                    crate::i18n::tf("{name}: this object's own value, over the material's", &[("name", name)])
+                } else {
+                    crate::i18n::tf("{name}: the material's value; change it to give this object its own", &[("name", name)])
+                };
+                let label = label.on_hover_text(hint);
+                let reset_room = if own.is_some() { 64.0 } else { 0.0 };
+                let width = (ui.available_width() - reset_room).max(48.0);
+                let mut shown = own.clone().unwrap_or_else(|| property.default.clone());
+                let outcome = match property.ty {
+                    VariableType::Number => {
+                        let mut n = shown.as_f64().unwrap_or(0.0);
+                        let response = match property.range {
+                            Some([low, high]) => value_editor::ranged_field(ui, width, &mut n, (low, high), property.overridable, false),
+                            None => {
+                                use crate::drag_wrap::WrapDrag as _;
+                                ui.add_sized([width, crate::theme::ROW_HEIGHT], egui::DragValue::new(&mut n).speed(0.02).max_decimals(3)).wrap_drag()
+                            }
+                        };
+                        let response = response.labelled_by(label.id);
+                        shown = json!(n);
+                        value_editor::Outcome { changed: response.changed() && n.is_finite(), ended: response.drag_stopped() || response.lost_focus() }
+                    }
+                    VariableType::Vector => match &mut shown {
+                        Value::Array(items) if items.len() == 3 => value_editor::edit_vector(ui, items, width),
+                        _ => value_editor::Outcome::default(),
+                    },
+                    VariableType::Color => value_editor::edit_color(ui, &mut shown, label.id, width),
+                    VariableType::Image => {
+                        let current = shown.as_str().unwrap_or_default().to_owned();
+                        // Without an image of its own the mesh takes the model's map, else none.
+                        let none = if property.from_model.is_some() { "From the model" } else { "None" };
+                        let choice = crate::asset_picker::Choice { current: &current, files: images, none: Some(none), no_files: "No images in the project" };
+                        let (list, picked) = crate::asset_picker::pick(ui, ("material property image", name), &choice, |path| images.iter().any(|f| f == path), width);
+                        list.labelled_by(label.id);
+                        let picked = picked.filter(|p| *p != current);
+                        if let Some(picked) = &picked {
+                            shown = json!(picked);
+                        }
+                        value_editor::Outcome { changed: picked.is_some(), ended: picked.is_some() }
+                    }
+                    _ => value_editor::Outcome::default(),
+                };
+                if outcome.changed {
+                    held.insert(name.to_owned(), shown);
+                    changed = true;
+                }
+                ended |= outcome.ended;
+                if own.is_some() {
+                    let reset = ui.button(tl("Reset")).on_hover_text(crate::i18n::tf("Give {name} back to the material", &[("name", name)]));
+                    ui.ctx().accesskit_node_builder(reset.id, |node| node.set_label(crate::i18n::tf("Reset {name}", &[("name", name)])));
+                    if reset.clicked() {
+                        held.remove(name);
+                        changed = true;
+                        ended = true;
+                    }
+                }
+            });
+        });
+    }
+    (changed.then_some(Value::Object(held)), ended)
 }
 
 fn morph_rows(ui: &mut egui::Ui, t: &crate::theme::Tokens, model: &[(String, f32)], held: Option<&Value>) -> (Option<Value>, bool) {

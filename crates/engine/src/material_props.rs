@@ -417,6 +417,13 @@ fn variant_set(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     }
 }
 
+/// The material variant in the file at `full`, or `None` when the file is not one (a material
+/// graph, or no file).
+pub fn read_variant_file(full: &Path) -> Option<Result<MaterialVariant, String>> {
+    let text = bayleaf_core::files::read_to_string(full).ok()?;
+    MaterialVariant::is_variant(&text).then(|| MaterialVariant::from_json(&text))
+}
+
 /// A new material variant file's text: of `base` (relative to the project folder), setting nothing yet.
 pub(crate) fn new_variant(session: &Session, base: Option<&str>) -> Result<String, CommandError> {
     let base = base.unwrap_or_default().replace('\\', "/");

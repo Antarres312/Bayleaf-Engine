@@ -69,6 +69,7 @@ mod scene_tools;
 mod scene_view;
 mod script_drawings;
 mod script_info;
+mod material_panel;
 mod script_panel;
 mod slice_tool;
 mod spline_tool;
@@ -611,6 +612,11 @@ impl Editor {
     /// Opens a material graph or visual script in a tab of its own, or brings its tab forward
     /// when it is open already.
     pub fn open_graph(&mut self, path: &std::path::Path) {
+        // A material variant has no graph of its own: its base and values show in the Inspector.
+        if path.extension().is_some_and(|e| e == "bmaterial") && bayleaf_engine::material_props::read_variant_file(path).is_some() {
+            self.inspect_file(path.to_path_buf());
+            return;
+        }
         self.dispatch("graph.open", &json!({ "path": path }), None);
     }
 

@@ -35,7 +35,7 @@ pub mod layers;
 mod lighting_cmds;
 mod limbs;
 pub mod merge_cmds;
-mod material_props;
+pub mod material_props;
 mod model_material;
 mod model_objects;
 pub mod modules;

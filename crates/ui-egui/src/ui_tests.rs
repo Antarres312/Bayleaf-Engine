@@ -862,6 +862,42 @@ fn a_mesh_s_morph_targets_are_held_by_their_rows_and_released() {
 }
 
 #[test]
+fn a_mesh_s_material_properties_show_as_rows_that_set_the_object_s_own_value_and_reset_it() {
+    use bayleaf_engine::graph::{Graph, VariableType};
+    use bayleaf_engine::render::material::CATALOG;
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-material-properties-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // A material with a ranged number and a colour, each set per object.
+    let mut graph = Graph::new(&CATALOG);
+    graph.add_property("shine", VariableType::Number, Some(json!(0.5))).unwrap();
+    graph.properties[0].inspector.range = Some([0.0, 1.0]);
+    graph.add_property("tint", VariableType::Color, Some(json!([1, 1, 1]))).unwrap();
+    std::fs::write(dir.join("toon.bmaterial"), graph.to_json()).unwrap();
+    let mut harness = harness();
+    let editor = harness.state_mut();
+    editor.dispatch("scene.saveAs", &json!({ "path": dir.join("s.bscene") }), None);
+    let mesh = json!({ "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "shapes/Cube.glb", "material": "toon.bmaterial" });
+    editor.dispatch("scene.object.create", &json!({ "name": "Box", "components": { "mesh": mesh } }), None);
+    let id = editor.selected.unwrap();
+    harness.run();
+    assert!(harness.query_by_label("Material Properties").is_some());
+    assert!(harness.query_by_label("tint").is_some(), "a row for each property");
+    assert!(harness.query_by_label("Reset shine").is_none(), "nothing is the object's own yet");
+    // A key on the shine row's field gives the object its own value.
+    harness.get_by_role_and_label(egui::accesskit::Role::SpinButton, "shine").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    let own = |harness: &Harness<'static, Editor>| harness.state().session.scene().component(id, "mesh").unwrap().get("materialValues").cloned();
+    let shine = own(&harness).and_then(|v| v["shine"].as_f64());
+    assert!(shine.is_some_and(|s| s > 0.5), "{shine:?}");
+    harness.get_by_label("Reset shine").click();
+    harness.run();
+    assert!(own(&harness).is_none(), "reset, the object takes the material's value again");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_model_placed_as_objects_offers_reading_its_file_again_and_follows_it_when_exported_again() {
     let dir = std::env::temp_dir().join(format!("bayleaf-ui-model-objects-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
