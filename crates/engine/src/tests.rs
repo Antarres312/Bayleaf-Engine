@@ -3236,6 +3236,83 @@ fn a_smooth_sprites_edge_shows_its_own_pixels_not_the_images_other_side() {
     std::fs::remove_dir_all(&base).ok();
 }
 
+/// A cel-shaded material made only through commands, as an agent would: the main light's angle
+/// through a Value to Color with three hard bands, its stops set by `graph.node.set`.
+#[test]
+fn a_value_to_color_made_by_commands_bands_a_rendered_sphere_in_its_stops_colours() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-ramp-commands-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let project = base.join("Toon");
+    registry.execute(&mut session, "project.new", &json!({"path": project})).unwrap();
+    registry.execute(&mut session, "graph.new", &json!({"domain": "material"})).unwrap();
+    let starter = u64::from(session.graph().unwrap().graph.nodes[0].id);
+    registry.execute(&mut session, "graph.node.remove", &json!({"node": starter})).unwrap();
+    let out = node(&registry, &mut session, "customLighting");
+    let light = node(&registry, &mut session, "mainLight");
+    let normal = node(&registry, &mut session, "normal");
+    let dot = node(&registry, &mut session, "dot");
+    let ramp = node(&registry, &mut session, "valueToColor");
+    let stops = json!([
+        {"position": 0.0, "color": [1, 0, 0, 1]},
+        {"position": 0.4, "color": [0, 1, 0, 1]},
+        {"position": 0.8, "color": [0, 0, 1, 1]},
+    ]);
+    registry.execute(&mut session, "graph.node.set", &json!({"node": ramp, "name": "stops", "value": stops})).unwrap();
+    registry.execute(&mut session, "graph.node.set", &json!({"node": ramp, "name": "interpolation", "value": "Constant"})).unwrap();
+    let too_many = vec![json!({"position": 0.5, "color": [1, 1, 1, 1]}); bayleaf_graph::MAX_STOPS + 1];
+    assert!(registry.execute(&mut session, "graph.node.set", &json!({"node": ramp, "name": "stops", "value": too_many})).is_err());
+    for (from, from_pin, to, to_pin) in
+        [(normal, "normal", dot, "a"), (light, "direction", dot, "b"), (dot, "result", ramp, "value"), (ramp, "color", out, "color")]
+    {
+        registry.execute(&mut session, "graph.link.add", &pins(from, from_pin, to, to_pin)).unwrap();
+    }
+    let got = registry.execute(&mut session, "graph.get", &Value::Null).unwrap();
+    assert!(got["problems"].as_array().unwrap().is_empty(), "{}", got["problems"]);
+    registry.execute(&mut session, "graph.save", &json!({"path": project.join("toon.bmaterial")})).unwrap();
+
+    registry.execute(&mut session, "scene.new", &json!({})).unwrap();
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Camera", "components": {
+            "transform": {"position": [0, 0, 3], "rotation": [0, 0, 0], "scale": [1, 1, 1]},
+            "camera": {"projection": "perspective", "fov": 50, "size": 5, "near": 0.1, "far": 100}}}),
+    );
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Sun", "components": {
+            "transform": {"position": [0, 0, 0], "rotation": [0, -60, 0], "scale": [1, 1, 1]},
+            "directionalLight": {"color": [1, 1, 1], "intensity": 2}}}),
+    );
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Ball", "components": {"mesh": {"model": "shapes/Sphere.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5, "material": "toon.bmaterial"}}}),
+    );
+    let png = base.join("toon.png");
+    if registry.execute(&mut session, "scene.render", &json!({"path": png, "width": 96, "height": 96})).is_err() {
+        return; // no GPU here
+    }
+    let image = bayleaf_render::assets::load_image(&png).unwrap();
+    let at = |x: usize| {
+        let i = (48 * image.width as usize + x) * 4;
+        [image.rgba[i], image.rgba[i + 1], image.rgba[i + 2]]
+    };
+    // Across the sphere's middle (its edge left out, where it blends with the background), each
+    // pixel is one of the three colours, and all three show.
+    let background = at(0);
+    let on: Vec<usize> = (0..96).filter(|x| at(*x) != background).collect();
+    let inside = (on[0] + 2)..=(on[on.len() - 1] - 2);
+    let primary = |p: [u8; 3]| (0..3).find(|c| p[*c] > 150 && (0..3).filter(|o| o != c).all(|o| p[o] < 40));
+    let bands: std::collections::BTreeSet<usize> = inside.clone().filter_map(|x| primary(at(x))).collect();
+    assert!(inside.clone().all(|x| primary(at(x)).is_some()), "only the stops' colours: {:?}", inside.map(at).collect::<Vec<_>>());
+    assert_eq!(bands.len(), 3, "three bands: {bands:?}");
+    std::fs::remove_dir_all(&base).ok();
+}
+
 /// Lays a red band over the top half of every picture, as an interface would.
 struct Banner;
 

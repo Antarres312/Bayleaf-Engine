@@ -1151,6 +1151,130 @@ fn custom_lighting_bands_the_light_and_an_outline_rims_the_shape() {
     assert_eq!(rimmed[48], toon[48], "the shape itself stays as it was in front of its outline");
 }
 
+/// A material that lights its surface through a Value to Color: the main light's angle (N·L) mapped
+/// through `stops` with `interpolation`, as custom lighting.
+fn ramp_material(interpolation: &str, stops: serde_json::Value) -> Arc<bayleaf_render::CompiledMaterial> {
+    let mut g = Graph::empty(&CATALOG);
+    let out = g.add_node(&CATALOG, "customLighting", [0.0, 0.0]).unwrap();
+    let light = g.add_node(&CATALOG, "mainLight", [0.0, 0.0]).unwrap();
+    let normal = g.add_node(&CATALOG, "normal", [0.0, 0.0]).unwrap();
+    let dot = g.add_node(&CATALOG, "dot", [0.0, 0.0]).unwrap();
+    link(&mut g, normal, "normal", dot, "a");
+    link(&mut g, light, "direction", dot, "b");
+    let ramp = g.add_node(&CATALOG, "valueToColor", [0.0, 0.0]).unwrap();
+    g.set_value(&CATALOG, ramp, "stops", stops).unwrap();
+    g.set_value(&CATALOG, ramp, "interpolation", json!(interpolation)).unwrap();
+    link(&mut g, dot, "result", ramp, "value");
+    link(&mut g, ramp, "color", out, "color");
+    Arc::new(compile(&g).unwrap_or_else(|p| panic!("{p:?}")))
+}
+
+/// The sphere's pixels in a row from `sphere_row`, without the two at each end its edge blends
+/// with the background: each with its place in the row.
+fn inside_sphere(row: &[[u8; 4]]) -> Vec<(usize, [u8; 4])> {
+    let background = row[0];
+    let on: Vec<usize> = (0..row.len()).filter(|i| row[*i] != background).collect();
+    let (first, last) = (on[0], on[on.len() - 1]);
+    (first + 2..=last - 2).map(|i| (i, row[i])).collect()
+}
+
+/// Which of red (0), green (1) and blue (2) a pixel is, when it is one of them and nothing else.
+fn primary(p: [u8; 4]) -> Option<usize> {
+    (0..3).find(|c| p[*c] > 150 && (0..3).filter(|o| o != c).all(|o| p[o] < 40))
+}
+
+#[test]
+fn value_to_color_bands_a_lit_sphere_in_its_stops_colours_in_order_from_the_lit_side() {
+    let Some(gpu) = gpu() else { return };
+    // Red away from the light, green across, blue facing it.
+    let stops = json!([
+        {"position": 0.8, "color": [0, 0, 1, 1]},
+        {"position": 0.0, "color": [1, 0, 0, 1]},
+        {"position": 0.4, "color": [0, 1, 0, 1]},
+    ]);
+    let banded = inside_sphere(&sphere_row(&gpu, ramp_material("Constant", stops.clone())));
+    let classes: Vec<Option<usize>> = banded.iter().map(|(_, p)| primary(*p)).collect();
+    assert!(classes.iter().all(Option::is_some), "only the stops' three colours: {:?}", banded.iter().map(|(_, p)| *p).collect::<Vec<_>>());
+    let shown: std::collections::BTreeSet<usize> = classes.iter().flatten().copied().collect();
+    assert_eq!(shown.len(), 3, "all three bands show: {shown:?}");
+
+    // The lit side: where the engine's own lighting is brightest along the same row.
+    let plain = sphere_row(&gpu, Arc::new(compile(&Graph::new(&CATALOG)).unwrap()));
+    let lit = (0..plain.len()).max_by_key(|i| brightness(plain[*i])).unwrap() as f32;
+    let distance = |class: usize| {
+        let at: Vec<f32> = banded.iter().zip(&classes).filter(|(_, c)| **c == Some(class)).map(|((i, _), _)| (*i as f32 - lit).abs()).collect();
+        at.iter().sum::<f32>() / at.len() as f32
+    };
+    let (blue, green, red) = (distance(2), distance(1), distance(0));
+    assert!(blue < green && green < red, "blue nearest the light, then green, then red: {blue} {green} {red}");
+
+    // Blending from stop to stop gives the shades between them.
+    let blended = inside_sphere(&sphere_row(&gpu, ramp_material("Linear", stops.clone())));
+    let shades = |pixels: &[(usize, [u8; 4])]| pixels.iter().map(|(_, p)| *p).collect::<std::collections::BTreeSet<_>>().len();
+    assert!(shades(&blended) > shades(&banded) + 6, "more shades when linear: {} against {}", shades(&blended), shades(&banded));
+    let smooth = inside_sphere(&sphere_row(&gpu, ramp_material("Smooth", stops)));
+    assert!(shades(&smooth) > shades(&banded) + 6, "more shades when smooth: {} against {}", shades(&smooth), shades(&banded));
+}
+
+/// A quad filling the view whose material shows `stripes.png` (red left, blue right) through an
+/// Image node with `wrap` and `filter`, read at `at` or else across the quad: the middle row.
+fn image_row(gpu: &HeadlessGpu, dir: &std::path::Path, wrap: &str, filter: &str, at: Option<[f32; 3]>) -> Vec<[u8; 4]> {
+    let mut graph = Graph::new(&CATALOG);
+    let out = graph.nodes[0].id;
+    graph.set_value(&CATALOG, out, "baseColor", json!([0, 0, 0])).unwrap();
+    let texture = graph.add_node(&CATALOG, "texture", [0.0, 0.0]).unwrap();
+    graph.set_value(&CATALOG, texture, "image", json!("stripes.png")).unwrap();
+    graph.set_value(&CATALOG, texture, "wrap", json!(wrap)).unwrap();
+    graph.set_value(&CATALOG, texture, "filter", json!(filter)).unwrap();
+    if let Some(uv) = at {
+        graph.set_value(&CATALOG, texture, "uv", json!(uv)).unwrap();
+    }
+    link(&mut graph, texture, "color", out, "emissive");
+    let name = format!("{wrap}-{filter}-{}.bmaterial", at.map_or(0, |uv| (uv[0] * 1000.0) as i32));
+    std::fs::write(dir.join(&name), graph.to_json()).unwrap();
+    std::fs::create_dir_all(dir.join("shapes")).unwrap();
+    std::fs::write(dir.join("shapes/Quad.glb"), bayleaf_assets::shapes::glb("Quad").unwrap()).unwrap();
+    let mut scene = Scene::new();
+    let quad = object(
+        &mut scene,
+        "mesh",
+        json!({"model": "shapes/Quad.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "material": name}),
+        [0.0; 3],
+        [0.0; 3],
+    );
+    scene.set_component(quad, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [2, 2, 1]})).unwrap();
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 2.0), Vec3::ZERO, 50.0, 1.0);
+    let image = render_with_files(gpu, &scene, dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+    (0..64).map(|x| image.pixel(x, 32).unwrap()).collect()
+}
+
+#[test]
+fn an_image_node_s_wrap_keeps_or_repeats_its_edge_and_nearest_keeps_its_pixels_hard() {
+    let Some(gpu) = gpu() else { return };
+    let dir = asset_folder("wrap");
+    // Just inside the right edge, on the blue pixel: repeating blends in the red at the left end,
+    // clamping keeps the edge's own blue.
+    let edge = Some([0.999, 0.5, 0.0]);
+    let repeat = image_row(&gpu, &dir, "Repeat", "Linear", edge)[32];
+    let clamp = image_row(&gpu, &dir, "Clamp", "Linear", edge)[32];
+    assert!(repeat[0] > clamp[0] + 60, "repeating takes in the other end's red, clamping does not: {repeat:?} {clamp:?}");
+    assert!(clamp[2] > clamp[0] + 150, "clamped, the edge is the image's blue: {clamp:?}");
+    // A quarter past the right edge: repeated, the left (red) quarter again; mirrored, the right one.
+    let past = Some([1.25, 0.5, 0.0]);
+    let repeat = image_row(&gpu, &dir, "Repeat", "Nearest", past)[32];
+    let mirror = image_row(&gpu, &dir, "Mirror", "Nearest", past)[32];
+    assert!(repeat[0] > repeat[2] + 150 && mirror[2] > mirror[0] + 150, "repeat red, mirror blue: {repeat:?} {mirror:?}");
+
+    // Across the quad: Linear blends red into blue through the shades between, Nearest steps
+    // straight from one to the other.
+    let between = |row: &[[u8; 4]]| row.iter().filter(|p| p[0].abs_diff(p[2]) < 150).count();
+    let linear = image_row(&gpu, &dir, "Clamp", "Linear", None);
+    let nearest = image_row(&gpu, &dir, "Clamp", "Nearest", None);
+    assert!(between(&nearest) == 0 && between(&linear) > 8, "hard steps when nearest: {} pixels between against {}", between(&nearest), between(&linear));
+    assert!(nearest[8][0] > nearest[8][2] + 150 && nearest[56][2] > nearest[56][0] + 150, "red then blue: {nearest:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A cube turned so three faces and the edges between them show, with `material`: the whole picture.
 fn turned_cube(gpu: &HeadlessGpu, material: Arc<bayleaf_render::CompiledMaterial>) -> Vec<Vec<[u8; 4]>> {
     let mut scene = Scene::new();

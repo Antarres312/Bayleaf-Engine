@@ -61,6 +61,7 @@ pub mod pointer_lock;
 mod profiler_view;
 mod project;
 mod project_settings;
+mod ramp_editor;
 mod rebuild_view;
 mod saves_section;
 mod scene_settings;

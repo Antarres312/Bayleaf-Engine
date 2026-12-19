@@ -198,3 +198,17 @@ fn bl_checker(p: vec3<f32>) -> f32 {
     let c = floor(p + vec3<f32>(1e-3));
     return f32(i32(c.x + c.y + c.z) & 1);
 }
+
+// How far a Value to Color has gone from the stop at `a` (0) to the next one at `b` (1) at value
+// `v`: Linear (0) evenly, Constant (1) all at once on reaching `b`, Smooth (2) easing in and out.
+// Equal stops make a hard edge.
+fn bl_ramp_step(v: f32, a: f32, b: f32, mode: i32) -> f32 {
+    if (mode == 1) {
+        return step(b, v);
+    }
+    let t = clamp((v - a) / max(b - a, 1e-6), 0.0, 1.0);
+    if (mode == 2) {
+        return t * t * (3.0 - 2.0 * t);
+    }
+    return t;
+}

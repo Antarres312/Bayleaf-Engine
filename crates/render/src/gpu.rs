@@ -466,6 +466,10 @@ pub struct Renderer {
     texture_sampler: wgpu::Sampler,
     /// For images whose pixels stay sharp shown larger (pixel art): the nearest pixel, not a blend.
     sharp_sampler: wgpu::Sampler,
+    /// The fixed samplers material Image nodes read through by their Wrap and Filter, but the
+    /// first (Repeat and Linear, which is `texture_sampler` or `sharp_sampler`): bound in every
+    /// image group, so a material's choice needs no group of its own.
+    image_samplers: Vec<wgpu::Sampler>,
     /// Uploaded images by id; 0 is a white pixel.
     textures: HashMap<u64, GpuImage>,
     /// Texture bind groups by the images in their slots, which slots read plain numbers, and the
@@ -723,29 +727,31 @@ impl Renderer {
             ],
         });
         let (light_group, _) = shadow_map(device, &light_layout, &shadow_sampler(device), 1, 1);
-        let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bayleaf texture layout"),
-            entries: &[
-                texture_entry(0),
-                texture_entry(1),
-                texture_entry(2),
-                texture_entry(3),
-                texture_entry(5),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                // A material graph's numbers and colours (`material_values`).
-                wgpu::BindGroupLayoutEntry {
-                    binding: 6,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
-                    count: None,
-                },
-            ],
-        });
+        let sampler_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
+        let mut texture_entries = vec![
+            texture_entry(0),
+            texture_entry(1),
+            texture_entry(2),
+            texture_entry(3),
+            texture_entry(5),
+            sampler_entry(4),
+            // A material graph's numbers and colours (`material_values`).
+            wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            },
+        ];
+        // The fixed samplers material Image nodes choose by their Wrap and Filter.
+        texture_entries.extend((1..crate::material::IMAGE_SAMPLERS as u32).map(|m| sampler_entry(crate::material::SAMPLER_BINDING + m - 1)));
+        let texture_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("bayleaf texture layout"), entries: &texture_entries });
         let no_values = values_buffer(device, &[]);
         let texture_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("bayleaf texture sampler"),
@@ -766,6 +772,7 @@ impl Renderer {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
+        let image_samplers = (1..crate::material::IMAGE_SAMPLERS).map(|mode| image_sampler(device, mode)).collect();
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("bayleaf pipeline layout"),
             bind_group_layouts: &[Some(&globals_layout), Some(&light_layout), Some(&texture_layout)],
@@ -826,6 +833,7 @@ impl Renderer {
             texture_layout,
             texture_sampler,
             sharp_sampler,
+            image_samplers,
             textures: HashMap::new(),
             texture_groups: HashMap::new(),
             no_values,
@@ -1430,22 +1438,25 @@ impl Renderer {
                 Some(if key.1 & (1 << slot) == 0 { &image.color } else { &image.raw })
             };
             let (Some(v0), Some(v1), Some(v2), Some(v3), Some(v4)) = (view(0), view(1), view(2), view(3), view(4)) else { continue };
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("bayleaf images"),
-                layout: &self.texture_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(v0) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(v1) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(v2) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(v3) },
-                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(v4) },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::Sampler(if key.1 & SHARP != 0 { &self.sharp_sampler } else { &self.texture_sampler }),
-                    },
-                    wgpu::BindGroupEntry { binding: 6, resource: numbers.as_entire_binding() },
-                ],
-            });
+            let mut entries = vec![
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(v0) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(v1) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(v2) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(v3) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(v4) },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(if key.1 & SHARP != 0 { &self.sharp_sampler } else { &self.texture_sampler }),
+                },
+                wgpu::BindGroupEntry { binding: 6, resource: numbers.as_entire_binding() },
+            ];
+            entries.extend(
+                self.image_samplers
+                    .iter()
+                    .zip(crate::material::SAMPLER_BINDING..)
+                    .map(|(sampler, binding)| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::Sampler(sampler) }),
+            );
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("bayleaf images"), layout: &self.texture_layout, entries: &entries });
             self.texture_groups.insert(key, group);
         }
     }
@@ -2225,6 +2236,33 @@ fn values_buffer(device: &wgpu::Device, values: &[[f32; 4]]) -> wgpu::Buffer {
         label: Some("bayleaf material values"),
         contents: bytemuck::cast_slice(&all),
         usage: wgpu::BufferUsages::UNIFORM,
+    })
+}
+
+/// Sampler `mode` of the material Image nodes' fixed set (`material::IMAGE_SAMPLERS`): its wrap
+/// (Repeat, Clamp to the edge pixels, Mirror) and filter (Linear as the images' own sampler, or
+/// Nearest everywhere, mipmaps too, so a colour table read by a value keeps hard steps).
+fn image_sampler(device: &wgpu::Device, mode: usize) -> wgpu::Sampler {
+    let (wrap, filter) = crate::material::sampler_mode(mode);
+    let address = match wrap {
+        1 => wgpu::AddressMode::ClampToEdge,
+        2 => wgpu::AddressMode::MirrorRepeat,
+        _ => wgpu::AddressMode::Repeat,
+    };
+    let nearest = filter == 1;
+    let (filter, mipmap_filter) =
+        if nearest { (wgpu::FilterMode::Nearest, wgpu::MipmapFilterMode::Nearest) } else { (wgpu::FilterMode::Linear, wgpu::MipmapFilterMode::Linear) };
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("bayleaf image node sampler"),
+        address_mode_u: address,
+        address_mode_v: address,
+        address_mode_w: address,
+        mag_filter: filter,
+        min_filter: filter,
+        mipmap_filter,
+        // Only a sampler that blends may take more samples along a slanted view.
+        anisotropy_clamp: if nearest { 1 } else { 8 },
+        ..Default::default()
     })
 }
 

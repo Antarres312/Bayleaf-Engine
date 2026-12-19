@@ -357,6 +357,80 @@
           "version": 1
         },
         {
+          "category": "Math",
+          "description": "A colour for a value from 0 to 1, picked along colour stops: below the first stop its colour, above the last the last one's. Interpolation Linear blends evenly from one stop to the next, Smooth eases in and out, Constant keeps each stop's colour up to the next (hard bands, for cel shading). Up to 16 stops, each with a position and a colour with alpha.",
+          "inputs": [
+            {
+              "label": "Value",
+              "name": "value",
+              "type": "float"
+            }
+          ],
+          "kind": "valueToColor",
+          "label": "Value to Color",
+          "outputs": [
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            },
+            {
+              "label": "Alpha",
+              "name": "alpha",
+              "type": "float"
+            }
+          ],
+          "search": [
+            "ramp",
+            "bands",
+            "stops",
+            "palette",
+            "toon",
+            "cel",
+            "lookup"
+          ],
+          "settings": [
+            {
+              "kind": {
+                "stops": [
+                  {
+                    "color": [
+                      0.0,
+                      0.0,
+                      0.0,
+                      1.0
+                    ],
+                    "position": 0.0
+                  },
+                  {
+                    "color": [
+                      1.0,
+                      1.0,
+                      1.0,
+                      1.0
+                    ],
+                    "position": 1.0
+                  }
+                ]
+              },
+              "label": "Color Stops",
+              "name": "stops"
+            },
+            {
+              "kind": {
+                "choice": [
+                  "Linear",
+                  "Constant",
+                  "Smooth"
+                ]
+              },
+              "label": "Interpolation",
+              "name": "interpolation"
+            }
+          ],
+          "version": 1
+        },
+        {
           "category": "Values",
           "description": "A fixed number.",
           "inputs": [],
@@ -607,7 +681,7 @@
         },
         {
           "category": "Inputs",
-          "description": "Colours from an image (PNG, JPEG, OpenEXR) or a Camera Picture, laid over the surface by its texture coordinates.",
+          "description": "Colours from an image (PNG, JPEG, OpenEXR) or a Camera Picture, laid over the surface by its texture coordinates. Wrap says what lies past 0 and 1: the image again (Repeat), its edge pixels (Clamp, so a colour table read at its ends keeps them) or the image mirrored (Mirror). Filter Linear blends between pixels; Nearest takes the nearest one, for hard steps.",
           "inputs": [
             {
               "label": "Coordinates",
@@ -643,6 +717,27 @@
               },
               "label": "Image File",
               "name": "image"
+            },
+            {
+              "kind": {
+                "choice": [
+                  "Repeat",
+                  "Clamp",
+                  "Mirror"
+                ]
+              },
+              "label": "Wrap",
+              "name": "wrap"
+            },
+            {
+              "kind": {
+                "choice": [
+                  "Linear",
+                  "Nearest"
+                ]
+              },
+              "label": "Filter",
+              "name": "filter"
             }
           ],
           "version": 1

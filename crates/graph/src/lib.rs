@@ -31,13 +31,15 @@ pub const FORMAT: &str = "bayleaf.graph";
 /// Get List and Get Map, work only on what is linked into their List or Map pin (no `name`); version 16 let a visual script name the script it derives from (`base`) and
 /// let values be components of a type (`component`, `component/Character`); version 17 let a node
 /// keep the version of its kind it was made at (`nodes[].version`, left out at 1), so a kind can
-/// change and upgrade its older nodes. Older
+/// change and upgrade its older nodes; version 18 added settings that hold colour stops (a
+/// material's or visual script's Value to Color, `stops`) and an Image node's `wrap` and `filter`.
+/// Older
 /// files still read: a Menu Path node becomes `menu`, and a catalog's `upgrade`
 /// moves what its own nodes kept (a visual script's Property nodes' defaults become `properties`,
 /// its typed nodes become Variable, Set Variable, Property and Set Property, Interface Value and
 /// Set Interface Value, and a list or map node naming a list or map gets a Get List or Get Map
 /// linked in).
-pub const VERSION: u32 = 17;
+pub const VERSION: u32 = 18;
 /// The node kind versions before 3 kept a visual script's menu path in, as its `path` value.
 const OLD_MENU_NODE: &str = "menuPath";
 /// Longest `menu`, in characters.
@@ -50,6 +52,8 @@ pub const MAX_LINKS: usize = 8000;
 pub const MAX_TEXT: usize = 256;
 /// Most points a points setting holds.
 pub const MAX_POINTS: usize = 64;
+/// Most colour stops a stops setting holds.
+pub const MAX_STOPS: usize = 16;
 /// Longest file path a variable or property holds, in bytes (as script properties keep them).
 pub const MAX_PATH: usize = 512;
 /// The extensions of sound files, as the scene's sound properties take them.
@@ -397,6 +401,34 @@ pub enum SettingKind {
     /// of an animation states' Mix on a Plane lies; the given ones when unset. Not shown as a row of
     /// the node: the editor gives them a panel of their own.
     Points(&'static [[f32; 2]]),
+    /// Colour stops along 0 to 1 (1 to [`MAX_STOPS`]), such as those a Value to Color maps a value
+    /// through; the given ones when unset. Each is `{"position": 0 to 1, "color": [r, g, b, a]}`
+    /// in files and commands, in any order. Shown as a row of the node (a bar of the colours); the
+    /// editor edits them in a panel of their own.
+    Stops(&'static [Stop]),
+}
+
+/// One colour stop: where it lies from 0 to 1, and its colour with alpha (linear, alpha 1 opaque).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stop {
+    pub position: f32,
+    pub color: [f32; 4],
+}
+
+impl Stop {
+    pub const fn new(position: f32, color: [f32; 4]) -> Self {
+        Self { position, color }
+    }
+
+    /// The stop as files and commands keep it.
+    pub fn to_json(self) -> Value {
+        serde_json::json!({ "position": self.position, "color": self.color })
+    }
+}
+
+/// Stops as files and commands keep them.
+pub fn stops_json(stops: &[Stop]) -> Value {
+    Value::Array(stops.iter().map(|s| s.to_json()).collect())
 }
 
 /// A setting described as data: what it holds, and what an editor needs to edit it well.
@@ -450,6 +482,7 @@ impl SettingDef {
             SettingKind::Choice(choices) => serde_json::json!(choices.first().copied().unwrap_or_default()),
             SettingKind::Names => serde_json::json!([]),
             SettingKind::Points(points) => serde_json::json!(points),
+            SettingKind::Stops(stops) => stops_json(stops),
         }
     }
 
@@ -464,6 +497,7 @@ impl SettingDef {
             SettingKind::Choice(v) => serde_json::json!({ "choice": v }),
             SettingKind::Names => serde_json::json!("names"),
             SettingKind::Points(v) => serde_json::json!({ "points": v }),
+            SettingKind::Stops(v) => serde_json::json!({ "stops": stops_json(v) }),
         };
         let mut out = serde_json::json!({ "name": self.name, "label": self.label, "kind": kind });
         if let Some(range) = self.range {
@@ -2394,6 +2428,10 @@ fn check_value(def: &NodeDef, name: &str, value: &Value) -> Result<(), GraphErro
                 }
                 _ => Err(bad(&format!("a list of up to {MAX_POINTS} points of two finite numbers"))),
             },
+            SettingKind::Stops(_) => match value.as_array() {
+                Some(stops) if (1..=MAX_STOPS).contains(&stops.len()) && stops.iter().all(|s| as_stop(s).is_some()) => Ok(()),
+                _ => Err(bad(&format!("a list of 1 to {MAX_STOPS} stops, each {{\"position\": 0 to 1, \"color\": [r, g, b, a]}} of finite numbers"))),
+            },
         };
     }
     let pin = def.input(name).ok_or_else(|| GraphError::NoPin { node: def.label.to_owned(), side: "input or setting", pin: name.to_owned() })?;
@@ -2461,6 +2499,24 @@ pub fn as_points(value: &Value) -> Option<Vec<[f32; 2]>> {
             _ => None,
         })
         .collect()
+}
+
+/// Reads one colour stop: `{"position": 0 to 1, "color": [r, g, b, a]}` of finite numbers, and
+/// nothing else.
+pub fn as_stop(value: &Value) -> Option<Stop> {
+    let object = value.as_object().filter(|o| o.len() == 2)?;
+    let finite = |v: &Value| v.as_f64().filter(|f| f.is_finite() && f.abs() < f64::from(f32::MAX)).map(|f| f as f32);
+    let position = finite(object.get("position")?).filter(|p| (0.0..=1.0).contains(p))?;
+    let color = match object.get("color")?.as_array()?.as_slice() {
+        [r, g, b, a] => [finite(r)?, finite(g)?, finite(b)?, finite(a)?],
+        _ => return None,
+    };
+    Some(Stop { position, color })
+}
+
+/// Reads a stops value, `None` where an item is not a stop.
+pub fn as_stops(value: &Value) -> Option<Vec<Stop>> {
+    value.as_array()?.iter().map(as_stop).collect()
 }
 
 /// Reads a three-number value.

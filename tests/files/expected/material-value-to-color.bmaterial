@@ -1,0 +1,287 @@
+{
+  "format": "bayleaf.graph",
+  "version": 18,
+  "domain": "material",
+  "nodes": [
+    {
+      "id": 1,
+      "kind": "customLighting",
+      "position": [
+        900.0,
+        0.0
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "mainLight",
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 3,
+      "kind": "normal",
+      "position": [
+        0.0,
+        80.0
+      ]
+    },
+    {
+      "id": 4,
+      "kind": "dot",
+      "position": [
+        200.0,
+        40.0
+      ]
+    },
+    {
+      "id": 5,
+      "kind": "valueToColor",
+      "position": [
+        400.0,
+        40.0
+      ],
+      "values": {
+        "interpolation": "Constant",
+        "stops": [
+          {
+            "color": [
+              1,
+              0.97,
+              0.9,
+              1
+            ],
+            "position": 0.8
+          },
+          {
+            "color": [
+              0.38,
+              0.4,
+              0.58,
+              1
+            ],
+            "position": 0
+          },
+          {
+            "color": [
+              0.75,
+              0.74,
+              0.78,
+              0.5
+            ],
+            "position": 0.4
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "kind": "valueToColor",
+      "position": [
+        400.0,
+        240.0
+      ]
+    },
+    {
+      "id": 7,
+      "kind": "texture",
+      "position": [
+        200.0,
+        400.0
+      ],
+      "values": {
+        "filter": "Nearest",
+        "image": "ramp.png",
+        "wrap": "Clamp"
+      }
+    },
+    {
+      "id": 8,
+      "kind": "texture",
+      "position": [
+        200.0,
+        480.0
+      ],
+      "values": {
+        "image": "ramp.png",
+        "wrap": "Mirror"
+      }
+    },
+    {
+      "id": 9,
+      "kind": "texture",
+      "position": [
+        200.0,
+        560.0
+      ],
+      "values": {
+        "image": "ramp.png"
+      }
+    },
+    {
+      "id": 10,
+      "kind": "multiply",
+      "position": [
+        600.0,
+        40.0
+      ]
+    },
+    {
+      "id": 11,
+      "kind": "add",
+      "position": [
+        700.0,
+        200.0
+      ]
+    },
+    {
+      "id": 12,
+      "kind": "add",
+      "position": [
+        700.0,
+        400.0
+      ]
+    },
+    {
+      "id": 13,
+      "kind": "add",
+      "position": [
+        800.0,
+        300.0
+      ]
+    }
+  ],
+  "links": [
+    {
+      "from": {
+        "node": 3,
+        "pin": "normal"
+      },
+      "to": {
+        "node": 4,
+        "pin": "a"
+      }
+    },
+    {
+      "from": {
+        "node": 2,
+        "pin": "direction"
+      },
+      "to": {
+        "node": 4,
+        "pin": "b"
+      }
+    },
+    {
+      "from": {
+        "node": 4,
+        "pin": "result"
+      },
+      "to": {
+        "node": 5,
+        "pin": "value"
+      }
+    },
+    {
+      "from": {
+        "node": 5,
+        "pin": "color"
+      },
+      "to": {
+        "node": 10,
+        "pin": "a"
+      }
+    },
+    {
+      "from": {
+        "node": 5,
+        "pin": "alpha"
+      },
+      "to": {
+        "node": 10,
+        "pin": "b"
+      }
+    },
+    {
+      "from": {
+        "node": 6,
+        "pin": "color"
+      },
+      "to": {
+        "node": 11,
+        "pin": "a"
+      }
+    },
+    {
+      "from": {
+        "node": 10,
+        "pin": "result"
+      },
+      "to": {
+        "node": 11,
+        "pin": "b"
+      }
+    },
+    {
+      "from": {
+        "node": 7,
+        "pin": "color"
+      },
+      "to": {
+        "node": 12,
+        "pin": "a"
+      }
+    },
+    {
+      "from": {
+        "node": 8,
+        "pin": "color"
+      },
+      "to": {
+        "node": 12,
+        "pin": "b"
+      }
+    },
+    {
+      "from": {
+        "node": 11,
+        "pin": "result"
+      },
+      "to": {
+        "node": 13,
+        "pin": "a"
+      }
+    },
+    {
+      "from": {
+        "node": 12,
+        "pin": "result"
+      },
+      "to": {
+        "node": 13,
+        "pin": "b"
+      }
+    },
+    {
+      "from": {
+        "node": 13,
+        "pin": "result"
+      },
+      "to": {
+        "node": 1,
+        "pin": "color"
+      }
+    },
+    {
+      "from": {
+        "node": 9,
+        "pin": "alpha"
+      },
+      "to": {
+        "node": 1,
+        "pin": "alpha"
+      }
+    }
+  ]
+}

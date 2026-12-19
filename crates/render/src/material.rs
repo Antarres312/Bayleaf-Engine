@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use bayleaf_graph::{Catalog, Graph, NodeDef, PinDef, PinDefault, PinType, Problem, SettingDef, SettingKind, summary};
+use bayleaf_graph::{Catalog, Graph, NodeDef, PinDef, PinDefault, PinType, Problem, SettingDef, SettingKind, Stop, summary};
 
 use PinType::{Any, Color, Float, Vec3};
 
@@ -45,6 +45,77 @@ const OUTLINE_SETTINGS: &[SettingDef] = &[
     SettingDef { name: "outlineWidth", label: "Outline Width", kind: SettingKind::Float(0.0), ..SettingDef::BASE },
     SettingDef { name: "outlineColor", label: "Outline Color", kind: SettingKind::Color([0.0, 0.0, 0.0]), ..SettingDef::BASE },
 ];
+
+/// How an Image node's image repeats past 0 to 1: tiled, its edge pixels kept, or tiled mirrored.
+pub const IMAGE_WRAPS: &[&str] = &["Repeat", "Clamp", "Mirror"];
+/// How an Image node reads between pixels: blended, or the nearest pixel (hard steps).
+pub const IMAGE_FILTERS: &[&str] = &["Linear", "Nearest"];
+/// The samplers Image nodes read through, one for each wrap and filter (wrap times the filters plus
+/// the filter): the first, Repeat and Linear, is the group's own (`material_sampler`, which an
+/// image's import settings can make sharp); the others are fixed and sit at group 2's bindings from
+/// [`SAMPLER_BINDING`] on, in this order, declared by the surfaces that read through them.
+pub const IMAGE_SAMPLERS: usize = 6;
+/// Group 2's binding of the second sampler of [`IMAGE_SAMPLERS`] (Repeat and Nearest).
+pub const SAMPLER_BINDING: u32 = 7;
+
+/// The wrap and filter of sampler `mode` of [`IMAGE_SAMPLERS`].
+pub const fn sampler_mode(mode: usize) -> (usize, usize) {
+    (mode / IMAGE_FILTERS.len(), mode % IMAGE_FILTERS.len())
+}
+
+/// How a Value to Color goes from one stop's colour to the next.
+pub const INTERPOLATIONS: &[&str] = &["Linear", "Constant", "Smooth"];
+/// A Value to Color's stops until it is given its own: black at 0 to white at 1.
+const RAMP_STOPS: &[Stop] = &[Stop::new(0.0, [0.0, 0.0, 0.0, 1.0]), Stop::new(1.0, [1.0, 1.0, 1.0, 1.0])];
+
+/// A Value to Color's settings, as materials and visual scripts both have it.
+pub const RAMP_SETTINGS: &[SettingDef] = &[
+    SettingDef::new("stops", "Color Stops", SettingKind::Stops(RAMP_STOPS)),
+    SettingDef::new("interpolation", "Interpolation", SettingKind::Choice(INTERPOLATIONS)),
+];
+
+/// Words the node menu finds Value to Color by.
+pub const RAMP_SEARCH: &[&str] = &["ramp", "bands", "stops", "palette", "toon", "cel", "lookup"];
+
+/// What a Value to Color does, as materials and visual scripts both say it.
+pub const RAMP_DESCRIPTION: &str = "A colour for a value from 0 to 1, picked along colour stops: below the first stop its colour, above the last the last one's. Interpolation Linear blends evenly from one stop to the next, Smooth eases in and out, Constant keeps each stop's colour up to the next (hard bands, for cel shading). Up to 16 stops, each with a position and a colour with alpha.";
+
+/// A Value to Color's stops as the node keeps them (in their order there), or its defaults.
+pub fn stops_of(graph: &Graph, node: u32) -> Vec<Stop> {
+    graph.value(node, "stops").and_then(bayleaf_graph::as_stops).filter(|s| !s.is_empty()).unwrap_or_else(|| RAMP_STOPS.to_vec())
+}
+
+/// A Value to Color's stops, as [`stops_of`], in order of position (equal ones in the order given).
+pub fn ramp_stops(graph: &Graph, node: u32) -> Vec<Stop> {
+    let mut stops = stops_of(graph, node);
+    sort_stops(&mut stops);
+    stops
+}
+
+/// Puts stops in order of position, equal ones in the order given.
+pub fn sort_stops(stops: &mut [Stop]) {
+    stops.sort_by(|a, b| a.position.total_cmp(&b.position));
+}
+
+/// The colour with alpha a Value to Color gives at `value`, from `stops` in order of position and
+/// its interpolation (of [`INTERPOLATIONS`]), as its shader works it out: for editors to draw.
+pub fn ramp_color(stops: &[Stop], interpolation: usize, value: f32) -> [f32; 4] {
+    let mut color = stops.first().map_or([0.0; 4], |s| s.color);
+    for pair in stops.windows(2) {
+        let [a, b] = [pair[0], pair[1]];
+        let t = match interpolation {
+            1 => f32::from(u8::from(value >= b.position)),
+            _ => {
+                let t = ((value - a.position) / (b.position - a.position).max(1e-6)).clamp(0.0, 1.0);
+                if interpolation == 2 { t * t * (3.0 - 2.0 * t) } else { t }
+            }
+        };
+        for (c, to) in color.iter_mut().zip(b.color) {
+            *c += (to - *c) * t;
+        }
+    }
+    color
+}
 
 /// A surface facing straight out, as a tangent-space normal: x along the image's right, y up it,
 /// z out of the surface.
@@ -165,6 +236,17 @@ pub const CATALOG: Catalog = Catalog {
             MATH_OUT,
         ),
         NodeDef {
+            kind: "valueToColor",
+            label: "Value to Color",
+            category: "Math",
+            description: RAMP_DESCRIPTION,
+            inputs: &[number("value", "Value", Float, 0.5)],
+            outputs: &[pin("color", "Color", Color), pin("alpha", "Alpha", Float)],
+            settings: RAMP_SETTINGS,
+            search: RAMP_SEARCH,
+            ..NodeDef::BASE
+        },
+        NodeDef {
             kind: "number",
             label: "Number",
             category: "Values",
@@ -249,10 +331,14 @@ pub const CATALOG: Catalog = Catalog {
             kind: "texture",
             label: "Image",
             category: "Inputs",
-            description: "Colours from an image (PNG, JPEG, OpenEXR) or a Camera Picture, laid over the surface by its texture coordinates.",
+            description: "Colours from an image (PNG, JPEG, OpenEXR) or a Camera Picture, laid over the surface by its texture coordinates. Wrap says what lies past 0 and 1: the image again (Repeat), its edge pixels (Clamp, so a colour table read at its ends keeps them) or the image mirrored (Mirror). Filter Linear blends between pixels; Nearest takes the nearest one, for hard steps.",
             inputs: &[PinDef::with("uv", "Coordinates", Vec3, PinDefault::Implicit("uv"))],
             outputs: &[pin("color", "Color", Color), pin("alpha", "Alpha", Float)],
-            settings: &[SettingDef::new("image", "Image File", SettingKind::Text("")).file(bayleaf_assets::picture::SHOWN_EXTENSIONS)],
+            settings: &[
+                SettingDef::new("image", "Image File", SettingKind::Text("")).file(bayleaf_assets::picture::SHOWN_EXTENSIONS),
+                SettingDef::new("wrap", "Wrap", SettingKind::Choice(IMAGE_WRAPS)),
+                SettingDef::new("filter", "Filter", SettingKind::Choice(IMAGE_FILTERS)),
+            ],
             unique: false,
             ..NodeDef::BASE
         },
@@ -486,6 +572,9 @@ struct Compiler<'g> {
     graph: &'g Graph,
     lines: Vec<String>,
     textures: Vec<String>,
+    /// The sampler each texture slot is read through (of [`IMAGE_SAMPLERS`]): an image read two
+    /// ways takes two slots, so each slot pairs with one sampler (as OpenGL counts them).
+    modes: Vec<usize>,
     sampled: std::collections::HashSet<u32>,
     done: HashMap<(u32, &'static str), Code>,
     animated: bool,
@@ -511,6 +600,7 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
         graph,
         lines: Vec::new(),
         textures: Vec::new(),
+        modes: Vec::new(),
         sampled: Default::default(),
         done: HashMap::new(),
         animated: false,
@@ -559,6 +649,13 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
     if !compiler.values.is_empty() {
         // The graph's numbers and colours, beside its images: a new value is new data, not a new shader.
         let _ = writeln!(surface, "@group(2) @binding(6) var<uniform> material_values: array<vec4<f32>, {MAX_VALUES}>;");
+    }
+    // The fixed samplers its Image nodes read through, other than the group's own.
+    let mut samplers: Vec<usize> = compiler.modes.iter().copied().filter(|m| *m != 0).collect();
+    samplers.sort_unstable();
+    samplers.dedup();
+    for mode in samplers {
+        let _ = writeln!(surface, "@group(2) @binding({}) var bl_sampler_{mode}: sampler;", SAMPLER_BINDING + mode as u32 - 1);
     }
     surface.push_str("fn surface(s: SurfaceIn) -> Surface {\n");
     for line in &compiler.lines {
@@ -615,6 +712,10 @@ fn vec_lit(v: [f32; 3]) -> String {
     format!("vec3<f32>({}, {}, {})", lit(v[0]), lit(v[1]), lit(v[2]))
 }
 
+fn vec4_lit(v: [f32; 4]) -> String {
+    format!("vec4<f32>({}, {}, {}, {})", lit(v[0]), lit(v[1]), lit(v[2]), lit(v[3]))
+}
+
 impl Compiler<'_> {
     /// The code and type of an input: its link, its stored value, or its default.
     fn input(&mut self, node: u32, pin: &str) -> Result<Code, Problem> {
@@ -669,6 +770,52 @@ impl Compiler<'_> {
         } else {
             vec_lit(v)
         }
+    }
+
+    /// A Value to Color's colour with alpha, worked out once for both its outputs: from the first
+    /// stop's colour, each next stop's blended in as far as the value has gone towards it. Its
+    /// stops are values (a moved stop needs no new shader) while there is room for them all.
+    fn ramp(&mut self, node: u32) -> Result<String, Problem> {
+        let ramp = format!("n{node}_ramp");
+        if !self.sampled.insert(node) {
+            return Ok(ramp);
+        }
+        let value = self.input_as(node, "value", Ty::F)?;
+        let stops = ramp_stops(self.graph, node);
+        let mode = self.choice(node, "interpolation", INTERPOLATIONS);
+        let v = format!("n{node}_v");
+        self.lines.push(format!("let {v} = {value};"));
+        // A colour each, and the positions four to a slot.
+        let room = self.values.len() + stops.len() + stops.len().div_ceil(4) <= MAX_VALUES;
+        let (colors, positions): (Vec<String>, Vec<String>) = if room {
+            let colors = stops.iter().map(|s| self.slot(s.color)).collect();
+            let mut positions = Vec::new();
+            for chunk in stops.chunks(4) {
+                let mut packed = [0.0; 4];
+                for (p, s) in packed.iter_mut().zip(chunk) {
+                    *p = s.position;
+                }
+                let at = self.slot(packed);
+                positions.extend(["x", "y", "z", "w"].iter().take(chunk.len()).map(|c| format!("{at}.{c}")));
+            }
+            (colors, positions)
+        } else {
+            (stops.iter().map(|s| vec4_lit(s.color)).collect(), stops.iter().map(|s| lit(s.position)).collect())
+        };
+        let mut last = colors.first().cloned().unwrap_or_else(|| "vec4<f32>(0.0)".to_owned());
+        for (i, (color, ends)) in colors.iter().skip(1).zip(positions.windows(2)).enumerate() {
+            let next = format!("n{node}_r{}", i + 1);
+            self.lines.push(format!("let {next} = mix({last}, {color}, bl_ramp_step({v}, {}, {}, {mode}));", ends[0], ends[1]));
+            last = next;
+        }
+        self.lines.push(format!("let {ramp} = {last};"));
+        Ok(ramp)
+    }
+
+    /// Four numbers set in the graph, as one slot of the material's values; there must be room.
+    fn slot(&mut self, v: [f32; 4]) -> String {
+        self.values.push(v);
+        format!("material_values[{}]", self.values.len() - 1)
     }
 
     fn input_as(&mut self, node: u32, pin: &str, want: Ty) -> Result<String, Problem> {
@@ -770,16 +917,24 @@ impl Compiler<'_> {
                     if image.is_empty() {
                         return Err(problem(node, "choose a PNG image for this Image node"));
                     }
-                    let slot = match self.textures.iter().position(|t| *t == image) {
+                    let mode = self.choice(node, "wrap", IMAGE_WRAPS) * IMAGE_FILTERS.len() + self.choice(node, "filter", IMAGE_FILTERS);
+                    let slot = match self.textures.iter().zip(&self.modes).position(|(t, m)| *t == image && *m == mode) {
                         Some(slot) => slot,
                         None if self.textures.len() < MAX_TEXTURES => {
                             self.textures.push(image);
+                            self.modes.push(mode);
                             self.textures.len() - 1
                         }
-                        None => return Err(problem(node, &format!("a material may use at most {MAX_TEXTURES} images"))),
+                        None => {
+                            return Err(problem(
+                                node,
+                                &format!("a material may use at most {MAX_TEXTURES} images (an image read with two Wrap or Filter settings counts twice)"),
+                            ));
+                        }
                     };
                     let uv = self.input_as(node, "uv", Ty::V)?;
-                    self.lines.push(format!("let {sample} = textureSample(t{slot}, material_sampler, ({uv}).xy);"));
+                    let sampler = if mode == 0 { "material_sampler".to_owned() } else { format!("bl_sampler_{mode}") };
+                    self.lines.push(format!("let {sample} = textureSample(t{slot}, {sampler}, ({uv}).xy);"));
                 }
                 if pin == "alpha" { (format!("{sample}.a"), Ty::F) } else { (format!("{sample}.rgb"), Ty::V) }
             }
@@ -852,6 +1007,10 @@ impl Compiler<'_> {
                 (format!("sin({v})"), ty)
             }
             "fractalNoise" | "voronoi" | "waves" | "gradient" | "random" => self.pattern(node, &n.kind, pin)?,
+            "valueToColor" => {
+                let ramp = self.ramp(node)?;
+                if pin == "alpha" { (format!("{ramp}.a"), Ty::F) } else { (format!("{ramp}.rgb"), Ty::V) }
+            }
             "checker" => {
                 let p = self.input_as(node, "position", Ty::V)?;
                 let scale = self.input_as(node, "scale", Ty::F)?;
