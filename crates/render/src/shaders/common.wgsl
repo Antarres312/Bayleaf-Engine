@@ -372,30 +372,101 @@ const SKY_DISTANCE: f32 = 60000.0;
 const OBJECT_STEPS: u32 = 20u;
 const OBJECT_HALVINGS: u32 = 7u;
 
-// How far what object picture `layer` shows in direction `d` (unit length) lies from the middle
-// it was drawn from, blended between texels: so a surface is met smoothly rather than a texel at a
-// time (which draws its reflected edges in steps); across an outline the blend is a skin one texel
-// wide, which shows as the outline's own blend.
-fn bl_object_distance(layer: i32, d: vec3<f32>) -> f32 {
-    return textureSampleLevel(reflection_maps, reflection_sampler, bl_octahedral(d), layer, 0.0).a;
+// What an object's pictures show in one direction: the colour, and how far from their middle it
+// lies.
+struct ObjectSeen {
+    color: vec3<f32>,
+    far: f32,
+};
+
+// Texel `at` of object picture `layer`, `size` texels a side; one past an edge of the octahedral
+// map is the texel the fold puts beside it (mirrored along that edge).
+fn bl_object_texel(layer: i32, at: vec2<i32>, size: i32) -> vec4<f32> {
+    var t = at;
+    if (t.x < 0 || t.x >= size) {
+        t = vec2<i32>(clamp(t.x, 0, size - 1), size - 1 - t.y);
+    }
+    if (t.y < 0 || t.y >= size) {
+        t = vec2<i32>(size - 1 - t.x, clamp(t.y, 0, size - 1));
+    }
+    return textureLoad(reflection_maps, clamp(t, vec2<i32>(0), vec2<i32>(size - 1)), layer, 0);
 }
 
-// The nearest and farthest distance of the four texels blended in direction `d` of object picture
-// `layer`: far apart across an outline seen from the pictures' middle.
-fn bl_object_spread(layer: i32, d: vec3<f32>) -> vec2<f32> {
-    let size = vec2<f32>(textureDimensions(reflection_maps, 0));
-    let at = bl_octahedral(d) * size - vec2<f32>(0.5);
-    let first = vec2<i32>(floor(at));
-    let last = vec2<i32>(size) - vec2<i32>(1);
-    var lo = SKY_DISTANCE;
-    var hi = 0.0;
-    for (var k = 0; k < 4; k = k + 1) {
-        let texel = clamp(first + vec2<i32>(k & 1, k >> 1u), vec2<i32>(0), last);
-        let far = textureLoad(reflection_maps, texel, layer, 0).a;
-        lo = min(lo, far);
-        hi = max(hi, far);
+// Distances this many times apart (or more) belong to different surfaces: one in front of the
+// other's outline as seen from the pictures' middle. Neighbouring texels of one surface seen
+// aslant differ by more the coarser the map, so the bound grows as the map gets smaller.
+fn bl_object_apart(size: f32) -> f32 {
+    return 1.1 + 40.0 / size;
+}
+
+// The distance kept in alpha `a` of an object's pictures, and how much of its texel that surface
+// covers (0 to 1): the distance as a half float whose lowest three bits are the share, in sevenths
+// (`pack_far` in reflection_distance.wgsl and reflections.wgsl keeps them so).
+fn bl_object_unpack_far(a: f32) -> vec2<f32> {
+    let bits = pack2x16float(vec2<f32>(a, 0.0));
+    return vec2<f32>(unpack2x16float(bits & 0xfff8u).x, f32(bits & 7u) / 7.0);
+}
+
+// Which of four neighbouring texels own a point between them, with distances `far`, shares of
+// their own pixels `cover` (see bl_object_unpack_far) and blend weights `w`: the nearest surface
+// where it covers at least half of the point (its texels by their shares, the others by what their
+// own surface leaves of them), so its outline runs between texels where their shares put it; else
+// the nearest of the rest, or what lies past that. xyzw: each texel's weight in what the point
+// shows (not adding up to 1); returned with how much of the point that surface covers.
+struct ObjectOwned {
+    weights: vec4<f32>,
+    cover: f32,
+};
+
+fn bl_object_own(far: vec4<f32>, cover: vec4<f32>, w: vec4<f32>, apart: f32) -> ObjectOwned {
+    let one = vec4<f32>(1.0);
+    let none = vec4<f32>(0.0);
+    let near = min(min(far.x, far.y), min(far.z, far.w));
+    let in_near = select(none, one, far <= vec4<f32>(near * apart));
+    let covered = dot(mix(one - cover, cover, in_near), w);
+    var owner = in_near;
+    var out: ObjectOwned;
+    out.cover = covered;
+    let rest = one - in_near;
+    // Past the nearest surface: the nearest of the rest (when there is any), or what is left.
+    if (covered < 0.5 && dot(rest, w + vec4<f32>(1e-4)) > 0.0) {
+        let huge = vec4<f32>(3.0e38);
+        let others = select(far, huge, rest < vec4<f32>(0.5));
+        let next = min(min(others.x, others.y), min(others.z, others.w));
+        let in_next = rest * select(none, one, far <= vec4<f32>(next * apart));
+        owner = select(rest - in_next, in_next, dot(in_next, w) >= 0.5 * dot(rest, w));
+        out.cover = 1.0 - covered;
     }
-    return vec2<f32>(lo, hi);
+    // A hair for each owning texel, so a point right on another texel still reads its owners.
+    out.weights = (w + vec4<f32>(1e-4)) * owner;
+    return out;
+}
+
+// What object picture `layer` shows in direction `d` (unit length), blended from the four texels
+// around it, but only from those of the surface that owns the point (bl_object_own): blending
+// distances across an outline would make a skin between near and far that a ray could meet, and
+// colours in front of the wrong distance.
+fn bl_object_seen(layer: i32, d: vec3<f32>) -> ObjectSeen {
+    let size = i32(textureDimensions(reflection_maps, 0).x);
+    let at = bl_octahedral(d) * f32(size) - vec2<f32>(0.5);
+    let first = vec2<i32>(floor(at));
+    let f = at - floor(at);
+    let t00 = bl_object_texel(layer, first, size);
+    let t10 = bl_object_texel(layer, first + vec2<i32>(1, 0), size);
+    let t01 = bl_object_texel(layer, first + vec2<i32>(0, 1), size);
+    let t11 = bl_object_texel(layer, first + vec2<i32>(1, 1), size);
+    let k00 = bl_object_unpack_far(t00.a);
+    let k10 = bl_object_unpack_far(t10.a);
+    let k01 = bl_object_unpack_far(t01.a);
+    let k11 = bl_object_unpack_far(t11.a);
+    let far = vec4<f32>(k00.x, k10.x, k01.x, k11.x);
+    let w = vec4<f32>((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    let weights = bl_object_own(far, vec4<f32>(k00.y, k10.y, k01.y, k11.y), w, bl_object_apart(f32(size))).weights;
+    let total = dot(weights, vec4<f32>(1.0));
+    var seen: ObjectSeen;
+    seen.color = (t00.rgb * weights.x + t10.rgb * weights.y + t01.rgb * weights.z + t11.rgb * weights.w) / total;
+    seen.far = dot(far, weights) / total;
+    return seen;
 }
 
 // The point of the ray from `start` (measured from the pictures' middle) along `dir`, at `s` from 0
@@ -409,12 +480,12 @@ fn bl_object_point(start: vec3<f32>, dir: vec3<f32>, reach: f32, s: f32) -> vec3
 // front of it). Where they show the sky, never past it.
 fn bl_object_gap(layer: i32, start: vec3<f32>, dir: vec3<f32>, reach: f32, s: f32) -> f32 {
     if (s >= 1.0) {
-        let shown = bl_object_distance(layer, dir);
+        let shown = bl_object_seen(layer, dir).far;
         return select(1.0, -1.0, shown >= SKY_DISTANCE * 0.5);
     }
     let p = bl_object_point(start, dir, reach, s);
     let far = length(p);
-    let shown = bl_object_distance(layer, p / max(far, 1e-6));
+    let shown = bl_object_seen(layer, p / max(far, 1e-6)).far;
     if (shown >= SKY_DISTANCE * 0.5) {
         return -1.0;
     }
@@ -428,9 +499,12 @@ fn bl_object_gap(layer: i32, start: vec3<f32>, dir: vec3<f32>, reach: f32, s: f3
 // walked from the point through the pictures' distances until it goes from in front of what they
 // show to behind it, then the step is halved down to where it meets it, and the pictures are read
 // in the direction of that point from their middle, so what stands beside the object shows at its
-// own place and size. A ray that only passes behind something's outline (the distances jump there)
-// goes on; one that meets nothing reads the pictures along its own direction where they show
-// something far off, and shows `beyond` (the sky's reflection) where they show something near.
+// own place and size. A ray that only passes behind something's outline (where the distances jump,
+// so the halvings do not close the gap) goes on. One that meets nothing, having passed behind an
+// outline with a surface past it, goes on to what the middle cannot see: it shows that surface
+// just past the outline (the floor behind a cube), as the nearest guess. One that meets nothing
+// otherwise reads the pictures along its own direction where they show something far off, and
+// shows `beyond` (the sky's reflection) where they show something near or the sky.
 fn bl_object_reflected(look: u32, pos: vec3<f32>, dir: vec3<f32>, roughness: f32, beyond: vec3<f32>) -> vec4<f32> {
     let slot = (look >> 10u) & 15u;
     if (slot == 0u || slot > min(u32(globals.object_reflections.x), MAX_OBJECT_REFLECTIONS)) {
@@ -444,6 +518,11 @@ fn bl_object_reflected(look: u32, pos: vec3<f32>, dir: vec3<f32>, roughness: f32
     var met = SKY_DISTANCE;
     var before = bl_object_gap(layer, start, dir, reach, 0.0);
     var s_before = 0.0;
+    // Where the ray first passed behind an outline with a surface past it (not the sky): a
+    // direction just in front of that surface.
+    var hidden_dir = dir;
+    var hidden = false;
+    var passed = false;
     // A point already at or past what the pictures show from the middle (where the object touches
     // the floor, or something stands into it) sees that at once.
     let first = OBJECT_STEPS * u32(before >= 0.0) + 1u;
@@ -470,31 +549,52 @@ fn bl_object_reflected(look: u32, pos: vec3<f32>, dir: vec3<f32>, roughness: f32
                     gap_lo = g;
                 }
             }
-            // Met where the distances change smoothly across the step and between the texels
-            // blended there: a surface. Where they jump (an outline seen from the middle, whose
-            // blended texels make a skin between near and far), the ray went behind it, and goes on.
-            let p = bl_object_point(start, dir, reach, min(hi, 0.9999));
-            let far = length(p);
-            let spread = bl_object_spread(layer, p / max(far, 1e-6));
-            let room = 0.1 * far + 0.05 * reach;
-            if (gap_hi - gap_lo <= room && spread.y - spread.x <= room) {
-                seen_dir = p / max(far, 1e-6);
+            // Met where the gap closes as the step is halved, as it does where the ray goes
+            // through a surface; where the distances jump (the ray went behind an outline seen
+            // from the middle) it stays as wide however small the step, and the ray goes on.
+            let closed = abs(gap_hi - gap_lo) <= abs(gap - before) * (16.0 / f32(1u << OBJECT_HALVINGS)) + 0.001 * reach;
+            if (closed) {
+                let p = bl_object_point(start, dir, reach, min(hi, 0.9999));
+                seen_dir = p / max(length(p), 1e-6);
                 met = distance(p, start);
                 break;
+            }
+            if (!passed) {
+                passed = true;
+                let p = bl_object_point(start, dir, reach, min(lo, 0.9999));
+                let far = max(length(p), 1e-6);
+                if (bl_object_seen(layer, p / far).far < SKY_DISTANCE * 0.5) {
+                    // A few texels back along the ray from where it went behind, clear of the
+                    // outline's own blended texels.
+                    let across = max(length(cross(dir, p / far)), 0.05);
+                    let texel = 3.54 / f32(textureDimensions(reflection_maps, 0).x);
+                    let back = p - dir * (3.0 * texel * far / across);
+                    hidden_dir = back / max(length(back), 1e-6);
+                    hidden = true;
+                }
             }
         }
         before = gap;
         s_before = s;
     }
-    let seen = textureSampleLevel(reflection_maps, reflection_sampler, bl_octahedral(seen_dir), layer, roughness * globals.reflections.y);
-    if (met >= SKY_DISTANCE) {
+    if (met >= SKY_DISTANCE && hidden) {
+        seen_dir = hidden_dir;
+    }
+    let sharp = bl_object_seen(layer, seen_dir);
+    // Rough surfaces read the blurred levels; the sharpest reads the texels as above.
+    let lod = roughness * globals.reflections.y;
+    let blurred = textureSampleLevel(reflection_maps, reflection_sampler, bl_octahedral(seen_dir), layer, lod).rgb;
+    let color = mix(sharp.color, blurred, clamp(lod, 0.0, 1.0));
+    if (met >= SKY_DISTANCE && !hidden) {
         // Met nothing: what the pictures show along the ray's direction is right only where it
         // lies far off (the further, the less the step from the middle to the point moves it);
-        // what stands near in that direction the ray passes by, and the sky's reflection shows.
-        let far = smoothstep(2.0 * reach, 8.0 * reach, bl_object_distance(layer, seen_dir));
-        return vec4<f32>(mix(beyond, seen.rgb, far), 1.0 + met);
+        // what stands near in that direction the ray passes by, and `beyond` shows, as it does
+        // where they show the sky (`beyond` is the sky's reflection along the ray itself, without
+        // the pictures' texels, whose outlines blend in the colour of what stood there).
+        let far = smoothstep(2.0 * reach, 8.0 * reach, sharp.far) * f32(sharp.far < SKY_DISTANCE * 0.5);
+        return vec4<f32>(mix(beyond, color, far), 1.0 + met);
     }
-    return vec4<f32>(seen.rgb, 1.0 + met);
+    return vec4<f32>(color, 1.0 + met);
 }
 
 fn bl_joint(index: u32) -> mat4x4<f32> {

@@ -4008,3 +4008,94 @@ fn a_material_variant_draws_with_its_own_values() {
     assert_eq!(drawn[0].key, drawn[1].key, "the variant draws with its base's shader");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A mirror cube turned 45° and a mirror ball among a red, a green, a blue and a yellow cube on a
+/// glossy floor under the sky, with Object Reflections on, seen at 1280 by 720 from `eye` toward
+/// `target`.
+fn mirror_among_cubes(eye: Vec3, target: Vec3) -> bayleaf_render::Frame {
+    let mut scene = Scene::new();
+    let env = json!({"skyColor": [0.25, 0.45, 0.85], "horizonColor": [0.75, 0.8, 0.88], "groundColor": [0.25, 0.22, 0.2], "ambient": 1, "showSky": true});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let put = |scene: &mut Scene, model: &str, color: [f32; 4], metallic: f32, roughness: f32, position: [f32; 3], turn: f32, scale: [f32; 3]| {
+        let id = object(scene, "mesh", json!({"model": model, "color": color, "metallic": metallic, "roughness": roughness}), [0.0; 3], [0.0; 3]);
+        scene.set_component(id, "transform", json!({"position": position, "rotation": [0, turn, 0], "scale": scale})).unwrap();
+    };
+    put(&mut scene, "shapes/Plane.glb", [0.45, 0.45, 0.47, 1.0], 0.0, 0.15, [0.0; 3], 0.0, [30.0, 1.0, 30.0]);
+    put(&mut scene, "shapes/Cube.glb", [1.0; 4], 1.0, 0.0, [0.0, 1.0, 0.0], 45.0, [2.0; 3]);
+    put(&mut scene, "shapes/Sphere.glb", [1.0; 4], 1.0, 0.02, [-3.2, 0.8, 2.2], 0.0, [1.6; 3]);
+    put(&mut scene, "shapes/Cube.glb", [0.9, 0.08, 0.08, 1.0], 0.0, 0.6, [3.2, 0.75, 0.0], 0.0, [1.5; 3]);
+    put(&mut scene, "shapes/Cube.glb", [0.1, 0.8, 0.15, 1.0], 0.0, 0.6, [-3.2, 0.75, -1.0], 0.0, [1.5; 3]);
+    put(&mut scene, "shapes/Cube.glb", [0.1, 0.2, 0.9, 1.0], 0.0, 0.6, [0.0, 0.75, -3.5], 0.0, [1.5; 3]);
+    put(&mut scene, "shapes/Cube.glb", [0.9, 0.8, 0.1, 1.0], 0.0, 0.6, [-1.4, 0.4, 3.6], 0.0, [0.8; 3]);
+    object(&mut scene, "directionalLight", json!({"color": [1, 0.96, 0.9], "intensity": 3}), [0.0; 3], [-40.0, -35.0, 0.0]);
+    extract(&scene, CameraView::look_at(eye, target, 50.0, 16.0 / 9.0), OPTIONS)
+}
+
+/// Down `rows`, the first (or, `last`, the last) pixel across `xs` that `is`, in each row that has
+/// one.
+fn edge_down(image: &bayleaf_render::Image, xs: std::ops::Range<u32>, rows: std::ops::Range<u32>, last: bool, is: impl Fn([u8; 4]) -> bool) -> Vec<i64> {
+    rows.filter_map(|y| {
+        let mut found = xs.clone().filter(|&x| is(image.pixel(x, y).unwrap()));
+        if last { found.last() } else { found.next() }.map(i64::from)
+    })
+    .collect()
+}
+
+/// How many times an edge's place, row by row, turns back on itself by steps of 2 pixels or more:
+/// a straight or gently bent edge none or a few, a comb of streaks reaching out of it many.
+fn turns_back(edge: &[i64]) -> usize {
+    let steps: Vec<i64> = edge.windows(2).map(|w| w[1] - w[0]).filter(|d| d.abs() >= 2).collect();
+    steps.windows(2).filter(|s| s[0].signum() != s[1].signum()).count()
+}
+
+fn green(p: [u8; 4]) -> bool {
+    u32::from(p[1]) > u32::from(p[0]) + 40 && u32::from(p[1]) > u32::from(p[2]) + 40
+}
+
+/// Where a cube's reflection in the mirror cube comes down to the floor, its edge stays one edge,
+/// without streaks of the cube reaching into the floor's reflection beside it: the green cube's
+/// right edge in the left face and the red cube's left edge in the right face, seen low.
+#[test]
+fn a_cube_s_reflection_in_a_mirror_cube_meets_the_floor_without_a_comb() {
+    let Some(gpu) = gpu() else { return };
+    let low = gpu.render(&mirror_among_cubes(Vec3::new(0.2, 1.05, 4.5), Vec3::new(0.2, 1.3, 0.0)), 1280, 720).unwrap();
+    keep_picture(&low, "mirror_among_cubes_low");
+    let red_left = edge_down(&low, 560..760, 345..545, false, red);
+    let near = gpu.render(&mirror_among_cubes(Vec3::new(0.9, 1.3, 4.2), Vec3::new(0.6, 0.45, 0.6)), 1280, 720).unwrap();
+    keep_picture(&near, "mirror_among_cubes_near");
+    let green_right = edge_down(&near, 300..520, 150..340, true, green);
+    assert!(red_left.len() > 150 && green_right.len() > 150, "both reflections show: {} {}", red_left.len(), green_right.len());
+    assert!(turns_back(&red_left) <= 6, "the red cube's reflected edge turns back {} times: {red_left:?}", turns_back(&red_left));
+    assert!(turns_back(&green_right) <= 6, "the green cube's reflected edge turns back {} times: {green_right:?}", turns_back(&green_right));
+}
+
+/// Seen low, the mirror cube reflects the floor up to its horizon and the sky above it: no pixels
+/// along that line (or anywhere on the faces) stand out from all their neighbours.
+#[test]
+fn a_mirror_cube_s_reflected_horizon_is_one_clean_line() {
+    let Some(gpu) = gpu() else { return };
+    let frame = mirror_among_cubes(Vec3::new(0.2, 1.05, 4.5), Vec3::new(0.2, 1.3, 0.0));
+    let image = gpu.render(&frame, 1280, 720).unwrap();
+    keep_picture(&image, "mirror_among_cubes_horizon");
+    let stray = stray_pixels(&image, 365..845, 250..560, 30);
+    assert!(stray.len() <= 4, "pixels much darker or brighter than all four neighbours: {} of them, {:?}", stray.len(), &stray[..stray.len().min(12)]);
+}
+
+/// Seen close, a reflected cube's straight top edge runs straight in the mirror cube, not in steps
+/// the size of the pictures' texels: across its columns its row strays little from the straight
+/// line through them.
+#[test]
+fn a_close_up_of_a_reflected_edge_runs_straight() {
+    let Some(gpu) = gpu() else { return };
+    let image = gpu.render(&mirror_among_cubes(Vec3::new(1.0, 1.35, 1.75), Vec3::new(0.95, 1.3, 0.45)), 1280, 720).unwrap();
+    keep_picture(&image, "mirror_among_cubes_close");
+    // The first red row down each column: the red cube's reflected top edge.
+    let edge: Vec<(f64, f64)> =
+        (590..850u32).filter_map(|x| (270..330u32).find(|&y| red(image.pixel(x, y).unwrap())).map(|y| (f64::from(x), f64::from(y)))).collect();
+    assert!(edge.len() > 200, "the edge shows: {}", edge.len());
+    let n = edge.len() as f64;
+    let (mx, my) = (edge.iter().map(|e| e.0).sum::<f64>() / n, edge.iter().map(|e| e.1).sum::<f64>() / n);
+    let slope = edge.iter().map(|e| (e.0 - mx) * (e.1 - my)).sum::<f64>() / edge.iter().map(|e| (e.0 - mx).powi(2)).sum::<f64>();
+    let rms = (edge.iter().map(|e| (e.1 - my - slope * (e.0 - mx)).powi(2)).sum::<f64>() / n).sqrt();
+    assert!(rms < 0.6, "the edge strays {rms} pixels on average from a straight line: {edge:?}");
+}

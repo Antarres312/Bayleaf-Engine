@@ -21,11 +21,21 @@
 //! scene, so a shape standing near a mirror shows in it enlarged, stretched and out of place. So
 //! each shiny shape the camera sees best ([`choose_objects`]) gets pictures of its own, drawn from
 //! its own middle with it left out, the sky in them. Their alpha keeps how far from that middle
-//! what each texel shows lies (the maps are floats; the sky is [`SKY_DISTANCE`]), so the shapes
-//! need no other texture: `bl_object_reflected` (`shaders/common.wgsl`) walks the reflected ray
-//! from the surface's point through those distances to where it meets what the pictures hold, and
-//! reads the colour there (as Szirmay-Kalos et al. 2005, "Approximate Ray-Tracing on the GPU with
-//! Distance Impostors", describe). They are drawn again as Scene Reflections are: when the scene
+//! the nearest surface each texel shows lies (the maps are half floats; the sky is
+//! [`SKY_DISTANCE`]), with in its lowest three bits how much of the texel that surface covers, so
+//! the shapes need no other texture: `bl_object_reflected` (`shaders/common.wgsl`) walks the
+//! reflected ray from the surface's point through those distances to where it meets what the
+//! pictures hold, and reads the colour there (as Szirmay-Kalos et al. 2005, "Approximate
+//! Ray-Tracing on the GPU with Distance Impostors", describe).
+//!
+//! Where one surface stands in front of another's outline, distances and colours are never blended
+//! across it: the distance pass keeps the distance of the surface most of a pixel's samples show,
+//! nearest first, with its share (`reflection_distance.wgsl`); the map's sharpest level reads the
+//! faces a texel at a time (`fs_texels`), and the shapes read the map a texel at a time
+//! (`bl_object_seen`), each blending only the texels of the surface that owns the point. The
+//! shares put an outline between texels, so a reflected edge runs straight rather than in texel
+//! steps. A blended distance would be a skin between near and far that a ray meets, drawing
+//! outlines as combs and dotted lines. They are drawn again as Scene Reflections are: when the scene
 //! changed and has kept still. Shapes not chosen (past [`MAX_OBJECT_REFLECTIONS`], larger than
 //! [`LARGEST_OBJECT_REFLECTION`], or inside a Reflection Volume) reflect what they did before.
 
@@ -410,9 +420,9 @@ pub(crate) struct Probes {
     /// The faces a volume is drawn into, kept for the next.
     capture: Option<Capture>,
     filter: Option<Filter>,
-    /// What stores an object's face with its distances, for faces drawn with or without
-    /// multisampling.
-    distance: Option<(bool, Distance)>,
+    /// What stores an object's face with its distances, for faces drawn with that many samples a
+    /// pixel.
+    distance: Option<(u32, Distance)>,
 }
 
 /// The pipeline that stores an object's reflection face with how far each pixel's surface is
@@ -423,11 +433,13 @@ struct Distance {
 }
 
 impl Distance {
-    fn new(device: &wgpu::Device, multisampled: bool) -> Self {
+    fn new(device: &wgpu::Device, samples: u32) -> Self {
+        let multisampled = samples > 1;
         let source = include_str!("shaders/reflection_distance.wgsl")
             .replace("@near", &format!("{NEAR:?}"))
             .replace("@far", &format!("{FAR:?}"))
-            .replace("@sky", &format!("{SKY_DISTANCE:?}"));
+            .replace("@sky", &format!("{SKY_DISTANCE:?}"))
+            .replace("@samples", &format!("{}u", samples.max(1)));
         let source = if multisampled { source } else { source.replace("texture_multisampled_2d<f32>", "texture_2d<f32>") };
         let texture = |binding, filterable, multisampled| wgpu::BindGroupLayoutEntry {
             binding,
@@ -491,7 +503,10 @@ struct Filter {
     layout: wgpu::BindGroupLayout,
     down: wgpu::RenderPipeline,
     convert: wgpu::RenderPipeline,
+    /// An object's sharpest level, with its distances.
+    texels_pass: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
+    texels: wgpu::Sampler,
     /// Each pass's numbers, at its own offset.
     steps: wgpu::Buffer,
     stride: u64,
@@ -612,9 +627,9 @@ impl Probes {
     /// does, with how far from the face's camera each pixel's surface lies in alpha (Object
     /// Reflections), from the depth the face drew.
     pub(crate) fn store_face_distances(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, capture: &Capture, face: usize) {
-        let multisampled = capture.target.samples() > 1;
-        if self.distance.as_ref().is_none_or(|(m, _)| *m != multisampled) {
-            self.distance = Some((multisampled, Distance::new(device, multisampled)));
+        let samples = capture.target.samples();
+        if self.distance.as_ref().is_none_or(|(s, _)| *s != samples) {
+            self.distance = Some((samples, Distance::new(device, samples)));
         }
         let Some((_, distance)) = &self.distance else { return };
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -675,7 +690,7 @@ impl Probes {
             // The faces' level whose texels are about as far apart as the map's or the taps'.
             let apart = (3.54 / size).max(spread / 3.0);
             let read = (apart / face_texel).log2().clamp(0.0, capture.levels.saturating_sub(1) as f32);
-            steps.push([0.0, spread, read, f32::from(u8::from(distances && level == 0))]);
+            steps.push([0.0, spread, read, 0.0]);
         }
         let stride = filter.stride as usize / std::mem::size_of::<[f32; 4]>();
         let mut data = vec![[0.0f32; 4]; steps.len() * stride];
@@ -720,7 +735,8 @@ impl Probes {
                 array_layer_count: Some(1),
                 ..Default::default()
             });
-            Filter::pass(&mut encoder, &into, &filter.convert, &group, (at * filter.stride) as u32);
+            let pipeline = if distances && level == 0 { &filter.texels_pass } else { &filter.convert };
+            Filter::pass(&mut encoder, &into, pipeline, &group, (at * filter.stride) as u32);
             at += 1;
         }
         queue.submit([encoder.finish()]);
@@ -759,6 +775,12 @@ impl Filter {
                         has_dynamic_offset: true,
                         min_binding_size: wgpu::BufferSize::new(16),
                     },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -802,6 +824,8 @@ impl Filter {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
+        // An object's distances are read a texel at a time.
+        let texels = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("bayleaf reflection filter texels"), ..Default::default() });
         let stride = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(16);
         let steps = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("bayleaf reflection filter steps"),
@@ -809,7 +833,7 @@ impl Filter {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { down: make("fs_down"), convert: make("fs_convert"), layout, sampler, steps, stride }
+        Self { down: make("fs_down"), convert: make("fs_convert"), texels_pass: make("fs_texels"), layout, sampler, texels, steps, stride }
     }
 
     fn group(&self, device: &wgpu::Device, source: &wgpu::TextureView) -> wgpu::BindGroup {
@@ -823,6 +847,7 @@ impl Filter {
                     binding: 2,
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.steps, offset: 0, size: wgpu::BufferSize::new(16) }),
                 },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.texels) },
             ],
         })
     }

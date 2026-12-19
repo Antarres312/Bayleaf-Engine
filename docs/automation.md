@@ -505,21 +505,27 @@ Object Reflections correct what that one picture cannot: projected onto the box 
 scene, a shape standing near a mirror shows in it enlarged, stretched and out of place. So each
 shiny object the camera sees best gets pictures of its own: six drawn from the middle of its box,
 with the object itself left out and the sky in them, whose alpha keeps how far from that middle
-what each texel shows lies (the reflection maps are half floats; no other texture is bound, so the
-shapes stay inside WebGL 2's 16 texture slots). A shape of such an object walks its reflected ray
-from its own point through those distances, 20 points evenly round as seen from the middle and
-then seven halvings of the step where the ray went from in front of what the pictures show to
-behind it, and reads the colour in the direction of the point it met (after Szirmay-Kalos et al.
-2005, "Approximate Ray-Tracing on the GPU with Distance Impostors"); where the distances jump across
-that step, or between the four texels blended where it met (the ray only passed behind an outline
-seen from the middle), it goes on; a point already past what the pictures show (where the object
-stands on the floor) reads them toward itself, and a ray that meets nothing reads the pictures
-along its own direction where they show something far off there (8 times the object's reach or
-more), and the sky's reflection where they show something near (2 times or less; between, a
-blend), since it passes that by. What the middle cannot see (behind another shape's
-outline, as seen from it) the ray cannot meet: there it shows what lies further on, and where two
-shapes touch (a cube on the floor) their reflections can meet in a ragged edge. So a cube beside a
-mirror cube shows in it at its true place and size, and the floor meets the mirror where it does.
+the nearest surface each texel shows lies, with how much of the texel it covers in the lowest three
+bits (the reflection maps are half floats; no other texture is bound, so the shapes stay inside
+WebGL 2's 16 texture slots). That distance is the one most of a pixel's samples show, never a blend
+of a near outline and what lies behind it, and the map's sharpest level and the shapes read the
+pictures a texel at a time, blending only the texels of the surface that owns each point (by the
+shares, so an outline runs between texels rather than in texel steps). A shape of such an object
+walks its reflected ray from its own point through those distances, 20 points evenly round as seen
+from the middle and then seven halvings of the step where the ray went from in front of what the
+pictures show to behind it, and reads the colour in the direction of the point it met (after
+Szirmay-Kalos et al. 2005, "Approximate Ray-Tracing on the GPU with Distance Impostors"); where the
+gap does not close as the step is halved (the distances jump there: the ray only passed behind an
+outline seen from the middle), it goes on; a point already past what the pictures show (where the
+object stands on the floor) reads them toward itself, and a ray that meets nothing reads the
+pictures along its own direction where they show something far off there (8 times the object's
+reach or more), and the sky's reflection where they show something near (2 times or less; between,
+a blend) or the sky, since it passes that by. What the middle cannot see (behind another shape's
+outline, as seen from it) the ray cannot meet: a ray that went behind an outline with a surface
+past it (the floor behind a cube) and met nothing shows that surface just past the outline, the
+nearest guess, so where a cube stands on the floor its reflection meets the floor's in one edge.
+So a cube beside a mirror cube shows in it at its true place and size, and the floor meets the
+mirror where it does.
 Shiny means a lit, solid 3D shape (not a sprite, text, an unlit or see-through shape, nor a Flat
 Mirror's) with roughness 0.3 or less (`SHINY_ROUGHNESS`; a material graph's own Roughness when it is
 a plain number, so one that works it out per pixel or lights itself is not shiny); rougher
