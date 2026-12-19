@@ -651,7 +651,8 @@ impl Shelf {
 
     /// Lets go of what `holder` holds of `name` and the packs it builds on; a pack nothing holds
     /// any more is unloaded (its files freed unless another loaded pack has them too), and one
-    /// still being read stops. Returns the packs unloaded.
+    /// still being read stops. A pack below stays held while another pack `holder` holds builds
+    /// on it (two packs loaded by hand that share a pack). Returns the packs unloaded.
     fn release(&mut self, name: &str, holder: &str) -> Vec<String> {
         let mut names = vec![name.to_owned()];
         let mut at = 0;
@@ -660,6 +661,9 @@ impl Shelf {
             names.extend(below.into_iter().filter(|b| !names.contains(b)).collect::<Vec<_>>());
             at += 1;
         }
+        let others: Vec<String> = self.packs.keys().filter(|n| !names.contains(n) && self.holders_of(n).contains(holder)).cloned().collect();
+        let still: BTreeSet<String> = others.iter().flat_map(|n| self.with_below(n).unwrap_or_default()).collect();
+        names.retain(|n| !still.contains(n));
         let mut unloaded = Vec::new();
         for name in names {
             let unheld = self.loading.get_mut(&name).is_some_and(|j| {
