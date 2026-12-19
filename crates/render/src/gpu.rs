@@ -238,6 +238,12 @@ impl InstanceRaw {
 pub struct GpuMesh {
     pub vertices: wgpu::Buffer,
     pub indices: wgpu::Buffer,
+    /// The directions a material's outline grows each vertex in ([`mesh::outline_normals`]), one
+    /// `[f32; 3]` a vertex, read in place of the normals by the outline pipeline.
+    pub outline_normals: wgpu::Buffer,
+    /// Which vertices stand at one place ([`mesh::welded`]), to work those directions out again
+    /// when a posed model's vertices are written over.
+    weld: Vec<u32>,
     pub index_count: u32,
     /// The model's version its vertices are of.
     pub version: u64,
@@ -793,7 +799,9 @@ impl Renderer {
                     contents: bytemuck::cast_slice(&data.indices),
                     usage: wgpu::BufferUsages::INDEX,
                 });
-                (shape, GpuMesh { vertices, indices, index_count: data.indices.len() as u32, version: 0 })
+                let weld = mesh::welded(&data.vertices);
+                let outline_normals = outline_buffer(device, &data.vertices, &weld);
+                (shape, GpuMesh { vertices, indices, outline_normals, weld, index_count: data.indices.len() as u32, version: 0 })
             })
             .collect();
 
@@ -1288,7 +1296,14 @@ impl Renderer {
 
     /// What the last frame drew and what the renderer keeps on the GPU, for the profiler.
     pub fn stats(&self) -> RenderStats {
-        let mesh_bytes = self.meshes.shapes.iter().map(|(_, m)| m).chain(self.meshes.models.values()).map(|m| m.vertices.size() + m.indices.size()).sum();
+        let mesh_bytes = self
+            .meshes
+            .shapes
+            .iter()
+            .map(|(_, m)| m)
+            .chain(self.meshes.models.values())
+            .map(|m| m.vertices.size() + m.indices.size() + m.outline_normals.size())
+            .sum();
         let image_bytes = self
             .textures
             .values()
@@ -1381,7 +1396,11 @@ impl Renderer {
                         if gpu.index_count as usize == mesh.indices.len()
                             && gpu.vertices.size() == (mesh.positions.len() * std::mem::size_of::<Vertex>()) as u64 =>
                     {
-                        queue.write_buffer(&gpu.vertices, 0, bytemuck::cast_slice(&model_vertices(mesh)));
+                        let made = model_vertices(mesh);
+                        queue.write_buffer(&gpu.vertices, 0, bytemuck::cast_slice(&made));
+                        if gpu.weld.len() == made.len() {
+                            queue.write_buffer(&gpu.outline_normals, 0, bytemuck::cast_slice(&mesh::outline_normals(&made, &gpu.weld)));
+                        }
                         gpu.version = mesh.version;
                     }
                     _ => {
@@ -1850,6 +1869,12 @@ fn instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
 /// the sixteen locations a device must offer is used.
 pub const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 6] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 11 => Float32x4, 13 => Uint16x4, 14 => Float32x4, 8 => Float32x4];
+/// The vertex attributes of a material's outline: [`VERTEX_ATTRIBUTES`] without the normal, which
+/// [`OUTLINE_NORMAL_ATTRIBUTES`] gives instead from [`GpuMesh::outline_normals`] (the third vertex
+/// buffer).
+pub const OUTLINE_VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] =
+    [VERTEX_ATTRIBUTES[0], VERTEX_ATTRIBUTES[2], VERTEX_ATTRIBUTES[3], VERTEX_ATTRIBUTES[4], VERTEX_ATTRIBUTES[5]];
+pub const OUTLINE_NORMAL_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![1 => Float32x3];
 pub const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![
     2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
     6 => Float32x4, 7 => Float32x4,
@@ -2298,9 +2323,12 @@ fn upload_levels(device: &wgpu::Device, queue: &wgpu::Queue, image: &crate::imag
 
 /// A model on the GPU.
 fn upload_model(device: &wgpu::Device, mesh: &bayleaf_assets::MeshData) -> GpuMesh {
+    let made = model_vertices(mesh);
+    let weld = mesh::welded(&made);
+    let outline_normals = outline_buffer(device, &made, &weld);
     let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("bayleaf model vertices"),
-        contents: bytemuck::cast_slice(&model_vertices(mesh)),
+        contents: bytemuck::cast_slice(&made),
         // Written again when an animation poses the model.
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
     });
@@ -2309,7 +2337,16 @@ fn upload_model(device: &wgpu::Device, mesh: &bayleaf_assets::MeshData) -> GpuMe
         contents: bytemuck::cast_slice(&mesh.indices),
         usage: wgpu::BufferUsages::INDEX,
     });
-    GpuMesh { vertices, indices, index_count: mesh.indices.len() as u32, version: mesh.version }
+    GpuMesh { vertices, indices, outline_normals, weld, index_count: mesh.indices.len() as u32, version: mesh.version }
+}
+
+/// The outline directions of `vertices` on the GPU, written again when a posed model moves.
+fn outline_buffer(device: &wgpu::Device, vertices: &[Vertex], weld: &[u32]) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("bayleaf outline normals"),
+        contents: bytemuck::cast_slice(&mesh::outline_normals(vertices, weld)),
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+    })
 }
 
 /// A model's vertices: for one skinned on the GPU, in the bound pose with their joints and weights;

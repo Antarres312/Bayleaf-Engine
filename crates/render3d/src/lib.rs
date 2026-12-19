@@ -11,9 +11,9 @@ mod particles;
 use bayleaf_core::math::{Mat4, Vec3};
 use bayleaf_render::material::CompiledMaterial;
 use bayleaf_render::path::{
-    DEPTH_FORMAT, DrawPath, Drawn, Globals, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, Layouts, LightRaw, MAX_SHADOW_LAYERS, MAX_SHADOW_LIGHTS, Placed,
-    SHADOW_FORMAT, SURFACE_FORMATS, Shared, Stage, VERTEX_ATTRIBUTES, Vertex, indices, mesh_key, shadow_compare_in_shader, shadow_map, shadow_sampler,
-    texture_key, with_common,
+    DEPTH_FORMAT, DrawPath, Drawn, Globals, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, Layouts, LightRaw, MAX_SHADOW_LAYERS, MAX_SHADOW_LIGHTS,
+    OUTLINE_NORMAL_ATTRIBUTES, OUTLINE_VERTEX_ATTRIBUTES, Placed, SHADOW_FORMAT, SURFACE_FORMATS, Shared, Stage, VERTEX_ATTRIBUTES, Vertex, indices, mesh_key,
+    shadow_compare_in_shader, shadow_map, shadow_sampler, texture_key, with_common,
 };
 use bayleaf_render::{DrawItem, Frame, LightKind, MAX_LIGHTS, Sky};
 
@@ -248,6 +248,8 @@ impl Path3d {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(2, group, &[]);
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                // Read only by the outline pipelines, in place of the normals.
+                pass.set_vertex_buffer(2, mesh.outline_normals.slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(indices(head, mesh), 0, at..at + run as u32);
                 drawn.0 += 1;
@@ -734,16 +736,23 @@ fn mesh_pipeline_build(device: &wgpu::Device, layout: &wgpu::PipelineLayout, sha
             module: shader,
             entry_point: Some(if outline { "vs_outline" } else { "vs_main" }),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
+            // An outline reads its normals from the mesh's outline directions (the third buffer),
+            // so a hard-edged model's faces grow together and its outline has no gaps.
             buffers: &[
                 Some(wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &VERTEX_ATTRIBUTES,
+                    attributes: if outline { &OUTLINE_VERTEX_ATTRIBUTES } else { &VERTEX_ATTRIBUTES },
                 }),
                 Some(wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<InstanceRaw>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &INSTANCE_ATTRIBUTES,
+                }),
+                outline.then_some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<[f32; 3]>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &OUTLINE_NORMAL_ATTRIBUTES,
                 }),
             ],
         },

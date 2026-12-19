@@ -1151,6 +1151,46 @@ fn custom_lighting_bands_the_light_and_an_outline_rims_the_shape() {
     assert_eq!(rimmed[48], toon[48], "the shape itself stays as it was in front of its outline");
 }
 
+/// A cube turned so three faces and the edges between them show, with `material`: the whole picture.
+fn turned_cube(gpu: &HeadlessGpu, material: Arc<bayleaf_render::CompiledMaterial>) -> Vec<Vec<[u8; 4]>> {
+    let mut scene = Scene::new();
+    let id = mesh(&mut scene, "cube", [0.0, 0.0, 0.0]);
+    scene
+        .set_component(id, "mesh", json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5, "material": "m.bmaterial"}))
+        .unwrap();
+    scene.set_component(id, "transform", json!({"position": [0, 0, 0], "rotation": [30, 40, 0], "scale": [1, 1, 1]})).unwrap();
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 2}), [0.0; 3], [-40.0, -30.0, 0.0]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO, 50.0, 1.0);
+    let frame = extract_with(&scene, camera, OPTIONS, &mut Materials(None, material));
+    let image = gpu.render(&frame, 96, 96).unwrap();
+    (0..96).map(|y| (0..96).map(|x| image.pixel(x, y).unwrap()).collect()).collect()
+}
+
+#[test]
+fn a_hard_edged_shape_gets_a_closed_outline() {
+    let Some(gpu) = gpu() else { return };
+    let mut g = Graph::empty(&CATALOG);
+    let out = g.add_node(&CATALOG, "output", [0.0, 0.0]).unwrap();
+    let plain = turned_cube(&gpu, Arc::new(compile(&g).unwrap()));
+    g.set_value(&CATALOG, out, "outlineWidth", json!(0.06)).unwrap();
+    g.set_value(&CATALOG, out, "outlineColor", json!([1.0, 0.0, 0.0])).unwrap();
+    let outlined = turned_cube(&gpu, Arc::new(compile(&g).unwrap()));
+    // The cube's own pixels are the ones unlike the corner (the background); the ring is the
+    // background pixels right beside them, all round the cube.
+    let background = plain[0][0];
+    let cube = |x: usize, y: usize| plain[y][x] != background;
+    let ring: Vec<(usize, usize)> = (1..95)
+        .flat_map(|y| (1..95).map(move |x| (x, y)))
+        .filter(|&(x, y)| !cube(x, y) && (cube(x - 1, y) || cube(x + 1, y) || cube(x, y - 1) || cube(x, y + 1)))
+        .collect();
+    assert!(ring.len() > 100, "the cube shows: {} pixels round it", ring.len());
+    let red = |p: [u8; 4]| p[0] > 120 && p[1] < 60 && p[2] < 60;
+    let gaps = ring.iter().filter(|&&(x, y)| !red(outlined[y][x])).count();
+    // Grown along each face's own normal, the faces part at the cube's edges and the background
+    // shows through between them; grown together, the outline closes all round.
+    assert!(gaps * 50 < ring.len(), "the outline closes round the cube: {gaps} of {} pixels beside it are not outline", ring.len());
+}
+
 #[test]
 fn post_processing_effects_each_change_the_picture_as_they_say() {
     let Some(gpu) = gpu() else { return };

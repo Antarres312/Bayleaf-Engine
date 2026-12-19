@@ -28,6 +28,53 @@ impl Vertex {
     }
 }
 
+/// Which vertices stand at one place: for each vertex, the index of the first vertex at its
+/// position. A hard-edged model (a cube) has a vertex for each face meeting at a corner, each with
+/// its face's normal; these name the corner they share.
+pub(crate) fn welded(vertices: &[Vertex]) -> Vec<u32> {
+    let mut first: std::collections::HashMap<[u32; 3], u32> = std::collections::HashMap::with_capacity(vertices.len());
+    vertices
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            // -0.0 and 0.0 are one place.
+            let key = v.position.map(|c| (c + 0.0).to_bits());
+            *first.entry(key).or_insert(i as u32)
+        })
+        .collect()
+}
+
+/// The directions a material's outline grows its vertices in: at each place, the mean of the
+/// different normals of the vertices there (`weld`, from [`welded`]). Grown along their own
+/// normals, a hard-edged model's faces would part at its edges, leaving gaps in the outline; grown
+/// along these, the faces meeting at a corner move together and the outline stays closed.
+pub(crate) fn outline_normals(vertices: &[Vertex], weld: &[u32]) -> Vec<[f32; 3]> {
+    let mut sums: Vec<([f32; 3], Vec<[f32; 3]>)> = vec![([0.0; 3], Vec::new()); vertices.len()];
+    for (v, &at) in vertices.iter().zip(weld) {
+        let (sum, seen) = &mut sums[at as usize];
+        let n = v.normal;
+        // A normal counts once at a place, however many vertices carry it (a seam in the
+        // texture coordinates repeats a vertex with the same normal).
+        if seen.iter().any(|s| s[0] * n[0] + s[1] * n[1] + s[2] * n[2] > 0.9999) {
+            continue;
+        }
+        seen.push(n);
+        for k in 0..3 {
+            sum[k] += n[k];
+        }
+    }
+    vertices
+        .iter()
+        .zip(weld)
+        .map(|(v, &at)| {
+            let s = sums[at as usize].0;
+            let length = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+            // Normals that cancel out (both sides of a flat card) keep the vertex's own.
+            if length > 1e-4 { s.map(|c| c / length) } else { v.normal }
+        })
+        .collect()
+}
+
 pub(crate) struct MeshData {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
