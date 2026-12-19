@@ -653,6 +653,18 @@ under `layers.names`); `layers.apart` lists the pairs whose objects pass through
 play. `physics.raycast`, `physics.castShape` and `physics.overlap` take `layers` (names or
 numbers) to look only on those; a name the project has not given is refused with the names it has.
 
+Switching objects on and off: `scene.object.setActive` (`{ids: [id], active: true | false}`, at most
+10,000, one undo step) sets each object's Active switch and returns `{changed}`, how many changed.
+An object is on in the world only while it and every object above it are switched on; one that is
+off is not drawn or heard (meshes, sprites, lights, particles, sounds, interfaces, Camera Pictures,
+reflections), has no physics body (`physics.raycast` and the others pass through it), is skipped by
+navigation, and its scripts and behaviour trees wait (`docs/script-abi.md`, *Messages*). The scene
+file keeps `"active": false` on an object switched off (scene version 85; objects of older files are
+on), and a prefab copy keeps it as its own change. `scene.object.inspect` gives `active` (its own
+switch) and `activeInWorld`, and `scene.objects` marks an object switched off with `active: false`.
+In play, a switch changes the game only: it records no undo step, leaves the file unchanged and is
+put back when play stops; a body switched on comes back at once, so a ray cast right after meets it.
+
 A project chooses the modules it uses (`docs/modules.md`): today `render3d` (3D Drawing: meshes,
 lights, particles, model animations), `render2d` (2D Drawing: sprites), `physics` (3D Physics),
 `physics2d` (2D Physics), `lights2d` (2D Lights), `tilemap` (Tile Maps), `audio` (Sound), `gameplay` (Player Control, Game Rules, Player Start)
