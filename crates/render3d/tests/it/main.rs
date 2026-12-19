@@ -143,6 +143,17 @@ fn every_node_material() -> Graph {
         if def.kind == "texture" {
             g.set_value(&CATALOG, id, "image", json!("any.png")).unwrap();
         }
+        // A number property, and an image property read beside it.
+        if def.kind == "property" {
+            g.add_property("amount", bayleaf_graph::VariableType::Number, Some(json!(0.5))).unwrap();
+            g.set_value(&CATALOG, id, "name", json!("amount")).unwrap();
+            g.add_property("map", bayleaf_graph::VariableType::Image, None).unwrap();
+            let image = g.add_node(&CATALOG, "property", [0.0, 0.0]).unwrap();
+            g.set_value(&CATALOG, image, "name", json!("map")).unwrap();
+            g.set_value(&CATALOG, image, "item", json!(["image"])).unwrap();
+            g.set_value(&CATALOG, image, "wrap", json!("Clamp")).unwrap();
+            link(&mut g, image, "alpha", out, "metallic");
+        }
         // The output's Normal too, so the bent normal is drawn.
         if def.kind == "normalMap" {
             link(&mut g, id, "normal", out, "normal");
@@ -3822,4 +3833,172 @@ fn fine_antialiasing_blends_only_the_colours_that_meet_at_a_pixel() {
         }
     }
     assert!(strays.is_empty(), "{} pixels take a colour from further than their neighbours: {:?}", strays.len(), &strays[..strays.len().min(12)]);
+}
+
+/// A one-colour PNG, 2 x 2 pixels.
+fn plain_png(path: &std::path::Path, rgba: [u8; 4]) {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, 2, 2);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&rgba.repeat(4)).unwrap();
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// `name.gltf` in `dir`: a 2 x 2 square facing +Z whose own material's base colour is the image
+/// `image` (beside it), with texture coordinates across it.
+fn textured_square(dir: &std::path::Path, name: &str, image: &str) {
+    let positions: [[f32; 3]; 4] = [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]];
+    let uvs: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+    let mut bin: Vec<u8> = positions.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
+    bin.extend(uvs.iter().flatten().flat_map(|f| f.to_le_bytes()));
+    for i in [0u16, 1, 2, 0, 2, 3] {
+        bin.extend(i.to_le_bytes());
+    }
+    std::fs::write(dir.join(format!("{name}.bin")), &bin).unwrap();
+    let gltf = json!({
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "indices": 2, "material": 0}]}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicFactor": 0.0}}],
+        "textures": [{"source": 0}],
+        "images": [{"uri": image}],
+        "buffers": [{"uri": format!("{name}.bin"), "byteLength": bin.len()}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 48},
+            {"buffer": 0, "byteOffset": 48, "byteLength": 32},
+            {"buffer": 0, "byteOffset": 80, "byteLength": 12}
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-1, -1, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC2"},
+            {"bufferView": 2, "componentType": 5123, "count": 6, "type": "SCALAR"}
+        ]
+    });
+    std::fs::write(dir.join(format!("{name}.gltf")), gltf.to_string()).unwrap();
+}
+
+/// A material that glows in its Tint property (a colour, white unless set) times its Base Map
+/// property's image (which takes the model's base colour map, white without one).
+fn tinted_material() -> Graph {
+    let mut g = Graph::new(&CATALOG);
+    let out = g.nodes[0].id;
+    g.set_value(&CATALOG, out, "baseColor", json!([0, 0, 0])).unwrap();
+    g.add_property("tint", bayleaf_graph::VariableType::Color, Some(json!([1, 1, 1]))).unwrap();
+    g.add_property("baseMap", bayleaf_graph::VariableType::Image, None).unwrap();
+    g.properties[1].from_model = Some(bayleaf_graph::ModelMap::BaseColor);
+    let tint = g.add_node(&CATALOG, "property", [0.0, 0.0]).unwrap();
+    g.set_value(&CATALOG, tint, "name", json!("tint")).unwrap();
+    g.set_value(&CATALOG, tint, "item", json!(["color"])).unwrap();
+    let map = g.add_node(&CATALOG, "property", [0.0, 0.0]).unwrap();
+    g.set_value(&CATALOG, map, "name", json!("baseMap")).unwrap();
+    g.set_value(&CATALOG, map, "item", json!(["image"])).unwrap();
+    let times = g.add_node(&CATALOG, "multiply", [0.0, 0.0]).unwrap();
+    link(&mut g, tint, "value", times, "a");
+    link(&mut g, map, "color", times, "b");
+    link(&mut g, times, "result", out, "emissive");
+    g
+}
+
+/// The folder of a project for the material property pictures: `tinted.bmaterial`, the cube's file
+/// and the squares `red.gltf` and `blue.gltf`, each with its own base colour image.
+fn property_folder(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("bayleaf-render-properties-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("shapes")).unwrap();
+    std::fs::write(dir.join("shapes/Cube.glb"), bayleaf_assets::shapes::glb("Cube").unwrap()).unwrap();
+    std::fs::write(dir.join("tinted.bmaterial"), tinted_material().to_json()).unwrap();
+    plain_png(&dir.join("red.png"), [255, 0, 0, 255]);
+    plain_png(&dir.join("blue.png"), [0, 0, 255, 255]);
+    textured_square(&dir, "red", "red.png");
+    textured_square(&dir, "blue", "blue.png");
+    dir
+}
+
+/// Keeps a picture where `BAYLEAF_PICTURES` says, to look at.
+fn keep_picture(image: &bayleaf_render::Image, name: &str) {
+    if let Some(dir) = std::env::var_os("BAYLEAF_PICTURES") {
+        image.write_png(&std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
+    }
+}
+
+/// Two cubes, one at x -1.2 with `left` and one at 1.2 with `right` (their mesh fields), drawn
+/// from the front: the picture and the colours at their middles.
+fn two_cubes(gpu: &HeadlessGpu, dir: &std::path::Path, left: serde_json::Value, right: serde_json::Value, name: &str) -> (bayleaf_render::Frame, [u8; 4], [u8; 4]) {
+    let mut scene = Scene::new();
+    for (x, fields) in [(-1.2, left), (1.2, right)] {
+        let id = mesh(&mut scene, "cube", [x, 0.0, 0.0]);
+        let mut value = json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1});
+        value.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        scene.set_component(id, "mesh", value).unwrap();
+    }
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 6.0), Vec3::ZERO, 50.0, 1.0);
+    let frame = frame_with_files(&scene, dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+    let image = gpu.render(&frame, 64, 64).unwrap();
+    keep_picture(&image, name);
+    let at = |x: f32| {
+        let (px, py) = camera_pixel(&frame.camera, Vec3::new(x, 0.0, 0.5), 64);
+        image.pixel(px, py).unwrap()
+    };
+    let (l, r) = (at(-1.2), at(1.2));
+    (frame, l, r)
+}
+
+/// One material on two cubes, each with its own Tint: each draws in its own colour, with one
+/// shader, and two cubes with the same Tint still draw from one set of values.
+#[test]
+fn two_cubes_with_one_material_and_their_own_tints_draw_in_their_own_colours() {
+    let Some(gpu) = gpu() else { return };
+    let dir = property_folder("tints");
+    let tinted = |tint: [f32; 3]| json!({"material": "tinted.bmaterial", "materialValues": {"tint": tint}});
+    let (frame, left, right) = two_cubes(&gpu, &dir, tinted([1.0, 0.0, 0.0]), tinted([0.0, 0.0, 1.0]), "material-property-tints");
+    assert!(left[0] > left[2] + 100 && left[0] > 150, "the left cube is red: {left:?}");
+    assert!(right[2] > right[0] + 100 && right[2] > 150, "the right cube is blue: {right:?}");
+    let drawn: Vec<_> = frame.items.iter().filter_map(|i| i.material.as_ref()).collect();
+    assert_eq!(drawn.len(), 2);
+    assert_eq!(drawn[0].key, drawn[1].key, "one shader for both");
+    assert_ne!(drawn[0].values_key, drawn[1].values_key, "each with its own values");
+    // The same Tint on both: one set of values, so they draw together.
+    let (frame, left, right) = two_cubes(&gpu, &dir, tinted([0.0, 1.0, 0.0]), tinted([0.0, 1.0, 0.0]), "material-property-same-tints");
+    assert!(left[1] > left[0] + 100 && right[1] > right[0] + 100, "both green: {left:?} {right:?}");
+    let drawn: Vec<_> = frame.items.iter().filter_map(|i| i.material.as_ref()).collect();
+    assert_eq!(drawn[0].values_key, drawn[1].values_key);
+    // Without a value of its own, a cube draws in the default, white.
+    let (_, plain, _) = two_cubes(&gpu, &dir, json!({"material": "tinted.bmaterial"}), tinted([0.0, 0.0, 1.0]), "material-property-default");
+    assert!(plain.iter().take(3).all(|c| *c > 200), "the default tint, white: {plain:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// One material on two imported models whose own materials have different base colour maps: its
+/// image property, taken from the model, shows each model's own map.
+#[test]
+fn two_models_with_one_material_each_show_their_own_base_map() {
+    let Some(gpu) = gpu() else { return };
+    let dir = property_folder("maps");
+    let on = |model: &str| json!({"model": model, "material": "tinted.bmaterial"});
+    let (_, left, right) = two_cubes(&gpu, &dir, on("red.gltf"), on("blue.gltf"), "material-property-model-maps");
+    assert!(left[0] > left[2] + 100 && left[0] > 150, "the left model shows its red map: {left:?}");
+    assert!(right[2] > right[0] + 100 && right[2] > 150, "the right model shows its blue map: {right:?}");
+    // An object's own image goes over the model's map.
+    let own = json!({"model": "red.gltf", "material": "tinted.bmaterial", "materialValues": {"baseMap": "blue.png"}});
+    let (_, left, _) = two_cubes(&gpu, &dir, own, on("blue.gltf"), "material-property-own-map");
+    assert!(left[2] > left[0] + 100, "the object's own image: {left:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A material variant draws its base's graph with its own values.
+#[test]
+fn a_material_variant_draws_with_its_own_values() {
+    let Some(gpu) = gpu() else { return };
+    let dir = property_folder("variant");
+    let mut red = bayleaf_render::material::variant::MaterialVariant::new("tinted.bmaterial");
+    red.values.insert("tint".to_owned(), json!([1, 0, 0]));
+    std::fs::write(dir.join("red.bmaterial"), red.to_json()).unwrap();
+    let (frame, left, right) = two_cubes(&gpu, &dir, json!({"material": "red.bmaterial"}), json!({"material": "tinted.bmaterial"}), "material-variant");
+    assert!(left[0] > left[1] + 100 && left[0] > left[2] + 100, "the variant's red: {left:?}");
+    assert!(right.iter().take(3).all(|c| *c > 200), "the base's white: {right:?}");
+    let drawn: Vec<_> = frame.items.iter().filter_map(|i| i.material.as_ref()).collect();
+    assert_eq!(drawn[0].key, drawn[1].key, "the variant draws with its base's shader");
+    std::fs::remove_dir_all(&dir).ok();
 }
