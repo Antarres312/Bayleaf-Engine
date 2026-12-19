@@ -149,9 +149,24 @@ seen from. **Dot Product**, **Normalize**, **Step**, **Smooth Step**, **Posteriz
 **Make Vector** shape them, and
 an **Image** read at a computed coordinate makes a ramp. A **Custom Lighting Output** in place of the
 Material Output shows its colour as it is: the graph does the lighting. Either output has an outline
-option (Outline Width in world units, up to 1, and Outline Color): the shape's back faces, grown along
-the mean of the normals at each corner, draw a rim around it, so hard-edged shapes (a cube) outline
-without gaps too. `examples/demo/materials/toon.bmaterial` puts them together.
+option (Outline Width in world units, up to 1, and Outline Color), and Outline Around says what it
+goes round:
+
+- **Visible Edges** (the default): the shape's back faces, grown along the mean of the normals at
+  each corner, draw a rim round the edges the camera sees, also where the shape passes in front of
+  itself. Where another shape cuts it (a cube standing half in the floor), the grown faces are
+  inside that shape, and the outline stops there.
+- **Visible Part**: a band round the part of the shape that shows on screen, so it also runs along
+  the floor where the shape enters it and along the edge of anything in front of it. The shapes are
+  drawn into a mask (only their pixels the scene's depth lets through), and a pass after the scene
+  paints the band on the pixels just outside the mask, over what is there, at the outline's width
+  seen at that distance (up to 24 pixels), leaving the shape's own pixels as they are.
+- **Whole Shape**: the same band round all of the shape, also the parts others hide (and those
+  inside the floor), shown over what stands in front: an outline seen through walls.
+
+The band modes outline the outer edge only (not where the shape passes in front of itself), cost
+three full-screen passes in frames that have them, and do not follow an Opacity cutoff's holes.
+`examples/demo/materials/toon.bmaterial` puts them together.
 
 While a material is open in the graph editor, the scene view shows its unsaved changes, and a
 preview in the canvas corner shows it on a sphere (Hide puts it away; Show Preview in the toolbar

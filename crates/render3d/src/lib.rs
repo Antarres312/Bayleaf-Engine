@@ -9,11 +9,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 mod particles;
 
 use bayleaf_core::math::{Mat4, Vec3};
-use bayleaf_render::material::CompiledMaterial;
+use bayleaf_render::material::{CompiledMaterial, OutlineAround};
 use bayleaf_render::path::{
     DEPTH_FORMAT, DrawPath, Drawn, Globals, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, Layouts, LightRaw, MAX_SHADOW_LAYERS, MAX_SHADOW_LIGHTS,
-    OUTLINE_NORMAL_ATTRIBUTES, OUTLINE_VERTEX_ATTRIBUTES, Placed, SHADOW_FORMAT, SURFACE_FORMATS, Shared, Stage, VERTEX_ATTRIBUTES, Vertex, indices, mesh_key,
-    shadow_compare_in_shader, shadow_map, shadow_sampler, texture_key, with_common,
+    OUTLINE_NORMAL_ATTRIBUTES, OUTLINE_VERTEX_ATTRIBUTES, OutlineBuffers, Placed, SHADOW_FORMAT, SURFACE_FORMATS, Shared, Stage, VERTEX_ATTRIBUTES, Vertex,
+    indices, mesh_key, shadow_compare_in_shader, shadow_map, shadow_sampler, texture_key, with_common,
 };
 use bayleaf_render::{DrawItem, Frame, LightKind, MAX_LIGHTS, Sky};
 
@@ -31,8 +31,13 @@ struct Path3d {
     /// Opaque and transparent pipelines by material key; 0 is the built-in surface, `None` a
     /// material whose shader the GPU refused (drawn with the built-in surface instead).
     pipelines: HashMap<u64, Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>>,
-    /// Outline pipelines of the materials that have an outline, by material key.
+    /// Outline pipelines of the materials whose outline goes round the visible edges, by material key.
     outlines: HashMap<u64, wgpu::RenderPipeline>,
+    /// Mask pipelines of the materials whose outline is a band (round the visible part, or the
+    /// whole shape), by material key.
+    masks: HashMap<u64, wgpu::RenderPipeline>,
+    /// The band round the mask: the nearest masked pixel along each row, then the band itself.
+    bands: Bands,
     /// Additive pipelines by material key (0 the built-in surface).
     additive: HashMap<u64, wgpu::RenderPipeline>,
     /// Each material's shader by key (0 the built-in surface), for the pipelines made later.
@@ -123,6 +128,8 @@ impl Path3d {
             layout: layout.clone(),
             pipelines,
             outlines: HashMap::new(),
+            masks: HashMap::new(),
+            bands: Bands::new(device, samples),
             additive,
             shaders,
             surfaces: HashMap::new(),
@@ -161,11 +168,16 @@ impl Path3d {
         });
         let samples = self.samples;
         let pipelines = (mesh_pipeline(device, &self.layout, &shader, false, samples), mesh_pipeline(device, &self.layout, &shader, true, samples));
-        let outline = material.outline.is_some().then(|| outline_mesh_pipeline(device, &self.layout, &shader, samples));
-        let additive = additive_mesh_pipeline(device, &self.layout, &shader, samples);
-        if let Some(outline) = outline {
-            self.outlines.insert(material.key, outline);
+        match material.outline.map(|o| o.around) {
+            Some(OutlineAround::VisibleEdges) => {
+                self.outlines.insert(material.key, outline_mesh_pipeline(device, &self.layout, &shader, samples));
+            }
+            Some(around) => {
+                self.masks.insert(material.key, outline_mask_pipeline(device, &self.layout, &shader, samples, around));
+            }
+            None => {}
         }
+        let additive = additive_mesh_pipeline(device, &self.layout, &shader, samples);
         self.additive.insert(material.key, additive);
         self.shaders.insert(material.key, shader);
         self.pipelines.insert(material.key, Some(pipelines));
@@ -192,6 +204,7 @@ impl Path3d {
         for (key, why) in refused {
             self.pipelines.insert(key, None);
             self.outlines.remove(&key);
+            self.masks.remove(&key);
             self.additive.remove(&key);
             self.shaders.remove(&key);
             self.surfaces.remove(&key);
@@ -416,6 +429,47 @@ impl DrawPath for Path3d {
 
     fn light_group(&self) -> Option<&wgpu::BindGroup> {
         Some(&self.shadow_group)
+    }
+
+    /// Banded outlines: the opaque shapes the camera sees whose material's outline is a band, into
+    /// the mask (tested against the scene's depth, for the visible part, or not), then the band
+    /// round the mask over the scene's colour.
+    fn after_scene(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        shared: &Shared<'_>,
+        placed: &[Placed<'_>],
+        target: &bayleaf_render::RenderTarget,
+        drawn: &mut Drawn,
+    ) {
+        let (opaque, first) = placed.iter().find(|p| p.stage == Stage::Opaque).map_or((&[][..], 0), |p| (&p.items[..], p.first));
+        let items = &opaque[..self.seen.load(Ordering::Relaxed).min(opaque.len())];
+        if self.masks.is_empty() || !items.iter().any(|i| self.masks.contains_key(&material_key(i))) {
+            return;
+        }
+        let buffers = target.outline_buffers(device);
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("bayleaf outline mask pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &buffers.mask,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                // Read only: the visible part is what the scene's depth lets through.
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: target.scene_depth(), depth_ops: None, stencil_ops: None }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, shared.globals, &[]);
+            pass.set_bind_group(1, &self.shadow_group, &[]);
+            pass.set_vertex_buffer(1, shared.instances.slice(..));
+            self.draw_runs(&mut pass, shared, items, first, drawn, |path, key| path.masks.get(&key));
+        }
+        self.bands.draw(device, encoder, buffers, target.scene_color());
     }
 
     fn draw(&self, stage: Stage, pass: &mut wgpu::RenderPass<'_>, shared: &Shared<'_>, items: &[&DrawItem], first: u32, drawn: &mut Drawn) {
@@ -705,6 +759,179 @@ fn surface_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader
 /// A material's outline: its back faces only (front faces culled), grown by `vs_outline`.
 fn outline_mesh_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule, samples: u32) -> wgpu::RenderPipeline {
     mesh_pipeline_build(device, layout, shader, Kind { transparent: false, outline: true, additive: false }, samples)
+}
+
+/// A banded outline's mask: the shape as `vs_main` places it, its outline's colour and width
+/// (`fs_outline_mask`) into the outline mask. Round the visible part, only the pixels the scene's
+/// depth lets through; round the whole shape, all of them.
+fn outline_mask_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    samples: u32,
+    around: OutlineAround,
+) -> wgpu::RenderPipeline {
+    let visible = around == OutlineAround::VisiblePart;
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("bayleaf material outline mask"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &VERTEX_ATTRIBUTES,
+                }),
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<InstanceRaw>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &INSTANCE_ATTRIBUTES,
+                }),
+            ],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            // The shape's own depth is already there, placed by the same vertex code: equal passes.
+            depth_compare: Some(if visible { wgpu::CompareFunction::LessEqual } else { wgpu::CompareFunction::Always }),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: samples, ..wgpu::MultisampleState::default() },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_outline_mask"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// The band round the outline mask: a pass that finds the nearest masked pixel along each row
+/// (into [`OutlineBuffers::nearest`]), and one that paints the band from it over the scene.
+struct Bands {
+    nearest: wgpu::RenderPipeline,
+    band: wgpu::RenderPipeline,
+    /// The mask alone (the nearest pass), and the mask with the nearest pixels (the band pass).
+    mask_layout: wgpu::BindGroupLayout,
+    band_layout: wgpu::BindGroupLayout,
+}
+
+impl Bands {
+    fn new(device: &wgpu::Device, samples: u32) -> Self {
+        let multisampled = samples > 1;
+        // Multisampled, a pixel is masked when any of its samples is.
+        let read = if multisampled {
+            "for (var s = 0; s < i32(textureNumSamples(mask)); s = s + 1) {
+        let v = textureLoad(mask, p, s);
+        if (v.a > 0.0) {
+            return v;
+        }
+    }
+    return vec4<f32>(0.0);"
+        } else {
+            "return textureLoad(mask, p, 0);"
+        };
+        let coverage = if multisampled {
+            "let n = i32(textureNumSamples(mask));
+    var covered = 0;
+    for (var s = 0; s < n; s = s + 1) {
+        if (textureLoad(mask, p, s).a > 0.0) {
+            covered = covered + 1;
+        }
+    }
+    return f32(covered) / f32(n);"
+        } else {
+            "return select(0.0, 1.0, textureLoad(mask, p, 0).a > 0.0);"
+        };
+        let source = include_str!("shaders/outline_band.wgsl")
+            .replace("MASK_TYPE", if multisampled { "texture_multisampled_2d<f32>" } else { "texture_2d<f32>" })
+            .replace("// @mask_read", read)
+            .replace("// @mask_coverage", coverage);
+        let shader = device
+            .create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("bayleaf outline band shader"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+        let texture = |binding, multisampled| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled,
+            },
+            count: None,
+        };
+        let mask_layout = device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("bayleaf outline mask layout"), entries: &[texture(0, multisampled)] });
+        let band_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bayleaf outline band layout"),
+            entries: &[texture(0, multisampled), texture(1, false)],
+        });
+        let pipeline = |label, group: &wgpu::BindGroupLayout, entry, format, blend| {
+            let layout =
+                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(group)], immediate_size: 0 });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_screen"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let nearest = pipeline("bayleaf outline nearest", &mask_layout, "fs_nearest", OutlineBuffers::NEAREST_FORMAT, None);
+        let band = pipeline("bayleaf outline band", &band_layout, "fs_band", HDR_FORMAT, Some(wgpu::BlendState::ALPHA_BLENDING));
+        Self { nearest, band, mask_layout, band_layout }
+    }
+
+    /// The nearest pass, then the band over `scene`.
+    fn draw(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, buffers: &OutlineBuffers, scene: &wgpu::TextureView) {
+        let group = |layout, entries: &[wgpu::BindGroupEntry<'_>]| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("bayleaf outline band group"), layout, entries })
+        };
+        let mask = wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&buffers.mask) };
+        let nearest = wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&buffers.nearest) };
+        let passes = [
+            (&buffers.nearest, &self.nearest, group(&self.mask_layout, std::slice::from_ref(&mask)), wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)),
+            (scene, &self.band, group(&self.band_layout, &[mask, nearest]), wgpu::LoadOp::Load),
+        ];
+        for (view, pipeline, group, load) in &passes {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("bayleaf outline band pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: *load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
 }
 
 /// Which mesh pipeline: blended over what is behind, a material's outline, or added light.

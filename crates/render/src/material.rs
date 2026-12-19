@@ -40,11 +40,53 @@ const fn node(
 
 const MATH_OUT: &[PinDef] = &[pin("result", "Result", Any)];
 
-/// The outline option of a material's output: back faces grown by the width, in the colour.
+/// The outline option of a material's output: a rim of the width, in the colour, round what
+/// [`OutlineAround`] says.
 const OUTLINE_SETTINGS: &[SettingDef] = &[
     SettingDef { name: "outlineWidth", label: "Outline Width", kind: SettingKind::Float(0.0), ..SettingDef::BASE },
     SettingDef { name: "outlineColor", label: "Outline Color", kind: SettingKind::Color([0.0, 0.0, 0.0]), ..SettingDef::BASE },
+    SettingDef { name: "outlineAround", label: "Outline Around", kind: SettingKind::Choice(OutlineAround::WORDS), ..SettingDef::BASE },
 ];
+
+/// What a material's outline goes round.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum OutlineAround {
+    /// The edges the camera sees of the shape itself: its back faces, grown along their normals.
+    #[default]
+    VisibleEdges,
+    /// The part of the shape that shows on screen: a band round it, so it also runs where another
+    /// shape (a floor it stands in) cuts it or covers it.
+    VisiblePart,
+    /// The whole shape, also where others hide it: a band round all of it, over what is in front.
+    WholeShape,
+}
+
+impl OutlineAround {
+    /// The words a graph stores, in the order of the variants; the first is the default.
+    pub const WORDS: &'static [&'static str] = &["Visible Edges", "Visible Part", "Whole Shape"];
+
+    /// The choice a graph's word names; the default for any other.
+    pub fn from_word(word: &str) -> Self {
+        match word {
+            "Visible Part" => Self::VisiblePart,
+            "Whole Shape" => Self::WholeShape,
+            _ => Self::VisibleEdges,
+        }
+    }
+
+    /// Whether it is drawn as a band round a mask of the shape on screen (not grown back faces).
+    pub fn banded(self) -> bool {
+        self != Self::VisibleEdges
+    }
+}
+
+/// A material's outline: its colour (linear RGB), width in world units and what it goes round.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Outline {
+    pub color: [f32; 3],
+    pub width: f32,
+    pub around: OutlineAround,
+}
 
 /// A surface facing straight out, as a tangent-space normal: x along the image's right, y up it,
 /// z out of the surface.
@@ -429,8 +471,8 @@ pub struct CompiledMaterial {
     pub transparent: bool,
     /// Uses time, so views that show it keep redrawing.
     pub animated: bool,
-    /// An outline around the shape: its colour (linear RGB) and width in world units.
-    pub outline: Option<([f32; 3], f32)>,
+    /// An outline around the shape.
+    pub outline: Option<Outline>,
     /// Reads the 3D lights (Main Light, Other Lights), which sprites do not take.
     pub lights: bool,
     /// The numbers and colours set in the graph, which the shader reads from `material_values`
@@ -554,7 +596,12 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
     let opacity = if custom { "alpha" } else { "opacity" };
     let transparent = graph.link_into(output.id, opacity).is_some() || graph.value(output.id, opacity).and_then(bayleaf_graph::as_f32).is_some_and(|v| v < 1.0);
     let width = graph.value(output.id, "outlineWidth").and_then(bayleaf_graph::as_f32).filter(|w| w.is_finite() && *w > 0.0);
-    let outline = width.map(|w| (graph.value(output.id, "outlineColor").and_then(bayleaf_graph::as_triple).unwrap_or([0.0; 3]), w.min(MAX_OUTLINE)));
+    let around = OutlineAround::from_word(graph.value(output.id, "outlineAround").and_then(|v| v.as_str()).unwrap_or_default());
+    let outline = width.map(|w| Outline {
+        color: graph.value(output.id, "outlineColor").and_then(bayleaf_graph::as_triple).unwrap_or([0.0; 3]),
+        width: w.min(MAX_OUTLINE),
+        around,
+    });
     let mut surface = String::new();
     if !compiler.values.is_empty() {
         // The graph's numbers and colours, beside its images: a new value is new data, not a new shader.
@@ -565,10 +612,14 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
         let _ = writeln!(surface, "    {line}");
     }
     let _ = writeln!(surface, "    return Surface({});\n}}", fields.join(", "));
-    let (outline_color, outline_width) = outline.unwrap_or(([0.0; 3], 0.0));
+    let (outline_color, outline_width) = outline.map_or(([0.0; 3], 0.0), |o| (o.color, o.width));
     let _ = writeln!(surface, "const USES_LIGHTS: bool = {};", compiler.uses_lights);
     let _ = writeln!(surface, "const CUSTOM_LIGHTING: bool = {custom};");
     let _ = writeln!(surface, "const OUTLINE: vec4<f32> = vec4<f32>({}, {});", vec_lit(outline_color), lit(outline_width));
+    if let Some(o) = outline.filter(|o| o.around.banded()) {
+        // Drawn another way, so a shader of its own (its key differs from the rim's).
+        let _ = writeln!(surface, "// Outline around: {}", OutlineAround::WORDS[o.around as usize]);
+    }
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     surface.hash(&mut hasher);
     transparent.hash(&mut hasher);

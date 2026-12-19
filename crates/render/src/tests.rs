@@ -240,6 +240,25 @@ fn the_example_materials_compile() {
     assert!(toon.outline.is_some() && toon.surface.contains("CUSTOM_LIGHTING: bool = true"), "it shows the stylised nodes together");
 }
 
+#[test]
+fn what_an_outline_goes_round_is_its_own_shader() {
+    use crate::material::OutlineAround;
+    let mut g = Graph::empty(&CATALOG);
+    let out = g.add_node(&CATALOG, "output", [0.0, 0.0]).unwrap();
+    g.set_value(&CATALOG, out, "outlineWidth", json!(0.05)).unwrap();
+    let edges = compile(&g).unwrap();
+    assert_eq!(edges.outline.map(|o| o.around), Some(OutlineAround::VisibleEdges), "unset, it goes round the visible edges as before");
+    let mut keys = vec![edges.key];
+    for (word, around) in [("Visible Part", OutlineAround::VisiblePart), ("Whole Shape", OutlineAround::WholeShape)] {
+        g.set_value(&CATALOG, out, "outlineAround", json!(word)).unwrap();
+        let banded = compile(&g).unwrap();
+        assert_eq!(banded.outline.map(|o| o.around), Some(around));
+        // The path keeps one set of pipelines per key: drawn another way, it needs another key.
+        assert!(!keys.contains(&banded.key), "{word} has a shader of its own");
+        keys.push(banded.key);
+    }
+}
+
 /// Post-processing assets by path, and no other files.
 struct Posts(std::collections::HashMap<&'static str, std::sync::Arc<bayleaf_scene::post::PostProcessing>>);
 

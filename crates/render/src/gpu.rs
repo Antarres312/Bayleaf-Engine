@@ -300,6 +300,20 @@ pub struct RenderTarget {
     bloom_views: Vec<wgpu::TextureView>,
     /// What screen reflections read and write, made the first time they draw into this target.
     surfaces: std::sync::OnceLock<crate::post::SurfaceBuffers>,
+    /// What banded material outlines draw with, made the first time one draws into this target.
+    outline_buffers: std::sync::OnceLock<OutlineBuffers>,
+}
+
+/// What a path draws banded material outlines with, at a target's size: the mask of the shapes
+/// they go round ([`HDR_FORMAT`], as many samples as the target), and where the nearest of its
+/// pixels is along each row ([`OutlineBuffers::NEAREST_FORMAT`], one sample).
+pub struct OutlineBuffers {
+    pub mask: wgpu::TextureView,
+    pub nearest: wgpu::TextureView,
+}
+
+impl OutlineBuffers {
+    pub const NEAREST_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 }
 
 impl RenderTarget {
@@ -373,7 +387,57 @@ impl RenderTarget {
         let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
         let mask = texture("bayleaf selection mask", MASK_FORMAT, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
         let mask_view = mask.create_view(&wgpu::TextureViewDescriptor::default());
-        Self { width, height, color, color_view, msaa_view, samples, hdr, hdr_view, depth_view, mask_view, bloom_views, surfaces: std::sync::OnceLock::new() }
+        Self {
+            width,
+            height,
+            color,
+            color_view,
+            msaa_view,
+            samples,
+            hdr,
+            hdr_view,
+            depth_view,
+            mask_view,
+            bloom_views,
+            surfaces: std::sync::OnceLock::new(),
+            outline_buffers: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// The scene's colour (resolved, one sample a pixel), which passes after the scene pass draw
+    /// over before post-processing.
+    pub fn scene_color(&self) -> &wgpu::TextureView {
+        &self.hdr_view
+    }
+
+    /// The scene's depth, as many samples a pixel as [`Self::samples`].
+    pub fn scene_depth(&self) -> &wgpu::TextureView {
+        &self.depth_view
+    }
+
+    /// What banded material outlines draw with, made the first time they are asked for.
+    pub fn outline_buffers(&self, device: &wgpu::Device) -> &OutlineBuffers {
+        self.outline_buffers.get_or_init(|| {
+            let size = wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 };
+            let view = |label, format, samples| {
+                device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some(label),
+                        size,
+                        mip_level_count: 1,
+                        sample_count: samples,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    })
+                    .create_view(&wgpu::TextureViewDescriptor::default())
+            };
+            OutlineBuffers {
+                mask: view("bayleaf outline mask", HDR_FORMAT, self.samples),
+                nearest: view("bayleaf outline nearest", OutlineBuffers::NEAREST_FORMAT, 1),
+            }
+        })
     }
 
     pub(crate) fn hdr_view(&self) -> &wgpu::TextureView {
@@ -1189,6 +1253,7 @@ impl Renderer {
             }
             self.wires.draw(&mut pass, frame, &self.meshes, &ordered, &mut drawn);
             drop(pass);
+            self.after_scene(device, &mut encoder, (&shared, &placed), target, &mut drawn);
             if surfaced {
                 let surfaces = target.surfaces(device);
                 let light = self.paths.iter().find_map(|p| p.light_group()).unwrap_or(&self.light_group);
@@ -1567,6 +1632,23 @@ impl Renderer {
             wgpu::Extent3d { width: JOINTS_PER_ROW * 4, height: rows, depth_or_array_layers: 1 },
         );
         firsts
+    }
+
+    /// The paths' passes after the scene pass ([`DrawPath::after_scene`]), in pictures that fill
+    /// their shapes.
+    fn after_scene(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        (shared, placed): (&Shared<'_>, &[Vec<Placed<'_>>]),
+        target: &RenderTarget,
+        drawn: &mut Drawn,
+    ) {
+        if shared.frame.mode.fills() {
+            for (path, placed) in self.paths.iter().zip(placed) {
+                path.after_scene(device, encoder, shared, placed, target, drawn);
+            }
+        }
     }
 
     /// Outlines the selected shapes: draws them into the target's mask, then paints a band around
