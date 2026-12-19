@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.plugin",
-  "manifest": 3,
+  "manifest": 7,
   "id": "example.ground",
   "name": "Ground Patch",
   "version": "0.1.0",
@@ -19,7 +19,7 @@
         { "name": "size", "type": "number", "default": 8, "min": 0.5, "max": 1000, "hint": "Metres along X and along Z" },
         { "name": "height", "type": "number", "default": 2, "min": 0.01, "max": 1000, "hint": "Metres the highest ground stands" },
         { "name": "samples", "type": "whole", "default": 17, "min": 2, "max": 257, "hint": "Heights along each side" },
-        { "name": "map", "type": "file", "default": "", "hint": "Its height map: samples by samples heights of 16 bits, little-endian, rows along Z; flat when empty" },
+        { "name": "map", "type": "file", "files": ["heights"], "default": "", "hint": "Its height map (.heights): samples by samples heights of 16 bits, little-endian, rows along Z; flat when empty" },
         { "name": "color", "type": "color", "default": [0.35, 0.55, 0.3, 1] }
       ]
     },

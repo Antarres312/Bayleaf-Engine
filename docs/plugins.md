@@ -161,7 +161,8 @@ The crate is a plain library depending on `bayleaf-plugin-api`, by path to the e
   modules' components by key, read and changed).
 - Manifest version 2 added `nodes`, `importers` and `writeProjectFiles`, version 3 a tool's
   `surface`, version 4 a node kind's `upgrades` and the network's `hosts`, version 5 `claims`
-  (below), version 6 the `list`, `pair` and `numbers` field types; older manifests still read.
+  (below), version 6 the `list`, `pair` and `numbers` field types, version 7 a file field's
+  `files`; older manifests still read.
 - Each component's `fields` describe its values: `type` is `number`, `whole`, `bool`, `text`,
   `choice` (with `choices`), `vector` (three numbers), `color` (four, 0 to 1), `object` (an
   object's id) or `file` (a path in the project); `min` and `max` clamp numbers. The editor shows,
@@ -177,6 +178,10 @@ The crate is a plain library depending on `bayleaf-plugin-api`, by path to the e
   are, and a record saved before a field was added reads with that field's default. The
   Inspector edits each record's fields, with Add Record and Remove, and shows a `numbers` field
   by its count: tools and commands change it. `plugins/spinner`'s Spin Plan has one of each.
+- A `file` field's `files` names the kinds of file it takes, by extension without the dot
+  (`["heights"]`, `["png", "jpg"]`; manifest version 7): the Inspector picks it from the project's
+  files of those kinds (a field without them offers every file), and a file of another kind is
+  refused with the reason. `plugins/ground`'s patch takes a `.heights` map.
 
 **Graph nodes.** The manifest's `nodes` describe the plugin's node kinds as data, so graphs open,
 keep and edit them without its code: each has a `domain` (`material`, `script`, `animation`,
@@ -514,8 +519,9 @@ with no change in what they do still needs these, each to be added to the API fi
   tile) reach the running physics world (done). The upright colliders of scattered things are many
   per object, which a plugin's one collider an object is not, and navigation does not take
   plugins' colliders as ground, while it takes Terrain's.
-- *The editor.* The Inspector shows a plugin component's fields as they are; Terrain's has its
-  layer list (materials, images, tiling), a height map picker and an import. Its brushes (sculpt,
+- *The editor.* The Inspector shows a plugin component's fields as they are, its records and its
+  files picked from the project's files of their kinds (done: `list`, `files`); Terrain's also
+  has a material picker that opens the material, a picture for each layer and an import. Its brushes (sculpt,
   paint, scatter) have options and a drawn circle, which plugin tools already have.
 - *Games.* Prebuilt players carry Terrain as a module; a built-in plugin goes into a game only
   through a native or web build of its own, so the players would need it built in, as the editor

@@ -10,8 +10,8 @@ use serde_json::{Map, Value};
 pub const FORMAT: &str = "bayleaf.plugin";
 /// The manifest's own format version: 2 added `nodes`, `importers` and `writeProjectFiles`, 3 a
 /// tool's `surface`, 4 a node kind's `upgrades` and the network's `hosts`, 5 `claims`, 6 the
-/// `list`, `pair` and `numbers` field types.
-pub const MANIFEST_VERSION: u32 = 6;
+/// `list`, `pair` and `numbers` field types, 7 a file field's `files`.
+pub const MANIFEST_VERSION: u32 = 7;
 /// Most command prefixes a plugin may claim.
 const MAX_CLAIMED_PREFIXES: usize = 8;
 /// Most components, fields of a component and choices of a field a manifest may list.
@@ -217,6 +217,11 @@ pub struct FieldDesc {
     /// A `pair` whose first number is never more than its second (a smallest and largest size).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ordered: bool,
+    /// A `file` field's kinds of file, by extension without the dot (`heights`, `png`): the
+    /// Inspector offers the project's files of those kinds, and a file of another kind is refused.
+    /// Empty: any file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 /// The type of a field.
@@ -267,6 +272,12 @@ impl FieldDesc {
             FieldType::Numbers => Value::Array(Vec::new()),
             FieldType::List => Value::Array((0..self.fewest.unwrap_or(0)).map(|_| self.record_default()).collect()),
         }
+    }
+
+    /// Whether a `file` field takes the file at `path`: one of its kinds, or any without them.
+    pub fn takes_file(&self, path: &str) -> bool {
+        let extension = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+        self.files.is_empty() || extension.is_some_and(|e| self.files.contains(&e))
     }
 
     /// A new record of a `list` field: each of its fields' defaults.
@@ -337,6 +348,12 @@ impl FieldDesc {
                 }
                 if self.kind == FieldType::File && (text.starts_with('/') || text.contains('\\') || text.contains(':') || text.split('/').any(|p| p == "..")) {
                     return Err(format!("{name} takes a path inside the project with / between folders, not {text:?}"));
+                }
+                if self.kind == FieldType::File && !text.is_empty() && !self.takes_file(text) {
+                    return Err(format!(
+                        "{name} takes a file of the kinds {}, not {text:?}",
+                        self.files.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(", ")
+                    ));
                 }
                 Value::String(text.to_owned())
             }
@@ -673,6 +690,13 @@ fn check_shape(at: &str, field: &FieldDesc, lists: bool) -> Result<(), String> {
     if field.ordered && kind != FieldType::Pair {
         return Err(format!("field {at}: only a pair is ordered"));
     }
+    if !field.files.is_empty() && kind != FieldType::File {
+        return Err(format!("field {at}: only a file field names kinds of file"));
+    }
+    let extension = |e: &String| (1..=16).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    if field.files.len() > 16 || !field.files.iter().all(extension) {
+        return Err(format!("field {at}: files are at most 16 extensions, each lowercase letters and digits without the dot"));
+    }
     Ok(())
 }
 
@@ -841,6 +865,26 @@ mod tests {
             json!([{"name": "a", "type": "pair", "ordered": true, "default": [2, 1]}]),
             json!([{"name": "a", "type": "numbers", "width": 2, "most": 1000001}]),
             json!([{"name": "a", "type": "list", "fields": [{"name": "c", "type": "bool"}, {"name": "c", "type": "bool"}]}]),
+        ] {
+            assert!(with_fields(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_file_field_of_named_kinds_takes_only_those() {
+        let m = with_fields(json!([{"name": "map", "type": "file", "files": ["heights", "png"]}])).unwrap();
+        let c = m.component("test.thing.spin").unwrap();
+        for good in ["", "maps/a.heights", "B.PNG"] {
+            assert!(c.check(&json!({"map": good})).is_ok(), "{good}");
+        }
+        for bad in ["a.jpg", "heights", "a.heights.txt", "../a.png"] {
+            assert!(c.check(&json!({"map": bad})).is_err(), "{bad}");
+        }
+        for bad in [
+            json!([{"name": "a", "type": "text", "files": ["png"]}]),
+            json!([{"name": "a", "type": "file", "files": [".png"]}]),
+            json!([{"name": "a", "type": "file", "files": ["PNG"]}]),
+            json!([{"name": "a", "type": "file", "files": [""]}]),
         ] {
             assert!(with_fields(bad.clone()).is_err(), "{bad}");
         }

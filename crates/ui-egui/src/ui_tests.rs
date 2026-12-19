@@ -10209,6 +10209,22 @@ fn a_plugin_is_turned_on_in_project_settings_and_its_component_is_added_and_edit
     let spin = harness.state().session.scene().component(top, "example.spinner.spin").unwrap();
     assert_eq!(spin["axis"], "y", "added with its fields' defaults");
     assert!(harness.query_by_label("Spin").is_some(), "its card is titled by its label");
+
+    // A list of records gets Add Record, which adds one at its fields' defaults through the
+    // command; a long list of numbers shows how many entries it holds.
+    harness.get_by_label("Add Component").click();
+    harness.run();
+    harness.get_by_label("Search components").type_text("plan");
+    harness.run();
+    harness.get_by_label("Spin Plan, in Motion").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("0 entries").is_some(), "the trail is shown by its count");
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Add Record").click();
+    harness.run_steps(2);
+    let plan = harness.state().session.scene().component(top, "example.spinner.plan").unwrap();
+    assert_eq!(plan["steps"], json!([{"after": 1.0, "speed": 90.0, "axis": "y"}]), "{plan}");
+    assert!(harness.query_by_label("Record 1").is_some(), "each record is headed by its place");
+    harness.check_accessibility();
     std::fs::remove_dir_all(&dir).ok();
 }
 

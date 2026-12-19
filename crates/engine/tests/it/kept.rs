@@ -48,6 +48,10 @@ fn phase(registry: &CommandRegistry, session: &mut Session, project: &Path, mode
     std::fs::remove_dir_all(project.join("ground")).ok();
     run(registry, session, "example.ground.make", json!({"name": "West", "size": 8, "samples": 17}));
     run(registry, session, "example.ground.make", json!({"name": "East", "size": 8, "samples": 17, "at": [8, 0, 0]}));
+    // Its height map is a .heights file: one of another kind is refused.
+    let west = object(session, "West").to_hex();
+    let other = registry.execute(session, "scene.component.set", &json!({"id": west, "component": PATCH, "value": {"map": "maps/west.png"}}));
+    assert!(other.is_err_and(|e| e.to_string().contains(".heights")), "{mode}");
     run(registry, session, "scene.save", Value::Null);
     let before = steps(registry, session);
 

@@ -43,8 +43,11 @@ pub(crate) struct RowExtras<'a, 'b> {
     /// In a variant: the fields that differ from the base, marked in their own rows.
     pub marks: Option<&'a mut FieldMarks<'b>>,
     /// A plugin's component: its fields as its manifest describes them, so a list of records gets
-    /// Add Record and Remove, and a long list of numbers shows how many it holds.
+    /// Add Record and Remove, a long list of numbers shows how many it holds, and a file is picked
+    /// from the project's files of its kinds.
     pub described: &'b [FieldDesc],
+    /// The project's files, for a plugin component's file fields.
+    pub files: &'b [String],
 }
 
 /// The fields of a component that differ from a variant's base. Each one's row is marked (a bar
@@ -106,7 +109,7 @@ pub(crate) fn edit_fields<'n>(
     named: &dyn Fn(&str) -> Option<&'n [String]>,
     extras: RowExtras<'_, '_>,
 ) -> Outcome {
-    let RowExtras { mut keyed, mut link_scale, mut marks, described } = extras;
+    let RowExtras { mut keyed, mut link_scale, mut marks, described, files } = extras;
     let t = theme::tokens(ui);
     let mut outcome = Outcome::default();
     ui.push_id(salt, |ui| match value {
@@ -149,7 +152,8 @@ pub(crate) fn edit_fields<'n>(
                     }
                     match described.iter().find(|d| d.name == *key) {
                         Some(desc) if desc.kind == FieldType::Numbers => return entries(ui, field, desc, label, width),
-                        Some(desc) if desc.kind == FieldType::List => return edit_records(ui, field, desc, label, width),
+                        Some(desc) if desc.kind == FieldType::List => return edit_records(ui, field, desc, files, label, width),
+                        Some(desc) if desc.kind == FieldType::File => return pick_file(ui, field, desc, files, label, width),
                         _ => {}
                     }
                     match field {
@@ -195,7 +199,7 @@ pub(crate) fn entries(ui: &mut egui::Ui, value: &Value, desc: &FieldDesc, label:
 
 /// A plugin's list of records (`list`): each record's fields as their descriptions say, with
 /// Remove (while there are more than the fewest) and Add Record (until the most).
-pub(crate) fn edit_records(ui: &mut egui::Ui, value: &mut Value, desc: &FieldDesc, _label: egui::Id, width: f32) -> Outcome {
+pub(crate) fn edit_records(ui: &mut egui::Ui, value: &mut Value, desc: &FieldDesc, files: &[String], _label: egui::Id, width: f32) -> Outcome {
     let mut outcome = Outcome::default();
     if !value.is_array() {
         *value = Value::Array(Vec::new());
@@ -224,7 +228,7 @@ pub(crate) fn edit_records(ui: &mut egui::Ui, value: &mut Value, desc: &FieldDes
                         });
                     });
                     let choices = |field: &str| desc.fields.iter().find(|f| f.name == field).filter(|f| !f.choices.is_empty()).map(|f| f.choices.as_slice());
-                    outcome.merge(edit_fields(ui, record, "record", &|_| &[], &choices, RowExtras { described: &desc.fields, ..RowExtras::default() }));
+                    outcome.merge(edit_fields(ui, record, "record", &|_| &[], &choices, RowExtras { described: &desc.fields, files, ..RowExtras::default() }));
                 });
             });
         }
@@ -242,6 +246,24 @@ pub(crate) fn edit_records(ui: &mut egui::Ui, value: &mut Value, desc: &FieldDes
         outcome = Outcome { changed: true, ended: true };
     }
     outcome
+}
+
+/// A plugin's file field: one of the project's files of the field's kinds (any without them),
+/// searched in a popup, or none.
+pub(crate) fn pick_file(ui: &mut egui::Ui, value: &mut Value, desc: &FieldDesc, files: &[String], label: egui::Id, width: f32) -> Outcome {
+    let current = value.as_str().unwrap_or_default().to_owned();
+    let (response, picked) = file_combo(ui, ("plugin file", label), &current, files, |path| desc.takes_file(path), width);
+    let response = response.labelled_by(label);
+    if !desc.hint.is_empty() {
+        response.on_hover_text(&desc.hint);
+    }
+    match picked.filter(|p| *p != current) {
+        Some(path) => {
+            *value = Value::String(path);
+            Outcome { changed: true, ended: true }
+        }
+        None => Outcome::default(),
+    }
 }
 
 /// Width of the toggle that keeps Scale's proportions.
