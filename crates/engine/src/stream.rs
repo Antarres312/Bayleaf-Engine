@@ -59,11 +59,11 @@ const SPLIT_FIELDS: &[PromptField] = &[
     PromptField { name: "folder", label: "Folder", default: "cells", number: false },
 ];
 
-/// The Streamed Areas and the cameras' places in `scene`.
+/// The Streamed Areas and the cameras' places in `scene`, of objects switched on.
 fn gather(scene: &Scene) -> (Vec<(StableId, DVec3, StreamedArea)>, Vec<DVec3>) {
     let mut areas = Vec::new();
     let mut cameras = Vec::new();
-    for (id, matrix) in scene.world_matrices() {
+    for (id, matrix) in scene.active_world_matrices() {
         let at = matrix.w_axis.truncate();
         if let Some(area) = scene.get::<StreamedArea>(id) {
             areas.push((id, at, area.clone()));

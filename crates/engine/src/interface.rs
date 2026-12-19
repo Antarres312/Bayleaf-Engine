@@ -245,7 +245,7 @@ pub(crate) fn refresh_values(session: &mut Session) {
     }
     let scene = &session.scene;
     let objects: Vec<(StableId, String)> = scene
-        .world_matrices()
+        .active_world_matrices()
         .into_iter()
         .filter_map(|(id, _)| scene.get::<bayleaf_scene::components::Interface>(id).filter(|c| !c.layout.is_empty()).map(|c| (id, c.layout.clone())))
         .collect();

@@ -10,9 +10,9 @@ use bayleaf_scene::components::{Camera, FrameTarget, Projection, Transform};
 /// How wide a picture framing reckons across with, for a perspective camera (16:9).
 const ASPECT: f64 = 16.0 / 9.0;
 
-/// The objects with a Frame Target that names a target.
+/// The objects switched on with a Frame Target that names a target.
 pub(crate) fn framers(scene: &Scene) -> Vec<StableId> {
-    scene.world_matrices().into_iter().map(|(id, _)| id).filter(|id| scene.get::<FrameTarget>(*id).is_some_and(|f| !f.target.trim().is_empty())).collect()
+    scene.active_world_matrices().into_iter().map(|(id, _)| id).filter(|id| scene.get::<FrameTarget>(*id).is_some_and(|f| !f.target.trim().is_empty())).collect()
 }
 
 /// Turns every Frame Target's object toward its target: by `dt` seconds of catching up, or at once
