@@ -535,6 +535,12 @@ fn node_height(def: &NodeDef) -> f32 {
     TITLE + (shown_settings(def) + pin_rows(def).len()) as f32 * ROW + 6.0
 }
 
+/// How many of a node's rows a shown setting takes: colour stops take two (their bar, and the
+/// chosen stop's row), others one.
+fn setting_rows(setting: &bayleaf_engine::graph::SettingDef) -> usize {
+    if matches!(setting.kind, SettingKind::Stops(_)) { 2 } else { 1 }
+}
+
 /// Whether an input leaves room for an output's label in its row: it has no field (a flow, an
 /// object, a list, …) or a short one (a number, a check box, a colour). A vector's or a text's
 /// field takes a row of its own, so its digits are never cut.
@@ -553,9 +559,9 @@ fn pin_rows(def: &NodeDef) -> Vec<(Option<usize>, Option<usize>)> {
     rows
 }
 
-/// How many settings a node shows as rows.
+/// How many rows a node's shown settings take.
 fn shown_settings(def: &NodeDef) -> usize {
-    def.settings.iter().filter(|s| s.shown()).count()
+    def.settings.iter().filter(|s| s.shown()).map(setting_rows).sum()
 }
 
 fn node_rect(node: &Node, def: &NodeDef) -> Rect {
@@ -1671,9 +1677,10 @@ fn node_ui(
     let rows = pin_rows(def);
     let mut y = rect.top() + TITLE + 3.0;
     for setting in def.settings.iter().filter(|s| s.shown()) {
-        let row = Rect::from_min_max(pos2(rect.left() + FIELD_INSET, y), pos2(rect.right() - FIELD_INSET, y + ROW));
+        let rows = setting_rows(setting) as f32;
+        let row = Rect::from_min_max(pos2(rect.left() + FIELD_INSET, y), pos2(rect.right() - FIELD_INSET, y + ROW * rows));
         setting_row(ui, &Lists { graph, search: &view.search }, node, setting, (row, column), gesture, requests);
-        y += ROW;
+        y += ROW * rows;
     }
     for (index, pin) in def.inputs.iter().enumerate() {
         let center = pin_pos(node, def, pin.name, false).unwrap_or(rect.left_top());
@@ -1733,10 +1740,11 @@ fn paint_mark(painter: &egui::Painter, t: &Tokens, rect: Rect, mark: crate::beha
 }
 
 fn field_column(def: &NodeDef, rect: Rect, text_width: impl Fn(&str) -> f32) -> f32 {
+    // Colour stops span the node, with no label beside them.
     let widest = def
         .settings
         .iter()
-        .filter(|s| s.shown())
+        .filter(|s| s.shown() && setting_rows(s) == 1)
         .map(|s| text_width(tl(s.label)))
         .chain(def.inputs.iter().map(|p| text_width(tl(p.label))))
         .fold(0.0_f32, f32::max);
@@ -2101,6 +2109,22 @@ fn setting_row(
     requests: &mut Requests,
 ) {
     let t = theme::tokens(ui);
+    let key = format!("graph set {} {} {gesture}", node.id, setting.name);
+    // Colour stops: their bar across the node, and the chosen stop's row under it.
+    if let SettingKind::Stops(_) = setting.kind {
+        let stops = bayleaf_render::material::stops_of(lists.graph, node.id);
+        let interpolation = bayleaf_render::material::interpolation_of(lists.graph, node.id);
+        let area = row.shrink2(vec2(0.0, (row.height() - crate::ramp_editor::height(crate::ramp_editor::ON_NODE)).max(0.0) / 2.0));
+        let edited =
+            crate::ramp_editor::show(ui, area, ui.scope_id().with(("node stops", node.id, setting.name)), &stops, interpolation, crate::ramp_editor::ON_NODE);
+        if let Some(stops) = edited.stops {
+            requests.merge("graph.node.set", json!({ "node": node.id, "name": setting.name, "value": bayleaf_engine::graph::stops_json(&stops) }), key);
+        }
+        if edited.ended {
+            requests.end_gesture = true;
+        }
+        return;
+    }
     // The label is cut where the field starts, never drawn under it.
     let label = Rect::from_min_max(row.min, pos2(column - 4.0, row.bottom()));
     ui.painter().with_clip_rect(label.intersect(ui.painter().clip_rect())).text(
@@ -2111,7 +2135,6 @@ fn setting_row(
         t.text_muted,
     );
     let field = Rect::from_min_max(pos2(column, row.top() + 2.0), pos2(row.right(), row.bottom() - 2.0));
-    let key = format!("graph set {} {} {gesture}", node.id, setting.name);
     let name = crate::i18n::tf("{setting} of node {id}", &[("setting", tl(setting.label)), ("id", &node.id.to_string())]);
     // A variable node picks its variable from the script's own; its Value takes that one's type.
     if setting.name == "name" && bayleaf_engine::script::visual::VARIABLE_KINDS.contains(&node.kind.as_str()) {
@@ -2183,8 +2206,8 @@ fn setting_row(
         return;
     }
     match setting.kind {
-        // Kept by the node, not shown.
-        SettingKind::Names | SettingKind::Points(_) => {}
+        // Kept by the node, not shown; colour stops are drawn above.
+        SettingKind::Names | SettingKind::Points(_) | SettingKind::Stops(_) => {}
         SettingKind::Float(default) => {
             let mut v = bayleaf_engine::graph::as_f32(&value_or(node, setting.name, json!(default))).unwrap_or(default);
             let response = ui.put(field, egui::DragValue::new(&mut v).speed(0.01).max_decimals(3)).wrap_drag();
@@ -2896,7 +2919,7 @@ fn labelled(ui: &egui::Ui, response: &egui::Response, name: &str) {
 
 /// egui reports a widget's bounds to assistive technology in canvas units, before the pan and
 /// zoom of the canvas. Report where the widget really is on screen.
-fn screen_bounds(ui: &egui::Ui, response: &egui::Response) {
+pub(crate) fn screen_bounds(ui: &egui::Ui, response: &egui::Response) {
     if let Some(to_global) = ui.ctx().layer_transform_to_global(ui.layer_id()) {
         let rect = to_global * response.rect;
         ui.ctx().accesskit_node_builder(response.id, |node| {

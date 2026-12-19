@@ -117,7 +117,33 @@ it is. **Main Light** and **Other Lights** read 3D lights, which sprites do not 
 material uses them is drawn without it, and the Inspector and `scene.render` say why.
 The **Image** node reads a PNG or JPEG file (relative to the project folder) by the surface's texture
 coordinates; **Texture Coordinates** gives them as a vector, to scale or move them. A material may
-use up to 4 images.
+use up to 4 images. Its **Wrap** says what lies past 0 and 1: the image again (**Repeat**, the
+default), its edge pixels (**Clamp**: a colour table read at u = 0 or 1 keeps its own end, where
+Repeat blends in the other end) or the image mirrored (**Mirror**). Its **Filter** blends between
+pixels (**Linear**, the default) or takes the nearest one (**Nearest**: hard steps, no smoothing up
+close or far away, for colour tables and pixel art). Nodes made before graph version 18 have neither
+and read as Repeat and Linear, as they did.
+
+How samplers are bounded: the six ways to read an image (three wraps by two filters) are six fixed
+samplers, made once and bound in every image group (group 2: Repeat and Linear is the group's own
+sampler at binding 4, which an image's sharp import setting can make nearest; the other five are at
+bindings 7 to 11). A material's shader declares only those its Image nodes use. A texture slot is an
+image and the way it is read, so each slot is read through one sampler: an image read two ways takes
+two of the 4 slots. OpenGL and WebGL 2 count each texture and sampler read together as one of their
+16 texture units, so the units a material uses stay at most its 4 slots, as before; the samplers
+add five to the fragment stage's count of samplers, well inside the 16 every backend allows.
+
+**Value to Color** gives a colour with alpha for a value from 0 to 1, along its **Color Stops**
+(1 to 16, each a position from 0 to 1 and a colour with alpha): below the first stop its colour,
+above the last the last one's. **Interpolation** says how it goes from one stop to the next:
+**Linear** evenly, **Smooth** easing in and out, **Constant** keeping each stop's colour up to the
+next one (hard bands). The stops are the material's values, so moving or recolouring one needs no new
+shader; adding or removing one, or changing Interpolation, does. In files and commands the stops are
+`stops`, `[{"position": 0.4, "color": [r, g, b, a]}, ...]` in any order (the compiler takes them in
+order of position, equal ones in the order given), and `interpolation` is `"Linear"`, `"Constant"`
+or `"Smooth"`; graph version 18 added them. On its node the stops show as a bar of the colours, with
+a marker under it for each stop and the chosen stop's position, colour, Remove and Add under that;
+the Inspector shows the same, larger (see Using the editor).
 
 The Material Output's **Normal** turns the surface the way a normal map says, in the surface's own
 frame: x along its texture's right, y up it, z out of it (`[0, 0, 1]`, the default, is flat). The
@@ -146,8 +172,9 @@ light the others give, added up, and **View Direction** and **Screen Position** 
 seen from. **Dot Product**, **Normalize**, **Step**, **Smooth Step**, **Posterize** (flat bands),
 **Remap**, **Power**, **Square Root**, **Vector Length**, **Clamp 0 to 1**, **Lerp** (from A to B by a factor),
 **Inverse Lerp** (where a value lies from A to B, 0 to 1), **Split Vector** and
-**Make Vector** shape them, and
-an **Image** read at a computed coordinate makes a ramp. A **Custom Lighting Output** in place of the
+**Make Vector** shape them; **Value to Color** turns the light's angle into bands of chosen
+colours, and an **Image** read at a computed coordinate (with Wrap Clamp, and Filter Nearest for hard
+bands) does the same from a picture. A **Custom Lighting Output** in place of the
 Material Output shows its colour as it is: the graph does the lighting. Either output has an outline
 option (Outline Width in world units, up to 1, and Outline Color), and Outline Around says what it
 goes round:
@@ -336,7 +363,9 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   direction at length 1 (a vector of length 0 stays 0), so a move made of two keys is as fast
   diagonally as straight. **Lerp** goes from A (factor 0) to B (factor 1) on a straight line, for
   numbers or each part of vectors, and **Inverse Lerp** says where a value lies from A to B (0 when
-  they are equal). Get Component and Set Component Values read and set another script's number,
+  they are equal). **Value to Color** gives a colour and an alpha for a value along its colour stops,
+  as the material node of that name does (same settings, same colours; see Materials), say for a
+  health bar's colour. Get Component and Set Component Values read and set another script's number,
   whole-number, true/false, vector and colour properties as pins of those types.
 - **Set Variable** keeps a value under a name and **Variable** reads it: one node for every type,
   whose Value takes the type of the variable it names (a number, whole number, true/false, vector,
@@ -680,6 +709,7 @@ steps. Automation file access to graphs is confined like any other file (`docs/a
 | Move a node | Drag its title | Tab to its title, then the arrow keys (Shift: finer) |
 | Delete a node | Right-click its title, Delete Node | Tab to its title, then Delete |
 | Select several nodes | Ctrl + click their titles | |
+| Edit a Value to Color's stops | Drag a marker under the bar; click the bar to add a stop there; the row under it sets the chosen stop's position and colour, − removes it, + adds one in the widest gap | Tab to a marker, then the arrow keys (Shift: finer) move it and Delete removes it; Tab on to the position field, the colour, − and + |
 | Edit every setting of the selected nodes | Select them: the Inspector shows their settings, set together when they are of one kind; Show in Graph brings them back into view | |
 | Copy, cut, paste, duplicate | Right-click a title, Copy or Duplicate | Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+D |
 | Add a comment | Add Comment (around the selected nodes) | Add Comment, type the text, Enter |

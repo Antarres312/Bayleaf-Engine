@@ -558,6 +558,47 @@ fn the_inspector_edits_the_settings_of_the_selected_graph_nodes_alone_or_togethe
     harness.check_accessibility();
 }
 
+#[test]
+fn value_to_color_stops_are_added_moved_and_removed_from_the_keyboard_on_the_node_and_in_the_inspector() {
+    let mut harness = graph_harness("material");
+    let ramp = harness.state_mut().dispatch("graph.node.add", &json!({ "kind": "valueToColor", "position": [40, 300] }), None).unwrap()["node"]
+        .as_u64()
+        .unwrap() as u32;
+    harness.run();
+    harness.get_by_label("Fit All").click();
+    harness.run();
+    let stops = |harness: &Harness<'static, Editor>| bayleaf_render::material::stops_of(&graph(harness), ramp);
+    assert!(harness.query_by_label_contains("Color stops: red 0.00, green 0.00, blue 0.00 at 0.00").is_some(), "the bar says its stops");
+
+    // Add Stop puts one in the middle of the widest gap, in the colour there.
+    harness.get_by_label("Add Stop").click();
+    harness.run();
+    let added = stops(&harness);
+    assert_eq!(added.len(), 3);
+    assert!((added[1].position - 0.5).abs() < 1e-6 && (added[1].color[0] - 0.5).abs() < 1e-3, "{added:?}");
+
+    // A stop's marker takes the focus: the arrow keys move it, Delete removes it, each undoable.
+    harness.get_by_label_contains("Stop 1,").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run();
+    assert!(stops(&harness)[0].position > 0.0, "{:?}", stops(&harness));
+    harness.key_press(egui::Key::Delete);
+    harness.run();
+    assert_eq!(stops(&harness).len(), 2, "{:?}", stops(&harness));
+    harness.check_accessibility();
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(stops(&harness).len(), 3, "undo brings the stop back");
+
+    // Selected, the node's stops show in the Inspector too, with the chosen stop's row named.
+    harness.get_by_label_contains(&format!("Value to Color node {ramp}")).click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Color Stops").is_some(), "the Inspector names the setting");
+    assert!(harness.query_all_by_label_contains("Position of stop").count() >= 2, "on the node and in the Inspector");
+    harness.check_accessibility();
+}
+
 fn graph_harness(domain: &str) -> Harness<'static, Editor> {
     let mut harness = harness();
     harness.state_mut().dispatch("graph.new", &json!({ "domain": domain }), None);

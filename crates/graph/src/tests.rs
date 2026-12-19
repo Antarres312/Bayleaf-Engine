@@ -64,6 +64,17 @@ const CATALOG: Catalog = Catalog {
             unique: false,
             ..NodeDef::BASE
         },
+        NodeDef {
+            kind: "ramp",
+            label: "Ramp",
+            category: "Values",
+            description: "",
+            inputs: &[],
+            outputs: &[],
+            settings: &[SettingDef { name: "stops", label: "Stops", kind: SettingKind::Stops(&[Stop::new(0.0, [0.0, 0.0, 0.0, 1.0])]), ..SettingDef::BASE }],
+            unique: false,
+            ..NodeDef::BASE
+        },
     ]),
     converts: false,
     starter: &[("out", [300.0, 0.0])],
@@ -190,6 +201,29 @@ fn points_of_a_plane_are_pairs_of_finite_numbers_up_to_the_limit_and_survive_a_r
     }
     let again = Graph::from_json(&g.to_json(), &CATALOG).unwrap();
     assert_eq!(again.value(plane, "points").and_then(as_points), Some(vec![[0.0, 0.0], [1.5, -2.0]]));
+}
+
+#[test]
+fn colour_stops_lie_from_0_to_1_with_four_finite_numbers_up_to_the_limit_and_survive_a_round_trip() {
+    let mut g = Graph::new(&CATALOG);
+    let ramp = g.add_node(&CATALOG, "ramp", [0.0, 0.0]).unwrap();
+    let stops = json!([{ "position": 0.75, "color": [1, 0.5, 0, 1] }, { "position": 0.25, "color": [0, 0, 1, 0.5] }]);
+    assert!(g.set_value(&CATALOG, ramp, "stops", stops).is_ok());
+    let one = |position: serde_json::Value, color: serde_json::Value| json!([{ "position": position, "color": color }]);
+    for bad in [
+        json!([]),
+        one(json!(1.5), json!([0, 0, 0, 1])),
+        one(json!(-0.1), json!([0, 0, 0, 1])),
+        one(json!(0.5), json!([0, 0, 0])),
+        one(json!(0.5), json!([0, 0, 1e40, 1])),
+        one(json!("x"), json!([0, 0, 0, 1])),
+        json!([{ "position": 0.5, "color": [0, 0, 0, 1], "extra": 1 }]),
+        json!(vec![json!({ "position": 0.5, "color": [0, 0, 0, 1] }); MAX_STOPS + 1]),
+    ] {
+        assert!(g.set_value(&CATALOG, ramp, "stops", bad.clone()).is_err(), "{bad} was taken");
+    }
+    let again = Graph::from_json(&g.to_json(), &CATALOG).unwrap();
+    assert_eq!(again.value(ramp, "stops").and_then(as_stops), Some(vec![Stop::new(0.75, [1.0, 0.5, 0.0, 1.0]), Stop::new(0.25, [0.0, 0.0, 1.0, 0.5])]));
 }
 
 #[test]

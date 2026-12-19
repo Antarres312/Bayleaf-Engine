@@ -148,6 +148,10 @@ fn settings(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, d
         for setting in shown {
             let values: Vec<Value> = nodes.iter().map(|id| graph.value(*id, setting.name).cloned().unwrap_or_else(|| setting.default_value())).collect();
             let mixed = values.windows(2).any(|w| w[0] != w[1]);
+            if let SettingKind::Stops(_) = setting.kind {
+                stops_field(editor, ui, t, graph, setting, nodes, mixed);
+                continue;
+            }
             let current = values.into_iter().next().unwrap_or_else(|| setting.default_value());
             let shown = Shown { current, mixed };
             let edit = ui.push_id(("node setting", setting.name), |ui| {
@@ -171,6 +175,35 @@ fn settings(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, d
             }
         }
     });
+}
+
+/// Colour stops: their name, then the editor across the Inspector's width (the first node's stops;
+/// a change sets every selected node's).
+fn stops_field(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, setting: &SettingDef, nodes: &[u32], mixed: bool) {
+    let Some(first) = nodes.first().copied() else { return };
+    let name = tl(setting.label);
+    let heading = if mixed { tf("{setting}: mixed values, showing the first node's", &[("setting", name)]) } else { name.to_owned() };
+    ui.label(egui::RichText::new(heading).color(if mixed { t.text_muted } else { t.text }));
+    let stops = bayleaf_render::material::stops_of(graph, first);
+    let interpolation = bayleaf_render::material::interpolation_of(graph, first);
+    let sizes = crate::ramp_editor::IN_PANEL;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), crate::ramp_editor::height(sizes)), egui::Sense::hover());
+    let id = ui.make_persistent_id(("inspector stops", setting.name));
+    let edited = crate::ramp_editor::show(ui, rect, id, &stops, interpolation, sizes);
+    if let Some(stops) = edited.stops {
+        let value = bayleaf_engine::graph::stops_json(&stops);
+        let key = format!("node inspector {} {} {nodes:?}", editor.gesture, setting.name);
+        let (command, params) = if let [one] = nodes {
+            ("graph.node.set", json!({ "node": one, "name": setting.name, "value": value }))
+        } else {
+            ("graph.nodes.set", json!({ "nodes": nodes, "name": setting.name, "value": value }))
+        };
+        editor.dispatch(command, &params, Some(&key));
+    }
+    if edited.ended {
+        editor.gesture += 1;
+    }
+    ui.add_space(4.0);
 }
 
 /// What happened to a setting's field: its new value when it changed, and whether the gesture
@@ -259,7 +292,7 @@ fn setting_field(editor: &Editor, ui: &mut egui::Ui, setting: &SettingDef, shown
             name_field(ui, &response, name, mixed, None);
             Edit { value: (response.changed() && text != before).then(|| json!(text)), ended: response.lost_focus() }
         }
-        SettingKind::Names | SettingKind::Points(_) => Edit::default(),
+        SettingKind::Names | SettingKind::Points(_) | SettingKind::Stops(_) => Edit::default(),
     };
     if !setting.unit.is_empty() {
         ui.add_sized([UNIT_WIDTH, theme::ROW_HEIGHT], egui::Label::new(egui::RichText::new(tl(setting.unit)).color(t.text_muted)).truncate());

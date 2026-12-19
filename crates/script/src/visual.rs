@@ -2173,6 +2173,17 @@ pub const CATALOG: Catalog = Catalog {
             &[number("a", "A", Any, 0.0), number("b", "B", Any, 1.0), number("factor", "Factor", Float, 0.5)],
             MATH_OUT,
         ),
+        NodeDef {
+            kind: "valueToColor",
+            label: "Value to Color",
+            category: "Math",
+            description: bayleaf_graph::ramp::DESCRIPTION,
+            inputs: &[number("value", "Value", Float, 0.5)],
+            outputs: &[pin("color", "Color", PinType::Color), pin("alpha", "Alpha", Float)],
+            settings: bayleaf_graph::ramp::SETTINGS,
+            search: bayleaf_graph::ramp::SEARCH,
+            ..NodeDef::BASE
+        },
         node(
             "inverseLerp",
             "Inverse Lerp",
@@ -3412,6 +3423,25 @@ impl Compiler<'_> {
         self.data.push((at, bytes.to_vec()));
         self.next = (at + len + room).next_multiple_of(4);
         (at, len)
+    }
+
+    /// A Value to Color's colour or alpha: each channel from the first stop's, each next stop's
+    /// blended in as far as the value has gone towards it (`bayleaf_graph::ramp::ramp_color`).
+    fn value_to_color(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
+        let value = self.input(node, "value").and_then(|v| as_float(node, v))?;
+        let stops = bayleaf_graph::ramp::ramp_stops(self.graph, node);
+        let mode = bayleaf_graph::ramp::interpolation_of(self.graph, node);
+        let channel = |c: usize| {
+            let mut code = lit(stops.first().map_or(0.0, |s| s.color[c]));
+            for pair in stops.windows(2) {
+                if let [a, b] = pair {
+                    let t = format!("(call $ramp_step {value} {} {} (i32.const {mode}))", lit(a.position), lit(b.position));
+                    code = format!("(call $lerp {code} {} {t})", lit(b.color[c]));
+                }
+            }
+            code
+        };
+        Ok(if pin == "alpha" { Val::F(channel(3)) } else { Val::V([channel(0), channel(1), channel(2)]) })
     }
 
     fn setting_text(&self, node: u32, name: &str, default: &str) -> String {
@@ -5108,6 +5138,7 @@ impl Compiler<'_> {
                 let factor = self.input(node, "factor").and_then(|v| as_float(node, v))?;
                 zip(node, a, b, |a, b| format!("(call $lerp {a} {b} {factor})"))?
             }
+            "valueToColor" => self.value_to_color(node, pin)?,
             "inverseLerp" => {
                 let a = self.input(node, "a").and_then(|v| as_float(node, v))?;
                 let b = self.input(node, "b").and_then(|v| as_float(node, v))?;
@@ -6365,6 +6396,16 @@ const PRELUDE: &str = r#"(module
   ;; From a (t 0) to b (t 1) on a straight line.
   (func $lerp (param $a f32) (param $b f32) (param $t f32) (result f32)
     (f32.add (local.get $a) (f32.mul (f32.sub (local.get $b) (local.get $a)) (local.get $t))))
+  ;; How far a Value to Color has gone from the stop at $a (0) to the next at $b (1) at $v:
+  ;; Linear (0) evenly, Constant (1) all at once on reaching $b, Smooth (2) easing in and out.
+  (func $ramp_step (param $v f32) (param $a f32) (param $b f32) (param $mode i32) (result f32) (local $t f32)
+    (if (i32.eq (local.get $mode) (i32.const 1)) (then
+      (return (select (f32.const 1) (f32.const 0) (f32.ge (local.get $v) (local.get $b))))))
+    (local.set $t (f32.div (f32.sub (local.get $v) (local.get $a)) (f32.max (f32.sub (local.get $b) (local.get $a)) (f32.const 1e-6))))
+    (local.set $t (f32.min (f32.max (local.get $t) (f32.const 0)) (f32.const 1)))
+    (if (i32.eq (local.get $mode) (i32.const 2)) (then
+      (return (f32.mul (f32.mul (local.get $t) (local.get $t)) (f32.sub (f32.const 3) (f32.mul (f32.const 2) (local.get $t)))))))
+    (local.get $t))
   ;; Where v lies from a (0) to b (1); 0 when a and b are equal.
   (func $unlerp (param $a f32) (param $b f32) (param $v f32) (result f32)
     (if (f32.eq (local.get $a) (local.get $b)) (then (return (f32.const 0))))
