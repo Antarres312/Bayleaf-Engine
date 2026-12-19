@@ -389,6 +389,9 @@ pub struct ScriptHost {
     /// of transform writes stood when it last caught up.
     view: Arc<WorldView>,
     view_mark: u64,
+    /// How many times the host read an object from the scene for the view (its transform, and its
+    /// fields when scripts read them): what a step costs besides the scripts' own calls.
+    objects_read: u64,
     /// The transforms scripts set during a step, until it ends.
     poses: Poses,
     /// Which places (an object and a script's place on it) have an instance, so a load looks through
@@ -468,6 +471,7 @@ impl ScriptHost {
             property_writes: Vec::new(),
             view: Arc::default(),
             view_mark: 0,
+            objects_read: 0,
             poses: Poses::default(),
             placed: Default::default(),
             shared: HashMap::new(),
@@ -1168,25 +1172,33 @@ impl ScriptHost {
     }
 
     /// The view of the objects for a call: the one kept from the last, with what moved since read
-    /// again; a new one when the scene's structure changed, the scene no longer remembers that far
-    /// back, or scripts read component fields (which change with any component).
+    /// again (and, when scripts read component fields, those objects' fields and every script's
+    /// properties); a new one when the scene's structure changed (any component but a transform
+    /// changes it), the scene no longer remembers that far back, or the kept view lacks the fields
+    /// scripts now read. So a step reads the objects that moved, not every object.
     fn world_view(&mut self, scene: &Scene) -> Arc<WorldView> {
         let values = self.script_values();
         let same = self.view.layout.as_ref().is_some_and(|l| l.structure == scene.structure() && l.ids.len() == scene.object_count());
-        match (values, scene.transforms_written_since(self.view_mark)) {
-            (None, Some(moved)) if same => {
-                if !moved.is_empty() {
+        let has_fields = values.is_none() || self.view.has_fields();
+        match scene.transforms_written_since(self.view_mark) {
+            Some(moved) if same && has_fields => {
+                if !moved.is_empty() || values.is_some() {
                     let view = Arc::make_mut(&mut self.view);
                     if let Some(layout) = view.layout.clone() {
                         for id in moved {
                             if let Some(index) = layout.index.get(id) {
                                 view.read(scene, *index);
+                                self.objects_read += 1;
                             }
                         }
                     }
+                    if let Some(values) = values {
+                        view.scripts = values;
+                    }
                 }
             }
-            (values, _) => {
+            _ => {
+                self.objects_read += scene.object_count() as u64;
                 let mut view = WorldView::of(scene, values, &mut self.layout, &self.shape_files);
                 view.layer_names = Arc::clone(&self.layer_names);
                 view.lighting = Arc::clone(&self.lighting);
@@ -1217,6 +1229,7 @@ impl ScriptHost {
             // The host functions already refused non-finite numbers.
             if layout.keys.get(index).copied().flatten().is_some_and(|key| scene.set_transform(key, transform_from(&values, position))) {
                 view.set(index, values, position);
+                view.read_fields(scene, index);
             }
         }
         self.view_mark = scene.transform_mark();
@@ -1624,6 +1637,13 @@ impl ScriptHost {
             });
         }
         self.deliver(scene, time, input);
+    }
+
+    /// How many times the host read an object from the scene for what scripts see, since it was
+    /// made: each step reads the objects that moved, and every object only when the scene's
+    /// structure changed. What a step costs besides the scripts' own calls follows it.
+    pub fn objects_read(&self) -> u64 {
+        self.objects_read
     }
 
     /// Spawns and destroys scripts asked for since the last call, in order.
@@ -3976,6 +3996,63 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             let (_, precise) = state.current(object, index);
             state.set(object, values, merged_position(&values, precise));
             Ok(())
+        })?;
+        linker.func_wrap("bayleaf", "parent_of", |caller: Caller<'_, HostState>, handle: i32| -> i32 {
+            let world = &caller.data().world;
+            world.object(handle).and_then(|(_, index)| world.layout()?.parents.get(index).copied().flatten()).map_or(0, |p| p as i32 + 1)
+        })?;
+        linker.func_wrap("bayleaf", "child_count", |caller: Caller<'_, HostState>, handle: i32| -> i32 {
+            let world = &caller.data().world;
+            world.object(handle).and_then(|(_, index)| world.layout()?.children.get(index).map(Vec::len)).map_or(0, |n| i32::try_from(n).unwrap_or(i32::MAX))
+        })?;
+        linker.func_wrap("bayleaf", "child_of", |caller: Caller<'_, HostState>, handle: i32, at: i32| -> i32 {
+            let world = &caller.data().world;
+            let Ok(at) = usize::try_from(at) else { return 0 };
+            world.object(handle).and_then(|(_, index)| world.layout()?.children.get(index)?.get(at).copied()).map_or(0, |c| c as i32 + 1)
+        })?;
+        linker.func_wrap("bayleaf", "world_transform_of", |mut caller: Caller<'_, HostState>, handle: i32, out: i32| -> Result<i32, Error> {
+            let found = caller.data().world.object(handle).map(|(_, index)| caller.data().world_matrix(index));
+            let values = found.map_or([0.0; 9], |m| crate::abi_transform(&bayleaf_scene::components::Transform::from_matrix(m)));
+            let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "world_transform_of")?;
+            Ok(i32::from(found.is_some()))
+        })?;
+        linker.func_wrap("bayleaf", "world_axes_of", |mut caller: Caller<'_, HostState>, handle: i32, out: i32| -> Result<i32, Error> {
+            let found = caller.data().world.object(handle).map(|(_, index)| caller.data().world_matrix(index));
+            let axes = found.map_or([DVec3::ZERO; 3], |m| [m.x_axis, m.y_axis, -m.z_axis].map(|a| a.truncate().normalize_or_zero()));
+            let bytes: Vec<u8> = axes.iter().flat_map(|a| a.to_array()).flat_map(|v| (v as f32).to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "world_axes_of")?;
+            Ok(i32::from(found.is_some()))
+        })?;
+        linker.func_wrap("bayleaf", "world_place_of", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32| -> Result<i32, Error> {
+            let bytes = read_guest(&mut caller, ptr, 24, 24).map_err(|m| fault(&mut caller, format!("world_place_of: {m}")))?;
+            let mut given = [0.0f32; 6];
+            for (value, chunk) in given.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *value = f32::from_le_bytes(*chunk);
+            }
+            if !given.iter().all(|v| v.is_finite()) {
+                return Err(fault(&mut caller, "world_place_of: values must be finite numbers".to_owned()));
+            }
+            let Some((object, index)) = caller.data().world.object(handle) else { return Ok(0) };
+            let state = caller.data_mut();
+            let (values, _) = state.current(object, index);
+            let parent = state.parent_matrix(index);
+            let (_, turned, _) = parent.to_scale_rotation_translation();
+            let [rx, ry, rz] = [given[3], given[4], given[5]].map(|d| f64::from(d).to_radians());
+            let rotation = turned.inverse() * bayleaf_core::math::DQuat::from_euler(bayleaf_core::math::EulerRot::XYZ, rx, ry, rz);
+            let position = parent.inverse().transform_point3(DVec3::new(f64::from(given[0]), f64::from(given[1]), f64::from(given[2])));
+            let (ax, ay, az) = rotation.to_euler(bayleaf_core::math::EulerRot::XYZ);
+            let local = bayleaf_scene::components::Transform {
+                position: position.to_array(),
+                rotation: [ax, ay, az].map(|a| a.to_degrees() as f32),
+                scale: [values[6], values[7], values[8]],
+            };
+            if !local.is_finite() {
+                // A parent scaled to nothing has no inside to place in.
+                return Ok(0);
+            }
+            state.set(object, crate::abi_transform(&local), local.position);
+            Ok(1)
         })?;
         linker.func_wrap("bayleaf", "spawn", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32, x: f32, y: f32, z: f32| -> Result<i32, Error> {
             let prefab = read_text(&mut caller, ptr, len, 512).map_err(|m| fault(&mut caller, format!("spawn: {m}")))?;

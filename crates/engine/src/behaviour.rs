@@ -104,6 +104,9 @@ pub(crate) struct Behaviours {
     requests: Vec<(StableId, StableId, bayleaf_script::BehaviourRequest)>,
     /// A scene took the playing scene's place while trees ticked: they start over.
     reset: bool,
+    /// The scene's structure and number of objects when the trees last matched its Behaviour Tree
+    /// components: they match until either changes, so a step does not look at every object.
+    synced: Option<(u64, usize)>,
 }
 
 impl Behaviours {
@@ -118,6 +121,7 @@ impl Behaviours {
         self.requests.clear();
         self.listening = None;
         self.reset = false;
+        self.synced = None;
     }
 
     /// Works out again which sounds and events trees with Hearing have yet to listen for.
@@ -276,7 +280,11 @@ pub(crate) fn step(session: &mut Session, dt: f32) {
     let mut b = std::mem::take(&mut play.behaviours);
     play.behaviours.ticking = true;
     let now = play.time;
-    sync(session, &mut b);
+    let shape = |session: &Session| (session.scene.structure(), session.scene.object_count());
+    if b.synced != Some(shape(session)) {
+        sync(session, &mut b);
+        b.synced = Some(shape(session));
+    }
     b.relisten();
     let rates: HashMap<StableId, f32> = b.agents.keys().filter_map(|id| session.scene.get::<BehaviourTree>(*id).map(|t| (*id, t.rate))).collect();
     let mut due: Vec<StableId> = Vec::new();

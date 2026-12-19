@@ -74,6 +74,12 @@ scripts set each property's options in their panel.
 | `transform_set_of` | `(handle: i32, ptr: i32)` | like `transform_set`, for any object; applied when the call ends |
 | `position_get_of` | `(handle: i32, out: i32)` | writes 3 little-endian `f64`: the object's local position in double precision, as this call last set it, else as the step began |
 | `position_set_of` | `(handle: i32, ptr: i32)` | reads 3 `f64` and sets the position, keeping rotation and scale; applied when the call ends; non-finite values are an error |
+| `parent_of` | `(handle: i32) -> i32` | the handle of the object's parent, or `0` for an object at the top of the hierarchy or no object. Rust: `Object::parent` |
+| `child_count` | `(handle: i32) -> i32` | how many children the object has (`0` for no object). Rust: `Object::child_count`, `Object::children` |
+| `child_of` | `(handle: i32, index: i32) -> i32` | the handle of the object's child at `index` (from 0, in hierarchy order), or `0` past the last. Rust: `Object::child` |
+| `world_transform_of` | `(handle: i32, out: i32) -> i32` | writes 9 `f32`: where the object is in the world, from its transform and its parents' as this call reads them (what it set comes in): position xyz, rotation xyz in Euler degrees (as `transform_get`), scale xyz (under a parent scaled unevenly and turned, the nearest scale without a slant). `1`, or `0` with zeros for no object. Rust: `Object::world_transform`, `world_position`, `world_rotation` |
+| `world_axes_of` | `(handle: i32, out: i32) -> i32` | writes 9 `f32`: the object's right (+X), up (+Y) and forward (-Z) in the world, each of unit length, as `world_transform_of` reads it. `1`, or `0` with zeros for no object. Rust: `Object::right`, `up`, `forward` |
+| `world_place_of` | `(handle: i32, ptr: i32) -> i32` | reads 6 `f32`, a world position xyz and a world rotation xyz in Euler degrees, and sets the object's local transform so that, under its parents as this call reads them, it is there and turned so, keeping its scale; applied when the call ends, like `transform_set_of`. Under a parent scaled unevenly and turned, the rotation is as near as a local transform comes. `1`, or `0` for no object or a parent scaled to nothing. Non-finite numbers are an error. Rust: `Object::set_world_place`, `set_world_position`, `set_world_rotation` |
 | `spawn` | `(path_ptr: i32, path_len: i32, x: f32, y: f32, z: f32) -> i32` | asks for a copy of a `.bprefab` file (relative to the project folder) at a world position, after the step; `1` when asked, `0` when this call already asked 64 times |
 | `particles_play` | `(handle: i32) -> i32` | starts the object's Particle Emitter after the step (a new cycle, with its burst); `1` when asked, `0` when this call already asked 64 times; Rust: `Object::play_particles` |
 | `particles_stop` | `(handle: i32) -> i32` | stops it starting particles (those alive live out their lives); as `particles_play`; Rust: `Object::stop_particles` |
@@ -528,7 +534,12 @@ copy's scripts start at once and run from the next step. Play mode puts everythi
 These imports came after the first ABI release; a module that uses them needs an engine that has
 them, and fails to load on an older one with a message naming the missing import.
 
-The transform is the object's local transform, relative to its parent. Positions are kept in double
+The transform is the object's local transform, relative to its parent; `parent_of`, `child_of` and
+the `world_` imports reach the hierarchy and where objects are in the world, so a script need not
+put a camera's ray together from its parents' transforms. In a module that runs many objects, the
+object's own transform counts there as its frame entry gave it, until the call ends.
+
+Positions are kept in double
 precision; `transform_get` gives them rounded to `f32`, and a `transform_set` that leaves the
 position as it was read keeps the exact one. Far from the world's centre (beyond about 10 km), move
 objects with `position_get_of` and `position_set_of`, as visual scripts' Move By does.

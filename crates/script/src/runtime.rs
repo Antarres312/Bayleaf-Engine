@@ -311,6 +311,12 @@ impl ScriptHost {
         each!(&mut self.0, host => host.trigger_events(scene, events, time, input))
     }
 
+    /// How many times the host read an object from the scene for what scripts see: each step reads
+    /// the objects that moved, and every object only when the scene's structure changed.
+    pub fn objects_read(&self) -> u64 {
+        each!(&self.0, host => host.objects_read())
+    }
+
     pub fn take_requests(&mut self) -> Vec<Request> {
         each!(&mut self.0, host => host.take_requests())
     }

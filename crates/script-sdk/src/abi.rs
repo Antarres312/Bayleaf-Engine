@@ -106,6 +106,12 @@ mod raw {
         pub fn lighting_set(f_ptr: *const u8, f_len: usize, value: *const f32) -> i32;
         pub fn transform_get_of(handle: i32, out: *mut f32);
         pub fn transform_set_of(handle: i32, ptr: *const f32);
+        pub fn parent_of(handle: i32) -> i32;
+        pub fn child_count(handle: i32) -> i32;
+        pub fn child_of(handle: i32, index: i32) -> i32;
+        pub fn world_transform_of(handle: i32, out: *mut f32) -> i32;
+        pub fn world_axes_of(handle: i32, out: *mut f32) -> i32;
+        pub fn world_place_of(handle: i32, ptr: *const f32) -> i32;
         pub fn position_get_of(handle: i32, out: *mut f64);
         pub fn position_set_of(handle: i32, ptr: *const f64);
         pub fn spawn(path_ptr: *const u8, path_len: usize, x: f32, y: f32, z: f32) -> i32;
@@ -999,6 +1005,46 @@ mod raw {
             let at = x.put(&data)?;
             x.call("transform_set_of", &[I32(handle), at])
         });
+    }
+    pub unsafe fn parent_of(handle: i32) -> i32 {
+        plain("parent_of", &[I32(handle)])
+    }
+    pub unsafe fn child_count(handle: i32) -> i32 {
+        plain("child_count", &[I32(handle)])
+    }
+    pub unsafe fn child_of(handle: i32, index: i32) -> i32 {
+        plain("child_of", &[I32(handle), I32(index)])
+    }
+    pub unsafe fn world_transform_of(handle: i32, out: *mut f32) -> i32 {
+        // SAFETY: callers pass room for 9 f32.
+        unsafe { world_numbers("world_transform_of", handle, out) }
+    }
+    pub unsafe fn world_axes_of(handle: i32, out: *mut f32) -> i32 {
+        // SAFETY: callers pass room for 9 f32.
+        unsafe { world_numbers("world_axes_of", handle, out) }
+    }
+    /// Nine numbers about the object `handle` from the host function `name`, and its answer.
+    ///
+    /// # Safety
+    /// `out` points to room for 9 `f32`.
+    unsafe fn world_numbers(name: &'static str, handle: i32, out: *mut f32) -> i32 {
+        let (found, data) = run(|x| {
+            let (found, data) = with_out::<f32>(name, &[I32(handle)], 9, x)?;
+            Some((found.i32()?, data))
+        })
+        .unwrap_or((0, Vec::new()));
+        // SAFETY: callers pass room for 9 f32.
+        unsafe { numbers_out(out, &data) }
+        found
+    }
+    pub unsafe fn world_place_of(handle: i32, ptr: *const f32) -> i32 {
+        // SAFETY: callers pass 6 readable f32.
+        let data = unsafe { numbers(ptr, 6) };
+        run(|x| {
+            let at = x.put(&data)?;
+            x.call("world_place_of", &[I32(handle), at])?.i32()
+        })
+        .unwrap_or(0)
     }
     pub unsafe fn position_get_of(handle: i32, out: *mut f64) {
         let data = run(|x| with_out::<f64>("position_get_of", &[I32(handle)], 3, x).map(|(_, d)| d)).unwrap_or_default();
@@ -2456,6 +2502,47 @@ pub(crate) fn transform_get_of(handle: i32) -> [f32; 9] {
         unsafe { raw::transform_get_of(handle, values.as_mut_ptr()) }
         values
     })
+}
+
+pub(crate) fn parent_of(handle: i32) -> i32 {
+    crate::batch::sync();
+    // SAFETY: a plain number in and out.
+    unsafe { raw::parent_of(handle) }
+}
+
+pub(crate) fn child_count(handle: i32) -> i32 {
+    crate::batch::sync();
+    // SAFETY: a plain number in and out.
+    unsafe { raw::child_count(handle) }
+}
+
+pub(crate) fn child_of(handle: i32, index: i32) -> i32 {
+    crate::batch::sync();
+    // SAFETY: plain numbers in and out.
+    unsafe { raw::child_of(handle, index) }
+}
+
+pub(crate) fn world_transform_of(handle: i32) -> Option<[f32; 9]> {
+    crate::batch::sync();
+    let mut out = [0.0f32; 9];
+    // SAFETY: `out` is 9 writable f32, what the host writes.
+    let found = unsafe { raw::world_transform_of(handle, out.as_mut_ptr()) };
+    (found != 0).then_some(out)
+}
+
+pub(crate) fn world_axes_of(handle: i32) -> Option<[f32; 9]> {
+    crate::batch::sync();
+    let mut out = [0.0f32; 9];
+    // SAFETY: `out` is 9 writable f32, what the host writes.
+    let found = unsafe { raw::world_axes_of(handle, out.as_mut_ptr()) };
+    (found != 0).then_some(out)
+}
+
+pub(crate) fn world_place_of(handle: i32, values: &[f32; 6]) -> bool {
+    crate::batch::forget_others();
+    crate::batch::sync();
+    // SAFETY: `values` is 6 readable f32, exactly what the host reads.
+    unsafe { raw::world_place_of(handle, values.as_ptr()) != 0 }
 }
 
 pub(crate) fn transform_set_of(handle: i32, values: &[f32; 9]) {

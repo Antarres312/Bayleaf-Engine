@@ -1029,6 +1029,61 @@ pub const CATALOG: Catalog = Catalog {
             ..NodeDef::BASE
         },
         NodeDef {
+            kind: "parentOf",
+            label: "Parent",
+            category: "Object",
+            description: "The object the linked object (else the first one named in Object Name, else this object) is a child of. Found is false for an object at the top of the hierarchy.",
+            inputs: &[TARGET],
+            outputs: &[pin("parent", "Parent", PinType::Object), pin("found", "Found", Bool)],
+            settings: &[OBJECT_NAME],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "children",
+            label: "Children",
+            category: "Object",
+            description: "The children of the linked object (else the first one named in Object Name, else this object): how many it has, and the one at Index (from 0, in the hierarchy's order; none past the last).",
+            inputs: &[TARGET, INDEX],
+            outputs: &[pin("child", "Child", PinType::Object), pin("count", "Count", PinType::Int)],
+            settings: &[OBJECT_NAME],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "worldPosition",
+            label: "World Position",
+            category: "Object",
+            description: "Where the linked object (else the first one named in Object Name, else this object) is in the world, with its parents' transforms taken in.",
+            inputs: &[TARGET],
+            outputs: &[pin("position", "Position", Vec3)],
+            settings: &[OBJECT_NAME],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "worldRotation",
+            label: "World Rotation",
+            category: "Object",
+            description: "How the linked object (else the first one named in Object Name, else this object) is turned in the world, in degrees, with its parents' transforms taken in.",
+            inputs: &[TARGET],
+            outputs: &[pin("rotation", "Rotation", Vec3)],
+            settings: &[OBJECT_NAME],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
+            kind: "forward",
+            label: "Forward",
+            category: "Object",
+            description: "The way the linked object (else the first one named in Object Name, else this object) faces in the world (its -Z axis), and its right (+X) and up (+Y), each of length 1: a camera's Forward is where a ray from it goes.",
+            inputs: &[TARGET],
+            outputs: &[pin("forward", "Forward", Vec3), pin("right", "Right", Vec3), pin("up", "Up", Vec3)],
+            settings: &[OBJECT_NAME],
+            unique: false,
+            ..NodeDef::BASE
+        },
+        NodeDef {
             kind: "setPositionOf",
             label: "Set Position Of",
             category: "Actions",
@@ -4549,6 +4604,33 @@ impl Compiler<'_> {
         ))
     }
 
+    /// An output of Parent, Children, World Position, World Rotation or Forward.
+    fn hierarchy_output(&mut self, node: u32, kind: &str, pin: &str) -> Result<Val, Problem> {
+        let handle = self.target(node, Ok("(call $self_handle)"))?;
+        Ok(match kind {
+            "parentOf" => {
+                let parent = format!("(call $parent_of {handle})");
+                if pin == "found" { Val::B(format!("(i32.ne {parent} (i32.const 0))")) } else { Val::O(parent) }
+            }
+            "children" if pin == "count" => Val::I(format!("(call $child_count {handle})")),
+            "children" => {
+                let index = self.input(node, "index").and_then(|v| as_int(node, v))?;
+                Val::O(format!("(call $child_of {handle} {index})"))
+            }
+            _ => {
+                // The world transform's parts, or right, up and forward.
+                let (helper, first) = match (kind, pin) {
+                    ("worldPosition", _) => ("world_part", 0),
+                    ("worldRotation", _) => ("world_part", 3),
+                    (_, "right") => ("axis_part", 0),
+                    (_, "up") => ("axis_part", 3),
+                    _ => ("axis_part", 6),
+                };
+                Val::V([0, 1, 2].map(|i| format!("(call ${helper} {handle} (i32.const {}))", first + i)))
+            }
+        })
+    }
+
     /// An output of Animation State or Joint Position: what the last step posed.
     fn animation_output(&mut self, node: u32, kind: &str, pin: &str) -> Result<Val, Problem> {
         let handle = self.target(node, Ok("(call $self_handle)"))?;
@@ -4816,6 +4898,7 @@ impl Compiler<'_> {
                 let handle = self.target(node, Err("link or name the object to read"))?;
                 Val::V([0, 1, 2].map(|i| format!("(call $t_of {handle} (i32.const {i}))")))
             }
+            "parentOf" | "children" | "worldPosition" | "worldRotation" | "forward" => self.hierarchy_output(node, &n.kind, pin)?,
             "getComponent" | "tryGetComponent" => {
                 let component = self.component_target(n, node)?;
                 let handle = self.target(node, Ok("(call $self_handle)"))?;
@@ -5727,6 +5810,11 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "limb_target" (func $limb_target (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "limp_set" (func $limp_set (param i32 i32) (result i32)))
   (import "bayleaf" "joint_transform" (func $joint_transform (param i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "parent_of" (func $parent_of (param i32) (result i32)))
+  (import "bayleaf" "child_count" (func $child_count (param i32) (result i32)))
+  (import "bayleaf" "child_of" (func $child_of (param i32 i32) (result i32)))
+  (import "bayleaf" "world_transform_of" (func $world_transform_of (param i32 i32) (result i32)))
+  (import "bayleaf" "world_axes_of" (func $world_axes_of (param i32 i32) (result i32)))
   (import "bayleaf" "ui_set_text" (func $ui_set_text (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "ui_set_value" (func $ui_set_value (param i32 i32 i32 f64) (result i32)))
   (import "bayleaf" "ui_show" (func $ui_show (param i32 i32 i32 i32) (result i32)))
@@ -6339,6 +6427,15 @@ const PRELUDE: &str = r#"(module
   ;; Part i (0 x, 1 y, 2 z) of where the joint named by p, n of the object with handle h is.
   (func $joint_part (param $h i32) (param $p i32) (param $n i32) (param $i i32) (result f32)
     (drop (call $joint_transform (local.get $h) (local.get $p) (local.get $n) (i32.const 0)))
+    (f32.load (i32.shl (local.get $i) (i32.const 2))))
+  ;; Part i (0 to 8: position, rotation in degrees, scale) of where the object with handle h is in
+  ;; the world.
+  (func $world_part (param $h i32) (param $i i32) (result f32)
+    (drop (call $world_transform_of (local.get $h) (i32.const 0)))
+    (f32.load (i32.shl (local.get $i) (i32.const 2))))
+  ;; Part i (0 to 8: right, up, forward) of the object with handle h's directions in the world.
+  (func $axis_part (param $h i32) (param $i i32) (result f32)
+    (drop (call $world_axes_of (local.get $h) (i32.const 0)))
     (f32.load (i32.shl (local.get $i) (i32.const 2))))
   ;; Sets the position of the object with handle h.
   (func $set_position_of (param $h i32) (param $x f32) (param $y f32) (param $z f32)

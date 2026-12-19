@@ -223,7 +223,7 @@
     "label": "Inspect Object",
     "menu": "",
     "shortcut": "",
-    "params": "{id}; returns {id, parent, children, components}",
+    "params": "{id}; returns {id, parent, children, components, world: {position, rotation, scale, right, up, forward}}: world is where the object is in the world, its parents' transforms taken in (rotation in Euler degrees; right, up and forward its +X, +Y and -Z, each of length 1)",
     "prompt": "selectedObject",
     "enabled": true
   },

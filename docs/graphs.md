@@ -523,6 +523,11 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   pin's tooltip, and its name for screen readers, say so ("Not linked: works on This Object"). An
   object linked in that holds none, such as an empty object variable, stays none: Try Get
   Component's Found is then false, so a mistake shows instead of acting on this object.
+- The hierarchy and the world: **Parent** gives the object's parent (Found is false at the top),
+  **Children** how many children it has and the one at Index (from 0, in the hierarchy's order),
+  **World Position** and **World Rotation** where it is and how it is turned in the world with its
+  parents taken in, and **Forward** the way it faces (its -Z), its Right and its Up in the world,
+  each of length 1, so a camera on a turned head gives a ray's direction without any maths.
 - **Text** pins (squares) carry text; an unlinked one is typed in the node. **Text**, **Join Text**,
   **Text Length**, **Part of Text** (Start and Count in characters), **Find in Text** (the index in
   characters, -1 when missing), **Replace Text**, **Upper Case**, **Lower Case** and **Trim Text**
