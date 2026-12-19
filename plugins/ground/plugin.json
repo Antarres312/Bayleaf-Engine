@@ -20,6 +20,7 @@
         { "name": "height", "type": "number", "default": 2, "min": 0.01, "max": 1000, "hint": "Metres the highest ground stands" },
         { "name": "samples", "type": "whole", "default": 17, "min": 2, "max": 257, "hint": "Heights along each side" },
         { "name": "map", "type": "file", "files": ["heights"], "default": "", "hint": "Its height map (.heights): samples by samples heights of 16 bits, little-endian, rows along Z; flat when empty" },
+        { "name": "material", "type": "file", "files": ["bmaterial"], "default": "", "hint": "A material of the project it is drawn with (Edit opens it); its colour when empty" },
         { "name": "color", "type": "color", "default": [0.35, 0.55, 0.3, 1] }
       ]
     },

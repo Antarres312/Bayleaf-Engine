@@ -48,7 +48,13 @@ pub(crate) struct RowExtras<'a, 'b> {
     pub described: &'b [FieldDesc],
     /// The project's files, for a plugin component's file fields.
     pub files: &'b [String],
+    /// A plugin's file field of graphs (materials, visual scripts, animation states, behaviour
+    /// trees): Edit opens the chosen one in the graph editor, and its path is put here.
+    pub opened: Option<&'a mut Option<String>>,
 }
+
+/// The kinds of file the graph editor opens (`graph.open`).
+const GRAPH_KINDS: [&str; 4] = ["bmaterial", "bscript", "banim", "bbehaviour"];
 
 /// The fields of a component that differ from a variant's base. Each one's row is marked (a bar
 /// and a bold label, and "changed from the base" in its name), with Revert and Apply to Base
@@ -109,7 +115,7 @@ pub(crate) fn edit_fields<'n>(
     named: &dyn Fn(&str) -> Option<&'n [String]>,
     extras: RowExtras<'_, '_>,
 ) -> Outcome {
-    let RowExtras { mut keyed, mut link_scale, mut marks, described, files } = extras;
+    let RowExtras { mut keyed, mut link_scale, mut marks, described, files, mut opened } = extras;
     let t = theme::tokens(ui);
     let mut outcome = Outcome::default();
     ui.push_id(salt, |ui| match value {
@@ -153,7 +159,7 @@ pub(crate) fn edit_fields<'n>(
                     match described.iter().find(|d| d.name == *key) {
                         Some(desc) if desc.kind == FieldType::Numbers => return entries(ui, field, desc, label, width),
                         Some(desc) if desc.kind == FieldType::List => return edit_records(ui, field, desc, files, label, width),
-                        Some(desc) if desc.kind == FieldType::File => return pick_file(ui, field, desc, files, label, width),
+                        Some(desc) if desc.kind == FieldType::File => return pick_file(ui, field, desc, (files, opened.as_deref_mut()), label, width),
                         _ => {}
                     }
                     match field {
@@ -249,14 +255,33 @@ pub(crate) fn edit_records(ui: &mut egui::Ui, value: &mut Value, desc: &FieldDes
 }
 
 /// A plugin's file field: one of the project's files of the field's kinds (any without them),
-/// searched in a popup, or none.
-pub(crate) fn pick_file(ui: &mut egui::Ui, value: &mut Value, desc: &FieldDesc, files: &[String], label: egui::Id, width: f32) -> Outcome {
+/// searched in a popup, or none. A field of graphs only has Edit at the end of its row while a
+/// file is chosen, which puts the file in `opened`.
+pub(crate) fn pick_file(
+    ui: &mut egui::Ui,
+    value: &mut Value,
+    desc: &FieldDesc,
+    (files, opened): (&[String], Option<&mut Option<String>>),
+    label: egui::Id,
+    width: f32,
+) -> Outcome {
     let current = value.as_str().unwrap_or_default().to_owned();
-    let (response, picked) = file_combo(ui, ("plugin file", label), &current, files, |path| desc.takes_file(path), width);
-    let response = response.labelled_by(label);
-    if !desc.hint.is_empty() {
-        response.on_hover_text(&desc.hint);
-    }
+    let mut picked = None;
+    // Edit sits at the right edge and the list takes what is left, as the scene's own file rows.
+    ui.allocate_ui_with_layout(egui::vec2(width, theme::ROW_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if let Some(opened) = opened
+            && graph_edit(ui, &desc.files, &desc.name, &current)
+        {
+            *opened = Some(current.clone());
+        }
+        let width = (ui.available_width() - 1.0).max(16.0);
+        let (response, chosen) = file_combo(ui, ("plugin file", label), &current, files, |path| desc.takes_file(path), width);
+        let response = response.labelled_by(label);
+        if !desc.hint.is_empty() {
+            response.on_hover_text(&desc.hint);
+        }
+        picked = chosen;
+    });
     match picked.filter(|p| *p != current) {
         Some(path) => {
             *value = Value::String(path);
@@ -264,6 +289,18 @@ pub(crate) fn pick_file(ui: &mut egui::Ui, value: &mut Value, desc: &FieldDesc, 
         }
         None => Outcome::default(),
     }
+}
+
+/// Edit at the end of a plugin's file row whose kinds are all graphs, while a file is chosen;
+/// whether it was pressed. Laid out right to left, before the row's list.
+pub(crate) fn graph_edit(ui: &mut egui::Ui, kinds: &[String], name: &str, current: &str) -> bool {
+    if kinds.is_empty() || !kinds.iter().all(|kind| GRAPH_KINDS.contains(&kind.as_str())) || current.is_empty() {
+        return false;
+    }
+    let edit = ui.add(egui::Button::new(tl("Edit")).min_size(egui::vec2(0.0, theme::ROW_HEIGHT)));
+    let field = title_case(name).to_lowercase();
+    ui.ctx().accesskit_node_builder(edit.id, |node| node.set_label(crate::i18n::tf("Edit {field}", &[("field", &field)])));
+    edit.on_hover_text(tl("Open it in the graph editor")).clicked()
 }
 
 /// Width of the toggle that keeps Scale's proportions.

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 const MAPS: &str = "ground";
 
 /// A square of ground `size` metres across, `samples` heights a side from its map, the highest
-/// `height` metres up.
+/// `height` metres up, drawn with `material` (a `.bmaterial` of the project), or `color` without.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Patch {
@@ -28,12 +28,13 @@ pub struct Patch {
     pub height: f64,
     pub samples: u32,
     pub map: String,
+    pub material: String,
     pub color: [f32; 4],
 }
 
 impl Default for Patch {
     fn default() -> Self {
-        Self { size: 8.0, height: 2.0, samples: 17, map: String::new(), color: [0.35, 0.55, 0.3, 1.0] }
+        Self { size: 8.0, height: 2.0, samples: 17, map: String::new(), material: String::new(), color: [0.35, 0.55, 0.3, 1.0] }
     }
 }
 
@@ -120,7 +121,7 @@ fn patch_geometry(ctx: &mut Ctx<'_>, object: Object) -> Result<Geometry, String>
     let n = patch.samples;
     let last = (n - 1) as f32;
     let (size, tall) = (patch.size as f32, patch.height as f32);
-    let mut mesh = Mesh { color: patch.color, roughness: 0.9, ..Mesh::default() };
+    let mut mesh = Mesh { material: patch.material.clone(), color: patch.color, roughness: 0.9, ..Mesh::default() };
     for j in 0..n {
         for i in 0..n {
             let h = f32::from(heights[(j * n + i) as usize]) / 65535.0;

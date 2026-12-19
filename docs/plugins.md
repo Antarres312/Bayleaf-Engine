@@ -181,7 +181,11 @@ The crate is a plain library depending on `bayleaf-plugin-api`, by path to the e
 - A `file` field's `files` names the kinds of file it takes, by extension without the dot
   (`["heights"]`, `["png", "jpg"]`; manifest version 7): the Inspector picks it from the project's
   files of those kinds (a field without them offers every file), and a file of another kind is
-  refused with the reason. `plugins/ground`'s patch takes a `.heights` map.
+  refused with the reason. A field of graphs only (`bmaterial`, `bscript`, `banim`, `bbehaviour`)
+  has Edit at the end of its row, which opens the chosen one in the graph editor (in a card that
+  shows the component's fields; a field row of a card the plugin describes in `ui` has no Edit
+  yet).
+  `plugins/ground`'s patch takes a `.heights` map and a `.bmaterial` to be drawn with.
 
 **Graph nodes.** The manifest's `nodes` describe the plugin's node kinds as data, so graphs open,
 keep and edit them without its code: each has a `domain` (`material`, `script`, `animation`,
@@ -527,8 +531,9 @@ with no change in what they do still needs these, each to be added to the API fi
   does Terrain's, and an object's collider may be many upright cylinders, as scattered things'
   are (done: `Collider::Uprights`).
 - *The editor.* The Inspector shows a plugin component's fields as they are, its records and its
-  files picked from the project's files of their kinds (done: `list`, `files`); Terrain's also
-  has a material picker that opens the material, a picture for each layer and an import. Its brushes (sculpt,
+  files picked from the project's files of their kinds, a material's (or another graph's) with
+  Edit, which opens it in the graph editor (done: `list`, `files`); Terrain's also has a picture
+  for each layer and an import. Its brushes (sculpt,
   paint, scatter) have options and a drawn circle, which plugin tools already have.
 - *Games.* Prebuilt players carry Terrain as a module; a built-in plugin goes into a game only
   through a native or web build of its own, so the players would need it built in, as the editor
