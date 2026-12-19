@@ -15,8 +15,8 @@ use crate::material::CompiledMaterial;
 pub use crate::extract::item_bounds;
 pub use crate::gpu::{
     DEPTH_FORMAT, Globals, GpuMesh, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, Light2dRaw, LightRaw, MAX_SHADOW_LAYERS, MAX_SHADOW_LIGHTS,
-    OUTLINE_NORMAL_ATTRIBUTES, OUTLINE_VERTEX_ATTRIBUTES, SHADOW_FORMAT, TextureKey, VERTEX_ATTRIBUTES, indices, mesh_key, shadow_compare_in_shader,
-    shadow_map, shadow_sampler, texture_key, with_common,
+    OUTLINE_NORMAL_ATTRIBUTES, OUTLINE_VERTEX_ATTRIBUTES, OutlineBuffers, SHADOW_FORMAT, TextureKey, VERTEX_ATTRIBUTES, indices, mesh_key,
+    shadow_compare_in_shader, shadow_map, shadow_sampler, texture_key, with_common,
 };
 pub use crate::mesh::Vertex;
 pub use crate::post::SURFACE_FORMATS;
@@ -121,6 +121,21 @@ pub trait DrawPath {
 
     /// Passes before the scene pass (shadow maps), given where this path's items were placed.
     fn before_scene(&self, _queue: &wgpu::Queue, _encoder: &mut wgpu::CommandEncoder, _shared: &Shared<'_>, _placed: &[Placed<'_>]) {}
+
+    /// After the scene pass, before post-processing (in pictures that fill their shapes): passes
+    /// that read the scene's depth and draw over its colour (`target`'s
+    /// [`crate::RenderTarget::scene_color`]), such as material outlines drawn as a band round a
+    /// mask of their shapes. The scene pass's bind groups are not kept: a pass sets its own.
+    fn after_scene(
+        &self,
+        _device: &wgpu::Device,
+        _encoder: &mut wgpu::CommandEncoder,
+        _shared: &Shared<'_>,
+        _placed: &[Placed<'_>],
+        _target: &crate::RenderTarget,
+        _drawn: &mut Drawn,
+    ) {
+    }
 
     /// The scene's light group, when this path makes one.
     fn light_group(&self) -> Option<&wgpu::BindGroup> {

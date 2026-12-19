@@ -1191,6 +1191,121 @@ fn a_hard_edged_shape_gets_a_closed_outline() {
     assert!(gaps * 50 < ring.len(), "the outline closes round the cube: {gaps} of {} pixels beside it are not outline", ring.len());
 }
 
+/// A cube standing half sunk into a grey floor, seen from above at an angle, with `material`
+/// and, when `post`, a thin green post standing in front of it; the whole picture, drawn with
+/// `samples` per pixel. Written to `BAYLEAF_PICTURES` (a folder) as `name.png` when set.
+fn sunk_cube(gpu: &HeadlessGpu, material: Arc<bayleaf_render::CompiledMaterial>, post: bool, samples: u32, name: &str) -> Vec<Vec<[u8; 4]>> {
+    let mut scene = floor_scene(&[("directionalLight", json!({"color": [1, 1, 1], "intensity": 2}), [0.0; 3], [-50.0, -30.0, 0.0])]);
+    object(
+        &mut scene,
+        "mesh",
+        json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.6, "material": "m.bmaterial"}),
+        [0.0; 3],
+        [0.0, 25.0, 0.0],
+    );
+    if post {
+        let post =
+            object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [0.1, 0.8, 0.1, 1], "metallic": 0, "roughness": 0.6}), [0.0; 3], [0.0; 3]);
+        scene.set_component(post, "transform", json!({"position": [0, 0.5, 1.3], "rotation": [0, 0, 0], "scale": [0.25, 3, 0.1]})).unwrap();
+    }
+    let camera = CameraView::look_at(Vec3::new(0.0, 1.9, 2.4), Vec3::new(0.0, 0.1, 0.0), 50.0, 1.0);
+    let frame = extract_with(&scene, camera, OPTIONS, &mut Materials(Some("m.bmaterial"), material));
+    let image = gpu.render_with_samples(&frame, 96, 96, samples).unwrap();
+    if let Some(dir) = std::env::var_os("BAYLEAF_PICTURES") {
+        image.write_png(&std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
+    }
+    (0..96).map(|y| (0..96).map(|x| image.pixel(x, y).unwrap()).collect()).collect()
+}
+
+/// A blue material with a red outline of `width` round what `around` says (unset when `None`).
+fn outlined(width: f32, around: Option<&str>) -> Arc<bayleaf_render::CompiledMaterial> {
+    let mut g = Graph::empty(&CATALOG);
+    let out = g.add_node(&CATALOG, "output", [0.0, 0.0]).unwrap();
+    g.set_value(&CATALOG, out, "baseColor", json!([0.1, 0.2, 0.9])).unwrap();
+    if width > 0.0 {
+        g.set_value(&CATALOG, out, "outlineWidth", json!(width)).unwrap();
+        g.set_value(&CATALOG, out, "outlineColor", json!([1.0, 0.0, 0.0])).unwrap();
+    }
+    if let Some(around) = around {
+        g.set_value(&CATALOG, out, "outlineAround", json!(around)).unwrap();
+    }
+    Arc::new(compile(&g).unwrap())
+}
+
+/// Mostly red: the outline, or the outline over most of a pixel.
+fn is_red(p: [u8; 4]) -> bool {
+    let [r, g, b, _] = p.map(u32::from);
+    r > 120 && r > g + 100 && r > b + 100
+}
+
+fn is_blue(p: [u8; 4]) -> bool {
+    p[2] > p[0] + 40 && p[2] > p[1] + 40
+}
+
+#[test]
+fn an_outline_round_the_visible_part_closes_along_the_floor_that_cuts_the_shape() {
+    let Some(gpu) = gpu() else { return };
+    for samples in [1, 4] {
+        let plain = sunk_cube(&gpu, outlined(0.0, None), false, samples, &format!("sunk-plain-{samples}"));
+        let edges = sunk_cube(&gpu, outlined(0.1, None), false, samples, &format!("sunk-edges-{samples}"));
+        let part = sunk_cube(&gpu, outlined(0.1, Some("Visible Part")), false, samples, &format!("sunk-part-{samples}"));
+        let cube = |x: usize, y: usize| is_blue(plain[y][x]);
+        let floor = |x: usize, y: usize| plain[y][x][..3].iter().max().unwrap() - plain[y][x][..3].iter().min().unwrap() < 16;
+        // The cut: the first floor pixels below the cube's (the camera looks down at its front
+        // face, which goes into the floor along its bottom edge), past any its edge covers in part.
+        let cut: Vec<(usize, usize)> = (2..95)
+            .flat_map(|y| (1..95).map(move |x| (x, y)))
+            .filter(|&(x, y)| floor(x, y) && !floor(x, y - 1) && (cube(x, y - 1) || cube(x, y - 2)))
+            .collect();
+        assert!(cut.len() > 20, "the cube shows: {} pixels along its cut", cut.len());
+        let red = |picture: &Vec<Vec<[u8; 4]>>| cut.iter().filter(|&&(x, y)| is_red(picture[y][x])).count();
+        assert!(red(&edges) * 4 < cut.len(), "round the visible edges, the cut has no outline ({samples} samples): {} of {}", red(&edges), cut.len());
+        assert!(red(&part) * 10 > cut.len() * 9, "round the visible part, the band runs along the cut ({samples} samples): {} of {}", red(&part), cut.len());
+        // The cube's own pixels keep their colour.
+        let inner = (1..95)
+            .flat_map(|y| (1..95).map(move |x| (x, y)))
+            .filter(|&(x, y)| cube(x, y) && cube(x - 1, y) && cube(x + 1, y) && cube(x, y - 1) && cube(x, y + 1));
+        for (x, y) in inner {
+            assert!(
+                plain[y][x].iter().zip(&part[y][x]).all(|(a, b)| a.abs_diff(*b) <= 2),
+                "the cube is as it was at {x}, {y}: {:?} {:?}",
+                plain[y][x],
+                part[y][x]
+            );
+        }
+    }
+}
+
+#[test]
+fn an_outline_round_the_whole_shape_shows_over_what_stands_in_front() {
+    let Some(gpu) = gpu() else { return };
+    for samples in [1, 4] {
+        let alone = sunk_cube(&gpu, outlined(0.0, None), false, samples, &format!("post-alone-{samples}"));
+        let plain = sunk_cube(&gpu, outlined(0.0, None), true, samples, &format!("post-plain-{samples}"));
+        let part = sunk_cube(&gpu, outlined(0.1, Some("Visible Part")), true, samples, &format!("post-part-{samples}"));
+        let whole = sunk_cube(&gpu, outlined(0.1, Some("Whole Shape")), true, samples, &format!("post-whole-{samples}"));
+        let green = |p: [u8; 4]| p[1] > p[0] + 40 && p[1] > p[2] + 40;
+        let cube = |x: usize, y: usize| is_blue(alone[y][x]);
+        // The cube's top edge where the post hides it: post pixels right above where the cube shows
+        // without the post. (Its bottom edge is the cut, and the whole shape goes on below the floor.)
+        let hidden: Vec<(usize, usize)> =
+            (1..95).flat_map(|y| (1..95).map(move |x| (x, y))).filter(|&(x, y)| green(plain[y][x]) && !cube(x, y) && cube(x, y + 1)).collect();
+        assert!(hidden.len() > 3, "the post hides some of the cube's edge: {} pixels", hidden.len());
+        let red = |picture: &Vec<Vec<[u8; 4]>>| hidden.iter().filter(|&&(x, y)| is_red(picture[y][x])).count();
+        assert!(red(&part) * 2 < hidden.len(), "round the visible part, the hidden edge has no band ({samples} samples): {} of {}", red(&part), hidden.len());
+        assert!(
+            red(&whole) * 4 > hidden.len() * 3,
+            "round the whole shape, the band shows over the post ({samples} samples): {} of {}",
+            red(&whole),
+            hidden.len()
+        );
+        // Over the cube itself the post stays as it is.
+        let over: Vec<(usize, usize)> =
+            (1..95).flat_map(|y| (1..95).map(move |x| (x, y))).filter(|&(x, y)| cube(x, y) && cube(x, y - 1) && cube(x, y + 1) && green(plain[y][x])).collect();
+        assert!(over.iter().all(|&(x, y)| green(whole[y][x])), "the post in front of the cube keeps its colour");
+    }
+}
+
 #[test]
 fn post_processing_effects_each_change_the_picture_as_they_say() {
     let Some(gpu) = gpu() else { return };

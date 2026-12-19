@@ -542,3 +542,17 @@ fn vs_outline(v: VertexIn, i: InstanceIn) -> VertexOut {
 fn fs_outline(in: VertexOut) -> @location(0) vec4<f32> {
     return vec4<f32>(fogged(OUTLINE.rgb, in.world_pos), 1.0);
 }
+
+// A banded outline's mask (Outline Around: Visible Part or Whole Shape): the outline's colour, as
+// fog leaves it, and its width on screen as a share of the picture's half height (the world width
+// seen across at this point's distance), which outline_band.wgsl turns into pixels.
+@fragment
+fn fs_outline_mask(in: VertexOut) -> @location(0) vec4<f32> {
+    // The view's up, in the world (clip space's y back through the view and projection).
+    let up = normalize((globals.inv_view_proj * vec4<f32>(0.0, 1.0, 0.0, 0.0)).xyz);
+    let here = globals.view_proj * vec4<f32>(in.world_pos, 1.0);
+    let above = globals.view_proj * vec4<f32>(in.world_pos + up * OUTLINE.w, 1.0);
+    let width = abs(above.y / max(above.w, 1e-6) - here.y / max(here.w, 1e-6));
+    // A covered pixel always reads as covered, however thin its band.
+    return vec4<f32>(fogged(OUTLINE.rgb, in.world_pos), max(width, 1e-5));
+}
