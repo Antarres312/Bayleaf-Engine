@@ -284,7 +284,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Set Component Value",
             menu: "",
             shortcut: "",
-            params: "{id, component, value}",
+            params: "{id, component, value, add? = false}; with add, a component the object lacks is added first, in the same undo step",
             prompt: Prompt::SelectedObject,
             mutates: Mutates::Scene,
             enabled: always,
@@ -380,6 +380,9 @@ struct SetParams {
     id: StableId,
     component: String,
     value: Value,
+    /// Adds the component first when the object lacks it, in the same undo step.
+    #[serde(default)]
+    add: bool,
 }
 
 fn scene_new(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -1066,6 +1069,11 @@ fn object_reparent(session: &mut Session, params: &Value) -> Result<Value, Comma
 
 fn component_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: SetParams = parse(params)?;
+    // Only with `add`: without it a missing component stays an error, which catches a set aimed
+    // at the wrong object. A value that does not fit takes the added component back with it.
+    if p.add && !session.scene.has_component(p.id, &p.component) {
+        add_component(session, p.id, &p.component, &p.value)?;
+    }
     let value = crate::plugins::checked(session, &p.component, &p.value)?.unwrap_or(p.value);
     session.scene.set_component(p.id, &p.component, value)?;
     crate::prefab_cmds::note_override(&mut session.scene, p.id, &p.component);
@@ -1074,16 +1082,23 @@ fn component_set(session: &mut Session, params: &Value) -> Result<Value, Command
 
 fn component_add(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: ComponentParams = parse(params)?;
-    if let Some(module) = crate::modules::component_off(session, &p.component) {
-        return Err(CommandError::Failed(crate::modules::off_message(&format!("The component {}", p.component), module)));
-    }
-    if crate::plugins::is_plugin_component(session, &p.component) {
-        crate::plugins::add_component(session, p.id, &p.component, &Value::Null)?;
-    } else {
-        session.scene.add_component(p.id, &p.component)?;
-    }
+    add_component(session, p.id, &p.component, &Value::Null)?;
     crate::prefab_cmds::note_override(&mut session.scene, p.id, &p.component);
     Ok(json!({}))
+}
+
+/// Adds `component` to object `id`, refused when its module is off; a plugin's component starts
+/// as `value` (its defaults for null).
+fn add_component(session: &mut Session, id: StableId, component: &str, value: &Value) -> Result<(), CommandError> {
+    if let Some(module) = crate::modules::component_off(session, component) {
+        return Err(CommandError::Failed(crate::modules::off_message(&format!("The component {component}"), module)));
+    }
+    if crate::plugins::is_plugin_component(session, component) {
+        crate::plugins::add_component(session, id, component, value)?;
+    } else {
+        session.scene.add_component(id, component)?;
+    }
+    Ok(())
 }
 
 fn component_remove(session: &mut Session, params: &Value) -> Result<Value, CommandError> {

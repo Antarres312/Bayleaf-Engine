@@ -63,6 +63,11 @@ The server speaks the Model Context Protocol over stdio (JSON-RPC 2.0, one messa
 command is one tool, named with `_` for `.` (`scene_object_create`). Commands that change nothing
 are marked read-only. A failed command returns a tool result with `isError: true` and the reason.
 
+`scene.component.set` (`{id, component, value, add?}`) sets a component the object has; with
+`add: true` it adds one the object lacks first, set to `value`, in the same undo step (a value that
+does not fit adds nothing). Without `add` a missing component is an error, so a set aimed at the
+wrong object does not quietly give it a component.
+
 Merging scenes and prefabs and mending their conflicts are commands too (`merge.files`,
 `merge.conflicts`, `merge.resolve`; `docs/version-control.md`), so an agent can finish a merge.
 

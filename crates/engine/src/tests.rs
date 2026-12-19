@@ -202,6 +202,9 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"kind": "timeline", "id": 1}),
         json!({"kind": "scene", "discard": true, "force": 1}),
         json!({"force": "yes", "path": "../../outside.bscene"}),
+        // scene.component.set with add: a value that does not fit adds nothing; add that is no switch.
+        json!({"id": real, "component": "mesh", "value": {"model": "../../etc/passwd.png"}, "add": true}),
+        json!({"id": real, "component": "pointLight", "value": {}, "add": "yes"}),
         // project.files.bringIn: a path of the wrong type, and a folder for one.
         json!({"path": ["C:/\\/bayleaf-no-such-folder/x.png"]}),
         json!({"path": {"folder": "assets/imported"}}),
@@ -315,6 +318,31 @@ fn create_with_components_is_one_undo_step_and_fails_atomically() {
     // An invalid component value refuses the whole creation.
     assert!(registry.execute(&mut session, "scene.object.create", &json!({"components": {"mesh": {"model": "teapot.png"}}})).is_err());
     assert_eq!(session.scene().object_count(), 0);
+}
+
+#[test]
+fn setting_a_missing_component_with_add_adds_it_in_one_undo_step() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let id = create(&registry, &mut session, json!({"name": "Ball"}));
+    let object = bayleaf_core::StableId::parse_hex(&id).unwrap();
+    let mesh = json!({"model": "shapes/Sphere.glb", "color": [1, 0, 0, 1], "metallic": 0, "roughness": 0.5});
+    let set = |session: &mut Session, params: Value| registry.execute(session, "scene.component.set", &params);
+    assert!(set(&mut session, json!({"id": id, "component": "mesh", "value": mesh})).is_err(), "without add, a missing component is an error");
+    let steps = session.history().len();
+    set(&mut session, json!({"id": id, "component": "mesh", "value": mesh, "add": true})).unwrap();
+    assert_eq!(session.scene().component(object, "mesh").unwrap()["model"], "shapes/Sphere.glb", "added with the value");
+    assert_eq!(session.history().len(), steps + 1, "one undo step");
+    // With add, a component the object has is only set.
+    let cube = json!({"model": "shapes/Cube.glb", "color": [1, 0, 0, 1], "metallic": 0, "roughness": 0.5});
+    set(&mut session, json!({"id": id, "component": "mesh", "value": cube, "add": true})).unwrap();
+    assert_eq!(session.scene().component(object, "mesh").unwrap()["model"], "shapes/Cube.glb");
+    registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+    registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+    assert!(session.scene().component(object, "mesh").is_err(), "the undo takes the added component away");
+    // A value that does not fit adds nothing.
+    assert!(set(&mut session, json!({"id": id, "component": "mesh", "value": {"model": "teapot.png"}, "add": true})).is_err());
+    assert!(session.scene().component(object, "mesh").is_err());
 }
 
 #[test]
