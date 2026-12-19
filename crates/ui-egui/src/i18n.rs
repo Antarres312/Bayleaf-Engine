@@ -64,7 +64,9 @@ pub fn said(message: &bayleaf_engine::Message) -> String {
 pub fn failure(error: &bayleaf_engine::CommandError) -> String {
     match error {
         // The command's label comes before it where it is shown, so the reason is enough.
-        bayleaf_engine::CommandError::Said(message) | bayleaf_engine::CommandError::Disabled { reason: message, .. } => said(message),
+        bayleaf_engine::CommandError::Said(message)
+        | bayleaf_engine::CommandError::ChangedOnDisk(message)
+        | bayleaf_engine::CommandError::Disabled { reason: message, .. } => said(message),
         other => other.to_string(),
     }
 }

@@ -33,6 +33,9 @@ pub(crate) struct InterfaceView {
     draft: Option<(Vec<usize>, Element)>,
     /// The layout before each change, newest last.
     history: Vec<Layout>,
+    /// What the file held after the panel's last change: when another program changes it, Undo
+    /// would put back an old copy over its work, so the history goes.
+    written: Option<bayleaf_core::files::OnDisk>,
 }
 
 impl InterfaceView {
@@ -145,6 +148,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let loaded = crate::game_interface::loaded(&mut editor.game_interfaces, &base, &relative);
     let mut change = None;
     let mut view = std::mem::take(&mut editor.interface_view);
+    if !view.history.is_empty() && view.written.as_mut().is_some_and(|w| matches!(w.check(&path), bayleaf_core::files::Since::Changed(_))) {
+        view.history.clear();
+        view.written = None;
+        editor.status = tf("{file} changed on disk: Undo starts again from it", &[("file", &relative)]);
+    }
 
     // The file, Undo, and the screen size the preview stands for.
     ui.horizontal(|ui| {
@@ -654,6 +662,7 @@ fn apply(editor: &mut Editor, view: &mut InterfaceView, layout: &Layout, path: &
         Change::Undo => {
             let Some(previous) = view.history.pop() else { return };
             editor.dispatch("ui.layout.set", &json!({ "path": path, "layout": previous }), None);
+            view.written = bayleaf_core::files::OnDisk::read(editor.session.script_dir().join(path)).ok().map(|(_, written)| written);
             view.draft = None;
             return;
         }
@@ -713,6 +722,7 @@ fn apply(editor: &mut Editor, view: &mut InterfaceView, layout: &Layout, path: &
     };
     // A refused change leaves the layout as it was; the status bar says why.
     if let Some(done) = result {
+        view.written = bayleaf_core::files::OnDisk::read(editor.session.script_dir().join(path)).ok().map(|(_, written)| written);
         view.history.push(before);
         if view.history.len() > HISTORY {
             view.history.remove(0);
