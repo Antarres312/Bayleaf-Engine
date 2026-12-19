@@ -1517,7 +1517,7 @@ impl ScriptHost {
     /// Sends the scripts of `to` a message with the next ones delivered (after the next step, or
     /// with a message sent now), as a script's `send` does: for what the engine does after a step.
     pub fn queue(&mut self, to: StableId, name: &str, value: f32) {
-        self.messages.push(Message { to: Some(to), name: name.to_owned(), value, args: Arc::from([]), script: None, from: None });
+        self.messages.push(Message { to: Some(to), name: name.to_owned(), value, args: Arc::from([]), script: None, from: None, to_off: false });
     }
 
     /// Sends the scripts of `to` a message now (a button of the Inspector, `play.message`).
