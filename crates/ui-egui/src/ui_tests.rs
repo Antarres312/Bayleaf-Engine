@@ -665,6 +665,31 @@ fn a_renamed_node_is_found_by_its_former_label_which_is_not_shown() {
 }
 
 #[test]
+fn a_material_s_panel_declares_a_property_and_places_a_node_that_reads_it() {
+    let mut harness = graph_harness("material");
+    harness.get_by_label("Add Property").click();
+    harness.run();
+    harness.get_by_label("Color").click();
+    harness.run();
+    let declared = graph(&harness).properties.iter().map(|p| (p.name.clone(), p.ty)).collect::<Vec<_>>();
+    assert_eq!(declared, vec![("tint".to_owned(), bayleaf_engine::graph::VariableType::Color)]);
+    harness.get_by_label("Get property tint").click();
+    harness.run();
+    let placed = graph(&harness);
+    let node = placed.nodes.iter().find(|n| n.kind == "property").expect("a Property node");
+    assert_eq!(node.values.get("name"), Some(&json!("tint")));
+    assert_eq!(bayleaf_engine::render::material::property_item(node), bayleaf_engine::graph::VariableType::Color, "it reads a colour");
+    // Undo takes the node back out, then the property.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run();
+    assert!(graph(&harness).properties.is_empty(), "undone");
+}
+
+#[test]
 fn pins_link_from_the_keyboard_and_the_link_is_announced_on_both_pins() {
     let mut harness = graph_harness("material");
     harness.state_mut().dispatch("graph.node.add", &json!({ "kind": "color", "position": [0, 0] }), None);

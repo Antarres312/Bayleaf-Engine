@@ -123,7 +123,7 @@ fn type_menu(editor: &mut Editor, ui: &mut egui::Ui, name: &str, current: Variab
             }
         })
         .response;
-    let label = tf("Type of property {name}: {type}", &[("name", name), ("type", &tl(current.label()))]);
+    let label = tf("{type}, the type of property {name}", &[("name", name), ("type", &tl(current.label()))]);
     ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
 }
 
@@ -132,8 +132,9 @@ fn type_menu(editor: &mut Editor, ui: &mut egui::Ui, name: &str, current: Variab
 fn model_map_combo(ui: &mut egui::Ui, name: &str, current: Option<ModelMap>) -> Option<Value> {
     let shown = |map: Option<ModelMap>| tl(map.map_or("None", ModelMap::label)).to_owned();
     let mut chosen = None;
-    let response = egui::ComboBox::from_id_salt(("from model", name))
+    let response = craft_ui::ComboBox::from_id_salt(("from model", name))
         .width((ui.available_width() - 4.0).max(40.0))
+        .truncate()
         .selected_text(shown(current))
         .show_ui(ui, |ui| {
             for map in std::iter::once(None).chain(ModelMap::ALL.into_iter().map(Some)) {
@@ -143,7 +144,7 @@ fn model_map_combo(ui: &mut egui::Ui, name: &str, current: Option<ModelMap>) -> 
             }
         })
         .response;
-    let label = tf("{name} from the model: {map}", &[("name", name), ("map", &shown(current))]);
+    let label = tf("From model of {name}: {map}", &[("name", name), ("map", &shown(current))]);
     ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
     response.on_hover_text(tl("Take the image from the model's own material: each model, and each part of one, uses its own map"));
     chosen
