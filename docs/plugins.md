@@ -161,12 +161,22 @@ The crate is a plain library depending on `bayleaf-plugin-api`, by path to the e
   modules' components by key, read and changed).
 - Manifest version 2 added `nodes`, `importers` and `writeProjectFiles`, version 3 a tool's
   `surface`, version 4 a node kind's `upgrades` and the network's `hosts`, version 5 `claims`
-  (below); older manifests still read.
+  (below), version 6 the `list`, `pair` and `numbers` field types; older manifests still read.
 - Each component's `fields` describe its values: `type` is `number`, `whole`, `bool`, `text`,
   `choice` (with `choices`), `vector` (three numbers), `color` (four, 0 to 1), `object` (an
   object's id) or `file` (a path in the project); `min` and `max` clamp numbers. The editor shows,
   checks, saves and undoes the component from these alone, so its values must match the crate's
   type field by field.
+- Three more types hold what a terrain's components do (manifest version 6): `pair` is two
+  numbers (`ordered`: the first never more than the second, as a smallest and largest size);
+  `list` is records, each a map of the list's own `fields` (which hold no lists), with `fewest`
+  and `most` records (at most 256); `numbers` is a long list of numbers, or with `width` of
+  entries that many numbers each (`[layer, x, y, z, turn, scale]` is 6), at most `most` entries
+  and 2,000,000 numbers in all. A value outside the counts, or with an entry of the wrong width,
+  is refused with the reason, not cut; numbers are clamped to `min` and `max` as a number field's
+  are, and a record saved before a field was added reads with that field's default. The
+  Inspector edits each record's fields, with Add Record and Remove, and shows a `numbers` field
+  by its count: tools and commands change it. `plugins/spinner`'s Spin Plan has one of each.
 
 **Graph nodes.** The manifest's `nodes` describe the plugin's node kinds as data, so graphs open,
 keep and edit them without its code: each has a `domain` (`material`, `script`, `animation`,
@@ -472,9 +482,9 @@ with no change in what they do still needs these, each to be added to the API fi
   (`terrain`) turns it on. Left for the move: the Terrain and Scatter types leave `bayleaf-scene`
   for the plugin, so a scene opened without the plugin (a safe start) keeps them as written
   instead of failing to read.
-- *Fields.* Component fields have no list of records (Terrain's and Scatter's `layers`), no pair
-  of numbers (`size`, a layer's `scale` and `fade`) and no long arrays of numbers (painted
-  things, `[layer, x, y, z, turn, scale]` each).
+- *Fields* (done: `list`, `pair` and `numbers`, above). Terrain's and Scatter's `layers`, `size`, a
+  layer's `scale` and `fade` and the painted things (`[layer, x, y, z, turn, scale]` each) each
+  have a field type.
 - *Files kept until the scene is saved.* A plugin's writes go to disk at once; Terrain keeps the
   height maps a brush changed in memory, saves them with the scene (and with a prefab edit, or
   drops them with one), and its stroke's later calls only add the tiles beside it they reach to

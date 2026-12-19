@@ -2,6 +2,7 @@
 //! value never changes the width of the panel around it.
 
 use crate::i18n::tl;
+use bayleaf_engine::plugin_api::manifest::{FieldDesc, FieldType};
 use bayleaf_engine::scene::components::{MAX_PROPERTY_ITEMS, MAX_PROPERTY_TEXT, PropertyType, PropertyValue};
 use serde_json::{Number, Value};
 
@@ -41,6 +42,9 @@ pub(crate) struct RowExtras<'a, 'b> {
     pub link_scale: Option<&'a mut bool>,
     /// In a variant: the fields that differ from the base, marked in their own rows.
     pub marks: Option<&'a mut FieldMarks<'b>>,
+    /// A plugin's component: its fields as its manifest describes them, so a list of records gets
+    /// Add Record and Remove, and a long list of numbers shows how many it holds.
+    pub described: &'b [FieldDesc],
 }
 
 /// The fields of a component that differ from a variant's base. Each one's row is marked (a bar
@@ -102,7 +106,7 @@ pub(crate) fn edit_fields<'n>(
     named: &dyn Fn(&str) -> Option<&'n [String]>,
     extras: RowExtras<'_, '_>,
 ) -> Outcome {
-    let RowExtras { mut keyed, mut link_scale, mut marks } = extras;
+    let RowExtras { mut keyed, mut link_scale, mut marks, described } = extras;
     let t = theme::tokens(ui);
     let mut outcome = Outcome::default();
     ui.push_id(salt, |ui| match value {
@@ -143,6 +147,11 @@ pub(crate) fn edit_fields<'n>(
                         }
                         return outcome;
                     }
+                    match described.iter().find(|d| d.name == *key) {
+                        Some(desc) if desc.kind == FieldType::Numbers => return entries(ui, field, desc, label, width),
+                        Some(desc) if desc.kind == FieldType::List => return edit_records(ui, field, desc, label, width),
+                        _ => {}
+                    }
                     match field {
                         Value::String(current) if !choices.is_empty() => choose(ui, current, choices, key, label, width),
                         Value::String(current) if let Some(names) = named(key) => choose_named(ui, current, names, key, label, width),
@@ -169,6 +178,69 @@ pub(crate) fn edit_fields<'n>(
             outcome.merge(row(ui, t, "Value", |ui, label, width| edit(ui, other, "value", label, width)));
         }
     });
+    outcome
+}
+
+/// A plugin's long list of numbers (`numbers`): how many entries it holds, which tools and commands
+/// change, not typed one by one.
+pub(crate) fn entries(ui: &mut egui::Ui, value: &Value, desc: &FieldDesc, label: egui::Id, width: f32) -> Outcome {
+    let count = value.as_array().map_or(0, Vec::len) as u64;
+    let text = crate::i18n::tn(count, "1 entry", "{n} entries");
+    let response = ui.add_sized([width, ROW_HEIGHT], egui::Label::new(text).truncate()).labelled_by(label);
+    if !desc.hint.is_empty() {
+        response.on_hover_text(&desc.hint);
+    }
+    Outcome::default()
+}
+
+/// A plugin's list of records (`list`): each record's fields as their descriptions say, with
+/// Remove (while there are more than the fewest) and Add Record (until the most).
+pub(crate) fn edit_records(ui: &mut egui::Ui, value: &mut Value, desc: &FieldDesc, _label: egui::Id, width: f32) -> Outcome {
+    let mut outcome = Outcome::default();
+    if !value.is_array() {
+        *value = Value::Array(Vec::new());
+    }
+    let Value::Array(records) = value else { return outcome };
+    let t = theme::tokens(ui);
+    let fewest = desc.fewest.unwrap_or(0) as usize;
+    let most = desc.most_entries();
+    let mut remove = None;
+    ui.vertical(|ui| {
+        ui.set_width(width);
+        let count = records.len();
+        for (index, record) in records.iter_mut().enumerate() {
+            ui.push_id(index, |ui| {
+                let number = (index + 1).to_string();
+                egui::Frame::new().stroke(egui::Stroke::new(1.0, t.divider)).corner_radius(theme::RADIUS).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(crate::i18n::tf("Record {number}", &[("number", &number)])).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let remove_one = ui
+                                .add_enabled(count > fewest, egui::Button::new(tl("Remove")).small())
+                                .on_hover_text(crate::i18n::tf("Remove record {number}", &[("number", &number)]));
+                            if remove_one.clicked() {
+                                remove = Some(index);
+                            }
+                        });
+                    });
+                    let choices = |field: &str| desc.fields.iter().find(|f| f.name == field).filter(|f| !f.choices.is_empty()).map(|f| f.choices.as_slice());
+                    outcome.merge(edit_fields(ui, record, "record", &|_| &[], &choices, RowExtras { described: &desc.fields, ..RowExtras::default() }));
+                });
+            });
+        }
+        if records.is_empty() {
+            ui.weak(tl("No records"));
+        }
+        let add = ui.add_enabled(records.len() < most, egui::Button::new(tl("Add Record")).min_size(egui::vec2(width, ROW_HEIGHT)));
+        if add.clicked() {
+            records.push(desc.record_default());
+            outcome = Outcome { changed: true, ended: true };
+        }
+    });
+    if let Some(index) = remove {
+        records.remove(index);
+        outcome = Outcome { changed: true, ended: true };
+    }
     outcome
 }
 

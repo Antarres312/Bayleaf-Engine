@@ -9,8 +9,9 @@ use serde_json::{Map, Value};
 /// What a manifest's `format` says.
 pub const FORMAT: &str = "bayleaf.plugin";
 /// The manifest's own format version: 2 added `nodes`, `importers` and `writeProjectFiles`, 3 a
-/// tool's `surface`, 4 a node kind's `upgrades` and the network's `hosts`, 5 `claims`.
-pub const MANIFEST_VERSION: u32 = 5;
+/// tool's `surface`, 4 a node kind's `upgrades` and the network's `hosts`, 5 `claims`, 6 the
+/// `list`, `pair` and `numbers` field types.
+pub const MANIFEST_VERSION: u32 = 6;
 /// Most command prefixes a plugin may claim.
 const MAX_CLAIMED_PREFIXES: usize = 8;
 /// Most components, fields of a component and choices of a field a manifest may list.
@@ -21,6 +22,12 @@ const MAX_CHOICES: usize = 256;
 const MAX_TEXT: usize = 200;
 /// Longest text a component's text field may hold.
 pub const MAX_FIELD_TEXT: usize = 4096;
+/// Most records a `list` field holds.
+pub const MAX_RECORDS: usize = 256;
+/// Most numbers a `numbers` field holds in all (its entries times their width).
+pub const MAX_NUMBERS: usize = 2_000_000;
+/// Most numbers in one entry of a `numbers` field.
+pub const MAX_WIDTH: u32 = 16;
 
 /// A plugin's `plugin.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -194,6 +201,22 @@ pub struct FieldDesc {
     /// Said on hover and to screen readers.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hint: String,
+    /// A `list` field's records' fields (none of them a list).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<FieldDesc>,
+    /// The fewest and most records of a `list`, or entries of `numbers`; values outside are
+    /// refused, not cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fewest: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub most: Option<u32>,
+    /// The numbers in each entry of a `numbers` field: 1 (the default) for a list of numbers, more
+    /// for a list of lists that long (`[layer, x, y, z, turn, scale]` is 6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// A `pair` whose first number is never more than its second (a smallest and largest size).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ordered: bool,
 }
 
 /// The type of a field.
@@ -214,6 +237,13 @@ pub enum FieldType {
     Object,
     /// A file of the project, by its path from the project folder (empty for none).
     File,
+    /// Records, each a map of the field's own `fields` (manifest version 6).
+    List,
+    /// Two numbers (a width and a depth, a smallest and a largest size).
+    Pair,
+    /// A long list of numbers, or of entries of `width` numbers each, at most [`MAX_NUMBERS`] in
+    /// all: what tools and commands make (painted things, recorded points), shown by its count.
+    Numbers,
 }
 
 impl FieldDesc {
@@ -230,7 +260,56 @@ impl FieldDesc {
             FieldType::Choice => Value::String(self.choices.first().cloned().unwrap_or_default()),
             FieldType::Vector => serde_json::json!([0.0, 0.0, 0.0]),
             FieldType::Color => serde_json::json!([1.0, 1.0, 1.0, 1.0]),
+            FieldType::Pair => {
+                let n = self.min.unwrap_or(0.0).max(0.0).min(self.max.unwrap_or(f64::MAX));
+                serde_json::json!([n, n])
+            }
+            FieldType::Numbers => Value::Array(Vec::new()),
+            FieldType::List => Value::Array((0..self.fewest.unwrap_or(0)).map(|_| self.record_default()).collect()),
         }
+    }
+
+    /// A new record of a `list` field: each of its fields' defaults.
+    pub fn record_default(&self) -> Value {
+        Value::Object(self.fields.iter().map(|f| (f.name.clone(), f.default_value())).collect())
+    }
+
+    /// The most entries a `numbers` field holds, or records a `list` does.
+    pub fn most_entries(&self) -> usize {
+        let cap = match self.kind {
+            FieldType::List => MAX_RECORDS,
+            _ => MAX_NUMBERS / self.width.unwrap_or(1).clamp(1, MAX_WIDTH) as usize,
+        };
+        self.most.map_or(cap, |m| (m as usize).min(cap))
+    }
+
+    /// A record of a `list` field as it holds it: its fields checked, the missing ones at their
+    /// defaults (a record saved before a field was added reads with it), unknown ones refused.
+    fn check_record(&self, at: usize, value: &Value) -> Result<Value, String> {
+        let name = &self.name;
+        let given = value.as_object().ok_or_else(|| format!("{name}'s record {} takes a map of its fields, not {value}", at + 1))?;
+        if let Some(unknown) = given.keys().find(|k| !self.fields.iter().any(|f| f.name == **k)) {
+            return Err(format!("{name}'s records have no field {unknown:?}"));
+        }
+        let mut out = Map::new();
+        for field in &self.fields {
+            let value = match given.get(&field.name) {
+                Some(value) => field.check(value).map_err(|e| format!("{name}'s record {}: {e}", at + 1))?,
+                None => field.default_value(),
+            };
+            out.insert(field.name.clone(), value);
+        }
+        Ok(Value::Object(out))
+    }
+
+    /// How many entries `items` has, refused outside the field's fewest and most.
+    fn count_checked(&self, items: &[Value]) -> Result<(), String> {
+        let (fewest, most) = (self.fewest.unwrap_or(0) as usize, self.most_entries());
+        if items.len() < fewest || items.len() > most {
+            let what = if self.kind == FieldType::List { "records" } else { "entries" };
+            return Err(format!("{} takes {fewest} to {most} {what}, not {}", self.name, items.len()));
+        }
+        Ok(())
     }
 
     /// `value` as this field holds it: numbers kept within the field's range, the rest checked.
@@ -264,6 +343,34 @@ impl FieldDesc {
             FieldType::Choice => {
                 let text = value.as_str().filter(|t| self.choices.iter().any(|c| c == t));
                 Value::String(text.ok_or_else(|| format!("{name} takes one of {}, not {value}", self.choices.join(", ")))?.to_owned())
+            }
+            FieldType::List => {
+                let items = value.as_array().ok_or_else(|| format!("{name} takes a list of records, not {value}"))?;
+                self.count_checked(items)?;
+                Value::Array(items.iter().enumerate().map(|(i, item)| self.check_record(i, item)).collect::<Result<_, _>>()?)
+            }
+            FieldType::Numbers => {
+                let items = value.as_array().ok_or_else(|| format!("{name} takes a list of numbers, not a {}", kind_of(value)))?;
+                self.count_checked(items)?;
+                let width = self.width.unwrap_or(1) as usize;
+                let finite = |v: &Value| v.as_f64().filter(|n| n.is_finite()).map(clamp);
+                let entry = |(i, item): (usize, &Value)| -> Result<Value, String> {
+                    if width == 1 {
+                        return finite(item).map(Value::from).ok_or_else(|| format!("{name}'s entry {} is not a finite number", i + 1));
+                    }
+                    let parts = item.as_array().filter(|p| p.len() == width);
+                    let numbers: Option<Vec<f64>> = parts.and_then(|p| p.iter().map(finite).collect());
+                    numbers.map(Value::from).ok_or_else(|| format!("{name}'s entry {} is not {width} finite numbers", i + 1))
+                };
+                Value::Array(items.iter().enumerate().map(entry).collect::<Result<_, _>>()?)
+            }
+            FieldType::Pair => {
+                let items = value.as_array().filter(|items| items.len() == 2).ok_or_else(|| format!("{name} takes two numbers, not {value}"))?;
+                let (a, b) = (clamp(number(&items[0])?), clamp(number(&items[1])?));
+                if self.ordered && a > b {
+                    return Err(format!("{name} takes two numbers, the first no more than the second, not {value}"));
+                }
+                Value::from(vec![a, b])
             }
             FieldType::Vector | FieldType::Color => {
                 let count = if self.kind == FieldType::Vector { 3 } else { 4 };
@@ -303,6 +410,18 @@ impl ComponentDesc {
             out.insert(field.name.clone(), value);
         }
         Ok(Value::Object(out))
+    }
+}
+
+/// What kind of JSON value `value` is, for a reason that should not print a long one.
+fn kind_of(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "true or false",
+        Value::Number(_) => "number",
+        Value::String(_) => "text",
+        Value::Array(_) => "list",
+        Value::Object(_) => "map",
     }
 }
 
@@ -485,15 +604,21 @@ pub fn check_id(id: &str) -> Result<(), String> {
 }
 
 pub(crate) fn check_fields(component: &ComponentDesc) -> Result<(), String> {
-    if component.fields.len() > MAX_FIELDS {
-        return Err(format!("a component has at most {MAX_FIELDS} fields"));
+    check_field_list(&component.name, &component.fields, true)
+}
+
+/// Checks `fields` of `owner` (a component, or a list field's records, which hold no lists).
+fn check_field_list(owner: &str, fields: &[FieldDesc], lists: bool) -> Result<(), String> {
+    if fields.len() > MAX_FIELDS {
+        return Err(format!("{owner} has at most {MAX_FIELDS} fields"));
     }
-    for (i, field) in component.fields.iter().enumerate() {
-        let at = format!("{}.{}", component.name, field.name);
+    for (i, field) in fields.iter().enumerate() {
+        let at = format!("{owner}.{}", field.name);
+        check_shape(&at, field, lists)?;
         if !bayleaf_scene::registry::is_id_part(&field.name) || field.name.len() > 64 {
             return Err(format!("field name {:?} needs a lowercase letter, then letters and digits", field.name));
         }
-        if component.fields[..i].iter().any(|f| f.name == field.name) {
+        if fields[..i].iter().any(|f| f.name == field.name) {
             return Err(format!("field {at} is listed twice"));
         }
         if field.min.is_some_and(|m| !m.is_finite())
@@ -517,6 +642,36 @@ pub(crate) fn check_fields(component: &ComponentDesc) -> Result<(), String> {
                 return Err(format!("field {at}'s default is outside its range"));
             }
         }
+    }
+    Ok(())
+}
+
+/// Checks what a field of each type may say: a list's record fields, entries' counts and widths,
+/// a pair's order, each only where it means something.
+fn check_shape(at: &str, field: &FieldDesc, lists: bool) -> Result<(), String> {
+    let kind = field.kind;
+    if kind == FieldType::List && !lists {
+        return Err(format!("field {at}: a list's records hold no lists"));
+    }
+    if (kind == FieldType::List) != !field.fields.is_empty() {
+        return Err(format!("field {at}: a list field describes its records' fields, and only it does"));
+    }
+    if kind == FieldType::List {
+        check_field_list(at, &field.fields, false)?;
+    }
+    let counted = matches!(kind, FieldType::List | FieldType::Numbers);
+    if !counted && (field.fewest.is_some() || field.most.is_some()) {
+        return Err(format!("field {at}: only a list or numbers field has fewest and most"));
+    }
+    let cap = field.most_entries();
+    if field.most.is_some_and(|m| m as usize > cap) || field.fewest.is_some_and(|f| f as usize > field.most.map_or(cap, |m| m as usize)) {
+        return Err(format!("field {at}: fewest and most are at most {cap}, the fewest first"));
+    }
+    if field.width.is_some_and(|w| kind != FieldType::Numbers || !(1..=MAX_WIDTH).contains(&w)) {
+        return Err(format!("field {at}: only a numbers field has a width, 1 to {MAX_WIDTH}"));
+    }
+    if field.ordered && kind != FieldType::Pair {
+        return Err(format!("field {at}: only a pair is ordered"));
     }
     Ok(())
 }
@@ -609,6 +764,85 @@ mod tests {
             let mut m = manifest();
             m["claims"] = bad.clone();
             assert!(Manifest::parse(&m.to_string()).is_err(), "{bad}");
+        }
+    }
+
+    fn with_fields(fields: serde_json::Value) -> Result<Manifest, String> {
+        let mut m = manifest();
+        m["components"][0]["fields"] = fields;
+        Manifest::parse(&m.to_string())
+    }
+
+    fn layered() -> serde_json::Value {
+        json!([
+            {"name": "layers", "type": "list", "fewest": 1, "most": 4, "fields": [
+                {"name": "name", "type": "text", "default": "Grass"},
+                {"name": "scale", "type": "pair", "ordered": true, "min": 0, "max": 1000, "default": [0.8, 1.2]},
+                {"name": "kind", "type": "choice", "choices": ["soft", "hard"]}
+            ]},
+            {"name": "size", "type": "pair", "min": 0.01, "max": 100000, "default": [64, 64]},
+            {"name": "painted", "type": "numbers", "width": 6, "most": 1000},
+            {"name": "weights", "type": "numbers", "min": 0, "max": 1}
+        ])
+    }
+
+    #[test]
+    fn lists_of_records_pairs_and_long_lists_of_numbers_are_checked_and_filled() {
+        let m = with_fields(layered()).unwrap();
+        let c = m.component("test.thing.spin").unwrap();
+        let fresh = c.default_value();
+        assert_eq!(fresh["layers"], json!([{"name": "Grass", "scale": [0.8, 1.2], "kind": "soft"}]), "the fewest records, each at its defaults");
+        assert_eq!((&fresh["size"], &fresh["painted"]), (&json!([64.0, 64.0]), &json!([])));
+        // A record saved before a field was added reads with that field's default.
+        let old = c.check(&json!({"layers": [{"name": "Rock"}]})).unwrap();
+        assert_eq!(old["layers"][0], json!({"name": "Rock", "scale": [0.8, 1.2], "kind": "soft"}));
+        let kept = c.check(&json!({"size": [0, 5e9], "weights": [-1, 0.5, 2], "painted": [[0, 1, 2, 3, 4, 5]]})).unwrap();
+        assert_eq!((&kept["size"], &kept["weights"]), (&json!([0.01, 100000.0]), &json!([0.0, 0.5, 1.0])), "numbers kept within the range");
+        assert_eq!(kept["painted"], json!([[0.0, 1.0, 2.0, 3.0, 4.0, 5.0]]));
+        let hostile = [
+            json!({"layers": []}),
+            json!({"layers": vec![json!({}); 5]}),
+            json!({"layers": [{"name": 3}]}),
+            json!({"layers": [{"other": 1}]}),
+            json!({"layers": [{"scale": [2, 1]}]}),
+            json!({"layers": [[1]]}),
+            json!({"layers": "Grass"}),
+            json!({"size": [1]}),
+            json!({"size": [1, "2"]}),
+            json!({"size": [1, null]}),
+            json!({"painted": [[0, 1, 2, 3, 4]]}),
+            json!({"painted": [0, 1, 2, 3, 4, 5]}),
+            json!({"painted": vec![json!([0, 0, 0, 0, 0, 1]); 1001]}),
+            json!({"painted": [[0, 1, 2, 3, 4, {"deep": [[[[1]]]]}]]}),
+            json!({"weights": [[1]]}),
+            json!({"weights": vec![json!(0.5); super::MAX_NUMBERS + 1]}),
+            json!({"weights": {"0": 1}}),
+        ];
+        for bad in hostile {
+            let why = c.check(&bad).unwrap_err();
+            assert!(why.len() < 300, "a reason stays short however long the value: {why}");
+        }
+    }
+
+    #[test]
+    fn a_field_says_only_what_its_type_takes() {
+        assert!(with_fields(layered()).is_ok());
+        for bad in [
+            json!([{"name": "a", "type": "list"}]),
+            json!([{"name": "a", "type": "list", "fields": [{"name": "b", "type": "list", "fields": [{"name": "c", "type": "bool"}]}]}]),
+            json!([{"name": "a", "type": "number", "fields": [{"name": "c", "type": "bool"}]}]),
+            json!([{"name": "a", "type": "list", "most": 300, "fields": [{"name": "c", "type": "bool"}]}]),
+            json!([{"name": "a", "type": "list", "fewest": 3, "most": 2, "fields": [{"name": "c", "type": "bool"}]}]),
+            json!([{"name": "a", "type": "numbers", "width": 0}]),
+            json!([{"name": "a", "type": "numbers", "width": 17}]),
+            json!([{"name": "a", "type": "pair", "width": 2}]),
+            json!([{"name": "a", "type": "number", "most": 2}]),
+            json!([{"name": "a", "type": "vector", "ordered": true}]),
+            json!([{"name": "a", "type": "pair", "ordered": true, "default": [2, 1]}]),
+            json!([{"name": "a", "type": "numbers", "width": 2, "most": 1000001}]),
+            json!([{"name": "a", "type": "list", "fields": [{"name": "c", "type": "bool"}, {"name": "c", "type": "bool"}]}]),
+        ] {
+            assert!(with_fields(bad.clone()).is_err(), "{bad}");
         }
     }
 }

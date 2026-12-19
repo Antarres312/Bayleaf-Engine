@@ -141,6 +141,7 @@ pub fn draw_paths(session: &Session) -> DrawPaths {
 }
 pub use bayleaf_core::message::Message;
 pub(crate) use bayleaf_core::msg;
+pub use bayleaf_plugin_api as plugin_api;
 pub use bayleaf_scene as scene;
 pub use bayleaf_script as script;
 pub use bayleaf_script::NativeScript;

@@ -807,6 +807,9 @@ fn sent_one(session: &Session, plugin: &Loaded, keys: &[String], id: StableId, a
     let mut components = serde_json::Map::new();
     for key in keys.iter().chain(&plugin.entry.granted.components) {
         if let Ok(value) = scene.component(id, key) {
+            // Its own as its description fills them in: a field (or a record's field) saved before
+            // it was added goes with its default, so reading it is no change.
+            let value = plugin.component(key).and_then(|d| d.check(&value).ok()).unwrap_or(value);
             components.insert(key.clone(), value);
         }
     }

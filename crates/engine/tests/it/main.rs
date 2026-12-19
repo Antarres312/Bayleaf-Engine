@@ -3,6 +3,7 @@
 //! what other tests see.
 
 mod editor_build;
+mod fields;
 mod ground;
 mod shipped;
 mod web_export;

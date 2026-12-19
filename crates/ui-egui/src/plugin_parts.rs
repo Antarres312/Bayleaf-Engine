@@ -294,7 +294,12 @@ fn field_control(ui: &mut egui::Ui, desc: &Value, value: &mut Value, (salt, labe
                 None => Outcome::default(),
             }
         }
-        // Text, and three numbers (a vector), edited as the Inspector edits them.
+        kind @ ("numbers" | "list") => match serde_json::from_value::<bayleaf_engine::plugin_api::manifest::FieldDesc>(desc.clone()) {
+            Ok(field) if kind == "numbers" => value_editor::entries(ui, value, &field, label, width),
+            Ok(field) => value_editor::edit_records(ui, value, &field, label, width),
+            Err(_) => Outcome::default(),
+        },
+        // Text, and two or three numbers (a pair, a vector), edited as the Inspector edits them.
         _ => value_editor::edit(ui, value, salt, label, width),
     }
 }

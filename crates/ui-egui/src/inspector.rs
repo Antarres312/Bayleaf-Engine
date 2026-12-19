@@ -366,6 +366,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     keyed: recorded_part.map(|_| &mut keyed),
                     link_scale: link,
                     marks: (!changed_fields.is_empty()).then_some(&mut marks),
+                    described: plugin.map_or(&[], |p| p.fields.as_slice()),
                 };
                 let outcome = value_editor::edit_fields(ui, &mut edited, kind.name, &|field| kind.options(field), &named, extras);
                 if let Some(asked) = field_asks(ui, marks, (id, kind.name)) {
@@ -479,7 +480,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 }
                 let mut edited = plugin.value.clone();
                 let named = |field: &str| plugin.choices.iter().find(|(f, _)| f == field).map(|(_, c)| c.as_slice());
-                let outcome = value_editor::edit_fields(ui, &mut edited, plugin.key, &|_| &[], &named, value_editor::RowExtras::default());
+                let extras = value_editor::RowExtras { described: &plugin.fields, ..value_editor::RowExtras::default() };
+                let outcome = value_editor::edit_fields(ui, &mut edited, plugin.key, &|_| &[], &named, extras);
                 gesture_ended |= outcome.ended;
                 if outcome.changed {
                     pending = Some(Pending::Set { component: plugin.key, value: edited });
@@ -907,6 +909,8 @@ struct PluginCard {
     off: Option<String>,
     value: Value,
     choices: Vec<(String, Vec<String>)>,
+    /// Its fields as its manifest describes them.
+    fields: Vec<bayleaf_engine::plugin_api::manifest::FieldDesc>,
 }
 
 fn plugin_cards(session: &bayleaf_engine::Session, components: &[(&'static str, Value)]) -> Vec<PluginCard> {
@@ -919,10 +923,12 @@ fn plugin_cards(session: &bayleaf_engine::Session, components: &[(&'static str, 
                 key,
                 label: desc.map_or_else(|| (*key).to_owned(), |d| d.label.clone()),
                 off: bayleaf_engine::plugins::component_off(session, key),
-                value: value.clone(),
+                // Filled in as its description says: a field saved before it was added shows its default.
+                value: desc.and_then(|d| d.check(value).ok()).unwrap_or_else(|| value.clone()),
                 choices: desc
                     .map(|d| d.fields.iter().filter(|f| !f.choices.is_empty()).map(|f| (f.name.clone(), f.choices.clone())).collect())
                     .unwrap_or_default(),
+                fields: desc.map(|d| d.fields.clone()).unwrap_or_default(),
             }
         })
         .collect()

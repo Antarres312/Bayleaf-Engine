@@ -1,12 +1,12 @@
 {
   "format": "bayleaf.plugin",
-  "manifest": 4,
+  "manifest": 6,
   "id": "example.spinner",
   "name": "Spinner",
   "version": "0.1.0",
   "description": "Turns objects about an axis at a speed, and counts how far they turned.",
   "author": "Bayleaf Engine contributors",
-  "api": ["0.1"],
+  "api": ["0.1.4"],
   "editor": "wasm",
   "reach": { "projectFiles": true, "writeProjectFiles": true, "network": true },
   "components": [
@@ -19,6 +19,21 @@
         { "name": "speed", "type": "number", "default": 90, "min": -1440, "max": 1440, "hint": "Degrees a second; below 0 turns the other way" },
         { "name": "axis", "type": "choice", "choices": ["x", "y", "z"], "default": "y", "hint": "The axis it turns about" },
         { "name": "turned", "type": "number", "default": 0, "min": 0, "hint": "Degrees turned since play started" }
+      ]
+    },
+    {
+      "name": "plan",
+      "label": "Spin Plan",
+      "menu": "Motion/Spin Plan",
+      "description": "Speeds a Spin changes to over time, the range it keeps to, and the points its object passed.",
+      "fields": [
+        { "name": "steps", "type": "list", "most": 8, "hint": "Each change of speed, from its time on", "fields": [
+          { "name": "after", "type": "number", "default": 1, "min": 0, "max": 3600, "hint": "Seconds into play" },
+          { "name": "speed", "type": "number", "default": 90, "min": -1440, "max": 1440, "hint": "Degrees a second" },
+          { "name": "axis", "type": "choice", "choices": ["x", "y", "z"], "default": "y", "hint": "The axis it turns about" }
+        ] },
+        { "name": "limits", "type": "pair", "ordered": true, "default": [-720, 720], "min": -1440, "max": 1440, "hint": "The slowest and fastest speed, in degrees a second" },
+        { "name": "trail", "type": "numbers", "width": 3, "most": 100000, "hint": "Points its object passed, each x, y and z (Trace Spin Path adds one)" }
       ]
     }
   ],
