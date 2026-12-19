@@ -70,6 +70,154 @@ fn shown_label(shown: Shown) -> &'static str {
     }
 }
 
+/// How a box lays its children: in one line, wrapping onto more lines, or in a grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Arrangement {
+    OneLine,
+    Wrapping,
+    Grid,
+}
+
+impl Arrangement {
+    const ALL: [Arrangement; 3] = [Arrangement::OneLine, Arrangement::Wrapping, Arrangement::Grid];
+
+    fn label(self) -> &'static str {
+        match self {
+            Arrangement::OneLine => "In One Line",
+            Arrangement::Wrapping => "Wrapping",
+            Arrangement::Grid => "In a Grid",
+        }
+    }
+
+    /// What an element's own style says.
+    fn of(style: &std::collections::BTreeMap<String, String>) -> Self {
+        if style.get("columns").is_some_and(|c| c.trim().parse::<u16>().is_ok_and(|n| n > 0)) {
+            Arrangement::Grid
+        } else if style.get("wrap").is_some_and(|w| w.trim() == "true") {
+            Arrangement::Wrapping
+        } else {
+            Arrangement::OneLine
+        }
+    }
+
+    /// Writes it into an element's own style.
+    fn set(self, style: &mut std::collections::BTreeMap<String, String>) {
+        style.remove("wrap");
+        style.remove("columns");
+        match self {
+            Arrangement::OneLine => {}
+            Arrangement::Wrapping => {
+                style.insert("wrap".to_owned(), "true".to_owned());
+            }
+            Arrangement::Grid => {
+                style.insert("columns".to_owned(), "4".to_owned());
+            }
+        }
+    }
+}
+
+/// Where an overlay sits in its parent: its `anchor` value and how the panel says it.
+const ANCHORS: [(&str, &str); 9] = [
+    ("topLeft", "Top Left"),
+    ("top", "Top"),
+    ("topRight", "Top Right"),
+    ("left", "Left"),
+    ("center", "Middle"),
+    ("right", "Right"),
+    ("bottomLeft", "Bottom Left"),
+    ("bottom", "Bottom"),
+    ("bottomRight", "Bottom Right"),
+];
+
+/// The Arrangement section: how a box lays its children (one line, wrapping, a grid of so many
+/// columns), and whether an element lies in its parent's flow or over it, and where. Each writes
+/// the style properties it stands for; true once a change is finished.
+fn arrangement_fields(ui: &mut egui::Ui, t: &theme::Tokens, draft: &mut Element, is_root: bool) -> bool {
+    let mut done = false;
+    if draft.kind.holds_children() {
+        let now = Arrangement::of(&draft.style);
+        crate::value_editor::row(ui, t, "Children", |ui, label, width| {
+            let mut pick = now;
+            craft_ui::ComboBox::from_id_salt("interface arrangement")
+                .width(width)
+                .selected_text(tl(pick.label()))
+                .show_ui(ui, |ui| {
+                    for a in Arrangement::ALL {
+                        ui.selectable_value(&mut pick, a, tl(a.label()));
+                    }
+                })
+                .response
+                .on_hover_text(tl("How it lays out what it holds: in one line, going on to the next line when one is full, or in a grid of columns"))
+                .labelled_by(label);
+            if pick != now {
+                pick.set(&mut draft.style);
+                done = true;
+            }
+        });
+        if now == Arrangement::Grid {
+            crate::value_editor::row(ui, t, "Columns", |ui, label, _| {
+                let mut columns: u16 = draft.style.get("columns").and_then(|c| c.trim().parse().ok()).unwrap_or(1);
+                let r = ui.add(egui::DragValue::new(&mut columns).range(1..=bayleaf_interface::MAX_COLUMNS)).wrap_drag().labelled_by(label);
+                if r.changed() {
+                    draft.style.insert("columns".to_owned(), columns.to_string());
+                }
+                done |= r.lost_focus() || r.drag_stopped() || (r.changed() && !r.dragged() && !r.has_focus());
+            });
+        }
+    }
+    if !is_root {
+        let over = draft.style.get("position").is_some_and(|p| p.trim() == "overlay");
+        crate::value_editor::row(ui, t, "Position", |ui, label, width| {
+            let mut pick = over;
+            let say = |over: bool| tl(if over { "Over the Parent" } else { "In the Flow" });
+            craft_ui::ComboBox::from_id_salt("interface position")
+                .width(width)
+                .selected_text(say(pick))
+                .show_ui(ui, |ui| {
+                    for choice in [false, true] {
+                        ui.selectable_value(&mut pick, choice, say(choice));
+                    }
+                })
+                .response
+                .on_hover_text(tl("In its parent's line with the others, or lying over the parent where its anchor puts it, drawn over the others"))
+                .labelled_by(label);
+            if pick != over {
+                if pick {
+                    draft.style.insert("position".to_owned(), "overlay".to_owned());
+                    draft.style.entry("anchor".to_owned()).or_insert_with(|| "center".to_owned());
+                } else {
+                    for property in ["position", "anchor", "offset"] {
+                        draft.style.remove(property);
+                    }
+                }
+                done = true;
+            }
+        });
+        if over {
+            crate::value_editor::row(ui, t, "Anchor", |ui, label, width| {
+                let now = draft.style.get("anchor").map_or("topLeft", |a| a.trim()).to_owned();
+                let mut pick = now.clone();
+                let say = |value: &str| tl(ANCHORS.iter().find(|(v, _)| *v == value).map_or("Top Left", |(_, l)| *l));
+                craft_ui::ComboBox::from_id_salt("interface anchor")
+                    .width(width)
+                    .selected_text(say(&pick))
+                    .show_ui(ui, |ui| {
+                        for (value, words) in ANCHORS {
+                            ui.selectable_value(&mut pick, value.to_owned(), tl(words));
+                        }
+                    })
+                    .response
+                    .labelled_by(label);
+                if pick != now {
+                    draft.style.insert("anchor".to_owned(), pick);
+                    done = true;
+                }
+            });
+        }
+    }
+    done
+}
+
 /// How a row of the tree reads: the kind, then the name or the text.
 fn row_label(element: &Element) -> String {
     let kind = tl(kind_label(element.kind));
@@ -590,6 +738,12 @@ fn element_fields(
             crate::hint::info(ui, tl("Root element"), tl("The root element fills what its size says; give it a width and height of 100% to fill the screen."));
         }
     });
+    if draft.kind.holds_children() || !is_root {
+        ui.add_space(theme::SECTION_GAP);
+        theme::headed(t, "Arrangement").show(ui, |ui| {
+            done |= arrangement_fields(ui, t, draft, is_root);
+        });
+    }
     ui.add_space(theme::SECTION_GAP);
     theme::headed(t, "Style").show(ui, |ui| {
         let mut remove = None;
@@ -618,7 +772,11 @@ fn element_fields(
                 }
             });
         }
-        crate::hint::info(ui, tl("Style values"), tl("Lengths carry their unit: 12px, 50% or auto. Colours are #rrggbb or #rrggbbaa."));
+        crate::hint::info(
+            ui,
+            tl("Style values"),
+            tl("Lengths carry their unit: 12px, 50% or auto. Colours are #rrggbb or #rrggbbaa. Offsets may be below 0 (-8px 4px); an aspect ratio is width over height, like 1 or 16/9."),
+        );
     });
     done.then(|| fields(draft))
 }

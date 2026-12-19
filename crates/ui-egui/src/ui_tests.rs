@@ -4338,6 +4338,74 @@ fn with_a_gpu_the_gamepad_moves_between_the_interface_s_buttons_and_presses_one(
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A script moves the focus to a button and hears `focused:<name>` when the player moves it on with
+/// the D-pad; the face button then presses the button the focus is on.
+#[test]
+fn with_a_gpu_a_script_focuses_an_interface_button_and_hears_where_the_d_pad_moves_the_focus() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-focus-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let editor = harness.state_mut();
+    editor.dispatch("project.new", &json!({ "path": dir }), None);
+    let layout = json!({
+        "format": "bayleaf.interface", "version": 8,
+        "root": { "kind": "panel", "style": { "width": "100%", "height": "100%", "columns": "2", "gap": "12px" }, "children": [
+            { "kind": "text", "name": "Title", "text": "Pick one" },
+            { "kind": "text", "name": "Spacer", "text": "" },
+            { "kind": "button", "name": "Play", "text": "Play" },
+            { "kind": "button", "name": "Quit", "text": "Quit" }
+        ] }
+    });
+    editor.dispatch("ui.layout.set", &json!({ "path": "menu.bui", "layout": layout }), None);
+    // On start, Play takes the focus; when Quit gets it, the title says so.
+    let script = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "message_is" (func $is (param i32 i32) (result i32)))
+            (import "bayleaf" "self_handle" (func $self (result i32)))
+            (import "bayleaf" "ui_set_text" (func $text (param i32 i32 i32 i32 i32) (result i32)))
+            (import "bayleaf" "ui_focus" (func $focus (param i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "focused:Quit")
+            (data (i32.const 120) "Title")
+            (data (i32.const 140) "On Quit")
+            (data (i32.const 160) "Play")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_start") (drop (call $focus (call $self) (i32.const 160) (i32.const 4))))
+            (func (export "bayleaf_update") (param f32))
+            (func (export "bayleaf_message") (param f32)
+              (if (call $is (i32.const 100) (i32.const 12))
+                (then (drop (call $text (call $self) (i32.const 120) (i32.const 5) (i32.const 140) (i32.const 7)))))))"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("menu.wasm"), script).unwrap();
+    let made = editor
+        .dispatch("scene.object.create", &json!({ "name": "Menu", "components": { "interface": { "layout": "menu.bui", "visible": true, "order": 0 }, "scripts": [{ "module": "menu.wasm" }] } }), None)
+        .unwrap();
+    let menu = made["id"].clone();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    harness.run_steps(4);
+    let state = |harness: &mut Harness<'static, Editor>| harness.state_mut().dispatch("play.ui.state", &json!({ "id": menu }), None).unwrap();
+    assert_eq!(state(&mut harness)["focused"], "Play", "the script moved the focus");
+    let focused = harness.query_all_by_label("Play").any(|n| n.is_focused());
+    assert!(focused, "and the drawn button has it");
+    let tap = |harness: &mut Harness<'static, Editor>, bit: u32| {
+        harness.state_mut().pad_for_tests = Some(bayleaf_engine::script::Pad { buttons: bit, ..Default::default() });
+        harness.run_steps(2);
+        harness.state_mut().pad_for_tests = Some(bayleaf_engine::script::Pad::default());
+        harness.run_steps(2);
+    };
+    // Right, from Play to Quit beside it in the grid.
+    tap(&mut harness, 1 << 15);
+    let now = state(&mut harness);
+    assert_eq!(now["focused"], "Quit", "{now}");
+    let title = now["elements"].as_array().unwrap().iter().find(|e| e["name"] == "Title").unwrap()["text"].clone();
+    assert_eq!(title, "On Quit", "the script heard focused:Quit");
+    harness.state_mut().pad_for_tests = None;
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    harness.run_steps(2);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn a_style_file_is_edited_rule_by_rule_in_the_inspector() {
     let mut harness = harness();
@@ -8394,6 +8462,42 @@ fn the_interface_panel_adds_on_screen_controls_and_says_when_they_show() {
     harness.get_by_label("Always").click();
     harness.run_steps(2);
     assert_eq!(read().root.children[2].shown, bayleaf_interface::Shown::Always);
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_interface_panel_lays_children_in_a_grid_and_puts_an_element_over_its_parent() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-interface-arrange-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    harness.state_mut().dispatch("asset.create", &json!({ "kind": "interface", "folder": "", "name": "bag" }), None);
+    let file = dir.join("bag.bui");
+    harness.state_mut().open_interface(&file);
+    harness.run_steps(2);
+    let read = || bayleaf_interface::Layout::load(&file).unwrap();
+    // The root is picked: its children go in a grid.
+    harness.get_by_label("Children").click();
+    harness.run();
+    harness.get_by_label("In a Grid").click();
+    harness.run_steps(2);
+    assert_eq!(read().root.style.get("columns").map(String::as_str), Some("4"), "{}", harness.state().status);
+    assert_eq!(read().version, bayleaf_interface::VERSION, "a grid is written as the version that has them");
+    assert!(harness.query_by_label("Columns").is_some(), "a grid says how many columns");
+    // The Start button lies over the root instead, anchored at the bottom right.
+    harness.get_by_label("Button: Start").click();
+    harness.run_steps(2);
+    harness.get_by_label("Position").click();
+    harness.run();
+    harness.get_by_label("Over the Parent").click();
+    harness.run_steps(2);
+    assert_eq!(read().root.children[1].style.get("position").map(String::as_str), Some("overlay"), "{}", harness.state().status);
+    harness.get_by_label("Anchor").click();
+    harness.run();
+    harness.get_by_label("Bottom Right").click();
+    harness.run_steps(2);
+    assert_eq!(read().root.children[1].style.get("anchor").map(String::as_str), Some("bottomRight"));
     harness.check_accessibility();
     std::fs::remove_dir_all(&dir).ok();
 }
