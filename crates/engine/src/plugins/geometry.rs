@@ -35,6 +35,8 @@ pub enum Shape {
     Heights { heights: Arc<Vec<f32>>, samples: u32, size: [f32; 3], holes: Vec<[u32; 2]> },
     /// Triangles, made into a collider surface.
     Triangles(Arc<ColliderMesh>),
+    /// Upright cylinders, many for the object.
+    Uprights(Arc<Vec<bayleaf_plugin_api::geometry::Upright>>),
 }
 
 /// What one object's plugin component made.
@@ -214,6 +216,7 @@ fn keep(plugin: &str, value: Value, id: StableId, key: &str, geometry: &Geometry
                 None
             }
         },
+        Some(Collider::Uprights(things)) => Some(Shape::Uprights(Arc::new(things.clone()))),
         None => None,
     };
     let mesh = geometry.mesh.as_ref().filter(|m| !m.indices.is_empty()).map(|m| Arc::new(given(m, id, key)));
@@ -312,6 +315,7 @@ pub(crate) fn list(session: &mut Session, params: &Value) -> Result<Value, Comma
                     json!({"kind": "heights", "samples": samples, "size": size, "holes": holes.len(), "lowest": low, "highest": high})
                 }
                 Shape::Triangles(mesh) => json!({"kind": "triangles", "triangles": mesh.triangles.len(), "min": mesh.min, "max": mesh.max}),
+                Shape::Uprights(things) => json!({"kind": "uprights", "uprights": things.len()}),
             });
             json!({
                 "object": id, "name": session.scene.name(id), "plugin": built.plugin, "component": key,

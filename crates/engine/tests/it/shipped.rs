@@ -1,6 +1,6 @@
 //! A plugin the engine ships as one of its modules (docs/plugins.md, "Terrain on the API"): it keeps
 //! the component keys and command ids it had as a module, and the project's modules turn it on.
-//! `plugins/ground` stands in for such a module here, its manifest claiming `patch`, `marker` and
+//! `plugins/ground` stands in for such a module here, its manifest claiming `patch`, `marker`, `posts` and
 //! the `ground` command prefix for the Terrain module; isolated, or from a project's folder, the
 //! same claims are refused.
 
@@ -39,7 +39,7 @@ fn message(result: Result<Value, bayleaf_engine::CommandError>) -> String {
 #[test]
 fn a_shipped_plugin_keeps_its_module_keys_and_command_ids_and_the_projects_modules_turn_it_on() {
     let _turn = one_at_a_time();
-    let manifest = claiming(json!({"module": "terrain", "components": ["patch", "marker"], "commands": ["ground"]}));
+    let manifest = claiming(json!({"module": "terrain", "components": ["patch", "marker", "posts"], "commands": ["ground"]}));
 
     // Built in but not named by the engine, or claiming more than it names: refused, saying why.
     let refused = register(&manifest).unwrap_err();
@@ -48,7 +48,7 @@ fn a_shipped_plugin_keeps_its_module_keys_and_command_ids_and_the_projects_modul
     builtin::name_shipped(Shipped { id: "example.ground".to_owned(), claims: narrow }).unwrap();
     assert!(register(&manifest).unwrap_err().contains("more than the engine allows"));
     assert!(builtin::name_shipped(Shipped { id: "example.ground".to_owned(), claims: Claims { module: "nothing".to_owned(), ..Claims::default() } }).is_err());
-    let full = Claims { module: "terrain".to_owned(), components: names(&["patch", "marker"]), commands: names(&["ground", "scene"]) };
+    let full = Claims { module: "terrain".to_owned(), components: names(&["patch", "marker", "posts"]), commands: names(&["ground", "scene"]) };
     builtin::name_shipped(Shipped { id: "example.ground".to_owned(), claims: full }).unwrap();
     // Never a key or command prefix the engine has already.
     let taken = claiming(json!({"module": "terrain", "commands": ["scene"]}));
@@ -75,7 +75,7 @@ fn a_shipped_plugin_keeps_its_module_keys_and_command_ids_and_the_projects_modul
     let ground = listed["plugins"].as_array().unwrap().iter().find(|p| p["id"] == "example.ground").cloned().unwrap();
     assert_eq!(ground["running"], true, "{ground}");
     let keys: Vec<&str> = ground["components"].as_array().unwrap().iter().filter_map(|c| c["key"].as_str()).collect();
-    assert_eq!(keys, ["patch", "marker"]);
+    assert_eq!(keys, ["patch", "marker", "posts"]);
     let ids: Vec<&str> = ground["commands"].as_array().unwrap().iter().filter_map(|c| c["id"].as_str()).collect();
     assert!(ids.contains(&"ground.make") && ids.contains(&"ground.plant"), "{ids:?}");
     assert!(registry.list(&session).iter().any(|c| c.id == "ground.sample"), "listed as the engine's commands are");

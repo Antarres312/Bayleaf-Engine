@@ -681,10 +681,11 @@ fn build_physics(session: &Session, models: ColliderModels) -> Option<bayleaf_ph
     };
     let tile_sets = if worlds.two { crate::tile_cmds::tile_sets(session) } else { Default::default() };
     let layers = bayleaf_physics::LayerTable::new(project.layers.meets());
-    let (mut heightfields, uprights) = grounds(session, worlds.three);
+    let (mut heightfields, mut uprights) = grounds(session, worlds.three);
     let mut surfaces = surfaces(session, worlds.three);
     if worlds.three {
-        plugin_colliders(session, &mut heightfields, &mut surfaces);
+        let left = bayleaf_physics::MAX_UPRIGHTS.saturating_sub(uprights.values().map(|u| u.len()).sum());
+        plugin_colliders(session, None, left, (&mut heightfields, &mut surfaces, &mut uprights));
     }
     let extras = bayleaf_physics::Extras { tile_sets, layers, models, heightfields, uprights, surfaces };
     (settings.enabled && (worlds.three || worlds.two))
@@ -754,13 +755,12 @@ pub(crate) fn add_grounds(session: &mut Session, roots: &[bayleaf_core::StableId
 #[cfg(any(feature = "physics", feature = "physics2d"))]
 fn add_plugin_colliders(session: &mut Session, under: &[bayleaf_core::StableId]) {
     crate::plugins::geometry::follow(session);
-    let (mut fields, mut surfaces) = (bayleaf_physics::HeightFields::default(), bayleaf_physics::Surfaces::default());
-    plugin_colliders(session, &mut fields, &mut surfaces);
-    fields.retain(|id, _| under.contains(id));
-    surfaces.retain(|id, _| under.contains(id));
+    let (mut fields, mut surfaces, mut uprights) = Default::default();
+    let left = session.play.as_ref().and_then(|p| p.physics.as_ref()).map_or(0, |p| p.uprights_left());
+    plugin_colliders(session, Some(under), left, (&mut fields, &mut surfaces, &mut uprights));
     if let Some(physics) = session.play.as_mut().and_then(|p| p.physics.as_mut()) {
-        if !fields.is_empty() {
-            physics.add_grounds(fields, bayleaf_physics::Uprights::default());
+        if !(fields.is_empty() && uprights.is_empty()) {
+            physics.add_grounds(fields, uprights);
         }
         if !surfaces.is_empty() {
             physics.add_surfaces(surfaces);
@@ -793,12 +793,21 @@ fn add_terrain_grounds(session: &mut Session, under: &[bayleaf_core::StableId]) 
     }
 }
 
-/// The colliders plugins made for objects from their data (`plugins::geometry`): height fields
-/// and triangles, each fixed, in place of the object's own Collider.
+/// What physics takes besides the scene's own colliders: ground, surfaces and upright colliders.
 #[cfg(any(feature = "physics", feature = "physics2d"))]
-fn plugin_colliders(session: &Session, heightfields: &mut bayleaf_physics::HeightFields, surfaces: &mut bayleaf_physics::Surfaces) {
+type Taken<'a> = (&'a mut bayleaf_physics::HeightFields, &'a mut bayleaf_physics::Surfaces, &'a mut bayleaf_physics::Uprights);
+
+/// The colliders plugins made for objects from their data (`plugins::geometry`), for the objects
+/// `only` (every one without it): height fields and triangles, each fixed, in place of the
+/// object's own Collider, and upright cylinders, at most `left` of them in all (the world's limit,
+/// [`bayleaf_physics::MAX_UPRIGHTS`], less those it has); an object past it has none.
+#[cfg(any(feature = "physics", feature = "physics2d"))]
+fn plugin_colliders(session: &Session, only: Option<&[bayleaf_core::StableId]>, mut left: usize, (heightfields, surfaces, uprights): Taken<'_>) {
     use crate::plugins::geometry::Shape;
     for (id, _, built) in session.plugins().geometry().all() {
+        if only.is_some_and(|only| !only.contains(&id)) {
+            continue;
+        }
         match &built.collider {
             Some(Shape::Heights { heights, samples, size, holes }) => {
                 let field = bayleaf_physics::HeightField { heights: heights.to_vec(), samples: *samples, size: *size, holes: holes.clone() };
@@ -807,7 +816,12 @@ fn plugin_colliders(session: &Session, heightfields: &mut bayleaf_physics::Heigh
             Some(Shape::Triangles(mesh)) => {
                 surfaces.insert(id, std::sync::Arc::clone(mesh));
             }
-            None => {}
+            Some(Shape::Uprights(things)) if things.len() <= left && !uprights.contains_key(&id) => {
+                left -= things.len();
+                let things = things.iter().map(|t| bayleaf_physics::Upright { foot: t.foot, radius: t.radius, height: t.height }).collect();
+                uprights.insert(id, std::sync::Arc::new(things));
+            }
+            Some(Shape::Uprights(_)) | None => {}
         }
     }
 }

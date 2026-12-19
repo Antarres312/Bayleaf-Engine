@@ -4,9 +4,9 @@
   "id": "example.ground",
   "name": "Ground Patch",
   "version": "0.1.0",
-  "description": "Patches of ground shaped by a height map file: drawn and collided with, raised with a brush (or sculpted, the maps kept until the scene is saved), with markers planted on them.",
+  "description": "Patches of ground shaped by a height map file: drawn and collided with, raised with a brush (or sculpted, the maps kept until the scene is saved), with markers and posts planted on them.",
   "author": "Bayleaf Engine contributors",
-  "api": ["0.1.5"],
+  "api": ["0.1.7"],
   "editor": "wasm",
   "reach": { "projectFiles": true, "writeProjectFiles": true },
   "components": [
@@ -31,6 +31,17 @@
       "fields": [
         { "name": "patch", "type": "object", "default": "", "hint": "The patch it was planted on" },
         { "name": "size", "type": "number", "default": 0.5, "min": 0.05, "max": 10, "hint": "Metres across and tall" }
+      ]
+    },
+    {
+      "name": "posts",
+      "label": "Ground Posts",
+      "menu": "Environment/Ground Posts",
+      "description": "Square posts standing on a Ground Patch's ground, many on one object; each collides as an upright cylinder.",
+      "fields": [
+        { "name": "feet", "type": "numbers", "width": 3, "most": 50000, "hint": "Where each post stands, x, y and z in its object's space (Plant Posts adds them)" },
+        { "name": "radius", "type": "number", "default": 0.2, "min": 0.01, "max": 10, "hint": "Metres from each post's middle to its side" },
+        { "name": "height", "type": "number", "default": 2, "min": 0.01, "max": 100, "hint": "Metres each post stands" }
       ]
     }
   ],

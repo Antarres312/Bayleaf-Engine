@@ -1,6 +1,7 @@
 //! Colliders a plugin makes for objects that join the scene while it plays (a scene added with
 //! `play.scene.load`, as a streamed area's tiles are), through commands only, isolated and built
-//! in: `plugins/ground`'s patches and markers collide as those there at the start do.
+//! in: `plugins/ground`'s patches, markers and posts (upright colliders, many on one object)
+//! collide as those there at the start do.
 
 use std::path::{Path, PathBuf};
 
@@ -19,8 +20,17 @@ fn met(registry: &CommandRegistry, session: &mut Session, x: f64, z: f64) -> Val
     hit["name"].clone()
 }
 
+/// What a ray along X at a post's middle meets: its name, or null.
+fn across(registry: &CommandRegistry, session: &mut Session) -> Value {
+    let hit = run(registry, session, "physics.raycast", json!({"origin": [-1.0, 1.0, -2.0], "direction": [1.0, 0.0, 0.0], "distance": 5.0}));
+    hit["name"].clone()
+}
+
 fn phase(registry: &CommandRegistry, session: &mut Session, main: &Path, mode: &str) -> Value {
     run(registry, session, "project.plugin.set", json!({"id": "example.ground", "mode": mode, "trust": true}));
+    // The posts collide in the scene as it is, as in a play that starts with them.
+    run(registry, session, "scene.open", json!({"path": main.with_file_name("area.bscene")}));
+    assert_eq!(across(registry, session), json!("Joined"), "{mode}: the posts collide");
     run(registry, session, "scene.open", json!({"path": main}));
     run(registry, session, "play.start", json!({}));
     assert_eq!(met(registry, session, 0.5, 0.5), Value::Null, "{mode}: nothing there before the area joins");
@@ -29,6 +39,7 @@ fn phase(registry: &CommandRegistry, session: &mut Session, main: &Path, mode: &
     let ground = met(registry, session, 0.5, 0.5);
     let marker = met(registry, session, 0.0, 0.0);
     assert_eq!((&ground, &marker), (&json!("Joined"), &json!("Marker 2")), "{mode}: the patch and a marker collide once they joined: {loaded}");
+    assert_eq!(across(registry, session), json!("Joined"), "{mode}: and the posts");
     run(registry, session, "play.stop", json!({}));
     json!([ground, marker])
 }
@@ -52,6 +63,8 @@ fn a_plugins_colliders_reach_physics_for_objects_that_join_during_play_isolated_
     run(&registry, &mut session, "example.ground.make", json!({"name": "Joined", "size": 8, "samples": 17}));
     let joined = object(&session, "Joined");
     run(&registry, &mut session, "example.ground.plant", json!({"id": joined.to_hex(), "count": 3}));
+    let posts = run(&registry, &mut session, "example.ground.post", json!({"id": joined.to_hex(), "points": [[2, -2], [-3, 3]], "radius": 0.5}));
+    assert_eq!(posts["posts"], 2, "{posts}");
     run(&registry, &mut session, "scene.saveAs", json!({"path": project.join("scenes").join("area.bscene")}));
 
     let isolated = phase(&registry, &mut session, &main, "isolated");

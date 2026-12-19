@@ -335,16 +335,22 @@ project, `color`, `metallic`, `roughness`), which the Scene view, the Game view,
 games draw as they draw models (the render extract takes it through its asset source, so it stays
 apart from the GPU), and a `geometry::Collider`, which physics (the 3D Physics module) uses in place
 of the object's own Collider as a fixed body: `Heights` (a grid of `samples` by `samples` heights,
-0 to 1, rows along Z, centred on the object, `size` across, tall and deep, with `holes` by cell) or
-`Triangles`. The engine checks what it gives (counts, indices in range, finite numbers; at most
-524,288 vertices and 1,025 samples a side) and asks again only when the component's value changes,
+0 to 1, rows along Z, centred on the object, `size` across, tall and deep, with `holes` by cell),
+`Triangles`, or `Uprights` (API 0.1.7): upright cylinders, each standing on its `foot` in the
+object's space, `radius` wide and `height` tall, many for one object (the trunks and stones a
+terrain scatters); an object may have them from one of its plugin components and ground from
+another. A playing world takes 50,000 upright colliders in all, Terrains' scattered things first;
+an object whose uprights do not fit in what is left has none. The engine checks what it gives
+(counts, indices in range, finite numbers; at most 524,288 vertices, 1,025 samples a side and
+50,000 uprights) and asks again only when the component's value changes,
 the plugin is loaded again, or a call asks with `ctx.rebuild(object)` (after writing the files the
 geometry is made from). It asks after each command and step of play, the same way isolated and built
 in; making geometry may change nothing. A collider made for an object that joins the scene while
 it plays (a scene added with `play.scene.load`, a streamed area's tiles) is used from the next step,
 as those there at the start are; one made again during play for an object already there is used
 from the next play. Navigation bakes the ground of plugins' colliders too (`navigation.bake`, and
-an area baked for play or a path), height fields and triangles alike.
+an area baked for play or a path), height fields, triangles and uprights alike.
+`plugins/ground`'s Ground Posts (Plant Posts, `example.ground.post`) stand on a patch as uprights.
 `plugin.geometry {id?}` lists what was made for each object and why not, where it was not.
 
 **Where the pointer meets the surface.** A tool with `"surface": true` gets a `surface` in its
@@ -518,8 +524,8 @@ with no change in what they do still needs these, each to be added to the API fi
   of their own models with far cards (`terrain/src/card.rs`), none of which a given mesh can do.
 - *Physics and navigation.* Colliders for objects that join the scene during play (a streamed
   tile) reach the running physics world, and navigation bakes plugins' colliders as ground, as it
-  does Terrain's (done). The upright colliders of scattered things are many per object, which a
-  plugin's one collider an object is not.
+  does Terrain's, and an object's collider may be many upright cylinders, as scattered things'
+  are (done: `Collider::Uprights`).
 - *The editor.* The Inspector shows a plugin component's fields as they are, its records and its
   files picked from the project's files of their kinds (done: `list`, `files`); Terrain's also
   has a material picker that opens the material, a picture for each layer and an import. Its brushes (sculpt,

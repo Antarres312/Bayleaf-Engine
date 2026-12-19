@@ -5,12 +5,13 @@
 //! map; Make Ground Patch, Plant Markers and Clear Markers make and take away objects (each one undo
 //! step); a Patch Marker is a small pyramid with a mesh and a triangle collider. Sculpt Ground
 //! raises every patch a stroke reaches and keeps their maps in memory until the scene is saved,
-//! as a terrain's brush does over the tiles beside each other.
+//! as a terrain's brush does over the tiles beside each other. Ground Posts stand on a patch's
+//! ground, many on one object, and collide as upright cylinders, as a terrain's scattered trunks do.
 //!
 //! A patch is meant to stand unturned and unscaled at the top of the scene: the brush works out
 //! where it is from the patch's position alone.
 
-use bayleaf_plugin_api::geometry::{Collider, Mesh};
+use bayleaf_plugin_api::geometry::{Collider, Mesh, Upright};
 use bayleaf_plugin_api::ui::{Draw, Phase, ToolEvent};
 use bayleaf_plugin_api::{Component, Ctx, Geometry, NewObject, Object, Plugin, Transform, Value, json};
 use serde::{Deserialize, Serialize};
@@ -57,6 +58,29 @@ impl Default for Marker {
 impl Component for Marker {
     const NAME: &'static str = "marker";
 }
+
+/// Square posts standing on a patch's ground: each on its foot in `feet` (x, y and z in the
+/// object's own space), `radius` from its middle to its side and `height` tall.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Posts {
+    pub feet: Vec<[f32; 3]>,
+    pub radius: f64,
+    pub height: f64,
+}
+
+impl Default for Posts {
+    fn default() -> Self {
+        Self { feet: Vec::new(), radius: 0.2, height: 2.0 }
+    }
+}
+
+impl Component for Posts {
+    const NAME: &'static str = "posts";
+}
+
+/// Most posts one object has.
+const MAX_POSTS: usize = 50_000;
 
 /// The patch's heights, each 0 to 65535: read from its map, or flat without one.
 fn heights(ctx: &mut Ctx<'_>, patch: &Patch) -> Result<Vec<u16>, String> {
@@ -126,6 +150,32 @@ fn marker_geometry(ctx: &mut Ctx<'_>, object: Object) -> Result<Geometry, String
     let indices = vec![1, 0, 4, 2, 1, 4, 3, 2, 4, 0, 3, 4, 0, 1, 2, 0, 2, 3];
     let mesh = Mesh { positions: positions.clone(), indices: indices.clone(), color: [0.9, 0.3, 0.2, 1.0], ..Mesh::default() };
     Ok(Geometry { mesh: Some(mesh), collider: Some(Collider::Triangles { positions, indices }) })
+}
+
+/// The posts' boxes, and an upright cylinder for each to collide with.
+fn posts_geometry(ctx: &mut Ctx<'_>, object: Object) -> Result<Geometry, String> {
+    let posts = ctx.get::<Posts>(object).cloned().ok_or("the object has no Ground Posts")?;
+    let feet = &posts.feet;
+    if feet.is_empty() {
+        return Ok(Geometry::default());
+    }
+    let (r, h) = (posts.radius as f32, posts.height as f32);
+    let mut mesh = Mesh { color: [0.45, 0.3, 0.2, 1.0], roughness: 0.8, ..Mesh::default() };
+    for foot in feet {
+        let base = mesh.positions.len() as u32;
+        // Its corners, turning the same way round, each at its foot and at its top.
+        for (dx, dz) in [(-r, -r), (r, -r), (r, r), (-r, r)] {
+            mesh.positions.push([foot[0] + dx, foot[1], foot[2] + dz]);
+            mesh.positions.push([foot[0] + dx, foot[1] + h, foot[2] + dz]);
+        }
+        for k in 0..4 {
+            let (low, high, next_low, next_high) = (base + 2 * k, base + 2 * k + 1, base + 2 * ((k + 1) % 4), base + 2 * ((k + 1) % 4) + 1);
+            mesh.indices.extend_from_slice(&[low, high, next_low, next_low, high, next_high]);
+        }
+        mesh.indices.extend_from_slice(&[base + 1, base + 7, base + 5, base + 1, base + 5, base + 3]);
+    }
+    let collider = Collider::Uprights(feet.iter().map(|foot| Upright { foot: *foot, radius: r, height: h }).collect());
+    Ok(Geometry { mesh: Some(mesh), collider: Some(collider) })
 }
 
 fn object(params: &Value, key: &str) -> Result<Object, String> {
@@ -236,13 +286,7 @@ const MAX_POINTS: usize = 4096;
 fn sculpt(ctx: &mut Ctx<'_>, params: &Value) -> Result<Value, String> {
     let radius = params.get("radius").map_or(Some(2.0), Value::as_f64).filter(|r| r.is_finite()).ok_or("radius is a number")?.clamp(0.1, 100.0);
     let amount = params.get("amount").map_or(Some(0.1), Value::as_f64).filter(|a| a.is_finite()).ok_or("amount is a number")?.clamp(-1.0, 1.0);
-    let given = params["points"].as_array().ok_or("give points: [[x, z]]")?;
-    if given.len() > MAX_POINTS {
-        return Err(format!("give at most {MAX_POINTS} points"));
-    }
-    let point =
-        |p: &Value| p.as_array().filter(|p| p.len() == 2).and_then(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).filter(|p| p.iter().all(|n| n.is_finite()));
-    let points: Vec<[f64; 2]> = given.iter().map(point).collect::<Option<_>>().ok_or("each point is [x, z], two numbers")?;
+    let points = points(params)?;
     let mut reached = Vec::new();
     for object in ctx.objects::<Patch>() {
         let Some(mut patch) = ctx.get::<Patch>(object).cloned() else { continue };
@@ -263,6 +307,51 @@ fn sculpt(ctx: &mut Ctx<'_>, params: &Value) -> Result<Value, String> {
         reached.push(object.to_hex());
     }
     Ok(json!({ "patches": reached }))
+}
+
+/// The `points` a command is given: `[[x, z]]`, at most [`MAX_POINTS`].
+fn points(params: &Value) -> Result<Vec<[f64; 2]>, String> {
+    let given = params["points"].as_array().ok_or("give points: [[x, z]]")?;
+    if given.len() > MAX_POINTS {
+        return Err(format!("give at most {MAX_POINTS} points"));
+    }
+    let point =
+        |p: &Value| p.as_array().filter(|p| p.len() == 2).and_then(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).filter(|p| p.iter().all(|n| n.is_finite()));
+    given.iter().map(point).collect::<Option<_>>().ok_or_else(|| "each point is [x, z], two numbers".to_owned())
+}
+
+/// `{id, points: [[x, z]], radius?, height?}`: plants Ground Posts on the patch, one at each point
+/// (in its own space) standing on its ground; answers how many it has.
+fn post(ctx: &mut Ctx<'_>, params: &Value) -> Result<Value, String> {
+    let id = object(params, "id")?;
+    let patch = ctx.get::<Patch>(id).cloned().ok_or("the object has no Ground Patch")?;
+    let points = points(params)?;
+    let heights = heights(ctx, &patch)?;
+    let mut posts = ctx.get::<Posts>(id).cloned().unwrap_or_default();
+    let number = |key: &str, low: f64, high: f64| -> Result<Option<f64>, String> {
+        params.get(key).map(|v| v.as_f64().filter(|n| n.is_finite()).map(|n| n.clamp(low, high)).ok_or(format!("{key} is a number"))).transpose()
+    };
+    if let Some(radius) = number("radius", 0.01, 10.0)? {
+        posts.radius = radius;
+    }
+    if let Some(height) = number("height", 0.01, 100.0)? {
+        posts.height = height;
+    }
+    if posts.feet.len() + points.len() > MAX_POSTS {
+        return Err(format!("a patch has at most {MAX_POSTS} posts"));
+    }
+    for [x, z] in points {
+        let y = height_at(&patch, &heights, x, z) * patch.height;
+        posts.feet.push([x as f32, y as f32, z as f32]);
+    }
+    let count = posts.feet.len();
+    match ctx.get_mut::<Posts>(id) {
+        Some(own) => *own = posts,
+        None => {
+            ctx.add(id, posts);
+        }
+    }
+    Ok(json!({ "posts": count }))
 }
 
 /// `{id, at: [x, z]}`: the patch's height, in metres above it, at `x`, `z` in its own space.
@@ -309,8 +398,10 @@ pub fn plugin() -> Plugin {
     Plugin::new("example.ground")
         .component::<Patch>()
         .component::<Marker>()
+        .component::<Posts>()
         .geometry::<Patch>(patch_geometry)
         .geometry::<Marker>(marker_geometry)
+        .geometry::<Posts>(posts_geometry)
         .command(
             "make",
             "Make Ground Patch",
@@ -335,6 +426,13 @@ pub fn plugin() -> Plugin {
         .command("sample", "Sample Ground Patch", "{id, at: [x, z]}; returns {height}: metres above the patch at x, z in its own space", false, sample)
         .command("plant", "Plant Markers", "{id, count}; returns {made}: Patch Markers on the patch's ground, as its children", true, plant)
         .command("clear", "Clear Markers", "{id}; returns {cleared}: takes away the patch's Patch Markers", true, clear)
+        .command(
+            "post",
+            "Plant Posts",
+            "{id, points: [[x, z]], radius?, height?}; returns {posts}: Ground Posts on the patch's ground at x, z in its own space, colliding as upright cylinders",
+            true,
+            post,
+        )
 }
 
 bayleaf_plugin_api::export!(plugin);

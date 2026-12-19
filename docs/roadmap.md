@@ -1125,7 +1125,8 @@ What a larger 3D scene needs to stay fast and look finished.
   0.1.4); files a plugin keeps in memory until the scene or prefab is saved, a stroke's calls one
   undo step (API 0.1.5); plugins' colliders for objects that join the scene during play, and as
   navigation's ground; file
-  fields of named kinds, picked from the project's files (manifest version 7, API 0.1.6). Left: Terrain on the API (the pieces it
+  fields of named kinds, picked from the project's files (manifest version 7, API 0.1.6); many
+  upright colliders for one object (API 0.1.7). Left: Terrain on the API (the pieces it
   still lacks are in `docs/plugins.md`, "Terrain on the API"), and requests from systems
   answered in a later frame (the network in games).)
 - **Undo for very large scenes.** Steps that store each command's inverse instead of a snapshot of the
