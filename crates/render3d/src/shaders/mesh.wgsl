@@ -39,7 +39,8 @@ struct InstanceIn {
     // rgb: light given off, a: how much of the occlusion image applies.
     @location(6) glow: vec4<f32>,
     // x: the slots that read the second texture coordinates (bits; bit 5: the second set is the
-    // one moved), plus 256 times a Flat Mirror's place plus 1, y: the texture coordinates' turn, z: alpha (-1 ignored, 0 blended, else the
+    // one moved), plus 256 times a Flat Mirror's place plus 1, plus 1024 times its place plus 1
+    // among the Object Reflections, y: the texture coordinates' turn, z: alpha (-1 ignored, 0 blended, else the
     // cutoff), w: 1 when only the front shows, plus 2 when mirrored.
     @location(7) look: vec4<f32>,
     @location(9) color: vec4<f32>,
@@ -273,6 +274,9 @@ fn reach_of(light: Light, index: i32, world_pos: vec3<f32>, geometric: vec3<f32>
 // reflected (unlit, the plain-value views, a material's own lighting). For ambient occlusion
 // (bayleaf_render's openness.wgsl), `around` is the share of the colour that it darkens: the
 // diffuse light from all around, and the reflection from around as much as the surface is rough.
+// `met` is how far along the mirror direction its own pictures (Object Reflections) found
+// something, SKY_DISTANCE where they found nothing or it has none: screen reflections trust what
+// they find further on less, as something the picture does not show stands in the way.
 struct Shaded {
     color: vec4<f32>,
     reflected: vec3<f32>,
@@ -280,10 +284,11 @@ struct Shaded {
     normal: vec3<f32>,
     roughness: f32,
     around: f32,
+    met: f32,
 };
 
 fn plain(color: vec4<f32>) -> Shaded {
-    return Shaded(color, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 1.0, 0.0);
+    return Shaded(color, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 1.0, 0.0, SKY_DISTANCE);
 }
 
 // The share of `color` that `part` of it is, by brightness, from 0 to 1.
@@ -301,7 +306,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 struct SurfaceOut {
     // xyz: the normal, w: roughness
     @location(0) normal: vec4<f32>,
-    // rgb: the reflection the colour holds, a: 1 where a shape is
+    // rgb: the reflection the colour holds, a: 1 where a shape is, plus how far along the mirror
+    // direction its own pictures found something (Shaded's `met`)
     @location(1) reflected: vec4<f32>,
     // rgb: how much of what lies in the mirror direction it shows, a: the share of the colour
     // that ambient occlusion darkens
@@ -311,7 +317,7 @@ struct SurfaceOut {
 @fragment
 fn fs_surface(in: VertexOut, @builtin(front_facing) front: bool) -> SurfaceOut {
     let s = shade(in, front, false);
-    return SurfaceOut(vec4<f32>(s.normal, s.roughness), vec4<f32>(s.reflected, 1.0), vec4<f32>(clamp(s.weight, vec3<f32>(0.0), vec3<f32>(1.0)), s.around));
+    return SurfaceOut(vec4<f32>(s.normal, s.roughness), vec4<f32>(s.reflected, 1.0 + s.met), vec4<f32>(clamp(s.weight, vec3<f32>(0.0), vec3<f32>(1.0)), s.around));
 }
 
 // A pixel of a shape; `lit` false leaves the lights out of its colour (all screen reflections need).
@@ -449,14 +455,23 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
         ambient = mix(ambient, baked.rgb, baked.w);
         env = mix(env, bl_baked(in.world_pos, mirror).rgb, baked.w * roughness);
     }
-    // Inside a Reflection Volume, what it drew around it: the shapes nearby, not only the sky.
-    let volumes = bl_reflected(in.world_pos, mirror, roughness);
-    if (volumes.w > 0.0) {
-        env = volumes.rgb + env * (1.0 - volumes.w);
+    // A shiny object with pictures of its own (Object Reflections): what they show along the ray,
+    // at its true place. Else inside a Reflection Volume, what it drew around it: the shapes
+    // nearby, not only the sky.
+    let own = bl_object_reflected(u32(in.look.x), in.world_pos, mirror, roughness, env);
+    var met = SKY_DISTANCE;
+    if (own.w > 0.0) {
+        env = own.rgb;
+        met = own.w - 1.0;
+    } else {
+        let volumes = bl_reflected(in.world_pos, mirror, roughness);
+        if (volumes.w > 0.0) {
+            env = volumes.rgb + env * (1.0 - volumes.w);
+        }
     }
     // A Flat Mirror's shape: what its mirrored camera saw, in place of all that. Screen reflections
     // leave it alone (its weight for them is none).
-    let mirrored = select(vec4<f32>(0.0), bl_mirrored(u32(in.look.x) >> 8u, in.world_pos, n, roughness), !lighting_only);
+    let mirrored = select(vec4<f32>(0.0), bl_mirrored((u32(in.look.x) >> 8u) & 3u, in.world_pos, n, roughness), !lighting_only);
     env = mix(env, mirrored.rgb, mirrored.w);
     // A still shape in a light map takes the light baked for its own surface, a texel at a time,
     // in place of the points' (sharper shadows of the sky on large surfaces).
@@ -505,16 +520,16 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
     }
 
     if (lighting_only) {
-        return Shaded(vec4<f32>(color, alpha), vec3<f32>(0.0), weight, n, roughness, share_of(darkened, color));
+        return Shaded(vec4<f32>(color, alpha), vec3<f32>(0.0), weight, n, roughness, share_of(darkened, color), met);
     }
     if (unlit_view) {
         let shown = color + max(s.emissive, vec3<f32>(0.0));
-        return Shaded(vec4<f32>(shown, alpha), env * screen_weight, screen_weight, n, roughness, share_of(darkened, shown));
+        return Shaded(vec4<f32>(shown, alpha), env * screen_weight, screen_weight, n, roughness, share_of(darkened, shown), met);
     }
     // Fog hides as much of the darkened part as of the rest.
     color = fogged(color + max(s.emissive, vec3<f32>(0.0)), in.world_pos);
     let darkened_seen = darkened * (1.0 - fog_hidden(in.world_pos));
-    return Shaded(vec4<f32>(color, alpha), env * screen_weight, screen_weight, n, roughness, share_of(darkened_seen, color));
+    return Shaded(vec4<f32>(color, alpha), env * screen_weight, screen_weight, n, roughness, share_of(darkened_seen, color), met);
 }
 
 // Outlines (a material's outline option): the back faces, grown along their normals by the

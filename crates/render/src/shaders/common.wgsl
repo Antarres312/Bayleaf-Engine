@@ -8,6 +8,7 @@ const MAX_SHADOW_OPACITY_2D: u32 = 32u;
 const MAX_BAKED_AREAS: u32 = 4u;
 const MAX_REFLECTION_VOLUMES: u32 = 8u;
 const MAX_FLAT_MIRRORS: u32 = 2u;
+const MAX_OBJECT_REFLECTIONS: u32 = 8u;
 // The many lights' clusters: tiles across and down the screen, slices of depth, and texels a
 // table holds, then its width and the texels of its start (one a cluster), as in clusters.rs.
 const CLUSTER_TILES_X: u32 = 16u;
@@ -130,6 +131,13 @@ struct Globals {
     mirror_look: array<vec4<f32>, MAX_FLAT_MIRRORS>,
     // x: how many mirrors there are; y: their pictures' smallest copy's level.
     mirrors: vec4<f32>,
+    // Object Reflections, for each: xyz: where its pictures were drawn from (the object's middle);
+    // w: its layer of `reflection_maps`.
+    object_reflection_at: array<vec4<f32>, MAX_OBJECT_REFLECTIONS>,
+    // For each: x: how far the object's shapes reach from that middle.
+    object_reflection_reach: array<vec4<f32>, MAX_OBJECT_REFLECTIONS>,
+    // x: how many objects reflect pictures of their own.
+    object_reflections: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -354,6 +362,139 @@ fn bl_reflected(pos: vec3<f32>, dir: vec3<f32>, roughness: f32) -> vec4<f32> {
         }
     }
     return vec4<f32>(sum, 1.0 - left);
+}
+
+// Object Reflections (see reflections.rs): each object's own pictures, drawn from its middle, hold
+// in alpha how far from there what each texel shows lies; the sky is SKY_DISTANCE away.
+const SKY_DISTANCE: f32 = 60000.0;
+// Points the reflected ray is tried at, evenly apart in how far round from the object's middle
+// they are seen, then halvings of the step where it went behind what the pictures show.
+const OBJECT_STEPS: u32 = 20u;
+const OBJECT_HALVINGS: u32 = 7u;
+
+// How far what object picture `layer` shows in direction `d` (unit length) lies from the middle
+// it was drawn from, blended between texels: so a surface is met smoothly rather than a texel at a
+// time (which draws its reflected edges in steps); across an outline the blend is a skin one texel
+// wide, which shows as the outline's own blend.
+fn bl_object_distance(layer: i32, d: vec3<f32>) -> f32 {
+    return textureSampleLevel(reflection_maps, reflection_sampler, bl_octahedral(d), layer, 0.0).a;
+}
+
+// The nearest and farthest distance of the four texels blended in direction `d` of object picture
+// `layer`: far apart across an outline seen from the pictures' middle.
+fn bl_object_spread(layer: i32, d: vec3<f32>) -> vec2<f32> {
+    let size = vec2<f32>(textureDimensions(reflection_maps, 0));
+    let at = bl_octahedral(d) * size - vec2<f32>(0.5);
+    let first = vec2<i32>(floor(at));
+    let last = vec2<i32>(size) - vec2<i32>(1);
+    var lo = SKY_DISTANCE;
+    var hi = 0.0;
+    for (var k = 0; k < 4; k = k + 1) {
+        let texel = clamp(first + vec2<i32>(k & 1, k >> 1u), vec2<i32>(0), last);
+        let far = textureLoad(reflection_maps, texel, layer, 0).a;
+        lo = min(lo, far);
+        hi = max(hi, far);
+    }
+    return vec2<f32>(lo, hi);
+}
+
+// The point of the ray from `start` (measured from the pictures' middle) along `dir`, at `s` from 0
+// (the start) to 1 (infinitely far): a step in `s` is about as far round as seen from the middle
+// wherever it is, with `reach` the object's size.
+fn bl_object_point(start: vec3<f32>, dir: vec3<f32>, reach: f32, s: f32) -> vec3<f32> {
+    return start + dir * (reach * s / max(1.0 - s, 1e-4));
+}
+
+// How far past what the pictures show in its direction the ray's point at `s` lies (below 0: in
+// front of it). Where they show the sky, never past it.
+fn bl_object_gap(layer: i32, start: vec3<f32>, dir: vec3<f32>, reach: f32, s: f32) -> f32 {
+    if (s >= 1.0) {
+        let shown = bl_object_distance(layer, dir);
+        return select(1.0, -1.0, shown >= SKY_DISTANCE * 0.5);
+    }
+    let p = bl_object_point(start, dir, reach, s);
+    let far = length(p);
+    let shown = bl_object_distance(layer, p / max(far, 1e-6));
+    if (shown >= SKY_DISTANCE * 0.5) {
+        return -1.0;
+    }
+    return far - shown;
+}
+
+// What an object's own pictures show a point `pos` of its surface looking along `dir` (unit
+// length), as rough as `roughness`, for an item whose look's x (`look`) carries its place plus 1
+// among the frame's Object Reflections above bit 10; w 0 for an item that has none, else 1 plus how
+// far along the ray it met what it shows (SKY_DISTANCE where it met nothing). The ray is
+// walked from the point through the pictures' distances until it goes from in front of what they
+// show to behind it, then the step is halved down to where it meets it, and the pictures are read
+// in the direction of that point from their middle, so what stands beside the object shows at its
+// own place and size. A ray that only passes behind something's outline (the distances jump there)
+// goes on; one that meets nothing reads the pictures along its own direction where they show
+// something far off, and shows `beyond` (the sky's reflection) where they show something near.
+fn bl_object_reflected(look: u32, pos: vec3<f32>, dir: vec3<f32>, roughness: f32, beyond: vec3<f32>) -> vec4<f32> {
+    let slot = (look >> 10u) & 15u;
+    if (slot == 0u || slot > min(u32(globals.object_reflections.x), MAX_OBJECT_REFLECTIONS)) {
+        return vec4<f32>(0.0);
+    }
+    let at = globals.object_reflection_at[slot - 1u];
+    let layer = i32(at.w);
+    let reach = max(globals.object_reflection_reach[slot - 1u].x, 0.01);
+    let start = pos - at.xyz;
+    var seen_dir = dir;
+    var met = SKY_DISTANCE;
+    var before = bl_object_gap(layer, start, dir, reach, 0.0);
+    var s_before = 0.0;
+    // A point already at or past what the pictures show from the middle (where the object touches
+    // the floor, or something stands into it) sees that at once.
+    let first = OBJECT_STEPS * u32(before >= 0.0) + 1u;
+    if (before >= 0.0) {
+        seen_dir = start / max(length(start), 1e-6);
+        met = 0.0;
+    }
+    for (var k = first; k <= OBJECT_STEPS; k = k + 1u) {
+        let s = f32(k) / f32(OBJECT_STEPS);
+        let gap = bl_object_gap(layer, start, dir, reach, s);
+        if (before < 0.0 && gap >= 0.0) {
+            var lo = s_before;
+            var hi = s;
+            var gap_lo = before;
+            var gap_hi = gap;
+            for (var h = 0u; h < OBJECT_HALVINGS; h = h + 1u) {
+                let mid = (lo + hi) * 0.5;
+                let g = bl_object_gap(layer, start, dir, reach, mid);
+                if (g >= 0.0) {
+                    hi = mid;
+                    gap_hi = g;
+                } else {
+                    lo = mid;
+                    gap_lo = g;
+                }
+            }
+            // Met where the distances change smoothly across the step and between the texels
+            // blended there: a surface. Where they jump (an outline seen from the middle, whose
+            // blended texels make a skin between near and far), the ray went behind it, and goes on.
+            let p = bl_object_point(start, dir, reach, min(hi, 0.9999));
+            let far = length(p);
+            let spread = bl_object_spread(layer, p / max(far, 1e-6));
+            let room = 0.1 * far + 0.05 * reach;
+            if (gap_hi - gap_lo <= room && spread.y - spread.x <= room) {
+                seen_dir = p / max(far, 1e-6);
+                met = distance(p, start);
+                break;
+            }
+        }
+        before = gap;
+        s_before = s;
+    }
+    let seen = textureSampleLevel(reflection_maps, reflection_sampler, bl_octahedral(seen_dir), layer, roughness * globals.reflections.y);
+    if (met >= SKY_DISTANCE) {
+        // Met nothing: what the pictures show along the ray's direction is right only where it
+        // lies far off (the further, the less the step from the middle to the point moves it);
+        // what stands near in that direction the ray passes by, and the sky's reflection shows.
+        let far = smoothstep(2.0 * reach, 8.0 * reach, bl_object_distance(layer, seen_dir));
+        return vec4<f32>(mix(beyond, seen.rgb, far), 1.0 + met);
+    }
+    return vec4<f32>(seen.rgb, 1.0 + met);
 }
 
 fn bl_joint(index: u32) -> mat4x4<f32> {

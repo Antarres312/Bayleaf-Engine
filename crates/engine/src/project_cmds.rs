@@ -43,9 +43,11 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// playing game keeps of images, models and sounds no longer used (`settings.game.memory`); version
 /// 29 a plugin granted the network, with the hosts its requests may go to (`network`, `hosts`);
 /// version 30 where files several packs hold go (`packs.sharedFiles`) and each pack's version
-/// (`packs.list[].version`, `packs.baseVersion`), written only when not as they start.
+/// (`packs.list[].version`, `packs.baseVersion`), written only when not as they start; version 31
+/// Object Reflections turned off or drawn at another size (`settings.graphics.objectReflections`
+/// and `objectReflectionSize`, each written only when not as it starts).
 /// Older files still open; opening one moves its actions and writes the shapes' files it lacks.
-pub(crate) const PROJECT_VERSION: u32 = 30;
+pub(crate) const PROJECT_VERSION: u32 = 31;
 /// The first project version whose projects hold the basic shapes' files.
 const SHAPES_SINCE: u32 = 20;
 /// The modules a list written before they existed gains, as what they hold was always on then:
@@ -225,6 +227,26 @@ pub struct GraphicsSettings {
     /// [`bayleaf_render::DEFAULT_SCENE_REFLECTION_SIZE`] (project version 27).
     #[serde(default = "default_scene_reflection_size", skip_serializing_if = "is_default_scene_reflection_size")]
     pub scene_reflection_size: u32,
+    /// Object Reflections: the shiny objects the camera sees best (up to
+    /// [`bayleaf_render::MAX_OBJECT_REFLECTIONS`], outside Reflection Volumes) reflect pictures
+    /// drawn from their own middle, which show what stands beside them at its true place and size;
+    /// off, they reflect Scene Reflections. On unless turned off; written only when off (project
+    /// version 31).
+    #[serde(default = "yes", skip_serializing_if = "is_on")]
+    pub object_reflections: bool,
+    /// Pixels along each side of each object's six pictures, one of
+    /// [`bayleaf_render::OBJECT_REFLECTION_SIZES`]; written only when not
+    /// [`bayleaf_render::DEFAULT_OBJECT_REFLECTION_SIZE`] (project version 31).
+    #[serde(default = "default_object_reflection_size", skip_serializing_if = "is_default_object_reflection_size")]
+    pub object_reflection_size: u32,
+}
+
+fn default_object_reflection_size() -> u32 {
+    bayleaf_render::DEFAULT_OBJECT_REFLECTION_SIZE
+}
+
+fn is_default_object_reflection_size(size: &u32) -> bool {
+    *size == bayleaf_render::DEFAULT_OBJECT_REFLECTION_SIZE
 }
 
 fn default_scene_reflection_size() -> u32 {
@@ -338,6 +360,8 @@ impl Default for GraphicsSettings {
             hide_covered: true,
             scene_reflections: true,
             scene_reflection_size: bayleaf_render::DEFAULT_SCENE_REFLECTION_SIZE,
+            object_reflections: true,
+            object_reflection_size: bayleaf_render::DEFAULT_OBJECT_REFLECTION_SIZE,
         }
     }
 }
@@ -350,10 +374,13 @@ impl GraphicsSettings {
         self.multisampling
     }
 
-    /// Gives `frame` the project's Scene Reflections: whether they are drawn, and at what size.
+    /// Gives `frame` the project's Scene Reflections and Object Reflections: whether they are
+    /// drawn, and at what size.
     pub fn reflect_scene(&self, frame: &mut bayleaf_render::Frame) {
         frame.scene_reflections = self.scene_reflections;
         frame.scene_reflection_size = self.scene_reflection_size;
+        frame.object_reflections = self.object_reflections;
+        frame.object_reflection_size = self.object_reflection_size;
     }
 
     pub fn shadows(&self) -> bayleaf_render::ShadowSettings {
@@ -381,6 +408,9 @@ impl GraphicsSettings {
         }
         if !bayleaf_render::SCENE_REFLECTION_SIZES.contains(&self.scene_reflection_size) {
             return Err(CommandError::BadParams("graphics.sceneReflectionSize must be 128, 256, 512 or 1024".to_owned()));
+        }
+        if !bayleaf_render::OBJECT_REFLECTION_SIZES.contains(&self.object_reflection_size) {
+            return Err(CommandError::BadParams("graphics.objectReflectionSize must be 128, 256 or 512".to_owned()));
         }
         if !bayleaf_render::SAMPLE_COUNTS.contains(&self.multisampling) {
             return Err(CommandError::BadParams("graphics.multisampling must be 1 (off), 2, 4 or 8".to_owned()));

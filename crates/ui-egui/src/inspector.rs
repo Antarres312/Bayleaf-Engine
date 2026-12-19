@@ -133,6 +133,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let sound_groups = crate::project_settings::current(editor).sound.names();
     // A Bend Along Spline cut short at its vertex limit says so on its card.
     let bend_note = bayleaf_engine::spline_cmds::bend_note(&editor.session, id);
+    // A shiny mesh the Scene view drew without pictures of its own says why on its card.
+    let reflection_left_out = editor.scene_view.reflections_left_out.iter().find(|(object, _)| *object == id).map(|(_, why)| *why);
     // A mesh drawing a model by its own material may turn that material into a graph to edit.
     let model_material = editor.session.scene().get::<bayleaf_engine::scene::components::Mesh>(id).cloned().is_some_and(|mesh| {
         mesh.material.is_empty()
@@ -418,7 +420,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                         pending = Some(Pending::Command("scene.mesh.materialGraph", json!({ "id": id })));
                     }
                 }
-                reflection_note(ui, t, name, value);
+                reflection_note(ui, t, name, value, reflection_left_out);
                 if let Some(bake) = bake_button(ui, name, json!({ "id": id })) {
                     pending = Some(bake);
                 }
@@ -2242,8 +2244,15 @@ fn saved_object_rows(ui: &mut egui::Ui, t: &theme::Tokens, value: &Value, choice
     changed
 }
 
-/// The note under a reflection component's fields on what it costs and where it works.
-fn reflection_note(ui: &mut egui::Ui, t: &crate::theme::Tokens, component: &str, value: &Value) {
+/// The note under a reflection component's fields on what it costs and where it works; on a shiny
+/// mesh's card that reflects no pictures of its own (`left_out`), why.
+fn reflection_note(ui: &mut egui::Ui, t: &crate::theme::Tokens, component: &str, value: &Value, left_out: Option<bayleaf_render::LeftOut>) {
+    if component == "mesh"
+        && let Some(why) = left_out
+    {
+        object_reflection_note(ui, t, why);
+        return;
+    }
     let (text, color) = match component {
         "reflectionVolume" if value["update"] == "everyFrame" => (
             tl("Every Frame draws the scene six times more each frame for this volume: keep it for volumes where things move, and their resolution low."),
@@ -2264,6 +2273,25 @@ fn reflection_note(ui: &mut egui::Ui, t: &crate::theme::Tokens, component: &str,
         _ => return,
     };
     ui.add(egui::Label::new(egui::RichText::new(text).small().color(color)).wrap());
+}
+
+/// The note on a shiny mesh's card when it reflects Scene Reflections or a Reflection Volume's
+/// pictures rather than pictures of its own (Object Reflections), and why.
+fn object_reflection_note(ui: &mut egui::Ui, t: &crate::theme::Tokens, why: bayleaf_render::LeftOut) {
+    let text = match why {
+        bayleaf_render::LeftOut::TooLarge => tl(
+            "Reflects Scene Reflections, not pictures of its own (Object Reflections): it is too large to be pictured from its middle. A Reflection Volume or a Flat Mirror shows its surroundings more truly.",
+        )
+        .to_owned(),
+        bayleaf_render::LeftOut::TooMany => crate::i18n::tf(
+            "Reflects Scene Reflections, not pictures of its own (Object Reflections): the Scene view shows {most} other shiny objects larger.",
+            &[("most", &bayleaf_render::MAX_OBJECT_REFLECTIONS.to_string())],
+        ),
+        bayleaf_render::LeftOut::InVolume => {
+            tl("Reflects the pictures of the Reflection Volume around it, not pictures of its own (Object Reflections).").to_owned()
+        }
+    };
+    ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.text_muted)).wrap());
 }
 
 /// The button on a card whose component bakes something from the scene (light, walkable ground)

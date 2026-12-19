@@ -598,6 +598,13 @@ fn draw_scene_from(session: &mut Session, p: &RenderParams, cache: &mut bayleaf_
         warnings
             .push("Scene Reflections are off (settings.graphics.sceneReflections): shiny surfaces outside Reflection Volumes reflect only the sky".to_owned());
     }
+    // Shiny objects that reflect Scene Reflections rather than pictures of their own (Object
+    // Reflections), and why.
+    let (_, left_out) = bayleaf_render::choose_objects(&frame, bayleaf_render::MAX_OBJECT_REFLECTIONS);
+    for (object, why) in left_out.into_iter().filter(|(_, why)| *why != bayleaf_render::LeftOut::InVolume) {
+        let name = scene.name(object).unwrap_or("an object");
+        warnings.push(format!("{name} ({object}) reflects Scene Reflections, not pictures of its own (Object Reflections): {}", why.reason()));
+    }
     // The interfaces, by the painter the program installed: those in the world into the frame,
     // the screen's over the picture once it is drawn (its images may show Camera Pictures).
     let mut painter = session.interface_painter.take();

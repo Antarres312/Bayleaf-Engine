@@ -1043,3 +1043,27 @@ fn every_shader_brackets_where_and_meets_or() {
     }
     assert!(seen > 0, "the shaders are found");
 }
+
+#[test]
+fn the_shiny_objects_seen_largest_reflect_their_own_pictures_and_the_rest_say_why_not() {
+    let mut scene = Scene::new();
+    let shiny = |scene: &mut Scene, roughness: f32, position: [f32; 3], scale: [f32; 3]| {
+        let id = object(scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": roughness}), position, [0.0; 3]);
+        scene.set_component(id, "transform", json!({"position": position, "rotation": [0, 0, 0], "scale": scale})).unwrap();
+        id
+    };
+    // Nearer the camera ones first; a rough one is not shiny; a floor is too large.
+    let near: Vec<StableId> = (0..crate::MAX_OBJECT_REFLECTIONS).map(|i| shiny(&mut scene, 0.1, [i as f32 * 1.5 - 5.0, 0.5, 0.0], [1.0; 3])).collect();
+    let far = shiny(&mut scene, 0.0, [0.0, 0.5, -30.0], [1.0; 3]);
+    let rough = shiny(&mut scene, 0.8, [0.0, 0.5, 2.0], [1.0; 3]);
+    let floor = shiny(&mut scene, 0.0, [0.0, -0.05, 0.0], [40.0, 0.1, 40.0]);
+    let frame = extract(&scene, CameraView::look_at(Vec3::new(0.0, 2.0, 8.0), Vec3::ZERO, 60.0, 1.0), OPTIONS);
+    let (picked, left) = crate::choose_objects(&frame, crate::MAX_OBJECT_REFLECTIONS);
+    let picked: Vec<StableId> = picked.iter().map(|p| p.object).collect();
+    assert!(near.iter().all(|id| picked.contains(id)) && picked.len() == crate::MAX_OBJECT_REFLECTIONS, "the nearest shiny ones: {picked:?}");
+    assert!(left.contains(&(far, crate::LeftOut::TooMany)) && left.contains(&(floor, crate::LeftOut::TooLarge)), "{left:?}");
+    assert!(!picked.contains(&rough) && !left.iter().any(|(id, _)| *id == rough), "a rough object is not shiny at all");
+    let mut off = frame.clone();
+    off.object_reflections = false;
+    assert!(crate::choose_objects(&off, crate::MAX_OBJECT_REFLECTIONS).0.is_empty(), "turned off, none");
+}

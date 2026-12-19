@@ -55,6 +55,12 @@ impl Merger {
     /// `frame` with its still shapes merged, or `None` when none merge (fewer than two alike in a
     /// cell). Meshes of groups no longer drawn are let go.
     pub fn merge(&mut self, frame: &Frame) -> Option<Frame> {
+        self.merge_apart(frame, |_| false)
+    }
+
+    /// As [`Self::merge`], leaving the shapes of objects `apart` says on their own (those that
+    /// reflect pictures of their own, which their shapes carry).
+    pub fn merge_apart(&mut self, frame: &Frame, apart: impl Fn(bayleaf_core::StableId) -> bool) -> Option<Frame> {
         if frame.still.is_empty() {
             self.groups.clear();
             return None;
@@ -62,7 +68,7 @@ impl Merger {
         let mut groups: HashMap<u64, (DVec3, Vec<(usize, Member<'_>)>)> = HashMap::new();
         for (index, item) in frame.items.iter().enumerate() {
             let Some(world) = frame.still.get(&item.object).copied() else { continue };
-            if !mergeable(item, frame) {
+            if !mergeable(item, frame) || apart(item.object) {
                 continue;
             }
             let cell = (world.w_axis.truncate() / CELL).floor();
@@ -321,6 +327,7 @@ mod tests {
             lights: false,
             values: Vec::new(),
             values_key: 0,
+            roughness: None,
         })
     }
 

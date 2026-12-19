@@ -73,6 +73,10 @@ struct Player {
     scene_reflections: bool,
     /// Pixels a side of their pictures (Project Settings > Graphics > Scene Reflections).
     scene_reflection_size: u32,
+    /// The shiny objects seen best reflect pictures of their own (Project Settings > Graphics >
+    /// Object Reflections), and pixels a side of those pictures.
+    object_reflections: bool,
+    object_reflection_size: u32,
     /// Samples per pixel asked for (Project Settings > Graphics > Antialiasing).
     samples: u32,
     /// The post-processing effects the project lets the game use.
@@ -195,6 +199,8 @@ impl Player {
         frame.hide_covered = self.hide_covered;
         frame.scene_reflections = self.scene_reflections;
         frame.scene_reflection_size = self.scene_reflection_size;
+        frame.object_reflections = self.object_reflections;
+        frame.object_reflection_size = self.object_reflection_size;
         if let Some(particles) = self.session.particles() {
             let as_sprites = bayleaf_engine::draw_paths(&self.session).particles_as_sprites();
             particles.add_to(&mut frame, scene, &mut assets, as_sprites);
@@ -337,6 +343,8 @@ impl Player {
             hide_covered: graphics.hide_covered,
             scene_reflections: graphics.scene_reflections,
             scene_reflection_size: graphics.scene_reflection_size,
+            object_reflections: graphics.object_reflections,
+            object_reflection_size: graphics.object_reflection_size,
             samples,
             effects,
             failure,

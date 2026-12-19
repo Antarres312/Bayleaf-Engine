@@ -28,7 +28,10 @@ pub mod pictures;
 mod post;
 mod pyramid;
 mod reflections;
-pub use reflections::{DEFAULT_SCENE_REFLECTION_SIZE, SCENE_REFLECTION_SETTLE, SCENE_REFLECTION_SIZES};
+pub use reflections::{
+    DEFAULT_OBJECT_REFLECTION_SIZE, DEFAULT_SCENE_REFLECTION_SIZE, LARGEST_OBJECT_REFLECTION, LeftOut, MAX_OBJECT_REFLECTIONS, OBJECT_REFLECTION_SIZES,
+    ObjectPick, SCENE_REFLECTION_SETTLE, SCENE_REFLECTION_SIZES, SHINY_ROUGHNESS, choose_objects, is_shiny,
+};
 pub mod sky_light;
 pub mod splat;
 pub mod surface;

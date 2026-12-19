@@ -480,6 +480,11 @@ pub struct CompiledMaterial {
     pub values: Vec<[f32; 4]>,
     /// Identifies `values`: equal numbers, equal key (0 with none).
     pub values_key: u64,
+    /// The surface's roughness when the graph sets it as a plain number (its Material Output's
+    /// Roughness not linked), for choosing the shapes that reflect a picture of their own
+    /// ([`crate::reflections`]); `None` when it is worked out for each pixel or the material lights
+    /// itself.
+    pub roughness: Option<f32>,
 }
 
 /// How many numbers and colours a material's shader reads from its values; past these, the rest
@@ -625,6 +630,9 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
     transparent.hash(&mut hasher);
     let lights = compiler.uses_lights;
     let values_key = values_key(&compiler.values);
+    let roughness = (!custom && graph.link_into(output.id, "roughness").is_none())
+        .then(|| graph.value(output.id, "roughness").map_or(Some(DEFAULT_ROUGHNESS), bayleaf_graph::as_f32))
+        .flatten();
     Ok(CompiledMaterial {
         surface,
         key: hasher.finish() | 1,
@@ -635,8 +643,12 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
         lights,
         values: compiler.values,
         values_key,
+        roughness,
     })
 }
+
+/// The Material Output's Roughness when the graph leaves it as it starts.
+const DEFAULT_ROUGHNESS: f32 = 0.5;
 
 /// Widest outline, in world units.
 const MAX_OUTLINE: f32 = 1.0;
