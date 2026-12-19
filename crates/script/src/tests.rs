@@ -554,6 +554,32 @@ mod natives {
         bayleaf_script_sdk::script!(super::TreeLists);
     }
 
+    /// Says where its object is in the world and what is around it in the hierarchy, then puts the
+    /// object Marker (a child of its parent) one unit above it in the world, turned as it is.
+    #[derive(Default)]
+    pub struct Aim;
+
+    impl Script for Aim {
+        fn update(&mut self, _dt: f32) {
+            let Some(me) = bayleaf_script_sdk::Object::this() else { return };
+            let round = |v: [f32; 3]| v.map(|x| (x * 1000.0).round() / 1000.0 + 0.0);
+            let parent = me.parent().map(|p| p.name()).unwrap_or_default();
+            let siblings: Vec<String> = me.parent().map(|p| p.children().map(|c| c.name()).collect()).unwrap_or_default();
+            log(&format!("{parent} {siblings:?} {}", me.child_count()));
+            log(&format!("{:?} {:?} {:?}", round(me.world_position()), round(me.forward()), round(me.world_rotation())));
+            log(&format!("{:?} {:?}", round(me.right()), round(me.up())));
+            let mut above = me.world_position();
+            above[1] += 1.0;
+            if let Some(marker) = bayleaf_script_sdk::Object::find("Marker") {
+                marker.set_world_place(above, me.world_rotation());
+            }
+        }
+    }
+
+    pub mod aim {
+        bayleaf_script_sdk::script!(super::Aim);
+    }
+
     /// Lets others call greet(name): a line naming them and how many it greeted so far.
     #[derive(Default)]
     pub struct Greeter {
@@ -683,6 +709,32 @@ fn load_native(host: &mut ScriptHost, scene: &mut Scene, object: StableId, path:
     let script =
         ScriptRef { module: path.into(), properties: scene.get::<Scripts>(object).and_then(|s| s.0.first().map(|s| s.properties.clone())).unwrap_or_default() };
     host.load_bytes(object, 0, Path::new(path), None, b"", &script, scene, 0.0, &Arc::new(Input::default()))
+}
+
+#[test]
+fn a_rust_script_reads_its_parent_children_and_place_in_the_world_and_places_another_there() {
+    // Eye is 2 ahead of Rig (its -Z); Rig stands at x 10, turned a quarter round Y, so ahead is -X.
+    let mut host = super::test_host();
+    host.set_natives(vec![(std::path::PathBuf::from("scripts/aim.wasm"), natives::aim::bayleaf_native())]);
+    let mut scene = Scene::new();
+    let rig = scene.create_object(None, "Rig").unwrap();
+    scene.set(rig, Transform { position: [10.0, 0.0, 0.0], rotation: [0.0, 90.0, 0.0], scale: [1.0; 3] }).unwrap();
+    let eye = scene.create_object(Some(rig), "Eye").unwrap();
+    scene.set(eye, Transform { position: [0.0, 1.5, -2.0], ..Transform::default() }).unwrap();
+    let marker = scene.create_object(Some(rig), "Marker").unwrap();
+    scene.set(eye, Scripts(vec![ScriptRef { module: "game/scripts/aim.wasm".into(), properties: Default::default() }])).unwrap();
+    load_native(&mut host, &mut scene, eye, "game/scripts/aim.wasm").unwrap();
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    assert!(host.take_faults().is_empty());
+    let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(logs[0], r#"Rig ["Eye", "Marker"] 0"#);
+    assert_eq!(logs[1], "[8.0, 1.5, 0.0] [-1.0, 0.0, 0.0] [0.0, 90.0, 0.0]", "the parent's place and turn carry the child");
+    assert_eq!(logs[2], "[0.0, 0.0, -1.0] [0.0, 1.0, 0.0]");
+    // One above Eye in the world, turned as Eye is: under Rig, that is above Eye's own place.
+    let placed = scene.get::<Transform>(marker).unwrap();
+    let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4);
+    assert!(near(placed.position, [0.0, 2.5, -2.0]), "{placed:?}");
+    assert!(placed.rotation.iter().all(|r| r.abs() < 1e-3), "{placed:?}");
 }
 
 #[test]

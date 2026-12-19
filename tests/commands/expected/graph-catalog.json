@@ -4029,6 +4029,181 @@
           "version": 1
         },
         {
+          "category": "Object",
+          "description": "The object the linked object (else the first one named in Object Name, else this object) is a child of. Found is false for an object at the top of the hierarchy.",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
+          "kind": "parentOf",
+          "label": "Parent",
+          "outputs": [
+            {
+              "label": "Parent",
+              "name": "parent",
+              "type": "object"
+            },
+            {
+              "label": "Found",
+              "name": "found",
+              "type": "bool"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "text": ""
+              },
+              "label": "Object Name",
+              "name": "object"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Object",
+          "description": "The children of the linked object (else the first one named in Object Name, else this object): how many it has, and the one at Index (from 0, in the hierarchy's order; none past the last).",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Index",
+              "name": "index",
+              "type": "int"
+            }
+          ],
+          "kind": "children",
+          "label": "Children",
+          "outputs": [
+            {
+              "label": "Child",
+              "name": "child",
+              "type": "object"
+            },
+            {
+              "label": "Count",
+              "name": "count",
+              "type": "int"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "text": ""
+              },
+              "label": "Object Name",
+              "name": "object"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Object",
+          "description": "Where the linked object (else the first one named in Object Name, else this object) is in the world, with its parents' transforms taken in.",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
+          "kind": "worldPosition",
+          "label": "World Position",
+          "outputs": [
+            {
+              "label": "Position",
+              "name": "position",
+              "type": "vec3"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "text": ""
+              },
+              "label": "Object Name",
+              "name": "object"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Object",
+          "description": "How the linked object (else the first one named in Object Name, else this object) is turned in the world, in degrees, with its parents' transforms taken in.",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
+          "kind": "worldRotation",
+          "label": "World Rotation",
+          "outputs": [
+            {
+              "label": "Rotation",
+              "name": "rotation",
+              "type": "vec3"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "text": ""
+              },
+              "label": "Object Name",
+              "name": "object"
+            }
+          ],
+          "version": 1
+        },
+        {
+          "category": "Object",
+          "description": "The way the linked object (else the first one named in Object Name, else this object) faces in the world (its -Z axis), and its right (+X) and up (+Y), each of length 1: a camera's Forward is where a ray from it goes.",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
+          "kind": "forward",
+          "label": "Forward",
+          "outputs": [
+            {
+              "label": "Forward",
+              "name": "forward",
+              "type": "vec3"
+            },
+            {
+              "label": "Right",
+              "name": "right",
+              "type": "vec3"
+            },
+            {
+              "label": "Up",
+              "name": "up",
+              "type": "vec3"
+            }
+          ],
+          "settings": [
+            {
+              "kind": {
+                "text": ""
+              },
+              "label": "Object Name",
+              "name": "object"
+            }
+          ],
+          "version": 1
+        },
+        {
           "category": "Actions",
           "description": "Moves the linked object, else the first object named in Object Name, to a position.",
           "inputs": [

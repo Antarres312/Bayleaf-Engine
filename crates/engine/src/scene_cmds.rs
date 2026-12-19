@@ -250,7 +250,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Inspect Object",
             menu: "",
             shortcut: "",
-            params: "{id}; returns {id, parent, children, components}",
+            params: "{id}; returns {id, parent, children, components, world: {position, rotation, scale, right, up, forward}}: world is where the object is in the world, its parents' transforms taken in (rotation in Euler degrees; right, up and forward its +X, +Y and -Z, each of length 1)",
             prompt: Prompt::SelectedObject,
             mutates: Mutates::No,
             enabled: always,
@@ -859,7 +859,13 @@ fn object_inspect(session: &mut Session, params: &Value) -> Result<Value, Comman
     let p: IdParams = parse(params)?;
     let scene = &session.scene;
     let components: serde_json::Map<String, Value> = scene.components(p.id)?.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
-    Ok(json!({ "id": p.id, "parent": scene.parent(p.id), "children": scene.children(Some(p.id)), "components": components }))
+    let world = scene.world_matrix(p.id).map(|m| {
+        let t = bayleaf_scene::components::Transform::from_matrix(m);
+        // Adding 0 makes -0 a plain 0.
+        let axis = |v: bayleaf_core::math::DVec4| v.truncate().normalize_or_zero().to_array().map(|c| c + 0.0);
+        json!({ "position": t.position, "rotation": t.rotation, "scale": t.scale, "right": axis(m.x_axis), "up": axis(m.y_axis), "forward": axis(-m.z_axis) })
+    });
+    Ok(json!({ "id": p.id, "parent": scene.parent(p.id), "children": scene.children(Some(p.id)), "components": components, "world": world }))
 }
 
 #[derive(Deserialize)]

@@ -1179,6 +1179,25 @@ fn every_node_kind_compiles_and_runs() {
     let selected_line = b.node("drawLine", json!({}));
     b.link(selected, "then", selected_line, "run");
     b.link(position, "position", selected_line, "to");
+    // The hierarchy and the world: this object is at the top, so it has no parent or children.
+    let parent = b.node("parentOf", json!({}));
+    let children = b.node("children", json!({}));
+    b.link(parent, "parent", children, "target");
+    let world_position = b.node("worldPosition", json!({}));
+    let world_rotation = b.node("worldRotation", json!({}));
+    b.link(children, "child", world_rotation, "target");
+    let facing = b.node("forward", json!({}));
+    let aim = b.node("drawArrow", json!({}));
+    b.link(selected_line, "then", aim, "run");
+    b.link(world_position, "position", aim, "from");
+    b.link(facing, "forward", aim, "to");
+    let turned = b.node("drawRay", json!({}));
+    b.link(aim, "then", turned, "run");
+    b.link(world_rotation, "rotation", turned, "direction");
+    b.link(facing, "up", turned, "from");
+    let sideways = b.node("drawLine", json!({}));
+    b.link(turned, "then", sideways, "run");
+    b.link(facing, "right", sideways, "to");
     for kind in CATALOG.nodes.iter().map(|d| d.kind) {
         assert!(b.0.nodes.iter().any(|n| n.kind == kind), "{kind} is not in the test graph");
     }
@@ -1187,6 +1206,63 @@ fn every_node_kind_compiles_and_runs() {
     assert!(host.take_faults().is_empty());
     // Sine of 0 is 0, so its power and root are 0; the made vector (0, 0.5, 0) is 0.5 long.
     assert_eq!(host.take_logs()[0].text, "Hello 0.5");
+}
+
+#[test]
+fn a_child_reads_where_it_is_in_the_world_under_a_moved_and_turned_parent() {
+    // Eye is 2 ahead of Rig (its -Z); Rig stands at x 10, turned a quarter round Y, so ahead is -X.
+    let mut scene = Scene::new();
+    let rig = scene.create_object(None, "Rig").unwrap();
+    scene.set(rig, Transform { position: [10.0, 0.0, 0.0], rotation: [0.0, 90.0, 0.0], scale: [1.0; 3] }).unwrap();
+    let eye = scene.create_object(Some(rig), "Eye").unwrap();
+    scene.set(eye, Transform { position: [0.0, 1.5, -2.0], ..Transform::default() }).unwrap();
+    scene.create_object(Some(rig), "Ear").unwrap();
+    let marker = scene.create_object(None, "Marker").unwrap();
+    let pointer = scene.create_object(None, "Pointer").unwrap();
+
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let at = b.node("worldPosition", json!({}));
+    let mark = b.node("setPositionOf", json!({ "object": "Marker" }));
+    b.link(update, "then", mark, "run");
+    b.link(at, "position", mark, "position");
+    let facing = b.node("forward", json!({}));
+    let point = b.node("setPositionOf", json!({ "object": "Pointer" }));
+    b.link(mark, "then", point, "run");
+    b.link(facing, "forward", point, "position");
+    let parent = b.node("parentOf", json!({}));
+    let named = b.node("log", json!({ "message": "parent" }));
+    b.link(point, "then", named, "run");
+    b.link(parent, "parent", named, "value");
+    let children = b.node("children", json!({ "index": 1 }));
+    b.link(parent, "parent", children, "target");
+    let count = b.node("log", json!({ "message": "children" }));
+    b.link(named, "then", count, "run");
+    b.link(children, "count", count, "value");
+    let second = b.node("log", json!({ "message": "second" }));
+    b.link(count, "then", second, "run");
+    b.link(children, "child", second, "value");
+    let turned = b.node("worldRotation", json!({}));
+    let split = b.node("split", json!({}));
+    b.link(turned, "rotation", split, "vector");
+    let yaw = b.node("log", json!({ "message": "yaw" }));
+    b.link(second, "then", yaw, "run");
+    b.link(split, "y", yaw, "value");
+
+    let script = ScriptRef { module: "test.bscript".into(), properties: BTreeMap::new() };
+    let mut host = ScriptHost::new();
+    host.load_bytes(eye, 0, Path::new("test.bscript"), None, &b.bytes(), &script, &mut scene, 0.0, &Arc::new(Input::default())).unwrap();
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    assert!(host.take_faults().is_empty());
+    let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4);
+    let placed = transform(&scene, marker).position;
+    assert!(near(placed, [8.0, 1.5, 0.0]), "the parent's turn and place carry the child: {placed:?}");
+    let ahead = transform(&scene, pointer).position;
+    assert!(near(ahead, [-1.0, 0.0, 0.0]), "forward turns with the parent: {ahead:?}");
+    let lines: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(lines[..3], ["parent Rig", "children 2", "second Ear"]);
+    let yaw: f32 = lines[3].trim_start_matches("yaw ").parse().unwrap();
+    assert!((yaw - 90.0).abs() < 1e-3, "{}", lines[3]);
 }
 
 #[test]

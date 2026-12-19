@@ -1051,6 +1051,8 @@ struct Layout {
     names: Vec<Arc<str>>,
     /// Each object's parent's place; parents come before their children.
     parents: Vec<Option<usize>>,
+    /// Each object's children's places, in hierarchy order.
+    children: Vec<Vec<usize>>,
     /// Each object's place, by id.
     index: bayleaf_core::hash::IdMap<StableId, usize>,
     /// The first object of each name, in hierarchy order.
@@ -1084,10 +1086,19 @@ impl Layout {
             by_name.entry(Arc::clone(name)).or_insert(i);
         }
         let index: bayleaf_core::hash::IdMap<StableId, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        let parents: Vec<Option<usize>> = ids.iter().map(|id| scene.parent(*id).and_then(|p| index.get(&p).copied())).collect();
+        // Objects come in hierarchy order, so each parent's children come in theirs.
+        let mut children = vec![Vec::new(); ids.len()];
+        for (child, parent) in parents.iter().enumerate() {
+            if let Some(list) = parent.and_then(|p| children.get_mut(p)) {
+                list.push(child);
+            }
+        }
         Self {
             structure: scene.structure(),
             keys: ids.iter().map(|id| scene.key(*id)).collect(),
-            parents: ids.iter().map(|id| scene.parent(*id).and_then(|p| index.get(&p).copied())).collect(),
+            parents,
+            children,
             index,
             by_name,
             names,
@@ -2008,6 +2019,30 @@ impl<L> HostState<L> {
             .find(|(o, _, _)| *o == object)
             .map(|(_, v, p)| (*v, *p))
             .unwrap_or_else(|| (self.world.transforms[index], self.world.positions[index]))
+    }
+
+    /// The world matrix of the object at `index`, from its own and its parents' transforms as this
+    /// call reads them (`current`).
+    fn world_matrix(&self, index: usize) -> DMat4 {
+        let Some(layout) = self.world.layout() else { return DMat4::IDENTITY };
+        let mut matrix = DMat4::IDENTITY;
+        let mut at = Some(index);
+        // Parents come before their children, so the walk up ends.
+        while let Some(place) = at {
+            let Some(id) = layout.ids.get(place).copied() else { break };
+            let (values, position) = self.current(id, place);
+            matrix = transform_from(&values, position).matrix() * matrix;
+            at = layout.parents.get(place).copied().flatten().filter(|p| *p < place);
+        }
+        matrix
+    }
+
+    /// The world matrix of the parent of the object at `index`; none for a root object.
+    fn parent_matrix(&self, index: usize) -> DMat4 {
+        match self.world.layout().and_then(|l| l.parents.get(index).copied().flatten()) {
+            Some(parent) if parent < index => self.world_matrix(parent),
+            _ => DMat4::IDENTITY,
+        }
     }
 
     /// Records a new transform for `object`: this script's own, or another object's, applied after the call.

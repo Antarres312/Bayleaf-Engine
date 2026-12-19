@@ -3997,6 +3997,63 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             state.set(object, values, merged_position(&values, precise));
             Ok(())
         })?;
+        linker.func_wrap("bayleaf", "parent_of", |caller: Caller<'_, HostState>, handle: i32| -> i32 {
+            let world = &caller.data().world;
+            world.object(handle).and_then(|(_, index)| world.layout()?.parents.get(index).copied().flatten()).map_or(0, |p| p as i32 + 1)
+        })?;
+        linker.func_wrap("bayleaf", "child_count", |caller: Caller<'_, HostState>, handle: i32| -> i32 {
+            let world = &caller.data().world;
+            world.object(handle).and_then(|(_, index)| world.layout()?.children.get(index).map(Vec::len)).map_or(0, |n| i32::try_from(n).unwrap_or(i32::MAX))
+        })?;
+        linker.func_wrap("bayleaf", "child_of", |caller: Caller<'_, HostState>, handle: i32, at: i32| -> i32 {
+            let world = &caller.data().world;
+            let Ok(at) = usize::try_from(at) else { return 0 };
+            world.object(handle).and_then(|(_, index)| world.layout()?.children.get(index)?.get(at).copied()).map_or(0, |c| c as i32 + 1)
+        })?;
+        linker.func_wrap("bayleaf", "world_transform_of", |mut caller: Caller<'_, HostState>, handle: i32, out: i32| -> Result<i32, Error> {
+            let found = caller.data().world.object(handle).map(|(_, index)| caller.data().world_matrix(index));
+            let values = found.map_or([0.0; 9], |m| crate::abi_transform(&bayleaf_scene::components::Transform::from_matrix(m)));
+            let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "world_transform_of")?;
+            Ok(i32::from(found.is_some()))
+        })?;
+        linker.func_wrap("bayleaf", "world_axes_of", |mut caller: Caller<'_, HostState>, handle: i32, out: i32| -> Result<i32, Error> {
+            let found = caller.data().world.object(handle).map(|(_, index)| caller.data().world_matrix(index));
+            let axes = found.map_or([DVec3::ZERO; 3], |m| [m.x_axis, m.y_axis, -m.z_axis].map(|a| a.truncate().normalize_or_zero()));
+            let bytes: Vec<u8> = axes.iter().flat_map(|a| a.to_array()).flat_map(|v| (v as f32).to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "world_axes_of")?;
+            Ok(i32::from(found.is_some()))
+        })?;
+        linker.func_wrap("bayleaf", "world_place_of", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32| -> Result<i32, Error> {
+            let bytes = read_guest(&mut caller, ptr, 24, 24).map_err(|m| fault(&mut caller, format!("world_place_of: {m}")))?;
+            let mut given = [0.0f32; 6];
+            for (value, chunk) in given.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *value = f32::from_le_bytes(*chunk);
+            }
+            if !given.iter().all(|v| v.is_finite()) {
+                return Err(fault(&mut caller, "world_place_of: values must be finite numbers".to_owned()));
+            }
+            let Some((object, index)) = caller.data().world.object(handle) else { return Ok(0) };
+            let state = caller.data_mut();
+            let (values, _) = state.current(object, index);
+            let parent = state.parent_matrix(index);
+            let (_, turned, _) = parent.to_scale_rotation_translation();
+            let [rx, ry, rz] = [given[3], given[4], given[5]].map(|d| f64::from(d).to_radians());
+            let rotation = turned.inverse() * bayleaf_core::math::DQuat::from_euler(bayleaf_core::math::EulerRot::XYZ, rx, ry, rz);
+            let position = parent.inverse().transform_point3(DVec3::new(f64::from(given[0]), f64::from(given[1]), f64::from(given[2])));
+            let (ax, ay, az) = rotation.to_euler(bayleaf_core::math::EulerRot::XYZ);
+            let local = bayleaf_scene::components::Transform {
+                position: position.to_array(),
+                rotation: [ax, ay, az].map(|a| a.to_degrees() as f32),
+                scale: [values[6], values[7], values[8]],
+            };
+            if !local.is_finite() {
+                // A parent scaled to nothing has no inside to place in.
+                return Ok(0);
+            }
+            state.set(object, crate::abi_transform(&local), local.position);
+            Ok(1)
+        })?;
         linker.func_wrap("bayleaf", "spawn", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32, x: f32, y: f32, z: f32| -> Result<i32, Error> {
             let prefab = read_text(&mut caller, ptr, len, 512).map_err(|m| fault(&mut caller, format!("spawn: {m}")))?;
             if !prefab.ends_with(".bprefab") || ![x, y, z].iter().all(|v| v.is_finite()) {
