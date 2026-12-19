@@ -288,12 +288,20 @@ struct HistoryStep {
     /// Project files a plugin's command wrote, each by its full path as it was before the step
     /// (`None`: there was none); put back with the step, after its document.
     files: Vec<(PathBuf, Option<Vec<u8>>)>,
+    /// Files a plugin's command kept until the scene is saved (`plugins::held`), each as it was
+    /// before the step, kept or on disk (`None`: there was none); put back kept, with the step.
+    kept: Vec<(PathBuf, Option<Vec<u8>>)>,
 }
 
 impl HistoryStep {
+    fn new(command: &str, before: Snapshot, merge_key: Option<&str>, serial: u64) -> Self {
+        Self { command: command.to_owned(), before, merge_key: merge_key.map(str::to_owned), serial, files: Vec::new(), kept: Vec::new() }
+    }
+
     /// Bytes the step keeps.
     fn len(&self) -> usize {
-        self.before.len() + self.files.iter().map(|(_, bytes)| bytes.as_ref().map_or(0, Vec::len)).sum::<usize>()
+        let files = |list: &[(PathBuf, Option<Vec<u8>>)]| list.iter().map(|(_, bytes)| bytes.as_ref().map_or(0, Vec::len)).sum::<usize>();
+        self.before.len() + files(&self.files) + files(&self.kept)
     }
 }
 
@@ -886,8 +894,9 @@ impl Session {
     /// problems with files that cannot be read are returned.
     fn replace_scene(&mut self, scene: Scene, path: Option<PathBuf>) -> Vec<String> {
         self.scene = scene;
-        // Its height maps are read again from their files.
+        // Its height maps are read again from their files, as are the files plugins kept.
         self.terrain.clear();
+        plugins::held::drop_all(self);
         #[cfg(feature = "terrain")]
         self.forget(|s| matches!(s, Snapshot::Terrain(..)));
         self.set_scene_path(path);
@@ -1041,13 +1050,7 @@ impl Session {
                     *at = serial;
                 }
             }
-            _ => self.undo.push(HistoryStep {
-                command: id.to_owned(),
-                before: Snapshot::Scene(vec![changes]),
-                merge_key: merge_key.map(str::to_owned),
-                serial,
-                files: Vec::new(),
-            }),
+            _ => self.undo.push(HistoryStep::new(id, Snapshot::Scene(vec![changes]), merge_key, serial)),
         }
         self.trim_history();
         self.follow_scene();
@@ -1058,13 +1061,21 @@ impl Session {
     /// command keeps none.
     fn keep_written_files(&mut self) {
         let written = std::mem::take(&mut self.plugins.written);
-        if written.is_empty() || self.is_playing() {
+        let kept = std::mem::take(&mut self.plugins.unsaved_before);
+        if (written.is_empty() && kept.is_empty()) || self.is_playing() {
             return;
         }
+        plugins::held::keep_for_prefab(self, &kept);
         let Some(step) = self.undo.iter_mut().rev().find(|s| matches!(s.before, Snapshot::Scene(_))) else { return };
         for (path, before) in written {
             if !step.files.iter().any(|(p, _)| *p == path) {
                 step.files.push((path, before));
+            }
+        }
+        // A stroke's later calls add only the files they keep for the first time.
+        for (path, before, _) in kept {
+            if !step.kept.iter().any(|(p, _)| *p == path) {
+                step.kept.push((path, before));
             }
         }
         self.trim_history();
@@ -1359,11 +1370,13 @@ impl CommandRegistry {
         modules::command_allowed(session, id).and_then(|()| (spec.enabled)(session)).map_err(|reason| CommandError::Disabled { id: id.to_owned(), reason })?;
         session.file_scene_changes();
         session.plugins.written.clear();
+        session.plugins.unsaved_before.clear();
         let before = match spec.mutates {
             // What a plugin wrote in a command that is no undo step stays written.
             Mutates::No => {
                 let result = (spec.run)(session, params);
                 session.plugins.written.clear();
+                session.plugins.unsaved_before.clear();
                 session.follow_scene();
                 return result;
             }
@@ -1425,7 +1438,7 @@ impl CommandRegistry {
                     session.keep_written_files();
                 } else if !merges {
                     let serial = session.fresh_serial();
-                    session.undo.push(HistoryStep { command: id.to_owned(), before, merge_key: merge_key.map(str::to_owned), serial, files: Vec::new() });
+                    session.undo.push(HistoryStep::new(id, before, merge_key, serial));
                     session.trim_history();
                 } else {
                     // The step it merged into now ends somewhere else.
@@ -1464,6 +1477,19 @@ impl CommandRegistry {
                 for (path, before) in written.into_iter().rev() {
                     if let Err(why) = put_file_back(&path, before.as_deref()) {
                         session.log(Level::Error, why);
+                    }
+                }
+                // And the files it kept until saving, as they were kept (or not) before it.
+                let kept = std::mem::take(&mut session.plugins.unsaved_before);
+                if !kept.is_empty() {
+                    session.plugins.geometry.stale_all();
+                    let mut held = plugins::held::lock(&session.plugins.unsaved);
+                    for (path, before, was_kept) in kept.into_iter().rev() {
+                        if was_kept {
+                            held.files.insert(path, before);
+                        } else {
+                            held.files.remove(&path);
+                        }
                     }
                 }
                 if spec.mutates == Mutates::Scene {

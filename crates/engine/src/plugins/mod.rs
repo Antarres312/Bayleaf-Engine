@@ -19,6 +19,7 @@ pub mod builtin;
 mod cmds;
 pub mod editor_parts;
 pub mod geometry;
+pub mod held;
 pub mod importers;
 pub(crate) mod net;
 pub mod nodes;
@@ -238,6 +239,12 @@ pub struct Plugins {
     /// The files the running command's plugin calls wrote, each by its full path as it was before
     /// (`None`: there was none), for the command's undo step.
     pub(crate) written: Vec<(PathBuf, Option<Vec<u8>>)>,
+    /// The files plugins keep until the scene is saved ([`held`]).
+    pub(crate) unsaved: held::Shared,
+    /// The files the running command's plugin calls kept until saving, as they were before.
+    pub(crate) unsaved_before: Vec<held::Before>,
+    /// Whether the plugin command about to be called may keep files (it changes the scene).
+    may_keep: bool,
 }
 
 impl Plugins {
@@ -375,6 +382,7 @@ fn files(session: &Session, entry: &Entry) -> wasm::Files {
         // Open only for a call that may wait for an answer (`call`).
         net: net::Net { granted: entry.granted.network, hosts: entry.granted.hosts.clone(), closed: Some(net::CLOSED_IN_FRAMES) },
         kept: None,
+        held: session.plugins.unsaved.clone(),
     }
 }
 
@@ -768,6 +776,10 @@ impl Host for NativeHost<'_> {
         self.files.write(path, bytes)
     }
 
+    fn keep_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        self.files.keep(path, bytes)
+    }
+
     fn fetch(&mut self, request: &bayleaf_plugin_api::net::Request) -> Result<bayleaf_plugin_api::net::Response, String> {
         self.files.net.fetch(request)
     }
@@ -1151,13 +1163,21 @@ fn call(session: &mut Session, index: usize, input: &Value, source: Option<Strin
     // A command outside play keeps the files it writes as they were, for its undo step.
     let kept = (input["call"] == "command" && !session.is_playing()).then(wasm::Kept::default);
     files.kept.clone_from(&kept);
+    // A command that changes the scene, outside play, may keep files until saving.
+    let may_keep = std::mem::take(&mut session.plugins.may_keep) && kept.is_some();
+    held::lock(&session.plugins.unsaved).before = may_keep.then(Vec::new);
     let answer = match &mut session.plugins.loaded[index].run {
         Run::Builtin(found) => {
             let plugin = &found.plugin;
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                guest::call_net(plugin, input, &mut |path| files.read(path), &mut |path, bytes| files.write(path, bytes), &mut |request| {
-                    files.net.fetch(request)
-                })
+                guest::call_keeping(
+                    plugin,
+                    input,
+                    &mut |path| files.read(path),
+                    &mut |path, bytes| files.write(path, bytes),
+                    &mut |path, bytes| files.keep(path, bytes),
+                    &mut |request| files.net.fetch(request),
+                )
             }))
             .map_err(|_| "it panicked".to_owned())
         }
@@ -1171,6 +1191,12 @@ fn call(session: &mut Session, index: usize, input: &Value, source: Option<Strin
         _ => Err("it does not run".to_owned()),
     };
     // Also those of a failed call, which the command's failure puts back.
+    let befores = held::lock(&session.plugins.unsaved).before.take().unwrap_or_default();
+    for before in befores {
+        if !session.plugins.unsaved_before.iter().any(|(p, ..)| *p == before.0) {
+            session.plugins.unsaved_before.push(before);
+        }
+    }
     if let Some(kept) = kept {
         let kept = std::mem::take(&mut *kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         for (path, before) in kept {
@@ -1205,6 +1231,7 @@ pub(crate) fn call_command(session: &mut Session, index: usize, command: &Comman
         "granted": session.plugins.loaded[index].entry.granted.components,
         "objects": sent(session, &session.plugins.loaded[index], true),
     });
+    session.plugins.may_keep = may_change;
     let answer = call(session, index, &input, None);
     let name = session.plugins.loaded[index].name().to_owned();
     let answer = match answer {

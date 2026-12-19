@@ -256,6 +256,20 @@ after them, as it may be made from those files. Files are bytes both ways, so bi
 `read_file` and written with `write_file` as text is, up to 64 MB a file; `plugins/ground` keeps its
 heights as 16-bit numbers in a file of its own.
 
+**Files kept until saving.** `Ctx::keep_file(path, bytes)` (API 0.1.5) keeps a file in memory
+instead, as Terrain keeps the height maps its brushes change: the same grant and checks as
+`write_file`, but nothing is written until the scene is saved (`scene.save`, `scene.saveAs`), or
+the prefab open on its own with `prefab.save`; opening a scene, a new one or the same one again,
+drops what was kept unsaved, as `prefab.close` with `discard` drops what the prefab edit kept. The
+plugin's reads, its geometry's and its systems' among them, see the kept bytes. Only a command that
+changes the scene keeps files, outside play mode; its undo step holds each file it kept as it was
+before (kept, or as on disk), so undo and redo put it back kept, and a stroke's later calls (the
+editor's merged gesture, `execute_merging` with one key) add only the files they keep for the first
+time, as a brush over the tiles beside each other does. A failed command's kept files go back at
+once. A file kept unsaved is not also written with `write_file` until it is saved (refused, with the
+reason), and plugins keep at most 1 GB unsaved at once. `plugins/ground`'s Sculpt Ground raises every
+patch its points reach and keeps their maps this way.
+
 **The network.** `reach.network` asks to make web requests (HTTP and HTTPS), and `reach.hosts` may
 name the hosts the plugin needs. The person grants it with `grant: {network: true, hosts: [...]}`
 (Project Settings > Modules > Plugins: The network (to the hosts listed), and Hosts): requests
@@ -485,10 +499,10 @@ with no change in what they do still needs these, each to be added to the API fi
 - *Fields* (done: `list`, `pair` and `numbers`, above). Terrain's and Scatter's `layers`, `size`, a
   layer's `scale` and `fade` and the painted things (`[layer, x, y, z, turn, scale]` each) each
   have a field type.
-- *Files kept until the scene is saved.* A plugin's writes go to disk at once; Terrain keeps the
-  height maps a brush changed in memory, saves them with the scene (and with a prefab edit, or
-  drops them with one), and its stroke's later calls only add the tiles beside it they reach to
-  the stroke's undo step.
+- *Files kept until the scene is saved* (done: `Ctx::keep_file`, above). Terrain keeps the height
+  maps a brush changed in memory, saves them with the scene (and with a prefab edit, or drops them
+  with one), and its stroke's later calls only add the tiles beside it they reach to the stroke's
+  undo step; a plugin's kept files do the same.
 - *Drawing.* Geometry comes back whole in the call's answer, and is made again whole when its
   data changes. Terrain draws chunks culled and made simpler with distance, blends its layers'
   materials by the map's weights (`render/src/splat.rs`), and draws scattered models as instances

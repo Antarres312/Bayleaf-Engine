@@ -173,6 +173,8 @@ pub(crate) struct PrefabEdit {
     /// The height maps sculpted while it is open, as they were before (the session holds one copy
     /// of each map, which the scene underneath shares).
     pub(crate) terrain: crate::terrain_cmds::Kept,
+    /// The files plugins kept until saving while it is open, as they were before.
+    pub(crate) plugin_files: crate::plugins::held::ForPrefab,
     /// When the prefab is a variant: its base, and what it would hold with no changes of its own.
     variant: Option<OpenVariant>,
     /// The scene's saved point and floor in the undo history ([`Session::swap_scene_points`]).
@@ -250,6 +252,7 @@ fn prefab_open(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         undo: std::mem::take(&mut session.undo),
         redo: std::mem::take(&mut session.redo),
         terrain: crate::terrain_cmds::Kept::default(),
+        plugin_files: crate::plugins::held::ForPrefab::default(),
         variant: None,
         // The prefab starts as its file is, with no steps of its own.
         points: {
@@ -301,6 +304,7 @@ fn prefab_save(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     let path = write_objects(session, &session.script_dir().join(&source), objects, true)?;
     // Its Terrains' height maps are files of their own.
     crate::terrain_cmds::save_kept(session)?;
+    crate::plugins::held::save_for_prefab(session)?;
     session.dirty = false;
     session.mark_saved(crate::Doc::Scene);
     Ok(json!({ "path": path }))
@@ -322,6 +326,7 @@ fn prefab_close(session: &mut Session, params: &Value) -> Result<Value, CommandE
     // Sculpting since the last save goes too, as the prefab's undo steps do.
     if session.dirty {
         crate::terrain_cmds::discard_kept(session, edit.terrain);
+        crate::plugins::held::discard_for_prefab(session, edit.plugin_files);
     }
     session.scene = edit.scene;
     session.dirty = edit.dirty;

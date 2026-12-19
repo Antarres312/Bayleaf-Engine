@@ -1122,7 +1122,8 @@ What a larger 3D scene needs to stay fast and look finished.
   a plugin the engine ships as a module keeps that module's component keys and command ids, and
   the project's modules turn it on (`claims`, manifest version 5, API 0.1.3); component fields
   that are lists of records, pairs of numbers and long lists of numbers (manifest version 6, API
-  0.1.4). Left: Terrain on the API (the pieces it
+  0.1.4); files a plugin keeps in memory until the scene or prefab is saved, a stroke's calls one
+  undo step (API 0.1.5). Left: Terrain on the API (the pieces it
   still lacks are in `docs/plugins.md`, "Terrain on the API"), and requests from systems
   answered in a later frame (the network in games).)
 - **Undo for very large scenes.** Steps that store each command's inverse instead of a snapshot of the

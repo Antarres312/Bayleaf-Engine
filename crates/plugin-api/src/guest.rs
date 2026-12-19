@@ -39,10 +39,14 @@ const NO_WRITES: &str = "this call cannot write files";
 /// Why a call without a way to the network cannot reach it.
 const NO_NETWORK: &str = "this call cannot reach the network";
 
+/// Why a call without a way to keep files cannot.
+const NO_KEEPING: &str = "this call cannot keep files until the scene is saved";
+
 struct GuestHost<'a> {
     granted: &'a [String],
     read: ReadFn<'a>,
     write: WriteFn<'a>,
+    keep: WriteFn<'a>,
     fetch: FetchFn<'a>,
 }
 
@@ -53,6 +57,10 @@ impl Host for GuestHost<'_> {
 
     fn write_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
         (self.write)(path, bytes)
+    }
+
+    fn keep_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        (self.keep)(path, bytes)
     }
 
     fn fetch(&mut self, request: &crate::net::Request) -> Result<crate::net::Response, String> {
@@ -95,7 +103,14 @@ pub fn call_with(plugin: &Plugin, input: &Value, read: ReadFn<'_>, write: WriteF
 /// Runs the call `input` describes on `plugin`, reading and writing project files with `read` and
 /// `write` and making HTTP requests with `fetch`, and answers what it did (see the module).
 pub fn call_net(plugin: &Plugin, input: &Value, read: ReadFn<'_>, write: WriteFn<'_>, fetch: FetchFn<'_>) -> Value {
-    match run(plugin, input, read, write, fetch) {
+    call_keeping(plugin, input, read, write, &mut |_, _| Err(NO_KEEPING.to_owned()), fetch)
+}
+
+/// Runs the call `input` describes on `plugin`, reading and writing project files with `read` and
+/// `write`, keeping them until the scene is saved with `keep` and making HTTP requests with
+/// `fetch`, and answers what it did (see the module).
+pub fn call_keeping(plugin: &Plugin, input: &Value, read: ReadFn<'_>, write: WriteFn<'_>, keep: WriteFn<'_>, fetch: FetchFn<'_>) -> Value {
+    match run(plugin, input, read, write, keep, fetch) {
         Ok(answer) => answer,
         Err(error) => failed(&error),
     }
@@ -106,7 +121,7 @@ fn failed(error: &str) -> Value {
     json!({"ok": false, "error": error, "changes": [], "log": [], "written": [], "made": [], "removed": [], "rebuild": []})
 }
 
-fn run(plugin: &Plugin, input: &Value, read: ReadFn<'_>, write: WriteFn<'_>, fetch: FetchFn<'_>) -> Result<Value, String> {
+fn run(plugin: &Plugin, input: &Value, read: ReadFn<'_>, write: WriteFn<'_>, keep: WriteFn<'_>, fetch: FetchFn<'_>) -> Result<Value, String> {
     let granted: Vec<String> = input["granted"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     let mut world = World::new();
     let mut sent = Vec::new();
@@ -114,14 +129,19 @@ fn run(plugin: &Plugin, input: &Value, read: ReadFn<'_>, write: WriteFn<'_>, fet
         let id = object["id"].as_str().and_then(|hex| Object::parse_hex(hex).ok()).ok_or("an object without an id")?;
         let entity = world.spawn().map_err(|e| e.to_string())?;
         world.insert(entity, id).map_err(|e| e.to_string())?;
-        let components = object["components"].as_object().cloned().unwrap_or_default();
+        let mut components = object["components"].as_object().cloned().unwrap_or_default();
         let mut others = Others::default();
+        let mut held = Vec::new();
         for (key, value) in &components {
             if key == TRANSFORM {
                 let transform: Transform = serde_json::from_value(value.clone()).map_err(|e| format!("a transform does not read: {e}"))?;
                 world.insert(entity, transform).map_err(|e| e.to_string())?;
             } else if let Some(kind) = plugin.component_type(key) {
                 (kind.insert)(&mut world, entity, value.clone()).map_err(|e| format!("{key} does not read as the plugin's type: {e}"))?;
+                // As its type holds it (a number kept in fewer bits rounds), so reading it is no change.
+                if let Some(value) = (kind.read)(&world, entity) {
+                    held.push((key.clone(), value));
+                }
             } else {
                 others.0.insert(key.clone(), value.clone());
             }
@@ -129,11 +149,12 @@ fn run(plugin: &Plugin, input: &Value, read: ReadFn<'_>, write: WriteFn<'_>, fet
         if !others.0.is_empty() {
             world.insert(entity, others).map_err(|e| e.to_string())?;
         }
+        components.extend(held);
         sent.push(Sent { id, entity, components });
     }
     let name = input["name"].as_str().unwrap_or_default();
     let (delta, time) = (input["delta"].as_f64().unwrap_or(0.0), input["time"].as_f64().unwrap_or(0.0));
-    let mut host = GuestHost { granted: &granted, read, write, fetch };
+    let mut host = GuestHost { granted: &granted, read, write, keep, fetch };
     let mut ctx = Ctx::new(&mut world, &mut host, delta, time);
     if let Some(fresh) = input["fresh"].as_str().and_then(|hex| Object::parse_hex(hex).ok()) {
         ctx = ctx.with_ids(fresh);
@@ -266,12 +287,33 @@ pub fn call_buffer_net(
     write: fn(&str, &[u8]) -> Result<(), String>,
     fetch: fn(&crate::net::Request) -> Result<crate::net::Response, String>,
 ) -> i64 {
+    call_buffer_io(plugin, len, Io { read, write, keep: |_, _| Err(NO_KEEPING.to_owned()), fetch })
+}
+
+/// The ways out of the sandbox a plugin built to WebAssembly has, each through the engine.
+pub struct Io {
+    pub read: fn(&str) -> Result<Vec<u8>, String>,
+    pub write: fn(&str, &[u8]) -> Result<(), String>,
+    pub keep: fn(&str, &[u8]) -> Result<(), String>,
+    pub fetch: fn(&crate::net::Request) -> Result<crate::net::Response, String>,
+}
+
+/// Runs the call the engine wrote in the buffer (`len` bytes of it), reaching files and the
+/// network through `io`, and answers (packed as [`answer`] does).
+pub fn call_buffer_io(plugin: &Plugin, len: i32, io: Io) -> i64 {
     let bytes = {
         let input = INPUT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         input.get(..usize::try_from(len).unwrap_or(0)).map(<[u8]>::to_vec).unwrap_or_default()
     };
     let out = match wire::decode(&bytes) {
-        Ok(input) => call_net(plugin, &input, &mut |path| read(path), &mut |path, bytes| write(path, bytes), &mut |request| fetch(request)),
+        Ok(input) => call_keeping(
+            plugin,
+            &input,
+            &mut |path| (io.read)(path),
+            &mut |path, bytes| (io.write)(path, bytes),
+            &mut |path, bytes| (io.keep)(path, bytes),
+            &mut |request| (io.fetch)(request),
+        ),
         Err(error) => failed(&format!("the call does not read: {error}")),
     };
     answer(wire::encode(&out))

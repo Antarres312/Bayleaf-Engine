@@ -4,9 +4,9 @@
   "id": "example.ground",
   "name": "Ground Patch",
   "version": "0.1.0",
-  "description": "Patches of ground shaped by a height map file: drawn and collided with, raised with a brush, with markers planted on them.",
+  "description": "Patches of ground shaped by a height map file: drawn and collided with, raised with a brush (or sculpted, the maps kept until the scene is saved), with markers planted on them.",
   "author": "Bayleaf Engine contributors",
-  "api": ["0.1.1"],
+  "api": ["0.1.5"],
   "editor": "wasm",
   "reach": { "projectFiles": true, "writeProjectFiles": true },
   "components": [

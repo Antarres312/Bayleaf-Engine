@@ -271,6 +271,11 @@ pub trait Host {
         let _ = (path, bytes);
         Err("this program does not let plugins write files".to_owned())
     }
+    /// Keeps `bytes` as the project file at `path` until the scene is saved ([`Ctx::keep_file`]).
+    fn keep_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        let _ = (path, bytes);
+        Err("this program does not keep plugins' files until the scene is saved".to_owned())
+    }
     /// Makes the HTTP request `request` when the person granted the network and the project lists
     /// its host ([`net`]), and answers what came back.
     fn fetch(&mut self, request: &net::Request) -> Result<net::Response, String> {
@@ -531,6 +536,18 @@ impl<'w> Ctx<'w> {
         Ok(())
     }
 
+    /// Keeps `bytes` as a project file (from the project folder, `/` between folders) in memory
+    /// until the scene is saved, when the person granted the plugin writing the project's files:
+    /// the plugin's reads (and its geometry's) see them at once, saving the scene, or the prefab
+    /// open on its own, writes them, and opening another scene without saving, or going back from
+    /// the prefab without saving, drops them. Only a command that changes the scene keeps files,
+    /// outside play mode; undo puts each back as it was, and a stroke's later calls (one undo step)
+    /// add only the files they keep for the first time. A file kept this way is not also written
+    /// with [`Ctx::write_file`] until it is saved.
+    pub fn keep_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        self.host.keep_file(path, bytes)
+    }
+
     /// Makes the HTTP request `request` through the engine and waits for its answer, when the
     /// person granted the plugin the network and the project lists the request's host for it
     /// ([`net`]); a refused request says why. Commands and importers reach the network; systems
@@ -629,6 +646,8 @@ macro_rules! __export_as {
             fn bayleaf_plugin_host_take_file(into: i32);
             #[link_name = "write_file"]
             fn bayleaf_plugin_host_write_file(path: i32, len: i32, bytes: i32, count: i32) -> i64;
+            #[link_name = "keep_file"]
+            fn bayleaf_plugin_host_keep_file(path: i32, len: i32, bytes: i32, count: i32) -> i64;
             #[link_name = "fetch"]
             fn bayleaf_plugin_host_fetch(head: i32, len: i32, body: i32, count: i32) -> i64;
         }
@@ -676,6 +695,23 @@ macro_rules! __export_as {
             Err(String::from_utf8_lossy(&why).into_owned())
         }
 
+        /// Keeps a project file until the scene is saved, through the engine, which checks what
+        /// the person granted.
+        fn bayleaf_plugin_keep_file(path: &str, bytes: &[u8]) -> Result<(), String> {
+            // SAFETY: as for write_file: the engine reads `len` bytes at `path` and `count` at
+            // `bytes` in this module's memory, which the string and the slice hold, and answers 0
+            // or how long the reason it failed is.
+            let answer = unsafe { bayleaf_plugin_host_keep_file(path.as_ptr() as i32, path.len() as i32, bytes.as_ptr() as i32, bytes.len() as i32) };
+            if answer == 0 {
+                return Ok(());
+            }
+            let mut why = vec![0u8; answer.unsigned_abs().min(u64::from(u32::MAX)) as usize];
+            // SAFETY: the engine writes the reason's bytes, as many as it said, at `into`, which
+            // this vector holds.
+            unsafe { bayleaf_plugin_host_take_file(why.as_mut_ptr() as i32) };
+            Err(String::from_utf8_lossy(&why).into_owned())
+        }
+
         fn bayleaf_plugin_instance() -> &'static $crate::Plugin {
             static PLUGIN: ::std::sync::OnceLock<$crate::Plugin> = ::std::sync::OnceLock::new();
             PLUGIN.get_or_init($plugin)
@@ -697,7 +733,16 @@ macro_rules! __export_as {
         /// answer is and how long, packed.
         #[unsafe(no_mangle)]
         pub extern "C" fn bayleaf_plugin_call(len: i32) -> i64 {
-            $crate::guest::call_buffer_net(bayleaf_plugin_instance(), len, bayleaf_plugin_read_file, bayleaf_plugin_write_file, bayleaf_plugin_fetch)
+            $crate::guest::call_buffer_io(
+                bayleaf_plugin_instance(),
+                len,
+                $crate::guest::Io {
+                    read: bayleaf_plugin_read_file,
+                    write: bayleaf_plugin_write_file,
+                    keep: bayleaf_plugin_keep_file,
+                    fetch: bayleaf_plugin_fetch,
+                },
+            )
         }
     };
 }

@@ -3,7 +3,9 @@
 //! (16-bit heights, little-endian). Its geometry is a mesh the views draw and a height field physics
 //! collides with. The Raise Ground tool raises it where the pointer meets its surface, writing the
 //! map; Make Ground Patch, Plant Markers and Clear Markers make and take away objects (each one undo
-//! step); a Patch Marker is a small pyramid with a mesh and a triangle collider.
+//! step); a Patch Marker is a small pyramid with a mesh and a triangle collider. Sculpt Ground
+//! raises every patch a stroke reaches and keeps their maps in memory until the scene is saved,
+//! as a terrain's brush does over the tiles beside each other.
 //!
 //! A patch is meant to stand unturned and unscaled at the top of the scene: the brush works out
 //! where it is from the patch's position alone.
@@ -180,26 +182,8 @@ fn raise(ctx: &mut Ctx<'_>, params: &Value) -> Result<Value, String> {
         && let Some((object, mut patch, local)) = under(ctx, &event)
     {
         let mut heights = heights(ctx, &patch)?;
-        let n = patch.samples as usize;
-        let last = (n - 1) as f64;
-        for j in 0..n {
-            for i in 0..n {
-                let (x, z) = ((i as f64 / last - 0.5) * patch.size, (j as f64 / last - 0.5) * patch.size);
-                let distance = ((x - local[0]).powi(2) + (z - local[2]).powi(2)).sqrt();
-                if distance < radius {
-                    let h = &mut heights[j * n + i];
-                    let change = amount * (1.0 - distance / radius) * 65535.0;
-                    *h = (f64::from(*h) + change).round().clamp(0.0, 65535.0) as u16;
-                    raised += 1;
-                }
-            }
-        }
-        if patch.map.is_empty() {
-            patch.map = format!("{MAPS}/{}.heights", object.to_hex());
-            if let Some(own) = ctx.get_mut::<Patch>(object) {
-                own.map.clone_from(&patch.map);
-            }
-        }
+        raised = brush(&patch, &mut heights, [local[0], local[2]], radius, amount);
+        name_map(ctx, object, &mut patch);
         ctx.write_file(&patch.map, &bytes(&heights))?;
         ctx.rebuild(object);
     }
@@ -210,6 +194,75 @@ fn raise(ctx: &mut Ctx<'_>, params: &Value) -> Result<Value, String> {
         color,
     );
     Ok(json!({ "raised": raised, "draw": draw.done() }))
+}
+
+/// Raises the samples of `patch` within `radius` of `at` (in its own space) by `amount` of its
+/// height, most in the middle; answers how many it reached.
+fn brush(patch: &Patch, heights: &mut [u16], at: [f64; 2], radius: f64, amount: f64) -> usize {
+    let n = patch.samples as usize;
+    let last = (n - 1) as f64;
+    let mut raised = 0;
+    for j in 0..n {
+        for i in 0..n {
+            let (x, z) = ((i as f64 / last - 0.5) * patch.size, (j as f64 / last - 0.5) * patch.size);
+            let distance = ((x - at[0]).powi(2) + (z - at[1]).powi(2)).sqrt();
+            if distance < radius {
+                let h = &mut heights[j * n + i];
+                let change = amount * (1.0 - distance / radius) * 65535.0;
+                *h = (f64::from(*h) + change).round().clamp(0.0, 65535.0) as u16;
+                raised += 1;
+            }
+        }
+    }
+    raised
+}
+
+/// Gives a patch without a height map its own (`ground/<id>.heights`).
+fn name_map(ctx: &mut Ctx<'_>, object: Object, patch: &mut Patch) {
+    if patch.map.is_empty() {
+        patch.map = format!("{MAPS}/{}.heights", object.to_hex());
+        if let Some(own) = ctx.get_mut::<Patch>(object) {
+            own.map.clone_from(&patch.map);
+        }
+    }
+}
+
+/// Most points one Sculpt Ground call takes.
+const MAX_POINTS: usize = 4096;
+
+/// `{points: [[x, z]], radius?, amount?}`: raises every Ground Patch the brush reaches at each
+/// point in turn (world coordinates), keeping the height maps it changes in memory until the scene
+/// is saved; one undo step, which a stroke's later calls join.
+fn sculpt(ctx: &mut Ctx<'_>, params: &Value) -> Result<Value, String> {
+    let radius = params.get("radius").map_or(Some(2.0), Value::as_f64).filter(|r| r.is_finite()).ok_or("radius is a number")?.clamp(0.1, 100.0);
+    let amount = params.get("amount").map_or(Some(0.1), Value::as_f64).filter(|a| a.is_finite()).ok_or("amount is a number")?.clamp(-1.0, 1.0);
+    let given = params["points"].as_array().ok_or("give points: [[x, z]]")?;
+    if given.len() > MAX_POINTS {
+        return Err(format!("give at most {MAX_POINTS} points"));
+    }
+    let point =
+        |p: &Value| p.as_array().filter(|p| p.len() == 2).and_then(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).filter(|p| p.iter().all(|n| n.is_finite()));
+    let points: Vec<[f64; 2]> = given.iter().map(point).collect::<Option<_>>().ok_or("each point is [x, z], two numbers")?;
+    let mut reached = Vec::new();
+    for object in ctx.objects::<Patch>() {
+        let Some(mut patch) = ctx.get::<Patch>(object).cloned() else { continue };
+        let at = ctx.transform(object).map_or([0.0; 3], |t| t.position);
+        let reach = patch.size / 2.0 + radius;
+        let near: Vec<[f64; 2]> = points.iter().map(|p| [p[0] - at[0], p[1] - at[2]]).filter(|p| p[0].abs() < reach && p[1].abs() < reach).collect();
+        if near.is_empty() {
+            continue;
+        }
+        let mut heights = heights(ctx, &patch)?;
+        let raised: usize = near.iter().map(|p| brush(&patch, &mut heights, *p, radius, amount)).sum();
+        if raised == 0 {
+            continue;
+        }
+        name_map(ctx, object, &mut patch);
+        ctx.keep_file(&patch.map, &bytes(&heights))?;
+        ctx.rebuild(object);
+        reached.push(object.to_hex());
+    }
+    Ok(json!({ "patches": reached }))
 }
 
 /// `{id, at: [x, z]}`: the patch's height, in metres above it, at `x`, `z` in its own space.
@@ -271,6 +324,13 @@ pub fn plugin() -> Plugin {
             "a Scene view tool's event (bayleaf_plugin_api::ui::ToolEvent) with a surface: raises the Ground Patch the pointer meets and writes its height map",
             true,
             raise,
+        )
+        .command(
+            "sculpt",
+            "Sculpt Ground",
+            "{points: [[x, z]], radius?, amount?}; returns {patches}: raises every Ground Patch the brush reaches at each point (world coordinates), keeping their height maps until the scene is saved",
+            true,
+            sculpt,
         )
         .command("sample", "Sample Ground Patch", "{id, at: [x, z]}; returns {height}: metres above the patch at x, z in its own space", false, sample)
         .command("plant", "Plant Markers", "{id, count}; returns {made}: Patch Markers on the patch's ground, as its children", true, plant)
