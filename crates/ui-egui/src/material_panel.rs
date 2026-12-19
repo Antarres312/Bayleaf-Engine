@@ -123,7 +123,7 @@ fn type_menu(editor: &mut Editor, ui: &mut egui::Ui, name: &str, current: Variab
             }
         })
         .response;
-    let label = tf("{type}, the type of property {name}", &[("name", name), ("type", &tl(current.label()))]);
+    let label = tf("{type}, the type of property {name}", &[("name", name), ("type", tl(current.label()))]);
     ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
 }
 

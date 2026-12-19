@@ -338,7 +338,7 @@ fn variant_json(session: &Session, full: &Path, variant: &MaterialVariant) -> Re
     let mut next = variant.base.clone();
     while bases.len() < bayleaf_render::material::variant::MAX_DEPTH && !bases.contains(&next) {
         bases.push(next.clone());
-        let Ok(text) = bayleaf_core::files::read_to_string(&root.join(&next)) else { break };
+        let Ok(text) = bayleaf_core::files::read_to_string(root.join(&next)) else { break };
         match MaterialVariant::from_json(&text) {
             Ok(further) if MaterialVariant::is_variant(&text) => next = further.base,
             _ => break,

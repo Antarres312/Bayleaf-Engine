@@ -185,13 +185,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         ui.add(egui::Label::new(egui::RichText::new(shown_path.display().to_string()).small().color(t.text_muted)).truncate());
         ui.add_space(6.0);
 
-        match &file.variant {
-            Some(Ok(variant)) => variant_changes = variant_section(editor, ui, t, &file.path, variant),
-            Some(Err(problem)) => {
-                ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tf("Warning: {problem}", &[("problem", problem)])).color(t.warning)).wrap());
-            }
-            None => {}
-        }
+        variant_changes = variant_section(editor, ui, t, &file.path, file.variant.as_ref());
         if file.info.kind == "Image" {
             image_preview(ui, &mut file, &name);
             // Cut into tiles, for tile maps to paint with.
@@ -458,14 +452,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         }
     });
     crate::packs_view::apply(editor, pack_changes);
-    // A variant's base or values changed: written with its commands, each one at a time.
-    for change in variant_changes {
-        let mut params = change;
-        params["path"] = serde_json::json!(file.path);
-        if editor.dispatch("material.variant.set", &params, None).is_none() {
-            break;
-        }
-    }
+    write_variant(editor, &file.path, variant_changes);
 
     // An edited Input Map is saved; its new time on disk is taken, so the edits are not read back.
     if let Some(asset) = save_input
@@ -1029,6 +1016,17 @@ fn markdown_contents(ui: &mut egui::Ui, file: &mut Inspected) {
     });
 }
 
+/// Writes a variant's changes (`material.variant.set` without the path), one at a time, stopping
+/// at one refused.
+fn write_variant(editor: &mut Editor, path: &Path, changes: Vec<serde_json::Value>) {
+    for mut params in changes {
+        params["path"] = serde_json::json!(path);
+        if editor.dispatch("material.variant.set", &params, None).is_none() {
+            return;
+        }
+    }
+}
+
 /// A material variant's base, and the values it sets over the base's: each property of the base
 /// with the variant's own value or the base's (muted), and Reset where it has its own. Returns the
 /// changes to make, as `material.variant.set` takes them (without the path).
@@ -1037,10 +1035,18 @@ fn variant_section(
     ui: &mut egui::Ui,
     t: &theme::Tokens,
     path: &Path,
-    variant: &bayleaf_engine::render::material::variant::MaterialVariant,
+    variant: Option<&Result<bayleaf_engine::render::material::variant::MaterialVariant, String>>,
 ) -> Vec<serde_json::Value> {
     use serde_json::{Value, json};
     let mut changes = Vec::new();
+    let variant = match variant {
+        None => return changes,
+        Some(Ok(variant)) => variant,
+        Some(Err(problem)) => {
+            ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tf("Warning: {problem}", &[("problem", problem)])).color(t.warning)).wrap());
+            return changes;
+        }
+    };
     let root = editor.session.script_dir();
     let own = path.strip_prefix(&root).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
     let materials: Vec<String> = editor.project.material_files().into_iter().filter(|m| *m != own).collect();

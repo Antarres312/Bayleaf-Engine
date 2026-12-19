@@ -424,15 +424,6 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                         pending = Some(Pending::Set { component: kind.name, value });
                     }
                 }
-                if *name == "mesh" && !material_properties.is_empty() {
-                    let (made, ended) = material_rows(ui, t, &material_properties, value.get("materialValues"), &property_images);
-                    gesture_ended |= ended;
-                    if let Some(made) = made {
-                        let mut value = value.clone();
-                        value["materialValues"] = made;
-                        pending = Some(Pending::Set { component: "mesh", value });
-                    }
-                }
                 if *name == "mesh" && model_material {
                     let make = ui
                         .add(egui::Button::new(tl("Material Graph from Model")))
@@ -445,13 +436,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 if let Some(bake) = bake_button(ui, name, json!({ "id": id })) {
                     pending = Some(bake);
                 }
-                if *name == "mesh" && !model_morphs.is_empty() {
-                    let (made, ended) = morph_rows(ui, t, &model_morphs, morphs.as_ref());
+                if *name == "mesh" {
+                    let (asked, ended) = mesh_rows(ui, t, value, (&model_morphs, morphs.as_ref()), (&material_properties, &property_images));
                     gesture_ended |= ended;
-                    if let Some(made) = made {
-                        let mut value = value.clone();
-                        value["morphs"] = made;
-                        pending = Some(Pending::Set { component: "mesh", value });
+                    if asked.is_some() {
+                        pending = asked;
                     }
                 }
                 if *name == "spriteAnimation"
@@ -2348,6 +2337,39 @@ fn bake_button(ui: &mut egui::Ui, component: &str, params: Value) -> Option<Pend
         _ => return None,
     };
     ui.add(egui::Button::new(label)).on_hover_text(hover).clicked().then_some(Pending::Command(command, params))
+}
+
+/// The rows a Mesh card shows below its fields: its model's morph targets, and its material's
+/// properties. The change to make, and whether a drag or edit ended.
+fn mesh_rows(
+    ui: &mut egui::Ui,
+    t: &crate::theme::Tokens,
+    value: &Value,
+    (model_morphs, morphs): (&[(String, f32)], Option<&Value>),
+    (properties, images): (&[bayleaf_render::material::MaterialProperty], &[String]),
+) -> (Option<Pending>, bool) {
+    let mut asked = None;
+    let mut ended = false;
+    let mut set = |field: &str, made: Value| {
+        let mut value = value.clone();
+        value[field] = made;
+        asked = Some(Pending::Set { component: "mesh", value });
+    };
+    if !properties.is_empty() {
+        let (made, done) = material_rows(ui, t, properties, value.get("materialValues"), images);
+        ended |= done;
+        if let Some(made) = made {
+            set("materialValues", made);
+        }
+    }
+    if !model_morphs.is_empty() {
+        let (made, done) = morph_rows(ui, t, model_morphs, morphs);
+        ended |= done;
+        if let Some(made) = made {
+            set("morphs", made);
+        }
+    }
+    (asked, ended)
 }
 
 /// The rows of a mesh's material's properties: each shows the mesh's own value, or the

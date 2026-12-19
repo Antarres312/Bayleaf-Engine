@@ -1569,6 +1569,10 @@ impl Compiler<'_> {
 /// A light-mapped copy of a mesh and the baked light it was made from.
 type LightMappedEntry = (Arc<bayleaf_scene::baked::BakedLight>, Arc<bayleaf_assets::MeshData>);
 
+/// A material, and the copy of it with one object's values (kept beside it so its address stays
+/// the cache's key).
+type WithValues = (Arc<CompiledMaterial>, Arc<CompiledMaterial>);
+
 /// Material files, compiled once and again when the file changes.
 #[derive(Default)]
 pub struct MaterialLibrary {
@@ -1591,7 +1595,7 @@ pub struct MaterialLibrary {
     no_light_maps: bool,
     /// Materials with one object's own values, by the material they were made from (its address
     /// and values) and their values' key: each with that material, kept while it lasts.
-    with_values: HashMap<(usize, u64, u64), (Arc<CompiledMaterial>, Arc<CompiledMaterial>)>,
+    with_values: HashMap<(usize, u64, u64), WithValues>,
 }
 
 /// A baked light file as last read: when it changed, and what it held or why it did not read.

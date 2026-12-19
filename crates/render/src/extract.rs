@@ -1671,6 +1671,28 @@ fn merges(mesh: &Mesh, model: Option<&Arc<bayleaf_assets::MeshData>>) -> bool {
     mesh.still && model.is_none_or(|m| m.levels.is_empty() && m.skeleton.is_none() && m.morphs.is_empty())
 }
 
+/// A mesh's material, with the mesh's own values of its numbers, vectors and colours: the same
+/// shader reading other values.
+fn mesh_material(mesh: &Mesh, assets: &mut dyn AssetSource) -> Option<Arc<CompiledMaterial>> {
+    let material = if mesh.material.is_empty() { None } else { assets.material(&mesh.material) };
+    material.map(|m| match m.object_values(&mesh.material_values) {
+        Some(values) => assets.with_values(&m, values),
+        None => m,
+    })
+}
+
+/// Adds a mesh's `item` as its model's parts; where the material's image properties take the
+/// model's maps, each part draws with its own.
+fn push_mesh_parts(items: &mut Vec<DrawItem>, item: DrawItem, mesh: &Mesh, assets: &mut dyn AssetSource) {
+    let (material, model) = (item.material.clone(), item.mesh.clone());
+    match (&material, &model) {
+        (Some(m), Some(made)) if m.from_model() => {
+            push_model_parts(items, item, made, |own| material_images(m, &mesh.material_values, Some(own), assets));
+        }
+        _ => push_parts(items, item, model.as_ref()),
+    }
+}
+
 /// Like [`extract`], with `assets` giving the materials, images and models the scene names.
 pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, assets: &mut dyn AssetSource) -> Frame {
     let mut items = Vec::new();
@@ -1711,13 +1733,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         picture_cameras.extend(crate::pictures::Candidate::of(scene, id, scene_world));
         if let Some(mesh) = scene.get::<Mesh>(id) {
             mesh_worlds.insert(id, scene_world);
-            let material = if mesh.material.is_empty() { None } else { assets.material(&mesh.material) };
-            // The object's own values of the material's numbers, vectors and colours: the same
-            // shader reading other values.
-            let material = material.map(|m| match m.object_values(&mesh.material_values) {
-                Some(values) => assets.with_values(&m, values),
-                None => m,
-            });
+            let material = mesh_material(mesh, assets);
             let model = if mesh.model.is_empty() { None } else { assets.model_node(&mesh.model, &mesh.node) };
             if merges(mesh, model.as_ref()) {
                 still.insert(id, scene_world);
@@ -1749,13 +1765,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                     fade,
                     text: None,
                 };
-                match (&material, &model) {
-                    // Image properties that take the model's maps: each part with its own.
-                    (Some(m), Some(made)) if m.from_model() => {
-                        push_model_parts(&mut items, item, made, |own| material_images(m, &mesh.material_values, Some(own), assets));
-                    }
-                    _ => push_parts(&mut items, item, model.as_ref()),
-                }
+                push_mesh_parts(&mut items, item, mesh, assets);
             }
         }
         given_items(id, world, assets, &mut items);
