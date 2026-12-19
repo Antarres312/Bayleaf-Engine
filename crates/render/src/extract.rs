@@ -1111,6 +1111,18 @@ pub struct FrameOptions {
     pub effects: Effects,
 }
 
+impl FrameOptions {
+    /// The plain picture of the scene at time 0: no grid or selection, the default shadows and
+    /// every effect allowed. Literals name what differs and take the rest from here.
+    pub const DEFAULT: FrameOptions = FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT };
+}
+
+impl Default for FrameOptions {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// Which post-processing a view shows: whether at all, which effects the project allows, and the
 /// camera object whose own asset comes before the scene's.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2164,8 +2176,7 @@ pub fn object_bounds(scene: &Scene, id: StableId) -> Option<(DVec3, f32)> {
 fn world_bounds(scene: &Scene, only: Option<StableId>) -> Option<(DVec3, f32)> {
     let origin = scene.world_matrices().first().map_or(DVec3::ZERO, |(_, m)| m.w_axis.truncate());
     let camera = CameraView { origin, ..CameraView::look_at(Vec3::ONE, Vec3::ZERO, 60.0, 1.0) };
-    let frame =
-        extract(scene, camera, FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT });
+    let frame = extract(scene, camera, FrameOptions::DEFAULT);
     let (center, radius) = item_bounds(frame.items.iter().filter(|i| only.is_none_or(|id| i.object == id)))?;
     Some((origin + center.as_dvec3(), radius))
 }

@@ -150,7 +150,7 @@ fn a_surface_emitter_starts_its_particles_on_its_mesh_and_curves_set_size_and_co
 #[test]
 fn without_3d_drawing_particles_draw_among_sprites_by_their_layer() {
     use bayleaf_core::math::DVec3;
-    use bayleaf_render::{Effects, FrameOptions, HeadlessGpu, RenderError, ShadowSettings, extract};
+    use bayleaf_render::{FrameOptions, HeadlessGpu, RenderError, extract};
 
     let gpu = match HeadlessGpu::new().map(|gpu| gpu.with_paths(&[bayleaf_render2d::path])) {
         Ok(gpu) => gpu,
@@ -160,7 +160,7 @@ fn without_3d_drawing_particles_draw_among_sprites_by_their_layer() {
         }
         Err(error) => panic!("graphics adapter required: {error}"),
     };
-    let options = FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT };
+    let options = FrameOptions::DEFAULT;
     let camera = CameraView::flat(DVec3::ZERO, 5.0, 1.0);
     // A red sprite filling the view, and white particles held at its middle.
     let white = json!([1.0, 1.0, 1.0, 1.0]);

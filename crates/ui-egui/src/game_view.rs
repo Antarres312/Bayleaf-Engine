@@ -186,7 +186,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     let shared = &mut editor.scene_view;
     crate::game_fonts::give_fallback(ui.ctx(), &mut shared.assets);
     let mut assets = bayleaf_render::FileAssets::new(base, &mut shared.materials, &mut shared.assets, &allow);
-    let options = FrameOptions { show_grid: false, selected: None, time: editor.session.play_time() as f32, shadows, effects };
+    let options = FrameOptions { time: editor.session.play_time() as f32, shadows, effects, ..FrameOptions::DEFAULT };
     let gathering = std::time::Instant::now();
     let mut frame = {
         let mut posed = bayleaf_engine::animation::Posed::new(&mut assets, &editor.session);

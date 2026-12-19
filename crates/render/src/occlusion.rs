@@ -341,8 +341,7 @@ mod tests {
     use crate::extract::CameraView;
 
     fn frame_with(scene: &bayleaf_scene::Scene) -> Frame {
-        let options =
-            crate::FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: crate::ShadowSettings::DEFAULT, effects: crate::Effects::DEFAULT };
+        let options = crate::FrameOptions::DEFAULT;
         crate::extract(scene, CameraView::look_at(Vec3::new(0.0, 1.0, 10.0), Vec3::new(0.0, 1.0, 0.0), 60.0, 16.0 / 9.0), options)
     }
 

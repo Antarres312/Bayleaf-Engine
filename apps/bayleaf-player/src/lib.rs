@@ -190,7 +190,7 @@ impl Player {
         let mut assets = render::FileAssets::new(self.session.script_dir(), &mut self.materials, &mut self.assets, &allow);
         // The game camera's own post-processing, else the scene's, as the project allows.
         let effects = render::Effects { show: true, allowed: self.effects, camera: render::camera_object(scene) };
-        let options = FrameOptions { show_grid: false, selected: None, time: self.session.play_time() as f32, shadows: self.shadows, effects };
+        let options = FrameOptions { time: self.session.play_time() as f32, shadows: self.shadows, effects, ..FrameOptions::DEFAULT };
         let gathering = bayleaf_core::time::Instant::now();
         let mut frame = {
             let mut posed = bayleaf_engine::animation::Posed::new(&mut assets, &self.session);

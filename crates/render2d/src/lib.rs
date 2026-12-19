@@ -311,7 +311,7 @@ fn pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu:
 #[cfg(test)]
 mod tests {
     use bayleaf_core::math::DVec3;
-    use bayleaf_render::{CameraView, Effects, FrameOptions, NoAssets, ShadowSettings};
+    use bayleaf_render::{CameraView, FrameOptions, NoAssets};
     use bayleaf_scene::Scene;
     use serde_json::json;
 
@@ -326,7 +326,7 @@ mod tests {
         let layers = json!([{"name": "Ground", "cells": [[0, 0, 0], [3, 3, 0]]}, {"name": "Top", "cells": [[-9, -9, 0]]}]);
         let value = json!({"tileSet": "", "cellSize": [2, 1], "color": [1, 1, 1, 1], "grid": "isometric", "tileLayers": layers});
         scene.set_component(map, "tileMap", value).unwrap();
-        let options = FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT };
+        let options = FrameOptions::DEFAULT;
         let frame = bayleaf_render::extract_with(&scene, CameraView::flat(DVec3::new(0.0, 4.0, 0.0), 10.0, 1.0), options, &mut NoAssets);
         let heights: Vec<f32> = sorted(frame.items.iter(), frame.camera.position).iter().map(|i| i.model.w_axis.y).collect();
         assert_eq!(heights.len(), 3);

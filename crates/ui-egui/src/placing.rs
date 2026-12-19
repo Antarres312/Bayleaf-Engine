@@ -255,13 +255,7 @@ mod tests {
 
     /// The frame and projector of a view from `eye` at the origin, and a drag of `id` by `handle`.
     fn setup(scene: &Scene, eye: Vec3, id: StableId, handle: gizmo::Handle) -> (Frame, Projector<'static>, Drag) {
-        let options = bayleaf_render::FrameOptions {
-            show_grid: false,
-            selected: None,
-            time: 0.0,
-            shadows: bayleaf_render::ShadowSettings::DEFAULT,
-            effects: bayleaf_render::Effects::DEFAULT,
-        };
+        let options = bayleaf_render::FrameOptions::DEFAULT;
         let frame = bayleaf_render::extract(scene, bayleaf_render::CameraView::look_at(eye, Vec3::ZERO, 50.0, 1.0), options);
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 400.0));
         let projector = Projector { view_proj: frame.camera.view_proj(), rect, eye: frame.camera.position, origin: frame.camera.origin, depth: None };

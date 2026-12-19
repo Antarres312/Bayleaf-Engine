@@ -5,9 +5,8 @@ use serde_json::json;
 
 use bayleaf_graph::{Graph, Link, PinRef};
 
-use crate::Effects;
 use crate::material::{CATALOG, compile};
-use crate::{CameraView, FrameOptions, ShadowSettings, Viewport, extract, pick, scene_camera};
+use crate::{CameraView, FrameOptions, Viewport, extract, pick, scene_camera};
 
 fn object(scene: &mut Scene, component: &str, value: serde_json::Value, position: [f32; 3], rotation: [f32; 3]) -> StableId {
     let id = scene.create_object(None, component).unwrap();
@@ -22,7 +21,7 @@ fn mesh(scene: &mut Scene, shape: &str, position: [f32; 3]) -> StableId {
     object(scene, "mesh", json!({"model": model, "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5}), position, [0.0; 3])
 }
 
-const OPTIONS: FrameOptions = FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT };
+const OPTIONS: FrameOptions = FrameOptions::DEFAULT;
 
 #[test]
 fn pick_returns_the_nearest_object_under_the_point() {
@@ -864,7 +863,7 @@ fn a_sprite_s_material_is_drawn_unless_it_reads_3d_lights_which_is_said_and_left
         let (mut materials, mut cache) = (crate::MaterialLibrary::new(), bayleaf_assets::AssetCache::new());
         let allow = |p: &std::path::Path| Ok(p.to_path_buf());
         let mut assets = crate::FileAssets::new(dir.clone(), &mut materials, &mut cache, &allow);
-        let options = FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT };
+        let options = FrameOptions::DEFAULT;
         let frame = crate::extract_with(&scene, CameraView::flat(DVec3::new(0.0, 0.0, 0.0), 4.0, 1.0), options, &mut assets);
         let item = frame.items.iter().find(|i| i.sprite.is_some()).unwrap();
         (item.material.is_some(), assets.warnings)
@@ -895,7 +894,7 @@ fn label_glyphs(dir: &std::path::Path, label: serde_json::Value, position: [f32;
     let (mut materials, mut cache) = (crate::MaterialLibrary::new(), bayleaf_assets::AssetCache::new());
     let allow = |p: &std::path::Path| Ok(p.to_path_buf());
     let mut assets = crate::FileAssets::new(dir.to_path_buf(), &mut materials, &mut cache, &allow);
-    let options = FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT };
+    let options = FrameOptions::DEFAULT;
     let frame = crate::extract_with(&scene, camera, options, &mut assets);
     (frame.items.into_iter().filter(|i| i.text.is_some()).collect(), assets.warnings)
 }

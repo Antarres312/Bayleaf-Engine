@@ -101,13 +101,7 @@ pub fn hit(session: &Session, origin: DVec3, direction: DVec3) -> Option<Hit> {
     let mut assets = bayleaf_render::FileAssets::new(session.script_dir(), &mut materials, &mut cache, &allow);
     // Measured from the ray's start, so a far-away scene keeps its precision.
     let camera = bayleaf_render::CameraView { origin, ..bayleaf_render::CameraView::look_at(Vec3::ZERO, direction.as_vec3().normalize_or(Vec3::Z), 60.0, 1.0) };
-    let options = bayleaf_render::FrameOptions {
-        show_grid: false,
-        selected: None,
-        time: 0.0,
-        shadows: bayleaf_render::ShadowSettings::DEFAULT,
-        effects: bayleaf_render::Effects::DEFAULT,
-    };
+    let options = bayleaf_render::FrameOptions::DEFAULT;
     let frame = bayleaf_render::extract_with(scene, camera, options, &mut assets);
     let ray = bayleaf_render::Ray { origin: Vec3::ZERO, direction: direction.as_vec3() };
     let (object, t) = bayleaf_render::nearest_hit(&frame.items, ray)?;
@@ -128,13 +122,7 @@ pub fn surface(session: &Session, origin: DVec3, direction: DVec3) -> Option<Sur
     let mut assets = bayleaf_render::FileAssets::new(session.script_dir(), &mut materials, &mut cache, &allow);
     let unit = direction.normalize();
     let camera = bayleaf_render::CameraView::look_at_world(origin, origin + unit, 60.0, 1.0);
-    let options = bayleaf_render::FrameOptions {
-        show_grid: false,
-        selected: None,
-        time: 0.0,
-        shadows: bayleaf_render::ShadowSettings::DEFAULT,
-        effects: bayleaf_render::Effects::DEFAULT,
-    };
+    let options = bayleaf_render::FrameOptions::DEFAULT;
     let frame = {
         let mut posed = crate::animation::Posed::new(&mut assets, session);
         bayleaf_render::extract_with(&session.scene, camera, options, &mut posed)

@@ -5837,7 +5837,7 @@ fn a_bake_with_a_light_map_lays_out_the_still_floor_counts_its_texels_and_the_vi
     let mut files = bayleaf_render::FileAssets::new(session.script_dir(), &mut materials, &mut cache, &allow);
     let graphics = crate::project_cmds::settings_of(&session).graphics;
     let effects = bayleaf_render::Effects { show: false, allowed: graphics.effects.render(), camera: None };
-    let options = bayleaf_render::FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: graphics.shadows(), effects };
+    let options = bayleaf_render::FrameOptions { shadows: graphics.shadows(), effects, ..bayleaf_render::FrameOptions::DEFAULT };
     let camera = bayleaf_render::CameraView::framing(bayleaf_core::math::DVec3::ZERO, 2.0, 1.0);
     let frame = bayleaf_render::extract_with(session.scene(), camera, options, &mut crate::animation::Posed::new(&mut files, &session));
     assert_eq!(frame.baked_lights.len(), 1, "the area's baked light reaches the frame");

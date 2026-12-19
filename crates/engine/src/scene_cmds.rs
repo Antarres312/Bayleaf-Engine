@@ -618,7 +618,8 @@ fn draw_scene_from(session: &mut Session, p: &RenderParams, cache: &mut bayleaf_
         None => bayleaf_render::camera_object(scene),
     };
     let effects = bayleaf_render::Effects { show: true, allowed: graphics.effects.render(), camera: camera_object };
-    let options = bayleaf_render::FrameOptions { show_grid: p.grid, selected: None, time: time as f32, shadows: graphics.shadows(), effects };
+    let options =
+        bayleaf_render::FrameOptions { show_grid: p.grid, time: time as f32, shadows: graphics.shadows(), effects, ..bayleaf_render::FrameOptions::DEFAULT };
     let mut frame = {
         let mut posed = crate::animation::Posed::new(&mut assets, session);
         bayleaf_render::extract_with(scene, camera, options, &mut posed)
