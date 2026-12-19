@@ -1351,6 +1351,11 @@ impl WorldView {
         is_or_derives(&self.bases, &key, &kind_key(name))
     }
 
+    /// How many scripts the object with `handle` has; 0 for none.
+    fn script_count(&self, handle: i32) -> i32 {
+        self.object(handle).and_then(|(_, index)| self.layout()?.script_names.get(index)).map_or(0, |names| i32::try_from(names.len()).unwrap_or(0))
+    }
+
     /// The place (plus one) of the first script named `name` on the object with `handle`; 0 for none.
     fn script_on(&self, handle: i32, name: &str) -> i32 {
         let key = kind_key(name);

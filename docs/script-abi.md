@@ -140,7 +140,8 @@ scripts set each property's options in their panel.
 | `event_number`, `event_whole`, `event_flag`, `event_object` | `(index: i32) -> f32 / i32` | during `bayleaf_message`, value `index` of the event being delivered: a number (a whole number converts), a whole number, `1` for true, an object's handle (`0` once it is gone); zero for a value of another kind or none |
 | `event_vector` | `(index, part: i32) -> f32` | part `0`, `1` or `2` of vector value `index` |
 | `event_text` | `(index, out, cap: i32) -> i32` | writes up to `cap` bytes of text value `index` and returns its full length |
-| `script_component` | `(handle, name_ptr, name_len: i32) -> i32` | the place plus one of the first script named `name` (as the Inspector shows it) on the object with `handle`: with the handle, a *component*; `0` for none |
+| `script_component` | `(handle, name_ptr, name_len: i32) -> i32` | the place plus one of the first script named `name` (as the Inspector shows it) on the object with `handle`, else of the first that derives from it (see `component_is`): with the handle, a *component*; `0` for none |
+| `component_count` | `(handle: i32) -> i32` | how many scripts the object with `handle` has, so its components are places `1` to that number; `0` for none and for a handle that names no object. Added after `component_is`: modules that do not import it load as before |
 | `self_component` | `() -> i32` | this script's place plus one among its object's scripts |
 | `event_send_to` | `(handle, script, name_ptr, name_len, values_ptr, count: i32) -> i32` | as `event_send`, to that one script of the object (`script`: its place plus one); nothing when the component is none or gone |
 | `event_subscribe`, `event_unsubscribe` | `(handle, script, name_ptr, name_len: i32) -> i32` | from now on, this script hears event `name` whenever it happens on the component, until it unsubscribes; it arrives in `bayleaf_message` as `<the component's script>/<name>`, with the event's values |
@@ -496,6 +497,12 @@ plays, following each script's base through the scripts loaded.
 | Import | Signature | What it does |
 |---|---|---|
 | `component_is` | `(handle, script, name_ptr, name_len: i32) -> i32` | `1` when the script at place `script` (plus one) on the object with `handle` is the script named `name` or derives from it (through the `base` each loaded script declares, at most 16 deep); `0` otherwise, and for none |
+
+In the Rust SDK, `Script::BASE` names the base; `Object::components()` gives every script on an
+object as a component (`component_count`), `Object::component_of("Interactable")` the first, in the
+Inspector's order, that is that script or derives from it, and `Component::is("Pickup")` asks one
+(`component_is`). So a game finds every interactable thing without listing the scripts that are.
+Visual scripts do the same with Get Component naming the base and the As nodes (`docs/graphs.md`).
 
 In a build with physics, contacts arrive as messages to both objects' scripts after the physics
 step: `collision` and `collisionEnd` when colliders start and stop touching, `triggerEnter` and

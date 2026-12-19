@@ -613,8 +613,59 @@ mod natives {
         }
     }
 
+    /// Picked up; an Interactable.
+    #[derive(Default)]
+    pub struct Pickup;
+
+    impl Script for Pickup {
+        const BASE: &'static str = "Interactable";
+    }
+
+    /// Opens; an Interactable too.
+    #[derive(Default)]
+    pub struct Door;
+
+    impl Script for Door {
+        const BASE: &'static str = "Interactable";
+    }
+
+    /// Says, for each object it looks at, how many scripts it has, whether one is an Interactable,
+    /// and whether that one is a Pickup or a Door, without naming every interactable script.
+    #[derive(Default)]
+    pub struct Seeker;
+
+    impl Script for Seeker {
+        fn start(&mut self) {
+            use bayleaf_script_sdk::Object;
+            for name in ["Crate", "Gate", "Rock"] {
+                let Some(object) = Object::find(name) else { continue };
+                let found = object.component_of("Interactable");
+                let what = found.map_or("none", |c| {
+                    if c.is("Pickup") {
+                        "pickup"
+                    } else if c.is("Door") {
+                        "door"
+                    } else {
+                        "other"
+                    }
+                });
+                let interactable = object.components().filter(|c| c.is("interactable")).count();
+                log(&format!("{name} {} {what} {interactable}", object.components().count()));
+            }
+        }
+    }
+
     pub mod greeter {
         bayleaf_script_sdk::script!(super::Greeter);
+    }
+    pub mod pickup {
+        bayleaf_script_sdk::script!(super::Pickup);
+    }
+    pub mod door {
+        bayleaf_script_sdk::script!(super::Door);
+    }
+    pub mod seeker {
+        bayleaf_script_sdk::script!(super::Seeker);
     }
     pub mod visitor {
         bayleaf_script_sdk::script!(super::Visitor);
@@ -688,6 +739,40 @@ fn a_native_script_reads_and_changes_a_trees_text_lists_and_maps() {
             map(TreeMapChange::Clear),
         ]
     );
+}
+
+/// A Rust script finds the scripts of an object that derive from a base, and asks a component
+/// whether it is one, through the SDK, in the Inspector's order.
+#[test]
+fn a_native_script_finds_scripts_by_the_base_they_derive_from() {
+    let mut host = super::test_host();
+    host.set_natives(vec![
+        (std::path::PathBuf::from("scripts/pickup.wasm"), natives::pickup::bayleaf_native()),
+        (std::path::PathBuf::from("scripts/door.wasm"), natives::door::bayleaf_native()),
+        (std::path::PathBuf::from("scripts/spin.wasm"), natives::spin::bayleaf_native()),
+        (std::path::PathBuf::from("scripts/seeker.wasm"), natives::seeker::bayleaf_native()),
+    ]);
+    let mut scene = Scene::new();
+    let script = |module: &str| ScriptRef { module: module.into(), properties: Default::default() };
+    let objects = [("Crate", &["spin", "pickup"][..]), ("Gate", &["door"][..]), ("Rock", &["spin"][..])];
+    let mut placed = Vec::new();
+    for (name, scripts) in objects {
+        let id = scene.create_object(None, name).unwrap();
+        scene.set(id, Scripts(scripts.iter().map(|s| script(&format!("game/scripts/{s}.wasm"))).collect())).unwrap();
+        placed.push((id, scripts));
+    }
+    for (id, scripts) in placed {
+        for (index, name) in scripts.iter().enumerate() {
+            let path = format!("game/scripts/{name}.wasm");
+            host.load_bytes(id, index, Path::new(&path), None, b"", &script(&path), &mut scene, 0.0, &Arc::new(Input::default())).unwrap();
+        }
+    }
+    let seeker = scene.create_object(None, "Seeker").unwrap();
+    scene.set(seeker, Scripts(vec![script("game/scripts/seeker.wasm")])).unwrap();
+    load_native(&mut host, &mut scene, seeker, "game/scripts/seeker.wasm").unwrap();
+    assert!(host.take_faults().is_empty());
+    let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).filter(|l| l != "native start").collect();
+    assert_eq!(logs, ["Crate 2 pickup 1", "Gate 1 door 1", "Rock 1 none 0"], "each object's own interactable script, found by its base");
 }
 
 /// Loads the module at `path` (bytes unused when a native script stands for it) on `object`.

@@ -757,9 +757,22 @@ impl Object {
     }
 
     /// The script named `name` on this object (as the Inspector shows it, or its file's name), as a
-    /// component; `None` when it has none.
+    /// component, else the first that derives from it; `None` when it has none.
     pub fn component(self, name: &str) -> Option<Component> {
         Some(Component { object: self, script: abi::script_component(self.0, name) }).filter(|c| c.script != 0)
+    }
+
+    /// Every script on this object, Rust or visual, as components, in the order the Inspector
+    /// lists them; none for an object that is gone.
+    pub fn components(self) -> impl Iterator<Item = Component> {
+        (1..=abi::component_count(self.0).max(0)).map(move |script| Component { object: self, script })
+    }
+
+    /// The first script on this object, in the Inspector's order, that is the script `base` or
+    /// derives from it (through the `base` each script declares, [`Script::BASE`]): a game finds
+    /// every interactable thing by asking for `"Interactable"`, whatever script it runs.
+    pub fn component_of(self, base: &str) -> Option<Component> {
+        self.components().find(|c| c.is(base))
     }
 
     /// The object this script is on.
@@ -1456,6 +1469,12 @@ impl Component {
     /// The object it is on.
     pub fn object(self) -> Object {
         self.object
+    }
+
+    /// Whether its script is the script `base` (by the name the Inspector shows, or its file's
+    /// name) or derives from it, at most 16 bases deep; false for a component that is gone.
+    pub fn is(self, base: &str) -> bool {
+        abi::component_is(self.object.0, self.script, base)
     }
 
     /// Triggers its script's event `name` with `values` on it alone, after this step; the scripts

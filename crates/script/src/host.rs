@@ -2208,6 +2208,7 @@ fn link_components(linker: &mut Linker<HostState>) -> Result<(), LinkError> {
         let name = read_text(&mut caller, ptr, len, MAX_MESSAGE_NAME).map_err(|m| fault(&mut caller, format!("component_is: {m}")))?;
         Ok(i32::from(caller.data().world.script_is(handle, script, &name)))
     })?;
+    linker.func_wrap("bayleaf", "component_count", |caller: Caller<'_, HostState>, handle: i32| -> i32 { caller.data().world.script_count(handle) })?;
     linker.func_wrap("bayleaf", "self_component", |caller: Caller<'_, HostState>| -> i32 { i32::try_from(caller.data().index + 1).unwrap_or(0) })?;
     linker.func_wrap(
         "bayleaf",
