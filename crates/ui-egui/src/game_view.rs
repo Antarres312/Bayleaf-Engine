@@ -233,6 +233,8 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
         gpu_timed: stats.gpu_timed,
     };
     editor.session.profile_drawn(drawn);
+    // What the game keeps of the files it read, within the project's memory budgets.
+    editor.session.keep_within_budgets(&mut editor.scene_view.assets);
     // And for the Frame Readout, while it shows.
     editor.session.profile_shown(ui.input(|i| i.time), drawn);
 

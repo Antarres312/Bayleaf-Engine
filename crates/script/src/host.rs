@@ -379,6 +379,8 @@ pub struct ScriptHost {
     volumes: crate::SharedVolumes,
     /// The game's save slots, as scripts list them.
     slots: crate::SharedSlots,
+    /// The game's content packs, as scripts read them.
+    packs: crate::SharedPacks,
     /// A loaded script reads or sets component fields, so each step takes their values along.
     reads_fields: bool,
     /// Script properties set during the step, applied when it ends.
@@ -461,6 +463,7 @@ impl ScriptHost {
             text: crate::SharedText::default(),
             volumes: crate::SharedVolumes::default(),
             slots: crate::SharedSlots::default(),
+            packs: crate::SharedPacks::default(),
             reads_fields: false,
             property_writes: Vec::new(),
             view: Arc::default(),
@@ -927,6 +930,7 @@ impl ScriptHost {
         state.text = Arc::clone(&self.text);
         state.volumes = Arc::clone(&self.volumes);
         state.slots = Arc::clone(&self.slots);
+        state.packs = Arc::clone(&self.packs);
         state.fuel = self.fuel;
         state.draw.on = self.drawing;
         state.draw.drew = Arc::clone(&self.drew);
@@ -1509,6 +1513,11 @@ impl ScriptHost {
     /// script of the session sees it at once.
     pub fn save_slots(&self) -> crate::SharedSlots {
         Arc::clone(&self.slots)
+    }
+
+    /// The game's content packs as scripts read them; the engine sets them before each step.
+    pub fn packs(&self) -> crate::SharedPacks {
+        Arc::clone(&self.packs)
     }
 
     /// The properties of the running scripts of `object` that hold one value (not lists or maps),
@@ -4565,6 +4574,25 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             let by = state.object;
             state.requests.push(Request::UnloadScene { by, path });
             Ok(1)
+        })?;
+        for (name, load) in [("pack_load", true), ("pack_unload", false)] {
+            linker.func_wrap("bayleaf", name, move |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
+                let pack = read_text(&mut caller, ptr, len, crate::MAX_PACK_NAME_BYTES).map_err(|m| fault(&mut caller, format!("{name}: {m}")))?;
+                let state = caller.data_mut();
+                if state.draw.event || state.requests.len() >= MAX_REQUESTS_PER_CALL || state.packs.get(&pack).is_none() {
+                    return Ok(0);
+                }
+                let by = state.object;
+                state.requests.push(if load { Request::LoadPack { by, name: pack } } else { Request::UnloadPack { by, name: pack } });
+                Ok(1)
+            })?;
+        }
+        linker.func_wrap("bayleaf", "pack_progress", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<f32, Error> {
+            let pack = read_text(&mut caller, ptr, len, crate::MAX_PACK_NAME_BYTES).map_err(|m| fault(&mut caller, format!("pack_progress: {m}")))?;
+            Ok(caller.data().packs.get(&pack).map_or(-1.0, |p| if p.loaded { 1.0 } else { p.progress.clamp(0.0, 0.999) }))
+        })?;
+        linker.func_wrap("bayleaf", "scene_load_progress", |caller: Caller<'_, HostState>| -> f32 {
+            caller.data().packs.scene().map_or(-1.0, |p| p.clamp(0.0, 1.0))
         })?;
         linker.func_wrap("bayleaf", "destroy", |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
             let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {

@@ -349,6 +349,71 @@ mod stand_ins {
     }
 }
 
+/// Files a running game may not read now: those of a content pack that is not loaded. The engine
+/// sets one gate for a game (an exported game with packs, or Play with packs as exported in the
+/// editor); a read, size or check of a gated file finds no file, and the gate's reason (which
+/// names the file and the packs holding it) is noted once per file for the console.
+mod gate {
+    use std::collections::BTreeSet;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError, RwLock};
+
+    use super::{Path, PathBuf, plain};
+
+    /// Says why a file may not be read now, or `None` when it may.
+    pub type Gate = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
+
+    static GATE: RwLock<Option<Gate>> = RwLock::new(None);
+    /// Whether a gate is set, so reads without one take no lock.
+    static ON: AtomicBool = AtomicBool::new(false);
+    /// The files refused since the gate was set (each noted once), and the reasons not yet taken.
+    static NOTED: Mutex<(BTreeSet<PathBuf>, Vec<String>)> = Mutex::new((BTreeSet::new(), Vec::new()));
+
+    pub fn set(gate: Option<Gate>) {
+        let mut held = GATE.write().unwrap_or_else(PoisonError::into_inner);
+        ON.store(gate.is_some(), Ordering::Release);
+        *held = gate;
+        *NOTED.lock().unwrap_or_else(PoisonError::into_inner) = (BTreeSet::new(), Vec::new());
+    }
+
+    /// Why `path` may not be read now, noted for the console the first time.
+    pub fn refused(path: &Path) -> Option<String> {
+        if !ON.load(Ordering::Acquire) {
+            return None;
+        }
+        let gate = GATE.read().unwrap_or_else(PoisonError::into_inner).clone()?;
+        let why = gate(path)?;
+        let mut noted = NOTED.lock().unwrap_or_else(PoisonError::into_inner);
+        if noted.0.insert(plain(path)) {
+            noted.1.push(why.clone());
+        }
+        Some(why)
+    }
+
+    pub fn take() -> Vec<String> {
+        std::mem::take(&mut NOTED.lock().unwrap_or_else(PoisonError::into_inner).1)
+    }
+}
+
+/// Sets the gate of the files a running game may not read now (see [`gate`]), or takes it away.
+pub fn set_gate(gate: Option<gate::Gate>) {
+    gate::set(gate);
+}
+
+pub use gate::Gate;
+
+/// Why each file the gate refused since this was last asked could not be read, once per file.
+pub fn take_refused() -> Vec<String> {
+    gate::take()
+}
+
+fn refused(path: &Path) -> io::Result<()> {
+    match gate::refused(path) {
+        Some(why) => Err(io::Error::new(io::ErrorKind::NotFound, why)),
+        None => Ok(()),
+    }
+}
+
 /// Gives the files of `owner` (a project folder) their stand-ins: each key of `files` is read as
 /// its value from now on, where the value is there. It replaces what `owner` gave before; an empty
 /// table takes its stand-ins away.
@@ -367,12 +432,14 @@ pub fn stand_in(path: &Path) -> std::borrow::Cow<'_, Path> {
 /// The whole file.
 pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     let path = stand_in(path.as_ref());
+    refused(&path)?;
     imp::read(&path)
 }
 
 /// The whole file as UTF-8 text.
 pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     let path = stand_in(path.as_ref());
+    refused(&path)?;
     String::from_utf8(imp::read(&path)?).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
@@ -385,12 +452,14 @@ pub fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> 
 /// The file's size in bytes.
 pub fn len(path: impl AsRef<Path>) -> io::Result<u64> {
     let path = stand_in(path.as_ref());
+    refused(&path)?;
     imp::len(&path)
 }
 
 /// When the file last changed, where the system says (never in a browser, where files stay as packed).
 pub fn modified(path: impl AsRef<Path>) -> Option<SystemTime> {
     let path = stand_in(path.as_ref());
+    refused(&path).ok()?;
     imp::modified(&path)
 }
 
@@ -424,7 +493,7 @@ impl Stamp {
 
 pub fn is_file(path: impl AsRef<Path>) -> bool {
     let path = stand_in(path.as_ref());
-    imp::is_file(&path)
+    refused(&path).is_ok() && imp::is_file(&path)
 }
 
 pub fn is_dir(path: impl AsRef<Path>) -> bool {
@@ -512,6 +581,25 @@ mod tests {
 
     /// A file with a stand-in reads as the stand-in while it is there; its owner's stand-ins
     /// change together, other owners keep theirs, and writes go to the file itself.
+    #[test]
+    fn a_gated_file_reads_as_missing_with_the_gates_reason_noted_once() {
+        let dir = std::env::temp_dir().join(format!("bayleaf-files-gate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (shut, open) = (dir.join("shut.png"), dir.join("open.png"));
+        std::fs::write(&shut, b"x").unwrap();
+        std::fs::write(&open, b"y").unwrap();
+        let gated = shut.clone();
+        super::set_gate(Some(std::sync::Arc::new(move |path: &Path| (super::plain(path) == gated).then(|| "shut.png is in the pack Forest".to_owned()))));
+        let error = super::read(&shut).unwrap_err();
+        assert!(error.to_string().contains("Forest"), "{error}");
+        assert!(!super::is_file(&shut) && super::len(&shut).is_err() && super::modified(&shut).is_none(), "it is not there at all");
+        assert_eq!(super::read(&open).unwrap(), b"y", "other files read");
+        assert_eq!(super::take_refused(), ["shut.png is in the pack Forest"], "noted once however often it is asked for");
+        super::set_gate(None);
+        assert_eq!(super::read(&shut).unwrap(), b"x");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn a_file_with_a_stand_in_reads_as_the_stand_in_while_it_is_there() {
         let dir = std::env::temp_dir().join(format!("bayleaf-files-stand-in-{}", std::process::id()));

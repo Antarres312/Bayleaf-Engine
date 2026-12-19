@@ -207,6 +207,8 @@ impl Player {
             gpu_timed: stats.gpu_timed,
         };
         self.session.profile_drawn(drawn);
+        // What the game keeps of the files it read, within the project's memory budgets.
+        self.session.keep_within_budgets(&mut self.assets);
         // And for the Frame Readout, while it shows.
         self.session.profile_shown(ctx.input(|i| i.time), drawn);
 

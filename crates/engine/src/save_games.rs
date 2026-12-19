@@ -344,7 +344,7 @@ fn apply(session: &mut Session, save: &SaveGame, keep_scene: bool) -> Result<Vec
         let started = session.play.as_ref().and_then(|p| p.saves.started.clone());
         match crate::play::started_scene(session).filter(|_| started.as_deref() == Some(scene.as_str())) {
             Some(loaded) => crate::play::replace_scene(session, scene, loaded)?,
-            None => crate::play::load_scene(session, scene, false)?,
+            None => crate::play::load_scene_waiting(session, scene, false)?,
         };
     }
     let mut problems = Vec::new();

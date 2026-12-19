@@ -1108,8 +1108,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The pack shelf is the game's own, one per program: tests that offer packs take turns.
-    static SHELF_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::pack::SHELF_TURN;
 
     #[test]
     fn a_rename_the_project_file_cannot_take_changes_no_scene() {
@@ -1247,7 +1246,7 @@ mod tests {
         assert_eq!(crate::pack::load_for_scene(&game, one).unwrap(), ["Levels"]);
         // Level one goes on to level two, which takes its place.
         crate::pack::load_for_scene(&game, two).unwrap();
-        crate::pack::release_scenes_except(&game, two);
+        crate::pack::release_scenes_except(&game, &[two.to_owned()]);
         assert!(bayleaf_core::files::is_file(crate::uses::inside(&game, two)) && bayleaf_core::files::is_file(&picture), "level two's files stay");
         let holders = crate::pack::loaded().into_iter().find(|(name, _)| name == "Levels").map(|(_, h)| h).unwrap_or_default();
         assert_eq!(holders, [crate::pack::scene_holder(two)]);

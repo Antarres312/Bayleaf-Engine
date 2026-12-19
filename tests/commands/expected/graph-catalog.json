@@ -5238,6 +5238,124 @@
           "version": 1
         },
         {
+          "category": "Game",
+          "description": "After this step, starts loading the content pack named Pack (and the packs it builds on) ahead, before a level or behind a menu; it stays until Unload Pack. A scene loads the packs it lists on its own. Pack Progress tells how far it is, and On Pack Loaded runs when it has arrived. Packs load only in an exported game and in Play with packs as exported; elsewhere every file is there and each pack reads as loaded.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Pack",
+              "name": "pack",
+              "type": "text"
+            }
+          ],
+          "kind": "loadPack",
+          "label": "Load Pack",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Game",
+          "description": "After this step, lets go of the content pack named Pack that Load Pack loaded: it is unloaded, and its files freed, once nothing else holds it. While a loaded scene uses it, it stays, and the console says which scene.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Pack",
+              "name": "pack",
+              "type": "text"
+            }
+          ],
+          "kind": "unloadPack",
+          "label": "Unload Pack",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Game",
+          "description": "How far the content pack named Pack is loaded, 0 to 1, as this step began, and whether it is loaded; 0 for a pack the game does not have.",
+          "inputs": [
+            {
+              "label": "Pack",
+              "name": "pack",
+              "type": "text"
+            }
+          ],
+          "kind": "packProgress",
+          "label": "Pack Progress",
+          "outputs": [
+            {
+              "label": "Progress",
+              "name": "progress",
+              "type": "float"
+            },
+            {
+              "label": "Loaded",
+              "name": "loaded",
+              "type": "bool"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Game",
+          "description": "For a loading screen: while a scene asked for with Load Scene waits for its packs, Waiting is true and Progress tells how far they are, 0 to 1; the scene playing now goes on until the new one starts.",
+          "inputs": [],
+          "kind": "sceneLoadProgress",
+          "label": "Scene Load Progress",
+          "outputs": [
+            {
+              "label": "Progress",
+              "name": "progress",
+              "type": "float"
+            },
+            {
+              "label": "Waiting",
+              "name": "waiting",
+              "type": "bool"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Events",
+          "description": "Runs in every script when a content pack has arrived, whether a scene or Load Pack asked for it; Pack Progress tells which are loaded.",
+          "inputs": [],
+          "kind": "packLoaded",
+          "label": "On Pack Loaded",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
           "category": "Effects",
           "description": "Starts the Particle Emitter of the linked object, else the first object named in Object Name, else this object's: a new cycle, with its burst. After this step.",
           "inputs": [

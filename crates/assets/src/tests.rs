@@ -630,3 +630,36 @@ fn a_picture_with_a_stand_in_loads_as_it_and_the_cache_follows_a_change() {
     assert_eq!(cache.image(&title).unwrap().width, 2, "back to the file itself");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Over its budget, the cache lets go of the images nothing holds that were asked for longest ago;
+/// one asked for in this frame, or held, stays, and one whose file is gone goes whatever the budget.
+#[test]
+fn trimming_lets_go_of_the_images_used_longest_ago_and_of_those_whose_file_is_gone() {
+    use super::AssetCache;
+    let dir = temp_dir("trim");
+    let files: Vec<PathBuf> = ["a", "b", "c"].iter().map(|n| dir.join(format!("{n}.png"))).collect();
+    for file in &files {
+        std::fs::write(file, png_bytes()).unwrap();
+    }
+    let mut cache = AssetCache::new();
+    let held = cache.image(&files[0]).unwrap();
+    for file in &files[1..] {
+        cache.next_frame();
+        cache.image(file).unwrap();
+    }
+    let one = cache.kept()[0].bytes;
+    assert_eq!(cache.trim(0, 0), 0, "no budget and every file there: all stay");
+    assert_eq!(cache.trim(one, 0), 1, "down to one image's bytes: b, used longest ago and not held, goes");
+    let kept = |cache: &AssetCache| {
+        let mut paths: Vec<PathBuf> = cache.kept().into_iter().map(|k| k.path).collect();
+        paths.sort();
+        paths
+    };
+    assert_eq!(kept(&cache), vec![files[0].clone(), files[2].clone()], "a is held, c was asked for in this frame");
+    drop(held);
+    cache.next_frame();
+    std::fs::remove_file(&files[0]).unwrap();
+    assert_eq!(cache.trim(0, 0), 1, "a's file gone: it goes whatever the budget");
+    assert_eq!(kept(&cache), vec![files[2].clone()]);
+    std::fs::remove_dir_all(&dir).ok();
+}
