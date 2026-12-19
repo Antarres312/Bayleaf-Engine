@@ -61,6 +61,17 @@
               },
               "label": "Outline Color",
               "name": "outlineColor"
+            },
+            {
+              "kind": {
+                "choice": [
+                  "Visible Edges",
+                  "Visible Part",
+                  "Whole Shape"
+                ]
+              },
+              "label": "Outline Around",
+              "name": "outlineAround"
             }
           ],
           "version": 1
@@ -101,6 +112,17 @@
               },
               "label": "Outline Color",
               "name": "outlineColor"
+            },
+            {
+              "kind": {
+                "choice": [
+                  "Visible Edges",
+                  "Visible Part",
+                  "Whole Shape"
+                ]
+              },
+              "label": "Outline Around",
+              "name": "outlineAround"
             }
           ],
           "version": 1

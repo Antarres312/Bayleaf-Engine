@@ -1307,6 +1307,32 @@ fn an_outline_round_the_whole_shape_shows_over_what_stands_in_front() {
 }
 
 #[test]
+fn an_outline_round_the_whole_shape_shows_a_shape_a_wall_hides_completely() {
+    let Some(gpu) = gpu() else { return };
+    let picture = |material| {
+        let mut scene = floor_scene(&[("directionalLight", json!({"color": [1, 1, 1], "intensity": 2}), [0.0; 3], [-50.0, -30.0, 0.0])]);
+        object(
+            &mut scene,
+            "mesh",
+            json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.6, "material": "m.bmaterial"}),
+            [0.0, 0.5, 0.0],
+            [0.0; 3],
+        );
+        let wall =
+            object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [0.1, 0.8, 0.1, 1], "metallic": 0, "roughness": 0.6}), [0.0; 3], [0.0; 3]);
+        scene.set_component(wall, "transform", json!({"position": [0, 1.5, 1.5], "rotation": [0, 0, 0], "scale": [4, 3, 0.2]})).unwrap();
+        let camera = CameraView::look_at(Vec3::new(0.0, 1.5, 5.0), Vec3::new(0.0, 0.5, 0.0), 50.0, 1.0);
+        let frame = extract_with(&scene, camera, OPTIONS, &mut Materials(Some("m.bmaterial"), material));
+        let image = gpu.render(&frame, 64, 64).unwrap();
+        (0..64 * 64).filter(|i| is_red(image.pixel(i % 64, i / 64).unwrap())).count()
+    };
+    // The wall hides all of the cube; a shape with an outline is still drawn (not left out as
+    // hidden behind others), so its whole-shape band shows.
+    assert_eq!(picture(outlined(0.1, Some("Visible Part"))), 0, "nothing of the cube shows");
+    assert!(picture(outlined(0.1, Some("Whole Shape"))) > 40, "its outline shows through the wall");
+}
+
+#[test]
 fn post_processing_effects_each_change_the_picture_as_they_say() {
     let Some(gpu) = gpu() else { return };
     use bayleaf_render::PostSettings;
