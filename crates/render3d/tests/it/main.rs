@@ -3925,7 +3925,13 @@ fn keep_picture(image: &bayleaf_render::Image, name: &str) {
 
 /// Two cubes, one at x -1.2 with `left` and one at 1.2 with `right` (their mesh fields), drawn
 /// from the front: the picture and the colours at their middles.
-fn two_cubes(gpu: &HeadlessGpu, dir: &std::path::Path, left: serde_json::Value, right: serde_json::Value, name: &str) -> (bayleaf_render::Frame, [u8; 4], [u8; 4]) {
+fn two_cubes(
+    gpu: &HeadlessGpu,
+    dir: &std::path::Path,
+    left: serde_json::Value,
+    right: serde_json::Value,
+    name: &str,
+) -> (bayleaf_render::Frame, [u8; 4], [u8; 4]) {
     let mut scene = Scene::new();
     for (x, fields) in [(-1.2, left), (1.2, right)] {
         let id = mesh(&mut scene, "cube", [x, 0.0, 0.0]);

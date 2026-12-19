@@ -302,11 +302,8 @@ struct IdParams {
 
 fn mesh_properties_cmd(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: IdParams = parse(params)?;
-    let mesh = session
-        .scene
-        .get::<bayleaf_scene::components::Mesh>(p.id)
-        .cloned()
-        .ok_or_else(|| CommandError::BadParams(format!("object {} has no mesh", p.id)))?;
+    let mesh =
+        session.scene.get::<bayleaf_scene::components::Mesh>(p.id).cloned().ok_or_else(|| CommandError::BadParams(format!("object {} has no mesh", p.id)))?;
     if mesh.material.is_empty() {
         return Ok(json!({ "material": "", "properties": [], "unused": mesh.material_values.keys().collect::<Vec<_>>() }));
     }
@@ -325,7 +322,8 @@ struct PathParams {
 /// A variant file: where it is, and what it holds.
 fn read_variant(session: &Session, path: &Path, access: Access) -> Result<(PathBuf, MaterialVariant), CommandError> {
     let full = session.allowed(&files_root(session).join(path), access)?;
-    let text = bayleaf_core::files::read_to_string(&full).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = full.display(), e = e)))?;
+    let text =
+        bayleaf_core::files::read_to_string(&full).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = full.display(), e = e)))?;
     if !MaterialVariant::is_variant(&text) {
         return Err(CommandError::BadParams(format!("{} is a material graph, not a variant: open it with graph.open", full.display())));
     }
@@ -405,7 +403,8 @@ fn variant_set(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     variant.check().map_err(CommandError::BadParams)?;
     // Written to a trial first: a base that does not make a material (one made from the variant
     // itself) leaves the file as it was.
-    let before = bayleaf_core::files::read_to_string(&full).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = full.display(), e = e)))?;
+    let before =
+        bayleaf_core::files::read_to_string(&full).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = full.display(), e = e)))?;
     let write = |text: &str| std::fs::write(&full, text).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = full.display(), e = e)));
     write(&variant.to_json())?;
     match variant_json(session, &full, &variant) {

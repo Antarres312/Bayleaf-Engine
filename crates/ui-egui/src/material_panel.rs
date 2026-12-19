@@ -36,7 +36,11 @@ fn stem(ty: VariableType) -> &'static str {
 fn properties(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at: [f32; 2], panel: &mut ScriptPanel) {
     theme::headed(t, "Properties").show(ui, |ui| {
         if graph.properties.is_empty() {
-            crate::hint::info(ui, tl("Properties"), tl("Values each object or material variant may set in place of this material's own: numbers, vectors, colours and images."));
+            crate::hint::info(
+                ui,
+                tl("Properties"),
+                tl("Values each object or material variant may set in place of this material's own: numbers, vectors, colours and images."),
+            );
         }
         for property in &graph.properties {
             ui.push_id(("material property", &property.name), |ui| {
@@ -63,7 +67,9 @@ fn properties(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph,
                         row_label(ui, t, if property.from_model.is_some() { "Without one" } else { "Default" });
                         let key = format!("material property default {}", property.name);
                         let holds = Holds::of(property.ty, Shape::Single, VariableType::Text);
-                        if let Some(value) = shaped_editor(ui, &mut panel.renaming, &key, holds, &property.default, &property.name, &files_for(editor, property.ty)) {
+                        if let Some(value) =
+                            shaped_editor(ui, &mut panel.renaming, &key, holds, &property.default, &property.name, &files_for(editor, property.ty))
+                        {
                             let key = format!("material property default {} {}", property.name, editor.gesture);
                             editor.dispatch("graph.property.set", &json!({ "name": property.name, "default": value }), Some(&key));
                         }

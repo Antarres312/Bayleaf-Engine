@@ -2792,7 +2792,9 @@ fn typed_variable_kinds(ty: VariableType) -> [&'static str; 2] {
         VariableType::Vector => ["vectorVariable", "setVectorVariable"],
         VariableType::TrueFalse => ["flag", "setFlag"],
         VariableType::WholeNumber => ["wholeVariable", "setWholeVariable"],
-        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => ["textVariable", "setTextVariable"],
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
+            ["textVariable", "setTextVariable"]
+        }
         VariableType::Object => ["objectVariable", "setObjectVariable"],
         VariableType::Color => ["colorVariable", "setColorVariable"],
         VariableType::Component(_) => COMPONENT_VARIABLE_KINDS,
@@ -2812,7 +2814,9 @@ fn typed_property_kinds(ty: VariableType) -> [&'static str; 2] {
         VariableType::TrueFalse => ["flagProperty", "setFlagProperty"],
         VariableType::Vector => ["vectorProperty", "setVectorProperty"],
         VariableType::Color => ["colorProperty", "setColorProperty"],
-        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => ["textProperty", "setTextProperty"],
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
+            ["textProperty", "setTextProperty"]
+        }
         VariableType::Object => ["objectProperty", "setObjectProperty"],
         VariableType::Component(_) => COMPONENT_PROPERTY_KINDS,
     }
@@ -5280,7 +5284,13 @@ fn wasm_types(param: &bayleaf_graph::Param) -> &'static [&'static str] {
     match param.ty {
         VariableType::Number => &["f32"],
         VariableType::WholeNumber | VariableType::TrueFalse | VariableType::Object => &["i32"],
-        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image | VariableType::Component(_) => &["i64"],
+        VariableType::Text
+        | VariableType::Prefab
+        | VariableType::Sound
+        | VariableType::Material
+        | VariableType::Data
+        | VariableType::Image
+        | VariableType::Component(_) => &["i64"],
         VariableType::Vector | VariableType::Color => &["f32", "f32", "f32"],
     }
 }
@@ -5315,7 +5325,9 @@ fn parts_of(node: u32, param: &bayleaf_graph::Param, value: Val) -> Result<Vec<S
         VariableType::Number => vec![as_float(node, value)?],
         VariableType::WholeNumber => vec![as_int(node, value)?],
         VariableType::TrueFalse => vec![as_bool(node, value)?],
-        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => vec![as_text(node, value)?],
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
+            vec![as_text(node, value)?]
+        }
         VariableType::Object => vec![as_object(node, value)?],
         VariableType::Component(_) => vec![as_component(node, value)?],
         VariableType::Vector | VariableType::Color => as_vec(node, value)?.to_vec(),

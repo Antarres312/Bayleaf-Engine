@@ -1077,7 +1077,9 @@ fn variant_section(
                 }
             }
             Err(problem) => {
-                ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tf("Warning: {problem}", &[("problem", &problem.to_string())])).color(t.warning)).wrap());
+                ui.add(
+                    egui::Label::new(egui::RichText::new(crate::i18n::tf("Warning: {problem}", &[("problem", &problem.to_string())])).color(t.warning)).wrap(),
+                );
             }
         }
     });

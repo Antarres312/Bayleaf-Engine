@@ -1097,7 +1097,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 .map(|i| if i == 1 { format!("{stem} Variant") } else { format!("{stem} Variant {i}") })
                 .find(|n| !folder.join(format!("{n}.bmaterial")).exists());
             if let Some(name) = name
-                && let Some(made) = editor.dispatch("asset.create", &json!({ "kind": AssetKind::MaterialVariant, "folder": folder, "name": name, "base": relative }), None)
+                && let Some(made) =
+                    editor.dispatch("asset.create", &json!({ "kind": AssetKind::MaterialVariant, "folder": folder, "name": name, "base": relative }), None)
             {
                 let path = PathBuf::from(made["path"].as_str().unwrap_or_default());
                 editor.project.scanned = None;

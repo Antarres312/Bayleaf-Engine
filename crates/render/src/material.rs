@@ -1515,7 +1515,11 @@ impl Compiler<'_> {
                     return Err(problem(node, &format!("a material holds at most {MAX_VALUES} numbers and colours: use fewer, or fewer properties")));
                 }
             };
-            return Ok(if ty == VariableType::Number { (format!("material_values[{slot}].x"), Ty::F) } else { (format!("material_values[{slot}].xyz"), Ty::V) });
+            return Ok(if ty == VariableType::Number {
+                (format!("material_values[{slot}].x"), Ty::F)
+            } else {
+                (format!("material_values[{slot}].xyz"), Ty::V)
+            });
         }
         if let Some(why) = refused_in(self.part, "propertyImage", "") {
             return Err(problem(node, &why));
@@ -1796,11 +1800,7 @@ impl MaterialLibrary {
         let text = bayleaf_core::files::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let read = variant::MaterialVariant::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         if depth >= variant::MAX_DEPTH {
-            return Err(format!(
-                "{} is made from itself, or variants are made one from another more than {} deep",
-                path.display(),
-                variant::MAX_DEPTH
-            ));
+            return Err(format!("{} is made from itself, or variants are made one from another more than {} deep", path.display(), variant::MAX_DEPTH));
         }
         let base_path = root.join(&read.base);
         let base = self.resolve(&base_path, root, depth + 1).map_err(|e| format!("{}: its base {}: {e}", path.display(), read.base))?;

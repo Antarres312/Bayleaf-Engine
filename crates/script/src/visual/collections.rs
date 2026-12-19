@@ -35,7 +35,9 @@ fn typed_pin(name: &'static str, label: &'static str, ty: VariableType, input: b
         VariableType::TrueFalse => (PinType::Bool, PinDefault::Bool(false)),
         VariableType::Vector => (PinType::Vec3, PinDefault::Vec3([0.0; 3])),
         VariableType::Color => (PinType::Color, PinDefault::Color([1.0; 3])),
-        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => (PinType::Text, PinDefault::Text("")),
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image => {
+            (PinType::Text, PinDefault::Text(""))
+        }
         VariableType::Object | VariableType::Component(_) => (ty.pin(bayleaf_graph::Shape::Single, ty), PinDefault::None),
     };
     PinDef { name, label, ty: pin, default: if input { default } else { PinDefault::None } }

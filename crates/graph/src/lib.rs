@@ -1150,11 +1150,7 @@ impl VariableType {
     }
 
     pub fn from_code(code: &str) -> Option<VariableType> {
-        VariableType::ALL
-            .into_iter()
-            .chain([VariableType::Image])
-            .find(|t| t.code() == code)
-            .or_else(|| VariableType::component_from_code(code))
+        VariableType::ALL.into_iter().chain([VariableType::Image]).find(|t| t.code() == code).or_else(|| VariableType::component_from_code(code))
     }
 
     /// English name shown to people.
@@ -1306,7 +1302,9 @@ impl VariableType {
         match self {
             VariableType::Text | VariableType::Object => key.chars().count() <= MAX_TEXT,
             // A map's keys are never files or components ([`Self::KEYS`]).
-            VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image | VariableType::Component(_) => false,
+            VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data | VariableType::Image | VariableType::Component(_) => {
+                false
+            }
             VariableType::Number => number(key),
             VariableType::WholeNumber => key.trim().parse::<i32>().is_ok(),
             VariableType::TrueFalse => matches!(key, "true" | "false"),

@@ -164,11 +164,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         .and_then(|mesh| bayleaf_engine::material_props::material_at(&editor.session, &mesh.material).ok())
         .map(|material| material.properties.clone())
         .unwrap_or_default();
-    let property_images = if material_properties.iter().any(|p| p.ty == bayleaf_engine::graph::VariableType::Image) {
-        editor.project.image_files()
-    } else {
-        Vec::new()
-    };
+    let property_images =
+        if material_properties.iter().any(|p| p.ty == bayleaf_engine::graph::VariableType::Image) { editor.project.image_files() } else { Vec::new() };
     // Whether Transform's Scale keeps its proportions; the editor remembers it.
     let mut link_scale = editor.personalization.link_scale;
     let preview = preview_of(editor, id, &script_dir);
@@ -2410,7 +2407,8 @@ pub(crate) fn material_rows(
                         // Without an image of its own the mesh takes the model's map, else none.
                         let none = if property.from_model.is_some() { "From the model" } else { "None" };
                         let choice = crate::asset_picker::Choice { current: &current, files: images, none: Some(none), no_files: "No images in the project" };
-                        let (list, picked) = crate::asset_picker::pick(ui, ("material property image", name), &choice, |path| images.iter().any(|f| f == path), width);
+                        let (list, picked) =
+                            crate::asset_picker::pick(ui, ("material property image", name), &choice, |path| images.iter().any(|f| f == path), width);
                         list.labelled_by(label.id);
                         let picked = picked.filter(|p| *p != current);
                         if let Some(picked) = &picked {

@@ -13,11 +13,10 @@ fn project(name: &str) -> (CommandRegistry, Session, std::path::PathBuf, String)
     let made = registry.execute(&mut session, "asset.create", &json!({"kind": "material", "folder": "materials", "name": "toon"})).unwrap();
     registry.execute(&mut session, "graph.open", &json!({"path": made["path"]})).unwrap();
     registry.execute(&mut session, "graph.property.add", &json!({"name": "tint", "type": "color", "default": [1, 1, 1]})).unwrap();
-    let node = registry.execute(&mut session, "graph.node.add", &json!({"kind": "property", "position": [0, 0], "values": {"name": "tint"}})).unwrap()["node"].clone();
+    let node =
+        registry.execute(&mut session, "graph.node.add", &json!({"kind": "property", "position": [0, 0], "values": {"name": "tint"}})).unwrap()["node"].clone();
     let output = output_node(&session);
-    registry
-        .execute(&mut session, "graph.link.add", &json!({"from": {"node": node, "pin": "value"}, "to": {"node": output, "pin": "baseColor"}}))
-        .unwrap();
+    registry.execute(&mut session, "graph.link.add", &json!({"from": {"node": node, "pin": "value"}, "to": {"node": output, "pin": "baseColor"}})).unwrap();
     registry.execute(&mut session, "graph.save", &json!({})).unwrap();
     let id = registry
         .execute(&mut session, "scene.object.create", &json!({"name": "Box", "components": {"mesh": mesh_with("materials/toon.bmaterial", json!({}))}}))
@@ -99,11 +98,15 @@ fn a_material_variant_sets_its_own_values_over_its_base_and_refuses_being_its_ow
     let got = run(&mut session, "material.variant.set", json!({"path": "materials/red.bmaterial", "name": "tint", "value": [1, 0, 0]})).unwrap();
     assert_eq!(tint(&got)["value"], json!([1, 0, 0]));
     assert_eq!(got["bases"], json!(["materials/toon.bmaterial"]));
-    assert!(run(&mut session, "material.variant.set", json!({"path": "materials/red.bmaterial", "name": "tint", "value": 2})).is_err(), "a number for a colour");
+    assert!(
+        run(&mut session, "material.variant.set", json!({"path": "materials/red.bmaterial", "name": "tint", "value": 2})).is_err(),
+        "a number for a colour"
+    );
     assert!(run(&mut session, "material.variant.set", json!({"path": "materials/red.bmaterial", "name": "nothing", "value": 2})).is_err());
 
     // A variant of the variant follows it, and sets what it sets over it.
-    run(&mut session, "asset.create", json!({"kind": "materialVariant", "folder": "materials", "name": "dark red", "base": "materials/red.bmaterial"})).unwrap();
+    run(&mut session, "asset.create", json!({"kind": "materialVariant", "folder": "materials", "name": "dark red", "base": "materials/red.bmaterial"}))
+        .unwrap();
     let darker = run(&mut session, "material.variant.get", json!({"path": "materials/dark red.bmaterial"})).unwrap();
     assert_eq!(tint(&darker)["default"], json!([1, 0, 0]), "the base variant's value: {darker}");
     assert_eq!(darker["bases"], json!(["materials/red.bmaterial", "materials/toon.bmaterial"]));
@@ -154,7 +157,8 @@ fn per_object_values_are_a_prefab_copys_override_and_undo_as_one_step() {
     // A prefab of it: a copy with its own value keeps it when the prefab changes, and another
     // copy follows the prefab.
     run(&mut session, "scene.prefab.create", json!({"id": id, "path": "box.bprefab"})).unwrap();
-    let place = |session: &mut Session| registry.execute(session, "scene.prefab.place", &json!({"path": "box.bprefab"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let place =
+        |session: &mut Session| registry.execute(session, "scene.prefab.place", &json!({"path": "box.bprefab"})).unwrap()["id"].as_str().unwrap().to_owned();
     let (own, plain) = (place(&mut session), place(&mut session));
     let blue = json!({"id": own, "component": "mesh", "value": mesh_with("materials/toon.bmaterial", json!({"tint": [0, 0, 1]}))});
     run(&mut session, "scene.component.set", blue).unwrap();
