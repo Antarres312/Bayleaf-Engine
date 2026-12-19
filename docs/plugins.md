@@ -343,7 +343,8 @@ geometry is made from). It asks after each command and step of play, the same wa
 in; making geometry may change nothing. A collider made for an object that joins the scene while
 it plays (a scene added with `play.scene.load`, a streamed area's tiles) is used from the next step,
 as those there at the start are; one made again during play for an object already there is used
-from the next play.
+from the next play. Navigation bakes the ground of plugins' colliders too (`navigation.bake`, and
+an area baked for play or a path), height fields and triangles alike.
 `plugin.geometry {id?}` lists what was made for each object and why not, where it was not.
 
 **Where the pointer meets the surface.** A tool with `"surface": true` gets a `surface` in its
@@ -516,9 +517,9 @@ with no change in what they do still needs these, each to be added to the API fi
   materials by the map's weights (`render/src/splat.rs`), and draws scattered models as instances
   of their own models with far cards (`terrain/src/card.rs`), none of which a given mesh can do.
 - *Physics and navigation.* Colliders for objects that join the scene during play (a streamed
-  tile) reach the running physics world (done). The upright colliders of scattered things are many
-  per object, which a plugin's one collider an object is not, and navigation does not take
-  plugins' colliders as ground, while it takes Terrain's.
+  tile) reach the running physics world, and navigation bakes plugins' colliders as ground, as it
+  does Terrain's (done). The upright colliders of scattered things are many per object, which a
+  plugin's one collider an object is not.
 - *The editor.* The Inspector shows a plugin component's fields as they are, its records and its
   files picked from the project's files of their kinds (done: `list`, `files`); Terrain's also
   has a material picker that opens the material, a picture for each layer and an import. Its brushes (sculpt,

@@ -9,6 +9,8 @@ mod ground;
 mod joined;
 mod kept;
 mod shipped;
+#[cfg(feature = "navigation")]
+mod walked;
 mod web_export;
 
 use std::path::{Path, PathBuf};

@@ -1123,7 +1123,8 @@ What a larger 3D scene needs to stay fast and look finished.
   the project's modules turn it on (`claims`, manifest version 5, API 0.1.3); component fields
   that are lists of records, pairs of numbers and long lists of numbers (manifest version 6, API
   0.1.4); files a plugin keeps in memory until the scene or prefab is saved, a stroke's calls one
-  undo step (API 0.1.5); plugins' colliders for objects that join the scene during play; file
+  undo step (API 0.1.5); plugins' colliders for objects that join the scene during play, and as
+  navigation's ground; file
   fields of named kinds, picked from the project's files (manifest version 7, API 0.1.6). Left: Terrain on the API (the pieces it
   still lacks are in `docs/plugins.md`, "Terrain on the API"), and requests from systems
   answered in a later frame (the network in games).)
