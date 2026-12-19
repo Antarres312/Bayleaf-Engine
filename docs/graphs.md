@@ -681,7 +681,7 @@ a graph's step makes that graph the one in use again. Closing a graph takes its 
 | `graph.catalog` | `{domain}`: every kind with its pins, its settings (`kind` with the default, and `range`, `unit` and `files` where set), its category, search words, version, the module that added it and whether the project has that module `off` | no |
 | `graph.new` | `{domain}`: a new graph, then in use | no |
 | `graph.open` | `{path}`: opens it, or brings it forward when it is open; a value kept for an input that no longer fits the input's type is dropped, said in `warnings`, and the graph is then unsaved | no |
-| `graph.save` | `{path?}` | no |
+| `graph.save` | `{path?, force?}`: refuses its own file when another program changed it since it was opened or saved, unless `force` (`docs/automation.md`, Files changed on disk) | no |
 | `graph.close` | `{id?}`: the graph in use, or the open graph `id`; the one opened before it is then in use | no |
 | `graph.list` | none: `{graphs: [{id, domain, path, dirty, inUse}]}` | no |
 | `graph.activate` | `{id}` or `{path}`: that open graph is then in use | no |

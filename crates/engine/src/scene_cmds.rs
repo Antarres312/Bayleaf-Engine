@@ -39,7 +39,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Save Scene",
             menu: "File/Save Scene",
             shortcut: "Ctrl+S",
-            params: "none",
+            params: "{force?}: writes the scene to its file. Refused when another program changed the file since it was opened or last \
+                     saved (edit.changedOnDisk); force writes over it",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: |s| {
@@ -53,7 +54,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Save Scene As…",
             menu: "File/Save Scene As…",
             shortcut: "Ctrl+Shift+S",
-            params: "{path}",
+            params: "{path, force?}: writes the scene to path, which becomes its file; onto its own file, as scene.save",
             prompt: Prompt::SaveScene,
             mutates: Mutates::No,
             enabled: crate::not_playing,
@@ -384,7 +385,7 @@ struct SetParams {
 fn scene_new(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     session.no_prefab_open("a new scene")?;
     parse::<serde_json::Map<String, Value>>(params)?;
-    let _ = session.replace_scene(Scene::new(), None);
+    let _ = session.replace_scene(Scene::new(), None, None);
     Ok(json!({}))
 }
 
@@ -392,35 +393,68 @@ fn scene_open(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     session.no_prefab_open("opening a scene")?;
     let p: PathParams = parse(params)?;
     let path = session.allowed(&p.path, crate::confine::Access::Read)?;
-    let scene = Scene::load(&path)?;
+    let (scene, disk) = crate::disk_changes::read_scene(&path)?;
     let objects = scene.object_count();
-    let warnings = session.replace_scene(scene, Some(path));
+    let warnings = session.replace_scene(scene, Some(path), Some(disk));
     Ok(json!({ "objects": objects, "warnings": warnings }))
 }
 
-fn scene_save(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaveParams {
+    /// Writes over a file another program changed since it was opened or last saved.
+    #[serde(default)]
+    force: bool,
+}
+
+fn scene_save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     session.no_prefab_open("saving the scene")?;
+    let p: SaveParams = parse(params)?;
     let path = session.scene_path.clone().ok_or_else(|| CommandError::Said(crate::msg!("the scene has no file yet; use Save Scene As")))?;
     let path = session.allowed(&path, crate::confine::Access::Write)?;
-    session.scene.save(&path)?;
-    crate::terrain_cmds::save_all(session)?;
-    crate::plugins::held::save_all(session)?;
+    write_scene(session, &path, p.force)?;
     session.dirty = false;
     session.mark_saved(crate::Doc::Scene);
     Ok(json!({ "path": path }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaveAsParams {
+    path: PathBuf,
+    /// Writes over the scene's own file when another program changed it since it was opened or
+    /// last saved.
+    #[serde(default)]
+    force: bool,
 }
 
 fn scene_save_as(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     session.no_prefab_open("saving the scene")?;
-    let p: PathParams = parse(params)?;
+    let p: SaveAsParams = parse(params)?;
     let path = session.allowed(&p.path, crate::confine::Access::Write)?;
-    session.scene.save(&path)?;
-    crate::terrain_cmds::save_all(session)?;
-    crate::plugins::held::save_all(session)?;
+    write_scene(session, &path, p.force)?;
     session.set_scene_path(Some(path.clone()));
     session.dirty = false;
     session.mark_saved(crate::Doc::Scene);
     Ok(json!({ "path": path }))
+}
+
+/// Writes the scene to `path` with its height maps and the files plugins kept, unless `path` is
+/// the scene's own file and another program changed it since (and not `force`).
+fn write_scene(session: &mut Session, path: &std::path::Path, force: bool) -> Result<(), CommandError> {
+    let own = session.scene_path.as_deref().is_some_and(|own| crate::disk_changes::same_file(own, path));
+    if own && !force {
+        crate::disk_changes::refuse_changed(&mut session.scene_disk, path)?;
+    }
+    let disk = crate::disk_changes::write_scene_file(&session.scene, path)?;
+    // Its own file holds what was written even when a height map then fails to.
+    if own {
+        session.scene_disk = Some(disk);
+    }
+    crate::terrain_cmds::save_all(session)?;
+    crate::plugins::held::save_all(session)?;
+    session.scene_disk = Some(disk);
+    Ok(())
 }
 
 #[derive(Deserialize)]

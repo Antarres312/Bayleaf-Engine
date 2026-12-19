@@ -17,6 +17,7 @@ pub mod confine;
 pub mod cutscene_cmds;
 mod cutscene_play;
 mod data_cmds;
+pub mod disk_changes;
 pub mod drawings;
 mod enum_cmds;
 pub mod export;
@@ -173,6 +174,11 @@ pub enum CommandError {
     /// A failure the engine words itself, which a front end can show in its own language.
     #[error("{0}")]
     Said(bayleaf_core::message::Message),
+    /// A save refused because another program changed the file since it was opened or last saved
+    /// (`docs/automation.md`, "Files changed on disk"): the front end asks whether to write over
+    /// it (the save again with `force`) or read it again (`edit.reloadFromDisk`).
+    #[error("{0}")]
+    ChangedOnDisk(bayleaf_core::message::Message),
 }
 
 impl From<bayleaf_scene::SceneError> for CommandError {
@@ -343,6 +349,9 @@ const TRIM_EVERY_FRAMES: u64 = 30;
 pub struct Session {
     scene: Scene,
     scene_path: Option<PathBuf>,
+    /// What the scene's file held when it was opened or last saved, to tell another program's
+    /// writes from the editor's own ([`disk_changes`]).
+    scene_disk: Option<bayleaf_core::files::OnDisk>,
     dirty: bool,
     undo: Vec<HistoryStep>,
     redo: Vec<HistoryStep>,
@@ -901,10 +910,12 @@ impl Session {
         !self.redo.is_empty()
     }
 
-    /// Opens `scene` in place of the current one. Prefab copies update from their files; the
-    /// problems with files that cannot be read are returned.
-    fn replace_scene(&mut self, scene: Scene, path: Option<PathBuf>) -> Vec<String> {
+    /// Opens `scene` in place of the current one, read from `path` as `disk` says it held it.
+    /// Prefab copies update from their files; the problems with files that cannot be read are
+    /// returned.
+    fn replace_scene(&mut self, scene: Scene, path: Option<PathBuf>, disk: Option<bayleaf_core::files::OnDisk>) -> Vec<String> {
         self.scene = scene;
+        self.scene_disk = disk;
         // Its height maps are read again from their files, as are the files plugins kept.
         self.terrain.clear();
         plugins::held::drop_all(self);
@@ -1260,6 +1271,7 @@ impl CommandRegistry {
         graph_cmds::register_kinds();
         let mut commands = builtin::commands();
         commands.extend(scene_cmds::commands());
+        commands.extend(disk_changes::commands());
         commands.extend(placing::commands());
         commands.extend(play::commands());
         commands.extend(play_lighting::commands());

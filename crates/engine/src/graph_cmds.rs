@@ -24,6 +24,8 @@ pub struct GraphDoc {
     pub path: Option<PathBuf>,
     /// True when the graph has changes that are not saved.
     pub dirty: bool,
+    /// What its file held when it was opened or last saved ([`crate::disk_changes`]).
+    pub disk: Option<bayleaf_core::files::OnDisk>,
 }
 
 impl GraphDoc {
@@ -145,7 +147,13 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Mutates::No,
             graph_open,
         ),
-        spec("graph.save", "Save Graph", "{path?} (needed for a graph that has no file yet)", Mutates::No, graph_save),
+        spec(
+            "graph.save",
+            "Save Graph",
+            "{path?, force?}: path is needed for a graph that has no file yet. Saving to its own file is refused when another program changed the file since it was opened or last saved (edit.changedOnDisk); force writes over it",
+            Mutates::No,
+            graph_save,
+        ),
         spec(
             "graph.close",
             "Close Graph",
@@ -808,7 +816,7 @@ fn graph_catalog(session: &mut Session, params: &Value) -> Result<Value, Command
 
 fn graph_new(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let catalog = domain(params)?;
-    session.add_graph(GraphDoc { id: 0, graph: Graph::new(catalog), path: None, dirty: false });
+    session.add_graph(GraphDoc { id: 0, graph: Graph::new(catalog), path: None, dirty: false, disk: None });
     graph_get(session, &Value::Null)
 }
 
@@ -833,12 +841,10 @@ fn graph_open(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         session.activate_graph(id)?;
         return graph_get(session, &Value::Null);
     }
-    let text = std::fs::read_to_string(&path).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?;
-    let (graph, dropped) =
-        Graph::from_json_mending(&text, catalog).map_err(|e| CommandError::Said(crate::msg!("{path}: {e}", path = path.display(), e = e)))?;
+    let (graph, dropped, disk) = read_graph(&path, catalog)?;
     // Values that no longer fit their input were dropped to open it: the graph differs from its file.
     let dirty = !dropped.is_empty();
-    session.add_graph(GraphDoc { id: 0, graph, path: Some(path), dirty });
+    session.add_graph(GraphDoc { id: 0, graph, path: Some(path), dirty, disk: Some(disk) });
     let mut opened = graph_get(session, &Value::Null)?;
     if dirty {
         opened["warnings"] = json!(dropped);
@@ -846,11 +852,26 @@ fn graph_open(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     Ok(opened)
 }
 
+/// The graph file at `path`, the values dropped that no longer fit their input, and what the file
+/// held.
+pub(crate) fn read_graph(path: &Path, catalog: &'static Catalog) -> Result<(Graph, Vec<String>, bayleaf_core::files::OnDisk), CommandError> {
+    let (bytes, disk) =
+        bayleaf_core::files::OnDisk::read(path).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?;
+    let text = String::from_utf8(bytes).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?;
+    let (graph, dropped) =
+        Graph::from_json_mending(&text, catalog).map_err(|e| CommandError::Said(crate::msg!("{path}: {e}", path = path.display(), e = e)))?;
+    Ok((graph, dropped, disk))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SaveParams {
     #[serde(default)]
     path: Option<PathBuf>,
+    /// Writes over the graph's own file when another program changed it since it was opened or
+    /// last saved.
+    #[serde(default)]
+    force: bool,
 }
 
 fn graph_save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -862,9 +883,20 @@ fn graph_save(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         return Err(CommandError::BadParams(format!("{} files end in .{}", catalog.label, catalog.extension)));
     }
     let path = session.allowed(&path, Access::Write)?;
-    std::fs::write(&path, doc.graph.to_json()).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
+    let own = doc.path.as_deref().is_some_and(|own| crate::disk_changes::same_file(own, &path));
+    if own
+        && !p.force
+        && let Some(doc) = session.graph.as_mut()
+    {
+        crate::disk_changes::refuse_changed(&mut doc.disk, &path)?;
+    }
+    let doc = session.graph.as_ref().ok_or_else(|| CommandError::Failed(NO_GRAPH.to_owned()))?;
+    let text = doc.graph.to_json();
+    std::fs::write(&path, &text).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
+    let disk = bayleaf_core::files::OnDisk::written(&path, text.as_bytes());
     if let Some(doc) = session.graph.as_mut() {
         doc.path = Some(path.clone());
+        doc.disk = Some(disk);
         doc.dirty = false;
         let id = doc.id;
         session.mark_saved(crate::Doc::Graph(id));

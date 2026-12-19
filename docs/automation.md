@@ -160,6 +160,50 @@ or run `claude mcp add bayleaf -- target/debug/bayleaf-cli mcp --automation-read
 On Windows, write the program as `target/debug/bayleaf-cli.exe`. Build it first with
 `cargo build -p bayleaf-cli`.
 
+## Files changed on disk
+
+An agent's own session and a running editor can hold the same file open: the agent saves
+`scenes/main.bscene` while the editor shows it, or the other way round. Neither writes over the
+other's work without saying so.
+
+Each open document remembers what its file held when it was opened or last saved: the scene, the
+prefab open on its own (`prefab.open`), each open graph and the open timeline. It keeps the file's
+time and size and a hash of its bytes, so a session's own saves never count as changes, and a
+second write within one tick of a coarse file clock (16 ms on Windows, 2 s on FAT drives) with the
+same size still does. Looking costs a time-and-size query per file; a file is read again only when
+those differ or are less than 2 seconds old.
+
+- `edit.changedOnDisk` lists the open documents whose files another program changed since:
+  `{changed: [{kind, id?, path, dirty, underneath, version}]}`. `kind` is `scene`, `prefab`, `graph`
+  (with its `id`) or `timeline`; `dirty` says it has unsaved changes in this session; `underneath`
+  marks the scene waiting under an open prefab; `version` is the same for the same file contents.
+  A file that was deleted is not listed: saving writes it again.
+- `edit.reloadFromDisk` (`{kind, id?, discard?}`) reads the document again in place of what is open
+  and says so in the console. It refuses unsaved changes unless `discard`, and refuses the scene
+  while a prefab is open in front of it. Its undo and redo steps go: they were made on the old copy,
+  so the history starts again from the reloaded document. Selection and views in the editor stay
+  where their objects still are.
+- `edit.keepMine` (`{kind, id?}`) keeps what is open: the file as it is now counts as seen, the
+  document has unsaved changes, and the next save writes over the file.
+- `scene.save`, `scene.saveAs` onto the scene's own file, `prefab.save`, `graph.save` and
+  `timeline.save` refuse to write over a file that changed since it was opened or last saved, and
+  say so; `force: true` writes over it.
+
+In an agent's own session (`bayleaf-cli mcp` without `--bridge`), each call first reads again every
+open document that changed on disk and has no unsaved changes there, saying so in the console, so
+the agent never edits an old copy of a file the editor saved. One with unsaved changes stays, and
+its save is refused unless forced.
+
+The editor looks about twice a second and when its window gets the focus (not while the game
+plays). A document without unsaved changes is reloaded quietly; the status bar and the console say
+"main.bscene changed on disk and was reloaded". One with unsaved changes is not: a question names
+the file and offers **Keep Mine** (which has the keyboard; the next save writes over the file) or
+**Reload from Disk** (losing the changes made in the editor). Esc puts the question off until the
+file changes again. Saving over a file changed since asks **Overwrite**, **Reload from Disk** or
+**Cancel** (which has the keyboard, as has Esc). Interface layouts, lighting and post-processing
+assets, styles and the other assets the Inspector edits are written at once and read again when
+their files change, so they hold no unsaved copy.
+
 ## Driving the editor
 
 Start the editor with a control channel:

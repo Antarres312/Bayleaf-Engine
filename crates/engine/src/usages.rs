@@ -661,7 +661,7 @@ pub(crate) fn mend(session: &mut Session, plan: &MendPlan) -> Mended {
             _ => rewrite_json(&text, |name, under| if under == Some("name") { None } else { plan.moves.renamed(name) }),
         };
         if let Some(new_text) = written {
-            match std::fs::write(&path, new_text) {
+            match crate::disk_changes::write_own(session, &path, new_text.as_bytes()) {
                 Ok(()) => {
                     session.usages.forget(after);
                     mended.files.push(after.clone());

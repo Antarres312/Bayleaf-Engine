@@ -10584,6 +10584,80 @@ fn a_file_picked_from_outside_the_project_is_offered_to_copy_in_first() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Another program writes `name`'s scene to `path`, keeping the file's time, as a second write
+/// within one tick of a coarse clock does.
+fn scene_written_by_another(path: &std::path::Path, name: &str) {
+    let registry = bayleaf_engine::CommandRegistry::with_builtins();
+    let mut other = bayleaf_engine::Session::default();
+    registry.execute(&mut other, "scene.object.create", &json!({ "name": name })).unwrap();
+    let time = std::fs::metadata(path).unwrap().modified().unwrap();
+    std::fs::write(path, other.scene().to_text()).unwrap();
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
+}
+
+fn root_names(harness: &Harness<'static, Editor>) -> Vec<String> {
+    let scene = harness.state().session.scene();
+    scene.children(None).iter().filter_map(|id| scene.name(*id).map(str::to_owned)).collect()
+}
+
+/// The open scene written by another program: with no unsaved changes it is read again and the
+/// status bar says so; with them the editor asks, and Keep Mine has the keyboard. A save over a
+/// file changed since asks Overwrite, Reload from Disk or Cancel, which has the keyboard.
+#[test]
+fn a_scene_changed_on_disk_is_reloaded_or_asked_about() {
+    let (mut harness, dir) = project_harness("disk-changes");
+    let file = dir.join("s.bscene");
+    let look_now = |harness: &mut Harness<'static, Editor>| {
+        harness.state_mut().disk.next = 0.0;
+        harness.run_steps(3);
+    };
+
+    scene_written_by_another(&file, "Theirs");
+    look_now(&mut harness);
+    assert_eq!(root_names(&harness), ["Theirs"], "no unsaved changes: read again");
+    assert!(harness.query_by_label("s.bscene changed on disk and was reloaded").is_some(), "the status bar says so");
+
+    create_named(&mut harness, "Mine");
+    scene_written_by_another(&file, "Others");
+    look_now(&mut harness);
+    assert!(harness.query_by_label("s.bscene changed on disk").is_some(), "unsaved changes: the editor asks");
+    assert_eq!(root_names(&harness), ["Theirs", "Mine"], "nothing is lost while it asks");
+    harness.check_accessibility();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("s.bscene changed on disk").is_none());
+    assert!(harness.state().session.is_dirty() && root_names(&harness) == ["Theirs", "Mine"], "Keep Mine keeps them");
+    assert!(std::fs::read_to_string(&file).unwrap().contains("Others"), "and writes nothing yet");
+
+    // Saving over a file changed since: Cancel (Esc) writes nothing.
+    scene_written_by_another(&file, "Again");
+    assert!(harness.state_mut().dispatch("scene.save", &serde_json::Value::Null, None).is_none(), "the save waits for the answer");
+    harness.run_steps(3);
+    assert!(harness.query_by_role_and_label(egui::accesskit::Role::Button, "Overwrite").is_some());
+    harness.check_accessibility();
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(3);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("Again"));
+
+    // Overwrite writes over it.
+    harness.state_mut().dispatch("scene.save", &serde_json::Value::Null, None);
+    harness.run_steps(3);
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Overwrite").click();
+    harness.run_steps(3);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("Mine") && !harness.state().session.is_dirty());
+
+    // Reload from Disk takes theirs.
+    create_named(&mut harness, "More");
+    scene_written_by_another(&file, "Last");
+    harness.state_mut().dispatch("scene.save", &serde_json::Value::Null, None);
+    harness.run_steps(3);
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Reload from Disk").click();
+    harness.run_steps(3);
+    assert_eq!(root_names(&harness), ["Last"]);
+    assert!(!harness.state().session.is_dirty() && !harness.state().session.can_undo());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn a_camera_picture_s_card_offers_its_picture_files_and_draws_it_now() {
     let (mut harness, dir) = project_harness("camera-picture");

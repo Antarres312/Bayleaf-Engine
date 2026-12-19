@@ -47,11 +47,14 @@ pub struct TimelineDoc {
     rest: Option<Vec<(StableId, String, Value)>>,
     /// The objects a cutscene's pose hid, shown again when it ends.
     hidden: Vec<StableId>,
+    /// What its file held when it was opened or last saved ([`crate::disk_changes`]).
+    pub(crate) disk: Option<bayleaf_core::files::OnDisk>,
 }
 
 impl TimelineDoc {
-    fn new(timeline: Timeline, path: Option<PathBuf>) -> Self {
-        Self { timeline, path, dirty: false, playhead: 0.0, recording: false, rest: None, hidden: Vec::new() }
+    fn new(timeline: Timeline, file: Option<(PathBuf, bayleaf_core::files::OnDisk)>) -> Self {
+        let (path, disk) = file.map_or((None, None), |(path, disk)| (Some(path), Some(disk)));
+        Self { timeline, path, dirty: false, playhead: 0.0, recording: false, rest: None, hidden: Vec::new(), disk }
     }
 
     /// Whether the prefab shows the timeline's pose at the playhead.
@@ -121,7 +124,13 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             timeline_new,
         ),
         spec("timeline.open", "Open Keyframe Animation", "{path} (.btimeline)", Mutates::No, timeline_open),
-        spec("timeline.save", "Save Keyframe Animation", "{path?} (needed for a timeline that has no file yet)", Mutates::No, timeline_save),
+        spec(
+            "timeline.save",
+            "Save Keyframe Animation",
+            "{path?, force?}: path is needed for a timeline that has no file yet. Saving to its own file is refused when another program changed the file since it was opened or last saved (edit.changedOnDisk); force writes over it",
+            Mutates::No,
+            timeline_save,
+        ),
         spec(
             "timeline.close",
             "Close Keyframe Animation",
@@ -341,8 +350,9 @@ fn is_follower(scene: &bayleaf_scene::Scene, id: StableId) -> bool {
 
 /// Before any command but the timeline's own (and undo or redo of a timeline step), the pose ends.
 pub(crate) fn before_command(session: &mut Session, id: &str) {
-    // A cutscene's own edits keep it, and a render shows the scene as posed (with its camera).
-    if id.starts_with("timeline.") || crate::cutscene_cmds::keeps_pose(id) || id == "scene.render" {
+    // A cutscene's own edits keep it, and a render shows the scene as posed (with its camera). The
+    // editor's look at its files twice a second changes nothing either.
+    if id.starts_with("timeline.") || crate::cutscene_cmds::keeps_pose(id) || matches!(id, "scene.render" | "edit.changedOnDisk") {
         return;
     }
     let step = match id {
@@ -431,14 +441,16 @@ fn check_extension(path: &std::path::Path) -> Result<(), CommandError> {
     }
 }
 
-fn write(session: &Session, path: &std::path::Path, timeline: &Timeline) -> Result<PathBuf, CommandError> {
+fn write(session: &Session, path: &std::path::Path, timeline: &Timeline) -> Result<(PathBuf, bayleaf_core::files::OnDisk), CommandError> {
     check_extension(path)?;
     let path = session.allowed(path, Access::Write)?;
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| failed(format!("cannot make {}: {e}", parent.display())))?;
     }
-    std::fs::write(&path, timeline.to_json()).map_err(|e| failed(format!("cannot write {}: {e}", path.display())))?;
-    Ok(path)
+    let text = timeline.to_json();
+    std::fs::write(&path, &text).map_err(|e| failed(format!("cannot write {}: {e}", path.display())))?;
+    let disk = bayleaf_core::files::OnDisk::written(&path, text.as_bytes());
+    Ok((path, disk))
 }
 
 /// Puts `doc` in place of the open timeline, whose undo steps go.
@@ -493,10 +505,30 @@ fn timeline_open(session: &mut Session, params: &Value) -> Result<Value, Command
         return timeline_get(session, &Value::Null);
     }
     refuse_unsaved(session)?;
-    let text = bayleaf_core::files::read_to_string(&path).map_err(|e| failed(format!("cannot read {}: {e}", path.display())))?;
-    let timeline = Timeline::from_json(&text).map_err(|e| failed(format!("{}: {e}", path.display())))?;
-    replace(session, TimelineDoc::new(timeline, Some(path)));
+    let (timeline, disk) = read_timeline(&path)?;
+    replace(session, TimelineDoc::new(timeline, Some((path, disk))));
     timeline_get(session, &Value::Null)
+}
+
+/// The timeline file at `path`, and what it held.
+pub(crate) fn read_timeline(path: &std::path::Path) -> Result<(Timeline, bayleaf_core::files::OnDisk), CommandError> {
+    let (bytes, disk) = bayleaf_core::files::OnDisk::read(path).map_err(|e| failed(format!("cannot read {}: {e}", path.display())))?;
+    let text = String::from_utf8(bytes).map_err(|e| failed(format!("cannot read {}: {e}", path.display())))?;
+    let timeline = Timeline::from_json(&text).map_err(|e| failed(format!("{}: {e}", path.display())))?;
+    Ok((timeline, disk))
+}
+
+/// Puts the timeline read from its file again in place of the open one, keeping where the playhead
+/// is (within its length); its undo steps go.
+pub(crate) fn reload(session: &mut Session) -> Result<(), CommandError> {
+    let path = doc(session)?.path.clone().ok_or_else(|| failed("the timeline has no file yet"))?;
+    let (timeline, disk) = read_timeline(&path)?;
+    let playhead = doc(session)?.playhead.min(timeline.length);
+    let mut fresh = TimelineDoc::new(timeline, Some((path, disk)));
+    fresh.playhead = playhead;
+    replace(session, fresh);
+    after_change(session);
+    Ok(())
 }
 
 fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
@@ -509,15 +541,24 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
 struct SaveParams {
     #[serde(default)]
     path: Option<PathBuf>,
+    /// Writes over the timeline's own file when another program changed it since it was opened
+    /// or last saved.
+    #[serde(default)]
+    force: bool,
 }
 
 fn timeline_save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: SaveParams = parse(params)?;
-    let doc = doc(session)?;
-    let path = p.path.or_else(|| doc.path.clone()).ok_or_else(|| CommandError::BadParams("this timeline has no file yet; give a path".to_owned()))?;
-    let written = write(session, &path, &doc.timeline)?;
+    let open = doc(session)?;
+    let path = p.path.or_else(|| open.path.clone()).ok_or_else(|| CommandError::BadParams("this timeline has no file yet; give a path".to_owned()))?;
+    let target = session.allowed(&path, Access::Write)?;
+    if open.path.as_deref().is_some_and(|own| same_file(own, &target)) && !p.force {
+        crate::disk_changes::refuse_changed(&mut doc_mut(session)?.disk, &target)?;
+    }
+    let (written, disk) = write(session, &path, &doc(session)?.timeline)?;
     let doc = doc_mut(session)?;
     doc.path = Some(written.clone());
+    doc.disk = Some(disk);
     doc.dirty = false;
     session.mark_saved(crate::Doc::Timeline);
     Ok(json!({ "path": written }))

@@ -195,6 +195,13 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"name": "x".repeat(10_000), "seconds": -1, "on": "yes"}),
         json!({"name": "../../etc", "seconds": 1e300}),
         json!({"name": "", "on": 5}),
+        // edit.reloadFromDisk, edit.keepMine and the saves' force: kinds and ids no document has,
+        // and switches that are not ones.
+        json!({"kind": "../../etc", "id": u64::MAX, "discard": "yes"}),
+        json!({"kind": "graph", "id": u64::MAX, "discard": true}),
+        json!({"kind": "timeline", "id": 1}),
+        json!({"kind": "scene", "discard": true, "force": 1}),
+        json!({"force": "yes", "path": "../../outside.bscene"}),
         // project.files.bringIn: a path of the wrong type, and a folder for one.
         json!({"path": ["C:/\\/bayleaf-no-such-folder/x.png"]}),
         json!({"path": {"folder": "assets/imported"}}),

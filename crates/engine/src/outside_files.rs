@@ -357,7 +357,7 @@ fn write_files(session: &mut Session, project: &Path, names: &[Name], destinatio
     }
     let (mut changed, mut not_changed) = (Vec::new(), Vec::new());
     for (file, renames) in &by_file {
-        match rewrite_file(&inside(project, file), file, renames) {
+        match rewrite_file(session, &inside(project, file), file, renames) {
             Ok(true) => {
                 session.usages.forget(file);
                 changed.push((*file).to_owned());
@@ -370,7 +370,7 @@ fn write_files(session: &mut Session, project: &Path, names: &[Name], destinatio
 }
 
 /// Writes one project file with the names in `renames` (as written, to new); whether it changed.
-fn rewrite_file(path: &Path, file: &str, renames: &BTreeMap<String, String>) -> Result<bool, String> {
+fn rewrite_file(session: &mut Session, path: &Path, file: &str, renames: &BTreeMap<String, String>) -> Result<bool, String> {
     let text = match std::fs::read(path).map(String::from_utf8) {
         Ok(Ok(text)) => text,
         _ => return Err("it cannot be read as text".to_owned()),
@@ -382,7 +382,7 @@ fn rewrite_file(path: &Path, file: &str, renames: &BTreeMap<String, String>) -> 
         _ => crate::usages::rewrite_json(&text, |name, under| if under == Some("name") { None } else { renames.get(name).cloned() }),
     };
     let Some(new_text) = written else { return Ok(false) };
-    std::fs::write(path, new_text).map_err(|e| format!("it cannot be written: {e}"))?;
+    crate::disk_changes::write_own(session, path, new_text.as_bytes()).map_err(|e| format!("it cannot be written: {e}"))?;
     Ok(true)
 }
 
