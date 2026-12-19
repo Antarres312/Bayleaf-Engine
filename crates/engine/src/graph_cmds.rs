@@ -223,14 +223,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "graph.property.add",
             "Add Property",
-            "{name, type, shape?, key?, default?}: declares a property of a visual script (type and shape as for variables), with a default (else zero); the Inspector sets it per object",
+            "{name, type, shape?, key?, default?, fromModel?}: declares a property of a visual script (type and shape as for variables), with a default (else zero); the Inspector sets it per object. In a material graph: type \"number\", \"vector\", \"color\" or \"image\" (a .png or .jpg path, \"\" for none), one value; an image's fromModel (\"baseColor\", \"normal\", \"metallicRoughness\" or \"emission\") takes that map of the model the material is drawn on, before its default; each object (mesh.materialValues) and each material variant may set it",
             Mutates::Graph,
             property_add,
         ),
         spec(
             "graph.property.set",
             "Change Property",
-            "{name, rename?, type?, shape?, key?, default?, inspector?}: a new default, a new type or shape (as for variables; options that no longer fit go), a new name that its Property and Set Property nodes follow, or how the Inspector shows it ({label?, hint?, group?, range?, slider?, overridable?, readOnly?, choices?, choicesFrom?, showIf?}; choicesFrom names an enum file (.benum) whose names are the choices; {} for a plain row)",
+            "{name, rename?, type?, shape?, key?, default?, inspector?}: a new default, a new type or shape (as for variables; options that no longer fit go), a new name that its Property and Set Property nodes follow, or how the Inspector shows it ({label?, hint?, group?, range?, slider?, overridable?, readOnly?, choices?, choicesFrom?, showIf?}; choicesFrom names an enum file (.benum) whose names are the choices; {} for a plain row). In a material graph also fromModel (null for none), and of inspector only label, hint, range, slider and overridable",
             Mutates::Graph,
             property_set,
         ),
@@ -362,6 +362,11 @@ fn follow_tree_value(graph: &mut Graph, name: &str, ty: bayleaf_graph::VariableT
         graph.drop_unfit_links(catalog, id);
     }
     Ok(())
+}
+
+/// Whether the graph in use is a material graph (whose properties `crate::material_props` keeps).
+fn is_material(session: &Session) -> bool {
+    session.graph.as_ref().is_some_and(|g| g.graph.domain == bayleaf_render::material::CATALOG.domain)
 }
 
 /// The open graph, when it is a visual script: only scripts have properties, functions and events.
@@ -539,6 +544,9 @@ struct PropertyAddParams {
 }
 
 fn property_add(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    if is_material(session) {
+        return crate::material_props::property_add(session, params);
+    }
     let p: PropertyAddParams = parse(params)?;
     let graph = open_script(session)?;
     let mut trial = graph.clone();
@@ -571,6 +579,9 @@ struct PropertySetParams {
 }
 
 fn property_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    if is_material(session) {
+        return crate::material_props::property_set(session, params);
+    }
     let p: PropertySetParams = parse(params)?;
     let graph = open_script(session)?;
     let property = graph.property(&p.name).ok_or_else(|| CommandError::BadParams(format!("there is no property {}", p.name)))?;
@@ -604,6 +615,9 @@ fn property_set(session: &mut Session, params: &Value) -> Result<Value, CommandE
 }
 
 fn property_remove(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    if is_material(session) {
+        return crate::material_props::property_remove(session, params);
+    }
     let p: VariableNameParams = parse(params)?;
     open_script(session)?.remove_property(&p.name).map_err(failed)?;
     Ok(json!({}))
@@ -834,6 +848,12 @@ fn graph_open(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         return graph_get(session, &Value::Null);
     }
     let text = std::fs::read_to_string(&path).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?;
+    if bayleaf_render::material::variant::MaterialVariant::is_variant(&text) {
+        return Err(CommandError::Said(crate::msg!(
+            "{path} is a material variant: it keeps values over its base, not a graph; material.variant.get and material.variant.set read and change it",
+            path = path.display()
+        )));
+    }
     let (graph, dropped) =
         Graph::from_json_mending(&text, catalog).map_err(|e| CommandError::Said(crate::msg!("{path}: {e}", path = path.display(), e = e)))?;
     // Values that no longer fit their input were dropped to open it: the graph differs from its file.
@@ -1021,6 +1041,9 @@ fn follow_name(graph: &mut Graph, catalog: &bayleaf_graph::Catalog, id: u32) -> 
             graph.drop_unfit_links(catalog, id);
         }
         return Ok(());
+    }
+    if catalog.domain == bayleaf_render::material::CATALOG.domain {
+        return crate::material_props::follow_name(graph, catalog, id);
     }
     if catalog.domain != bayleaf_script::visual::CATALOG.domain {
         return Ok(());

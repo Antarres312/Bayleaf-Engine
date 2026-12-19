@@ -35,6 +35,7 @@ pub mod layers;
 mod lighting_cmds;
 mod limbs;
 pub mod merge_cmds;
+mod material_props;
 mod model_material;
 mod model_objects;
 pub mod modules;
@@ -1294,6 +1295,7 @@ impl CommandRegistry {
         commands.extend(pack_play::commands());
         commands.extend(folder_styles::commands());
         commands.extend(asset_cmds::commands());
+        commands.extend(material_props::commands());
         commands.extend(import::commands());
         commands.extend(font_cmds::commands());
         commands.extend(interface::commands());
