@@ -223,10 +223,24 @@ pub fn is_shiny(item: &crate::DrawItem) -> bool {
         && roughness.is_some_and(|r| r <= SHINY_ROUGHNESS)
 }
 
+/// How many times larger than one already reflecting pictures of its own (as the camera sees
+/// them) a shiny object must look to take its place when there are more than
+/// [`MAX_OBJECT_REFLECTIONS`]: so two seen about as large do not take turns as the camera moves,
+/// each turn drawing the newcomer's six pictures and switching both reflections.
+pub const OBJECT_REFLECTION_HOLD: f32 = 1.25;
+
 /// The shiny objects of `frame` that reflect pictures of their own (Object Reflections), those the
 /// camera sees largest first, up to `most`; and the shiny objects left out, with why. None when the
-/// frame has Object Reflections off or shows no effects.
+/// frame has Object Reflections off or shows no effects. For a single picture; a renderer drawing
+/// frame after frame keeps those it chose ([`choose_objects_held`]).
 pub fn choose_objects(frame: &Frame, most: usize) -> (Vec<ObjectPick>, Vec<(StableId, LeftOut)>) {
+    choose_objects_held(frame, most, &[])
+}
+
+/// [`choose_objects`] for a frame after one whose objects `kept` reflected pictures of their own:
+/// each of those counts as seen [`OBJECT_REFLECTION_HOLD`] times larger than it is, so another
+/// takes its place only once the camera sees it clearly larger.
+pub fn choose_objects_held(frame: &Frame, most: usize, kept: &[StableId]) -> (Vec<ObjectPick>, Vec<(StableId, LeftOut)>) {
     if !frame.object_reflections || !frame.mode.shows_effects() {
         return (Vec::new(), Vec::new());
     }
@@ -270,6 +284,7 @@ pub fn choose_objects(frame: &Frame, most: usize) -> (Vec<ObjectPick>, Vec<(Stab
         // behind the eye counts least.
         let depth = -frame.camera.view.transform_point3(middle).z;
         let score = if depth + reach < 0.0 { -1.0 } else { reach / depth.max(reach) };
+        let score = if kept.contains(&object) { score * OBJECT_REFLECTION_HOLD + 1e-6 } else { score };
         seen.push((score, ObjectPick { object, middle, reach }));
     }
     seen.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.object.cmp(&b.1.object)));

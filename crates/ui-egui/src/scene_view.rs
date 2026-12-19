@@ -745,7 +745,8 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     frame.highlighted.extend(view.script_target);
     // The view palette's drawing mode.
     frame.draw_as(view.mode);
-    view.reflections_left_out = bayleaf_render::choose_objects(&frame, bayleaf_render::MAX_OBJECT_REFLECTIONS).1;
+    // As the renderer will choose them: keeping those it chose for the last frame.
+    view.reflections_left_out = bayleaf_render::choose_objects_held(&frame, bayleaf_render::MAX_OBJECT_REFLECTIONS, &gpu_view.renderer.reflecting_objects()).1;
     repaint_while_moving(ui.ctx(), &frame, editor);
     repaint_for_animated_tiles(ui.ctx(), assets.materials, editor);
     // Interfaces standing in the world show where they stand; here they do not answer the pointer.

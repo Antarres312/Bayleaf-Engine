@@ -531,7 +531,11 @@ Mirror's) with roughness 0.3 or less (`SHINY_ROUGHNESS`; a material graph's own 
 a plain number, so one that works it out per pixel or lights itself is not shiny); rougher
 reflections are blurred past where their place shows. Up to 8 objects a frame
 (`MAX_OBJECT_REFLECTIONS`), those whose box looks largest from the camera (half its diagonal over
-its distance in front of the eye); an object reaching more than 3 units from its middle
+its distance in front of the eye). Frame after frame, an object that reflects pictures of its own
+keeps them until another looks 1.25 times larger than it (`OBJECT_REFLECTION_HOLD`), so with more
+than 8 shiny objects in view two seen about as large do not take turns as the camera moves (each
+turn would draw the newcomer's six pictures and switch both reflections, a flicker); a single
+picture (`scene.render`) chooses afresh. An object reaching more than 3 units from its middle
 (`LARGEST_OBJECT_REFLECTION`, a shiny floor) or inside a Reflection Volume, and those past the 8,
 keep Scene Reflections or the volume's, and `scene.render` names each shiny object outside volumes
 that does so, and why, in its `warnings` (the Inspector says so on its Mesh card, for what the Scene

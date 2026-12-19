@@ -4099,3 +4099,51 @@ fn a_close_up_of_a_reflected_edge_runs_straight() {
     let rms = (edge.iter().map(|e| (e.1 - my - slope * (e.0 - mx)).powi(2)).sum::<f64>() / n).sqrt();
     assert!(rms < 0.6, "the edge strays {rms} pixels on average from a straight line: {edge:?}");
 }
+
+/// Twelve mirror balls in a ring, seen from outside it: more shiny objects than reflect pictures
+/// of their own ([`bayleaf_render::MAX_OBJECT_REFLECTIONS`]), the two furthest of those that do as
+/// far from the camera as the two nearest of those that do not (one on each side, mirrored).
+fn ring_of_mirror_balls() -> Scene {
+    let mut scene = Scene::new();
+    let env = json!({"skyColor": [0.25, 0.45, 0.85], "horizonColor": [0.75, 0.8, 0.88], "groundColor": [0.25, 0.22, 0.2], "ambient": 1, "showSky": true});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let floor =
+        object(&mut scene, "mesh", json!({"model": "shapes/Plane.glb", "color": [0.4, 0.4, 0.4, 1], "metallic": 0, "roughness": 0.8}), [0.0; 3], [0.0; 3]);
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [30, 1, 30]})).unwrap();
+    for k in 0..12 {
+        let turn = (k as f32 * 30.0).to_radians();
+        let ball = json!({"model": "shapes/Sphere.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0.05});
+        let id = object(&mut scene, "mesh", ball, [0.0; 3], [0.0; 3]);
+        scene
+            .set_component(id, "transform", json!({"position": [6.0 * turn.sin(), 0.6, 6.0 * turn.cos()], "rotation": [0, 0, 0], "scale": [1.2, 1.2, 1.2]}))
+            .unwrap();
+    }
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-40.0, -35.0, 0.0]);
+    scene
+}
+
+/// With more shiny objects than reflect pictures of their own, a camera swaying a little does not
+/// make two seen about as large take turns: each turn would draw the newcomer's six pictures again
+/// and switch both reflections, a flicker.
+#[test]
+fn shiny_objects_past_the_most_do_not_take_turns_as_the_camera_sways() {
+    let Some(gpu) = gpu() else { return };
+    let scene = ring_of_mirror_balls();
+    let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 64, 64);
+    let mut captured = Vec::new();
+    for step in 0..16 {
+        // Side to side by a few centimetres, looking at the ring's middle: the two balls each side
+        // of the furthest reflecting ones are by turns the nearer.
+        let sway = if step % 2 == 0 { 0.04 } else { -0.04 };
+        let eye = Vec3::new(sway, 2.5, 13.0);
+        let frame = extract(&scene, CameraView::look_at(eye, Vec3::new(0.0, 0.5, 0.0), 60.0, 1.0), OPTIONS);
+        renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+        let stats = renderer.stats();
+        assert_eq!(stats.object_reflections as usize, bayleaf_render::MAX_OBJECT_REFLECTIONS, "as many as may, every frame");
+        captured.push(stats.objects_captured);
+    }
+    assert_eq!(captured[0] as usize, bayleaf_render::MAX_OBJECT_REFLECTIONS, "the first frame draws each one's pictures");
+    let again: u32 = captured[1..].iter().sum();
+    assert!(again <= 1, "pictures drawn again as the camera swayed, frame by frame: {captured:?}");
+}

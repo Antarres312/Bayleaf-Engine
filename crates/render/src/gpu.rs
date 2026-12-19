@@ -1124,12 +1124,13 @@ impl Renderer {
         self.scene_seen.is_some_and(|(_, since)| now.duration_since(since) >= crate::SCENE_REFLECTION_SETTLE)
     }
 
-    /// Object Reflections for `frame`: the shiny objects it shows best
-    /// ([`crate::reflections::choose_objects`]), each placed where its pictures were last drawn while
+    /// Object Reflections for `frame`: the shiny objects it shows best, keeping those of the last
+    /// frame unless others show clearly larger ([`crate::reflections::choose_objects_held`]), each placed where its pictures were last drawn while
     /// the scene is unchanged or has not kept still since it changed (as Scene Reflections), else
     /// at its middle now; an object new to them at once.
     fn object_volumes_of(&mut self, frame: &Frame, still: bool) -> Vec<crate::extract::ReflectionVolumeItem> {
-        let (picks, _) = crate::reflections::choose_objects(frame, crate::reflections::MAX_OBJECT_REFLECTIONS);
+        let held = self.reflecting_objects();
+        let (picks, _) = crate::reflections::choose_objects_held(frame, crate::reflections::MAX_OBJECT_REFLECTIONS, &held);
         let mut places = Vec::with_capacity(picks.len());
         for pick in &picks {
             let place = match self.object_places.iter().find(|p| p.object == pick.object) {
@@ -1454,6 +1455,13 @@ impl Renderer {
             return HashMap::new();
         }
         self.object_volumes.iter().filter(|v| self.probes.layer_of(v.object).is_some()).enumerate().map(|(i, v)| (v.object, i as u8 + 1)).collect()
+    }
+
+    /// The objects that reflected pictures of their own (Object Reflections) in the last frame: the
+    /// next one keeps them unless the camera sees others clearly larger
+    /// ([`crate::choose_objects_held`]).
+    pub fn reflecting_objects(&self) -> Vec<bayleaf_core::StableId> {
+        self.object_places.iter().map(|p| p.object).collect()
     }
 
     /// What the last frame drew and what the renderer keeps on the GPU, for the profiler.
