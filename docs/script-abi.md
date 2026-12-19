@@ -651,6 +651,18 @@ project); right-click the folder, Build Script, to build again. Building needs R
 `rustup target add wasm32-unknown-unknown`. A script that is already running reloads when its
 `.wasm` changes.
 
+**Names `Script` keeps.** A script's own method named like one of `Script`'s, called as
+`self.name()`, may run `Script`'s instead, with no error and no warning: Rust picks a trait method
+whose `self` fits before an inherent one whose `self` must be borrowed differently, so a helper
+`fn draw(&self)` called inside `update(&mut self)` runs `Script::draw(&mut self)` (which does
+nothing unless the script overrides it). The names are `read_properties`, `init`, `start`, `update`,
+`update_many`, `message`, `call`, `draw` and `draw_selected`, and the constants `PROPERTIES`,
+`MENU`, `INSPECTOR`, `EVENTS`, `FUNCTIONS`, `BASE`, `ALONE`, `DRAWS` and `DRAWS_SELECTED`. Name
+helpers otherwise (`draw_health_bar`), or call one as `Self::draw(self)`, which takes the type's
+own. Clippy's `same_name_method` lint finds such a method: put `#![warn(clippy::same_name_method)]`
+at the top of the script's `src/lib.rs` and run `cargo clippy --target wasm32-unknown-unknown`.
+The example scripts in `scripts/` keep the lint on.
+
 Two parts of `Script` are there for speed when a script runs on many objects. `read_properties`
 reads the properties the script uses into its own fields: it runs before `init`, and again before
 the script next runs whenever they may have changed (set in the Inspector during play, by another

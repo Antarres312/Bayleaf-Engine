@@ -31,6 +31,22 @@
 //! script!(Spinner);
 //! ```
 //!
+//! # Names `Script` keeps
+//!
+//! Do not give the script's own methods the names of [`Script`]'s: `read_properties`, `init`,
+//! `start`, `update`, `update_many`, `message`, `call`, `draw` and `draw_selected`. A call
+//! `self.draw()` may run [`Script::draw`] instead of the script's own `draw`, silently: inside
+//! `update(&mut self)`, Rust takes the trait's `draw(&mut self)`, whose `self` fits as it is, before
+//! an inherent `draw(&self)`, which would need `self` borrowed again. Name helpers otherwise
+//! (`draw_health_bar`), or call one as `Self::draw(self)`, which takes the type's own. Clippy finds
+//! such methods with its `same_name_method` lint:
+//!
+//! ```ignore
+//! #![warn(clippy::same_name_method)]
+//! ```
+//!
+//! at the top of the script's `src/lib.rs`, then `cargo clippy --target wasm32-unknown-unknown`.
+//!
 //! A script on many objects can run them all in one go instead, with [`Script::update_many`]:
 //! [`Many::iter_mut`] gives each object's script and transform with no call to the host.
 //!
@@ -2125,6 +2141,9 @@ pub fn pad_button(button: PadButton) -> bool {
 }
 
 /// Behaviour of one scripted object. One value lives per object for the whole play session.
+///
+/// Its methods' names are kept: a script's own method of the same name, called as `self.name()`,
+/// may run this trait's instead (see [the crate's docs](crate#names-script-keeps)).
 pub trait Script: Default + Send + 'static {
     /// Properties the editor shows on this script, with their defaults. `property(name)` returns
     /// the value set in the scene, or this default.
