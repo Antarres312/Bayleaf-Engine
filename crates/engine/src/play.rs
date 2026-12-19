@@ -2275,6 +2275,7 @@ struct StateParams {
     #[serde(default)]
     prefix: String,
 }
+
 fn game_state(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: StateParams = parse(params)?;
     Ok(state_json(session, &p.prefix))

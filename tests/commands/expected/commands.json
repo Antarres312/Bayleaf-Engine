@@ -60,7 +60,7 @@
     "label": "Save Scene",
     "menu": "File/Save Scene",
     "shortcut": "Ctrl+S",
-    "params": "none",
+    "params": "{force?}: writes the scene to its file. Refused when another program changed the file since it was opened or last saved (edit.changedOnDisk); force writes over it",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "the scene has no file yet; use Save Scene As"
@@ -70,7 +70,7 @@
     "label": "Save Scene As…",
     "menu": "File/Save Scene As…",
     "shortcut": "Ctrl+Shift+S",
-    "params": "{path}",
+    "params": "{path, force?}: writes the scene to path, which becomes its file; onto its own file, as scene.save",
     "prompt": "saveScene",
     "enabled": true
   },
@@ -250,7 +250,7 @@
     "label": "Set Component Value",
     "menu": "",
     "shortcut": "",
-    "params": "{id, component, value}",
+    "params": "{id, component, value, add? = false}; with add, a component the object lacks is added first, in the same undo step",
     "prompt": "selectedObject",
     "enabled": true
   },
@@ -279,6 +279,33 @@
     "shortcut": "",
     "params": "{id, component, script?}: puts every field back to its default; with script (an index, component \"scripts\") only that script's properties, to their declared defaults. On a prefab copy the prefab file's values are used instead, where the file has them. Returns {from: \"defaults\"} or {from: \"prefab\", source}",
     "prompt": "selectedObject",
+    "enabled": true
+  },
+  {
+    "id": "edit.changedOnDisk",
+    "label": "Files Changed on Disk",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; returns {changed: [{kind, id?, path, dirty, underneath, version}]}: the open documents (kind scene, prefab, graph with its id, or timeline) whose files another program changed since they were opened or last saved. dirty: it has unsaved changes here; underneath: the scene waits under an open prefab; version: the same text for the same file contents, while this program runs. Asks each file's time and size, and reads it only when they differ or are too new to trust",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "edit.reloadFromDisk",
+    "label": "Reload from Disk",
+    "menu": "",
+    "shortcut": "",
+    "params": "{kind, id?, discard?}: reads the document (kind scene, prefab (the innermost one open), graph with its id, or timeline) again from its file, in place of what is open; its undo and redo steps go. Refuses unsaved changes unless discard. Returns {kind, path, warnings}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "edit.keepMine",
+    "label": "Keep Mine",
+    "menu": "",
+    "shortcut": "",
+    "params": "{kind, id?}: keeps the document as it is open although its file changed on disk: the file as it is now counts as seen, the document has unsaved changes, and the next save writes over the file",
+    "prompt": "none",
     "enabled": true
   },
   {
@@ -398,7 +425,7 @@
     "label": "Game State",
     "menu": "",
     "shortcut": "",
-    "params": "none; the game's values and each player's (both empty at first), saved values kept between plays (in the project's saves/progress.json), and outcome: \"won\", \"lost\" or null",
+    "params": "{prefix?}; the game's values scripts keep (set_game_value) and each player's (both empty at first), saved values kept between plays (in the project's saves/progress.json), and outcome: \"won\", \"lost\" or null; with prefix, only the values whose names start with it",
     "prompt": "none",
     "enabled": true
   },
@@ -407,7 +434,7 @@
     "label": "Set Game Value",
     "menu": "",
     "shortcut": "",
-    "params": "{name, value, player?, saved?}: sets a value in the game's state, a player's (an object with Player Control) or, with saved: true, a saved one; play mode only",
+    "params": "{name, value, player?, saved?} or {values: {name: number}, player?, saved?}: sets a value (or several at once, as a test starting mid-game does) in the game's state, a player's (an object with Player Control) or, with saved: true, a saved one; play mode only",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "play mode is not running"
@@ -1212,7 +1239,7 @@
     "label": "Save Graph",
     "menu": "",
     "shortcut": "",
-    "params": "{path?} (needed for a graph that has no file yet)",
+    "params": "{path?, force?}: path is needed for a graph that has no file yet. Saving to its own file is refused when another program changed the file since it was opened or last saved (edit.changedOnDisk); force writes over it",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open or create a graph first"
@@ -1699,7 +1726,7 @@
     "label": "Save Prefab",
     "menu": "",
     "shortcut": "",
-    "params": "none: writes the open prefab to its file; returns {path}",
+    "params": "{force?}: writes the open prefab to its file; returns {path}. Refused when another program changed the file since it was opened or last saved (edit.changedOnDisk); force writes over it",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "no prefab is open"
@@ -2283,6 +2310,51 @@
     "enabled": true
   },
   {
+    "id": "play.ui.text",
+    "label": "Set Interface Text",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, element, text}: while playing, sets the named element's text (up to 4096 bytes) as a script's set_interface_text does; no message reaches the scripts",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "play.ui.value",
+    "label": "Set Interface Value",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, element, value}: while playing, sets the named element's value (a toggle's 0 or 1, a slider's number, a progress bar's fill) as a script's set_interface_value does; no message reaches the scripts",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "play.ui.show",
+    "label": "Show Interface Element",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, element?, visible}: while playing, shows or hides the named element, or the whole interface without element, as a script's show_interface does",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "play.ui.add",
+    "label": "Add Interface Element While Playing",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, name, what, into?}: while playing, adds an element named name (1 to 48 bytes, no colons) into the element named into (the root when left out): what is a kind (button, text, progress...) or a layout file (.bui) used as a part, whose elements are then named <name>/<element>; as a script's add_interface_element does",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "play.ui.remove",
+    "label": "Remove Interface Element While Playing",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, element}: while playing, removes the named element with what it holds, as a script's remove_interface_element does",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "input.asset",
     "label": "Read Input Map",
     "menu": "",
@@ -2379,7 +2451,7 @@
     "label": "Save Keyframe Animation",
     "menu": "",
     "shortcut": "",
-    "params": "{path?} (needed for a timeline that has no file yet)",
+    "params": "{path?, force?}: path is needed for a timeline that has no file yet. Saving to its own file is refused when another program changed the file since it was opened or last saved (edit.changedOnDisk); force writes over it",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open or create a timeline first (timeline.open, timeline.new)"

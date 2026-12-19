@@ -1181,6 +1181,13 @@ its own, used in its place; `asset.create` makes them (kinds `interface` and `in
 shows (`{visible, elements: [{name, kind, text, value, visible}]}`), `play.ui.press` (`{id,
 element}`) presses a button or flips a toggle, and `play.ui.change` (`{id, element, value | text}`)
 moves a slider or types into a text field, as the player would; the object's scripts hear it.
+What a script does to an interface, an agent does too, and no message reaches the scripts:
+`play.ui.text` (`{id, element, text}`) and `play.ui.value` (`{id, element, value}`) set an element's
+text or value, `play.ui.show` (`{id, element?, visible}`) shows or hides an element or, without
+`element`, the whole interface, `play.ui.add` (`{id, name, what, into?}`) adds an element of a kind,
+or a layout file as a part, into a named element or the root, and `play.ui.remove` (`{id,
+element}`) takes one away. A name the interface does not have, a kind or file that cannot be made,
+and a name taken already are refused; stopping puts the interface back as its files say.
 An element whose `bind` is `text:<key>` shows that game text in the language the game plays in,
 and `text:<key>#<value name>` a counted text in the form the language uses for that game value's
 number (rounded; 0 while not set), with `{count}` filled; one that holds others bound to

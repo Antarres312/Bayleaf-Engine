@@ -272,7 +272,8 @@ would not read. `ui.element.saveAsPart` (`{path, at, to}`) writes an element to 
 own and puts a part in its place. While playing, `play.ui.state`
 (`{id}`) gives an interface as it shows, `play.ui.press` (`{id, element}`) presses a button or flips a
 toggle, and `play.ui.change` (`{id, element, value | text}`) moves a slider or types into a text
-field, as the player would. `asset.create` makes a layout (`interface`) or a style file
+field, as the player would. `play.ui.text`, `play.ui.value`, `play.ui.show`, `play.ui.add` and
+`play.ui.remove` change it as a script does (`docs/automation.md`). `asset.create` makes a layout (`interface`) or a style file
 (`interfaceStyle`).
 
 ## Not yet

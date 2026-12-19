@@ -209,6 +209,11 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"prefix": 5, "values": {"": 1}}),
         json!({"values": {"x".repeat(65): 1}, "name": "both", "value": 1}),
         json!({"values": [], "saved": true, "player": real}),
+        // play.ui.text, value, show, add and remove: names no element has, kinds no element is,
+        // parts outside the project, text past its limit.
+        json!({"id": real, "element": "", "visible": "yes", "text": "x".repeat(5000)}),
+        json!({"id": real, "name": "a:b", "what": "x".repeat(600), "into": "../../etc"}),
+        json!({"id": real, "name": "Part", "what": "../../outside.bui", "into": "Nobody"}),
         // project.files.bringIn: a path of the wrong type, and a folder for one.
         json!({"path": ["C:/\\/bayleaf-no-such-folder/x.png"]}),
         json!({"path": {"folder": "assets/imported"}}),
@@ -4404,6 +4409,59 @@ fn game_values_are_read_by_prefix_and_set_several_at_once() {
     assert!(run(&mut session, "game.state", json!({"prefix": "fine"})).unwrap()["game"].as_object().unwrap().is_empty());
     assert!(run(&mut session, "game.state.set", json!({"name": "both", "value": 1, "values": {"x": 1}})).is_err(), "one or the other");
     run(&mut session, "play.stop", Value::Null).unwrap();
+}
+
+#[test]
+fn agents_change_a_playing_interface_as_scripts_do_and_stop_puts_it_back() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-play-ui-set-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);
+    run(&mut session, "asset.create", json!({"kind": "interface", "folder": "", "name": "hud"})).unwrap();
+    let id = create(&registry, &mut session, json!({"name": "HUD", "components": {"interface": {"layout": "hud.bui", "visible": true, "order": 0}}}));
+    assert!(run(&mut session, "play.ui.text", json!({"id": id, "element": "Title", "text": "Act 2"})).is_err(), "only while playing");
+    run(&mut session, "scene.save", json!({})).unwrap();
+    let steps = session.history().len();
+
+    run(&mut session, "play.start", Value::Null).unwrap();
+    let state = |session: &mut Session| registry.execute(session, "play.ui.state", &json!({"id": id})).unwrap();
+    let element = |state: &Value, name: &str| state["elements"].as_array().unwrap().iter().find(|e| e["name"] == name).cloned();
+    run(&mut session, "play.ui.text", json!({"id": id, "element": "Title", "text": "Act 2"})).unwrap();
+    run(&mut session, "play.ui.add", json!({"id": id, "name": "Health", "what": "progress"})).unwrap();
+    run(&mut session, "play.ui.value", json!({"id": id, "element": "Health", "value": 0.25})).unwrap();
+    run(&mut session, "play.ui.show", json!({"id": id, "element": "Start", "visible": false})).unwrap();
+    let now = state(&mut session);
+    assert_eq!(element(&now, "Title").unwrap()["text"], "Act 2");
+    assert_eq!(element(&now, "Health").unwrap()["value"], 0.25, "added, then set");
+    assert_eq!(element(&now, "Start").unwrap()["visible"], false);
+    assert!(session.console().iter().all(|l| l.level != crate::Level::Error), "{:?}", session.console());
+    run(&mut session, "play.ui.remove", json!({"id": id, "element": "Health"})).unwrap();
+    run(&mut session, "play.ui.show", json!({"id": id, "visible": false})).unwrap();
+    let now = state(&mut session);
+    assert!(element(&now, "Health").is_none(), "removed");
+    assert_eq!(now["visible"], false, "the whole interface hides");
+    for (command, params) in [
+        ("play.ui.text", json!({"id": id, "element": "Nobody", "text": "x"})),
+        ("play.ui.value", json!({"id": id, "element": "Title", "value": 1, "extra": 1})),
+        ("play.ui.remove", json!({"id": id, "element": "Nobody"})),
+        ("play.ui.add", json!({"id": id, "name": "Title", "what": "text"})),
+        ("play.ui.add", json!({"id": id, "name": "Box", "what": "teapot"})),
+        ("play.ui.add", json!({"id": id, "name": "Box", "what": "text", "into": "Nobody"})),
+    ] {
+        assert!(run(&mut session, command, params.clone()).is_err(), "{command} {params} is refused");
+    }
+
+    run(&mut session, "play.stop", Value::Null).unwrap();
+    assert_eq!(session.history().len(), steps, "play-mode changes are no undo steps");
+    assert!(!session.is_dirty(), "nor do they change the file");
+    run(&mut session, "play.start", Value::Null).unwrap();
+    let again = state(&mut session);
+    assert_eq!(again["visible"], true);
+    assert_ne!(element(&again, "Title").unwrap()["text"], "Act 2", "stop put the interface back");
+    run(&mut session, "play.stop", Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
