@@ -1108,8 +1108,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The pack shelf is the game's own, one per program: tests that offer packs take turns.
-    static SHELF_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::pack::SHELF_TURN;
 
     #[test]
     fn a_rename_the_project_file_cannot_take_changes_no_scene() {
