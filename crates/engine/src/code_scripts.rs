@@ -20,7 +20,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "New Script",
             menu: "",
             shortcut: "",
-            params: "{folder, name}: makes a Rust script crate `folder/<name>/` from a template; returns {path, module}",
+            params: "{folder, name}: makes a Rust script crate `folder/<name>/` from a template; returns {path, module, warnings} (warnings: the script SDK's folder may be temporary)",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -58,14 +58,71 @@ fn type_name(crate_name: &str) -> String {
     crate_name.split('_').map(|w| w[..1].to_ascii_uppercase() + &w[1..]).collect()
 }
 
-/// The script SDK this engine was built with.
-fn sdk_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("BAYLEAF_SDK_DIR").map(PathBuf::from).filter(|d| d.join("Cargo.toml").is_file()) {
-        return Some(dir);
+/// Where the script SDK was found, from the most lasting place to the least.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SdkFrom {
+    /// `BAYLEAF_SDK_DIR`.
+    Setting,
+    /// A `script-sdk` folder beside the program, as an installed engine ships it.
+    BesideProgram,
+    /// The engine's source named by `BAYLEAF_SOURCE_DIR` (as native exports use).
+    EngineSource,
+    /// The source folder this program was built from: it may be gone tomorrow.
+    BuildFolder,
+}
+
+/// The places the script SDK may be, each the folder holding its `Cargo.toml`.
+struct SdkPlaces {
+    setting: Option<PathBuf>,
+    program_dir: Option<PathBuf>,
+    source: Option<PathBuf>,
+    built_with: Option<PathBuf>,
+}
+
+impl SdkPlaces {
+    fn here() -> Self {
+        Self {
+            setting: std::env::var_os("BAYLEAF_SDK_DIR").map(PathBuf::from),
+            program_dir: std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)),
+            source: std::env::var_os("BAYLEAF_SOURCE_DIR").map(PathBuf::from),
+            // Beside this crate in the source tree (no canonical form: Cargo does not take `\\?\` paths).
+            built_with: Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(|crates| crates.join("script-sdk")),
+        }
     }
-    // Beside this crate in the source tree (no canonical form: Cargo does not take `\?` paths).
-    let built_with = Path::new(env!("CARGO_MANIFEST_DIR")).parent()?.join("script-sdk");
-    built_with.join("Cargo.toml").is_file().then_some(built_with)
+
+    /// The first place that holds the SDK: the setting, beside the program, the engine's source,
+    /// and only then the folder the program was built from.
+    fn choose(&self) -> Option<(PathBuf, SdkFrom)> {
+        [
+            (self.setting.clone(), SdkFrom::Setting),
+            (self.program_dir.as_ref().map(|d| d.join("script-sdk")), SdkFrom::BesideProgram),
+            (self.source.as_ref().map(|d| d.join("crates").join("script-sdk")), SdkFrom::EngineSource),
+            (self.built_with.clone(), SdkFrom::BuildFolder),
+        ]
+        .into_iter()
+        .find_map(|(dir, from)| dir.filter(|d| d.join("Cargo.toml").is_file()).map(|d| (d, from)))
+    }
+}
+
+/// Whether `dir` looks like a folder that may not last: inside `temp`, a tool's worktree
+/// (`.claude/worktrees`, `.worktrees`) or a linked git worktree (a `.git` file, not a folder).
+fn looks_temporary(dir: &Path, temp: &Path) -> bool {
+    let named = dir.components().any(|c| matches!(c.as_os_str().to_str(), Some("worktrees" | ".worktrees" | ".claude")));
+    named || (!temp.as_os_str().is_empty() && dir.starts_with(temp)) || dir.ancestors().any(|a| a.join(".git").is_file())
+}
+
+/// The script SDK to write into a new script, with a warning when the folder may not last.
+fn sdk_dir() -> Option<(PathBuf, Option<bayleaf_core::message::Message>)> {
+    let (dir, from) = SdkPlaces::here().choose()?;
+    let warning = looks_temporary(&dir, &std::env::temp_dir()).then(|| {
+        let how = if from == SdkFrom::Setting { "" } else { "; set BAYLEAF_SDK_DIR to a lasting copy of crates/script-sdk" };
+        crate::msg!(
+            "Warning: the script SDK is in {dir}, a folder that may be temporary; the project's Rust scripts stop building if it goes{how}",
+            dir = dir.display(),
+            how = how
+        )
+    });
+    Some((dir, warning))
 }
 
 #[derive(Deserialize)]
@@ -85,7 +142,8 @@ pub(crate) fn script_new(session: &mut Session, params: &Value) -> Result<Value,
     if dir.exists() || folder.join(format!("{name}.wasm")).exists() {
         return Err(CommandError::Said(crate::msg!("{dir} already exists; pick another name", dir = dir.display())));
     }
-    let sdk = sdk_dir().ok_or_else(|| CommandError::Said(crate::msg!("the script SDK (crates/script-sdk) is not found; set BAYLEAF_SDK_DIR to its folder")))?;
+    let (sdk, warning) =
+        sdk_dir().ok_or_else(|| CommandError::Said(crate::msg!("the script SDK (crates/script-sdk) is not found; set BAYLEAF_SDK_DIR to its folder")))?;
     let sdk = sdk.to_string_lossy().replace('\\', "/");
     // In a project the script joins the project's workspace (one Cargo.lock, one build folder,
     // dependencies built once); elsewhere, or when the workspace may not be written, it stands alone.
@@ -117,7 +175,11 @@ pub(crate) fn script_new(session: &mut Session, params: &Value) -> Result<Value,
         let _ = std::fs::remove_dir_all(&dir);
         return Err(CommandError::Failed(error));
     }
-    Ok(json!({ "path": dir, "module": folder.join(format!("{name}.wasm")), "workspace": workspace }))
+    let warnings: Vec<String> = warning.iter().map(ToString::to_string).collect();
+    if let Some(warning) = warning {
+        session.say(crate::Level::Info, warning);
+    }
+    Ok(json!({ "path": dir, "module": folder.join(format!("{name}.wasm")), "workspace": workspace, "warnings": warnings }))
 }
 
 /// The project's Rust script workspace, in the project folder.
@@ -195,8 +257,9 @@ pub fn rename_script(dir: &Path, name: &str) -> Result<PathBuf, String> {
 }
 
 /// Adds the crate at `member` to the workspace `manifest`, making the workspace when the project
-/// has none. An existing manifest keeps its own entries, formatting and comments; one that is not
-/// a workspace is refused rather than changed.
+/// has none. An existing manifest keeps its own entries, formatting and comments, except an SDK
+/// path that no longer holds the SDK, which becomes `sdk`; one that is not a workspace is refused
+/// rather than changed.
 pub fn join_workspace(manifest: &Path, member: &Path, sdk: &str) -> Result<(), String> {
     let root = manifest.parent().ok_or("the workspace manifest has no folder")?;
     let relative = member.strip_prefix(root).map_err(|_| format!("{} is outside the project folder", member.display()))?;
@@ -220,6 +283,16 @@ pub fn join_workspace(manifest: &Path, member: &Path, sdk: &str) -> Result<(), S
     }
     let dependencies =
         workspace.entry("dependencies").or_insert_with(toml_edit::table).as_table_like_mut().ok_or("the workspace's dependencies are not a table")?;
+    // An SDK path that no longer holds the SDK (a folder that went, such as a worktree) is mended.
+    let gone = dependencies
+        .get("bayleaf-script-sdk")
+        .and_then(|d| d.as_table_like())
+        .and_then(|d| d.get("path"))
+        .and_then(toml_edit::Item::as_str)
+        .is_some_and(|path| !root.join(path).join("Cargo.toml").is_file());
+    if gone {
+        dependencies.remove("bayleaf-script-sdk");
+    }
     if !dependencies.contains_key("bayleaf-script-sdk") {
         let mut sdk_table = toml_edit::InlineTable::new();
         sdk_table.insert("path", sdk.into());
@@ -295,7 +368,84 @@ fn script_build(session: &mut Session, params: &Value) -> Result<Value, CommandE
 
 #[cfg(test)]
 mod tests {
-    use super::crate_name;
+    use std::path::{Path, PathBuf};
+
+    use super::{SdkFrom, SdkPlaces, crate_name, join_workspace, looks_temporary};
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bayleaf-sdk-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn sdk_at(dir: &Path) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"bayleaf-script-sdk\"\n").unwrap();
+        dir.to_path_buf()
+    }
+
+    #[test]
+    fn the_sdk_comes_from_the_most_lasting_place_that_holds_it() {
+        let root = scratch("choose");
+        let built_with = sdk_at(&root.join("build/crates/script-sdk"));
+        let source = root.join("source");
+        sdk_at(&source.join("crates/script-sdk"));
+        let program_dir = root.join("program");
+        sdk_at(&program_dir.join("script-sdk"));
+        let setting = sdk_at(&root.join("setting"));
+        let mut places = SdkPlaces {
+            setting: Some(setting.clone()),
+            program_dir: Some(program_dir.clone()),
+            source: Some(source.clone()),
+            built_with: Some(built_with.clone()),
+        };
+        assert_eq!(places.choose().map(|(_, from)| from), Some(SdkFrom::Setting));
+        places.setting = Some(root.join("nothing here"));
+        assert_eq!(places.choose().map(|(_, from)| from), Some(SdkFrom::BesideProgram), "a setting without the SDK is passed over");
+        places.program_dir = Some(root.join("bare program"));
+        assert_eq!(places.choose().map(|(_, from)| from), Some(SdkFrom::EngineSource));
+        places.source = None;
+        assert_eq!(places.choose(), Some((built_with, SdkFrom::BuildFolder)), "the build folder only as a last resort");
+        places.built_with = None;
+        assert_eq!(places.choose(), None);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn worktrees_and_temporary_folders_look_temporary() {
+        let root = scratch("temporary");
+        let temp = root.join("tmp");
+        let lasting = root.join("Engine/crates/script-sdk");
+        assert!(!looks_temporary(&lasting, &temp));
+        assert!(looks_temporary(&root.join("Engine/.claude/worktrees/merge-develop/crates/script-sdk"), &temp));
+        assert!(looks_temporary(&temp.join("engine/crates/script-sdk"), &temp));
+        let linked = root.join("linked");
+        std::fs::create_dir_all(linked.join("crates/script-sdk")).unwrap();
+        std::fs::write(linked.join(".git"), "gitdir: elsewhere\n").unwrap();
+        assert!(looks_temporary(&linked.join("crates/script-sdk"), &temp), "a linked git worktree has a .git file");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_workspace_whose_sdk_went_is_mended_and_one_that_holds_it_is_kept() {
+        let root = scratch("mend");
+        let kept = sdk_at(&root.join("kept-sdk")).to_string_lossy().replace('\\', "/");
+        let new = sdk_at(&root.join("new-sdk")).to_string_lossy().replace('\\', "/");
+        let manifest = root.join("Cargo.toml");
+        let sdk_of = |manifest: &Path| {
+            let doc: toml_edit::DocumentMut = std::fs::read_to_string(manifest).unwrap().parse().unwrap();
+            doc["workspace"]["dependencies"]["bayleaf-script-sdk"]["path"].as_str().unwrap().to_owned()
+        };
+        std::fs::write(&manifest, format!("[workspace]\nmembers = []\n\n[workspace.dependencies]\nbayleaf-script-sdk = {{ path = \"{kept}\" }}\n")).unwrap();
+        join_workspace(&manifest, &root.join("scripts/a"), &new).unwrap();
+        assert_eq!(sdk_of(&manifest), kept, "an SDK that is there stays the project's choice");
+        let gone = root.join("worktree/crates/script-sdk").to_string_lossy().replace('\\', "/");
+        std::fs::write(&manifest, format!("[workspace]\nmembers = []\n\n[workspace.dependencies]\nbayleaf-script-sdk = {{ path = \"{gone}\" }}\n")).unwrap();
+        join_workspace(&manifest, &root.join("scripts/b"), &new).unwrap();
+        assert_eq!(sdk_of(&manifest), new, "a path to a folder that went is mended");
+        std::fs::remove_dir_all(&root).ok();
+    }
 
     #[test]
     fn script_names_become_crate_names() {

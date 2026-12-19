@@ -60,7 +60,7 @@
     "label": "Save Scene",
     "menu": "File/Save Scene",
     "shortcut": "Ctrl+S",
-    "params": "none",
+    "params": "{force?}: writes the scene to its file. Refused when another program changed the file since it was opened or last saved (edit.changedOnDisk); force writes over it",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "the scene has no file yet; use Save Scene As"
@@ -70,7 +70,7 @@
     "label": "Save Scene As…",
     "menu": "File/Save Scene As…",
     "shortcut": "Ctrl+Shift+S",
-    "params": "{path}",
+    "params": "{path, force?}: writes the scene to path, which becomes its file; onto its own file, as scene.save",
     "prompt": "saveScene",
     "enabled": true
   },
@@ -279,6 +279,33 @@
     "shortcut": "",
     "params": "{id, component, script?}: puts every field back to its default; with script (an index, component \"scripts\") only that script's properties, to their declared defaults. On a prefab copy the prefab file's values are used instead, where the file has them. Returns {from: \"defaults\"} or {from: \"prefab\", source}",
     "prompt": "selectedObject",
+    "enabled": true
+  },
+  {
+    "id": "edit.changedOnDisk",
+    "label": "Files Changed on Disk",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; returns {changed: [{kind, id?, path, dirty, underneath, version}]}: the open documents (kind scene, prefab, graph with its id, or timeline) whose files another program changed since they were opened or last saved. dirty: it has unsaved changes here; underneath: the scene waits under an open prefab; version: the same text for the same file contents, while this program runs. Asks each file's time and size, and reads it only when they differ or are too new to trust",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "edit.reloadFromDisk",
+    "label": "Reload from Disk",
+    "menu": "",
+    "shortcut": "",
+    "params": "{kind, id?, discard?}: reads the document (kind scene, prefab (the innermost one open), graph with its id, or timeline) again from its file, in place of what is open; its undo and redo steps go. Refuses unsaved changes unless discard. Returns {kind, path, warnings}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "edit.keepMine",
+    "label": "Keep Mine",
+    "menu": "",
+    "shortcut": "",
+    "params": "{kind, id?}: keeps the document as it is open although its file changed on disk: the file as it is now counts as seen, the document has unsaved changes, and the next save writes over the file",
+    "prompt": "none",
     "enabled": true
   },
   {
@@ -1212,7 +1239,7 @@
     "label": "Save Graph",
     "menu": "",
     "shortcut": "",
-    "params": "{path?} (needed for a graph that has no file yet)",
+    "params": "{path?, force?}: path is needed for a graph that has no file yet. Saving to its own file is refused when another program changed the file since it was opened or last saved (edit.changedOnDisk); force writes over it",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open or create a graph first"
@@ -1699,7 +1726,7 @@
     "label": "Save Prefab",
     "menu": "",
     "shortcut": "",
-    "params": "none: writes the open prefab to its file; returns {path}",
+    "params": "{force?}: writes the open prefab to its file; returns {path}. Refused when another program changed the file since it was opened or last saved (edit.changedOnDisk); force writes over it",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "no prefab is open"
@@ -1794,7 +1821,7 @@
     "label": "New Script",
     "menu": "",
     "shortcut": "",
-    "params": "{folder, name}: makes a Rust script crate `folder/<name>/` from a template; returns {path, module}",
+    "params": "{folder, name}: makes a Rust script crate `folder/<name>/` from a template; returns {path, module, warnings} (warnings: the script SDK's folder may be temporary)",
     "prompt": "none",
     "enabled": true
   },
@@ -2379,7 +2406,7 @@
     "label": "Save Keyframe Animation",
     "menu": "",
     "shortcut": "",
-    "params": "{path?} (needed for a timeline that has no file yet)",
+    "params": "{path?, force?}: path is needed for a timeline that has no file yet. Saving to its own file is refused when another program changed the file since it was opened or last saved (edit.changedOnDisk); force writes over it",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open or create a timeline first (timeline.open, timeline.new)"
