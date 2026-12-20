@@ -310,3 +310,32 @@ fn in_play_the_root_component_plays_its_timeline_on_the_copy_and_a_command_stops
     f.run("play.stop", json!({}));
     assert_eq!(f.position(copy_bulb), [0.0, 0.0, 0.0], "stopping play mode restores the scene");
 }
+
+/// A Keyframe Animation on an object off when play starts, or under one, waits: switched on later,
+/// it starts as its Play On Start says.
+#[test]
+fn a_keyframe_animation_off_when_play_starts_plays_when_it_or_its_parent_comes_on() {
+    let mut f = Fixture::new("off-on");
+    f.run("timeline.new", json!({"prefab": "lamp.bprefab", "length": 1.0, "path": f.dir.join("rise.btimeline")}));
+    f.run("timeline.key.set", json!({"part": f.bulb, "track": POSITION(), "time": 0.0, "value": [0, 0, 0], "ease": "linear"}));
+    f.run("timeline.key.set", json!({"part": f.bulb, "track": POSITION(), "time": 1.0, "value": [0, 2, 0]}));
+    f.run("timeline.save", json!({}));
+    let id = |v: Value| StableId::parse_hex(v["id"].as_str().unwrap()).unwrap();
+    let holder = id(f.run("scene.object.create", json!({"name": "Holder"})));
+    let copy = id(f.run("scene.prefab.place", json!({"path": "lamp.bprefab", "parent": holder})));
+    let animation = json!({"animation": "rise.btimeline", "playOnStart": true, "speed": 1.0});
+    f.run("scene.component.set", json!({"id": copy, "component": "keyframeAnimation", "value": animation, "add": true}));
+    let copy_bulb = f.session.scene().children(Some(copy))[0];
+    // Its parent is off: the copy is off in the world, its own switch on.
+    f.run("scene.object.setActive", json!({"ids": [holder], "active": false}));
+
+    f.run("play.start", json!({}));
+    f.run("play.step", json!({"seconds": 0.5}));
+    assert_eq!(f.position(copy_bulb), [0.0, 0.0, 0.0], "off in the world, it waits");
+    f.run("scene.object.setActive", json!({"ids": [holder], "active": true}));
+    f.run("play.step", json!({"seconds": 0.5}));
+    let half = f.position(copy_bulb);
+    assert!(half[1] > 0.5 && half[1] < 1.5, "on, it plays from its start: {half:?}");
+    f.run("play.stop", json!({}));
+    assert_eq!(f.position(copy_bulb), [0.0, 0.0, 0.0]);
+}

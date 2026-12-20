@@ -1315,7 +1315,7 @@ Asked for or left open while building the Escape Room game; not started.
 - **Game interfaces:** focus sync for interfaces standing in the world is untested; `aspectRatio`
   cannot take the image's own proportions.
 - **Active switch:** Cutscene Players and Keyframe Animations of objects off when play starts do
-  not start when switched on later.
+  not start when switched on later. (Done on `fix/engine-gaps`.)
 - **Files changed on disk:** terrain height maps and plugin files saved with the scene, and
   intermediate nested prefabs, are not checked.
 - **Script cost:** a field change, spawn or destroy every step still rebuilds the scripts' whole

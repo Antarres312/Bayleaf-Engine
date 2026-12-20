@@ -34,6 +34,9 @@ pub(crate) struct Players {
     players: Vec<Player>,
     /// Timeline files read this play, by path: the timeline, or why it could not be read.
     files: HashMap<String, Result<Arc<Timeline>, String>>,
+    /// Objects with a Keyframe Animation that were off in the world when they would have started:
+    /// each starts when it first comes on.
+    waiting: Vec<StableId>,
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
@@ -81,7 +84,12 @@ pub(crate) fn set_playing(session: &mut Session, object: StableId, play: bool) -
         }
     }
     let player = session.play.as_mut().and_then(|p| p.timelines.players.iter_mut().find(|t| t.root == object));
-    let Some(player) = player else { return Err(crate::msg!("it has no Keyframe Animation with an animation file")) };
+    let Some(player) = player else {
+        if session.scene.contains(object) && !session.scene.is_active(object) {
+            return Err(crate::msg!("it is off; its Keyframe Animation is read when it comes on"));
+        }
+        return Err(crate::msg!("it has no Keyframe Animation with an animation file"));
+    };
     if play {
         player.time = 0.0;
     }
@@ -91,16 +99,43 @@ pub(crate) fn set_playing(session: &mut Session, object: StableId, play: bool) -
 
 /// Reads the Keyframe Animations of `roots` and everything under them (the whole scene for
 /// `None`), and starts those that play on start. Returns what could not be read. Those of objects
-/// switched off are left out: they do not start when switched on later.
+/// off in the world wait, and start (as their Play On Start says) when their object first comes on.
 pub(crate) fn start_under(session: &mut Session, roots: Option<&[StableId]>) -> Vec<crate::Message> {
-    let found: Vec<(StableId, KeyframeAnimation)> = session
+    let (on, off): (Vec<StableId>, Vec<StableId>) = session
         .scene
-        .active_world_matrices()
+        .world_matrices()
         .into_iter()
         .map(|(id, _)| id)
         .filter(|id| roots.is_none_or(|roots| roots.iter().any(|r| r == id || session.scene.is_inside(*id, *r))))
-        .filter_map(|id| Some((id, session.scene.get::<KeyframeAnimation>(id).filter(|k| !k.animation.is_empty())?.clone())))
-        .collect();
+        .filter(|id| session.scene.get::<KeyframeAnimation>(*id).is_some_and(|k| !k.animation.is_empty()))
+        .partition(|id| session.scene.is_active(*id));
+    if let Some(play) = session.play.as_mut() {
+        for id in off {
+            if !play.timelines.waiting.contains(&id) {
+                play.timelines.waiting.push(id);
+            }
+        }
+    }
+    start_objects(session, on)
+}
+
+/// Starts the Keyframe Animations that were waiting for their objects to come on and now are.
+fn start_waiting(session: &mut Session) {
+    let Some(play) = session.play.as_mut() else { return };
+    if play.timelines.waiting.is_empty() {
+        return;
+    }
+    let came_on: Vec<StableId> = play.timelines.waiting.iter().copied().filter(|id| session.scene.is_active(*id)).collect();
+    play.timelines.waiting.retain(|id| session.scene.contains(*id) && !came_on.contains(id));
+    for problem in start_objects(session, came_on) {
+        session.say(Level::Error, problem);
+    }
+}
+
+/// Reads the Keyframe Animations of `objects`, and starts those that play on start.
+fn start_objects(session: &mut Session, objects: Vec<StableId>) -> Vec<crate::Message> {
+    let found: Vec<(StableId, KeyframeAnimation)> =
+        objects.into_iter().filter_map(|id| Some((id, session.scene.get::<KeyframeAnimation>(id).filter(|k| !k.animation.is_empty())?.clone()))).collect();
     let mut problems = Vec::new();
     for (root, component) in found {
         let who = session.scene.name(root).unwrap_or("Object").to_owned();
@@ -151,6 +186,7 @@ fn bind(session: &Session, root: StableId, timeline: &Timeline) -> Binding {
 
 /// Moves every playing Keyframe Animation on by `dt` seconds and poses its parts.
 pub(crate) fn step(session: &mut Session, dt: f32) {
+    start_waiting(session);
     let Some(play) = session.play.as_mut() else { return };
     // Objects that went take their animation with them.
     play.timelines.players.retain(|p| session.scene.contains(p.root));

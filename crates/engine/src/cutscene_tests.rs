@@ -202,6 +202,47 @@ fn a_cutscene_played_through_cuts_its_cameras_moves_its_objects_and_does_each_ke
     assert_eq!(f.x(), 0.0);
 }
 
+/// A Cutscene Player off when play starts waits: switched on later, it is read then and starts as
+/// its Play On Start says.
+#[test]
+fn a_cutscene_player_off_when_play_starts_starts_when_it_comes_on() {
+    let mut f = Fixture::new("off-on", true, &[]);
+    f.run("scene.object.setActive", json!({"ids": [f.director], "active": false}));
+    f.run("play.start", Value::Null);
+    f.play_to(0.5);
+    assert_eq!(f.camera(), Some(f.main), "off, it does not play");
+    assert_eq!(f.x(), 0.0);
+    let off = f.registry.execute(&mut f.session, "cutscene.play", &json!({"id": f.director})).unwrap_err().to_string();
+    assert!(off.contains("off"), "a command says it is off: {off}");
+    f.run("scene.object.setActive", json!({"ids": [f.director], "active": true}));
+    f.play_to(0.6);
+    assert_eq!(f.camera(), Some(f.near), "on, it starts at once");
+    f.play_to(2.0);
+    let x = f.x();
+    assert!(x > 1.0 && x < 4.0, "and plays from its start: {x}");
+    assert_eq!(f.said("cutscene began"), 1, "its scripts hear it start once");
+    // Off and on again, it does not start over.
+    f.run("scene.object.setActive", json!({"ids": [f.director], "active": false}));
+    f.play_to(2.1);
+    f.run("scene.object.setActive", json!({"ids": [f.director], "active": true}));
+    f.play_to(2.3);
+    assert_eq!(f.said("cutscene began"), 1, "coming on again does not start it over");
+    f.run("play.stop", Value::Null);
+
+    // Without Play On Start, coming on reads it and it waits to be played.
+    let mut f = Fixture::new("off-on-waits", false, &[]);
+    f.run("scene.object.setActive", json!({"ids": [f.director], "active": false}));
+    f.run("play.start", Value::Null);
+    f.play_to(0.3);
+    f.run("scene.object.setActive", json!({"ids": [f.director], "active": true}));
+    f.play_to(0.6);
+    assert_eq!(f.camera(), Some(f.main), "it does not play by itself");
+    assert_eq!(f.state(), "stopped", "but it is read");
+    f.run("cutscene.play", json!({"id": f.director}));
+    assert_eq!(f.camera(), Some(f.near));
+    f.run("play.stop", Value::Null);
+}
+
 #[test]
 fn moving_a_cutscene_forward_sends_what_it_passes_without_sounds_and_back_sends_nothing() {
     let mut f = Fixture::new("seek", false, &[]);
