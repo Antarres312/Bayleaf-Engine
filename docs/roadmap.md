@@ -1303,6 +1303,12 @@ Asked for or left open while building the Escape Room game; not started.
   done), `feature/hide-in-scene-view` (Hidden in Scene View: `scene.view.hide`, `.hidden`,
   `.showAll`, an eye in each Hierarchy row; golden files and checks not finished) and
   `fix/variant-double-click` (double-clicking a material variant selects its base; a WIP commit).
+- **Hierarchy row controls in fixed columns.** The Active checkbox sits in a column pinned to
+  the left edge of the Hierarchy for every object, not after the indent and the fold arrow, so
+  the boxes line up. An eye there hides the object in the editor only (the Hidden in Scene View
+  set). Above the list, a menu chooses which of these columns show, since more will come; the
+  choice is kept with the editor layout, and each control stays reachable by keyboard and named
+  for screen readers.
 - **Material variants:** a change to a variant's values has no undo step; the variant's Inspector
   edits only values, its base graph needs Open Base.
 - **`scene.component.get`**: no command reads one component; agents use `scene.object.inspect`.
