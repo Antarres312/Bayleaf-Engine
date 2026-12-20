@@ -4087,6 +4087,114 @@ fn tinted_material() -> Graph {
     g
 }
 
+/// `name.gltf` in `dir`: a 2 x 2 square facing +Z whose own material is `material` (its image 0 is
+/// `stripes.png`, red on the left, blue on the right), with texture coordinates across it and a
+/// second set that is the first turned a quarter (u' = 1 - v, v' = u), as a texture transform of
+/// rotation a quarter and offset (1, 0) turns them.
+fn two_set_square(dir: &std::path::Path, name: &str, material: serde_json::Value) {
+    let positions: [[f32; 3]; 4] = [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]];
+    let uvs: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+    let turned = uvs.map(|[u, v]| [1.0 - v, u]);
+    let mut bin: Vec<u8> = positions.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
+    bin.extend(uvs.iter().flatten().flat_map(|f| f.to_le_bytes()));
+    bin.extend(turned.iter().flatten().flat_map(|f| f.to_le_bytes()));
+    for i in [0u16, 1, 2, 0, 2, 3] {
+        bin.extend(i.to_le_bytes());
+    }
+    std::fs::write(dir.join(format!("{name}.bin")), &bin).unwrap();
+    let gltf = json!({
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "extensionsUsed": ["KHR_texture_transform"],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1, "TEXCOORD_1": 2}, "indices": 3, "material": 0}]}],
+        "materials": [material],
+        "textures": [{"source": 0}],
+        "images": [{"uri": "stripes.png"}],
+        "buffers": [{"uri": format!("{name}.bin"), "byteLength": bin.len()}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 48},
+            {"buffer": 0, "byteOffset": 48, "byteLength": 32},
+            {"buffer": 0, "byteOffset": 80, "byteLength": 32},
+            {"buffer": 0, "byteOffset": 112, "byteLength": 12}
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-1, -1, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC2"},
+            {"bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC2"},
+            {"bufferView": 3, "componentType": 5123, "count": 6, "type": "SCALAR"}
+        ]
+    });
+    std::fs::write(dir.join(format!("{name}.gltf")), gltf.to_string()).unwrap();
+}
+
+/// A material graph's image property taking the model's base colour map reads it where the
+/// model's own material does: at the second set of texture coordinates when the map names it, and
+/// moved by the model's texture transform. An Image node of the same material, reading a file of
+/// the project, keeps the first set as it is.
+#[test]
+fn a_model_s_map_in_a_material_reads_its_second_texture_coordinates_and_its_texture_transform() {
+    let Some(gpu) = gpu() else { return };
+    let dir = asset_folder("model-map-coordinates");
+    // Green on the left, black on the right: the project's own image.
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header().unwrap().write_image_data(&[0, 255, 0, 255, 0, 0, 0, 255]).unwrap();
+    }
+    std::fs::write(dir.join("green.png"), bytes).unwrap();
+    // Glows in the model's base colour map plus the green image, on black.
+    let mut g = Graph::new(&CATALOG);
+    let out = g.nodes[0].id;
+    g.set_value(&CATALOG, out, "baseColor", json!([0, 0, 0])).unwrap();
+    g.add_property("baseMap", bayleaf_graph::VariableType::Image, None).unwrap();
+    g.properties[0].from_model = Some(bayleaf_graph::ModelMap::BaseColor);
+    let map = g.add_node(&CATALOG, "property", [0.0, 0.0]).unwrap();
+    g.set_value(&CATALOG, map, "name", json!("baseMap")).unwrap();
+    g.set_value(&CATALOG, map, "item", json!(["image"])).unwrap();
+    let green = g.add_node(&CATALOG, "texture", [0.0, 0.0]).unwrap();
+    g.set_value(&CATALOG, green, "image", json!("green.png")).unwrap();
+    let sum = g.add_node(&CATALOG, "add", [0.0, 0.0]).unwrap();
+    link(&mut g, map, "color", sum, "a");
+    link(&mut g, green, "color", sum, "b");
+    link(&mut g, sum, "result", out, "emissive");
+    std::fs::write(dir.join("both.bmaterial"), g.to_json()).unwrap();
+
+    let quarter = json!({"rotation": std::f32::consts::FRAC_PI_2, "offset": [1.0, 0.0]});
+    let unlit = |texture: serde_json::Value| json!({"pbrMetallicRoughness": {"baseColorTexture": texture, "metallicFactor": 0.0}});
+    two_set_square(&dir, "moved", unlit(json!({"index": 0, "extensions": {"KHR_texture_transform": quarter}})));
+    two_set_square(&dir, "second", unlit(json!({"index": 0, "texCoord": 1})));
+    // The second set turned back by the transform: the first set's place again.
+    let back = json!({"rotation": -std::f32::consts::FRAC_PI_2, "offset": [0.0, 1.0], "texCoord": 1});
+    two_set_square(&dir, "second moved back", unlit(json!({"index": 0, "texCoord": 0, "extensions": {"KHR_texture_transform": back}})));
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, 40.0, 1.0);
+    let draw = |model: &str| {
+        let mut scene = Scene::new();
+        let mesh = json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": format!("{model}.gltf"), "material": "both.bmaterial"});
+        object(&mut scene, "mesh", mesh, [0.0; 3], [0.0; 3]);
+        let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+        keep_picture(&image, &format!("model map {model}"));
+        [(24, 24), (40, 24), (24, 40), (40, 40)].map(|(x, y)| image.pixel(x, y).unwrap())
+    };
+    for (model, turned) in [("moved", true), ("second", true), ("second moved back", false)] {
+        let [top_left, top_right, bottom_left, bottom_right] = draw(model);
+        // The model's map (red where the channel is 0, blue where 2): turned, its blue half on top
+        // and its red half below; else as it is, red on the left.
+        let expected = if turned { [2, 2, 0, 0] } else { [0, 2, 0, 2] };
+        for ((at, pixel), channel) in
+            [("top left", top_left), ("top right", top_right), ("bottom left", bottom_left), ("bottom right", bottom_right)].into_iter().zip(expected)
+        {
+            assert!(u32::from(pixel[channel]) > u32::from(pixel[2 - channel]) + 100, "{model}: the model's map at the {at}: {pixel:?}");
+        }
+        // The project's image stays as it is: green on the left only.
+        assert!(
+            top_left[1].min(bottom_left[1]) > top_right[1].max(bottom_right[1]) + 100,
+            "{model}: the project's image is green on the left only: {top_left:?} {bottom_left:?}, {top_right:?} {bottom_right:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// The folder of a project for the material property pictures: `tinted.bmaterial`, the cube's file
 /// and the squares `red.gltf` and `blue.gltf`, each with its own base colour image.
 fn property_folder(name: &str) -> std::path::PathBuf {

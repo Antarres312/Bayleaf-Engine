@@ -5609,6 +5609,103 @@ fn settings_with(settings: &Value, import: Value) -> Value {
     settings
 }
 
+/// A square 2 by 2 facing +Z, `models/<name>.gltf` in `project`, whose base colour image (red on
+/// the left, blue on the right) reads its second texture coordinates, the first turned a quarter
+/// (u' = 1 - v, v' = u), with `transform` (KHR_texture_transform) when given.
+fn square_reading_second_coordinates(project: &std::path::Path, name: &str, transform: Option<Value>) {
+    let folder = project.join("models");
+    std::fs::create_dir_all(&folder).unwrap();
+    bayleaf_render::Image { width: 2, height: 1, pixels: vec![255, 0, 0, 255, 0, 0, 255, 255] }.write_png(&folder.join("stripes.png")).unwrap();
+    let positions: [[f32; 3]; 4] = [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]];
+    let uvs: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+    let mut bin: Vec<u8> = positions.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
+    bin.extend([[0.0f32, 0.0, 1.0]; 4].iter().flatten().flat_map(|f| f.to_le_bytes()));
+    bin.extend(uvs.iter().flatten().flat_map(|f| f.to_le_bytes()));
+    bin.extend(uvs.map(|[u, v]| [1.0 - v, u]).iter().flatten().flat_map(|f| f.to_le_bytes()));
+    for i in [0u16, 1, 2, 0, 2, 3] {
+        bin.extend(i.to_le_bytes());
+    }
+    std::fs::write(folder.join(format!("{name}.bin")), &bin).unwrap();
+    let mut texture = json!({"index": 0, "texCoord": 1});
+    if let Some(transform) = transform {
+        texture["extensions"] = json!({"KHR_texture_transform": transform});
+    }
+    let gltf = json!({
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "extensionsUsed": ["KHR_texture_transform"],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2, "TEXCOORD_1": 3}, "indices": 4, "material": 0}]}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorTexture": texture, "metallicFactor": 0.0, "roughnessFactor": 1.0}}],
+        "textures": [{"source": 0}],
+        "images": [{"uri": "stripes.png"}],
+        "buffers": [{"uri": format!("{name}.bin"), "byteLength": bin.len()}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 48},
+            {"buffer": 0, "byteOffset": 48, "byteLength": 48},
+            {"buffer": 0, "byteOffset": 96, "byteLength": 32},
+            {"buffer": 0, "byteOffset": 128, "byteLength": 32},
+            {"buffer": 0, "byteOffset": 160, "byteLength": 12}
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-1, -1, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC2"},
+            {"bufferView": 3, "componentType": 5126, "count": 4, "type": "VEC2"},
+            {"bufferView": 4, "componentType": 5123, "count": 6, "type": "SCALAR"}
+        ]
+    });
+    std::fs::write(folder.join(format!("{name}.gltf")), gltf.to_string()).unwrap();
+}
+
+/// Material Graph from Model reads each image at the texture coordinates the model gives it: the
+/// second set when the image names it, moved by the model's texture transform when that moves the
+/// set; the graph's square looks as the model's own material draws it.
+#[test]
+fn a_model_s_material_as_a_graph_reads_its_second_texture_coordinates_moved_as_the_file_says() {
+    let registry = CommandRegistry::with_builtins();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap_or_else(|e| panic!("{id}: {e}"));
+    let project = std::env::temp_dir().join(format!("bayleaf-model-material-coordinates-{}", std::process::id()));
+    std::fs::remove_dir_all(&project).ok();
+    let mut session = Session::default();
+    run(&mut session, "project.new", json!({"path": project}));
+    run(&mut session, "scene.new", json!({}));
+    let lens = json!({"projection": "perspective", "fov": 60, "size": 5, "near": 0.05, "far": 100});
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Eye", "components": {"camera": lens, "transform": {"position": [0, 0, 3], "rotation": [0, 0, 0], "scale": [1, 1, 1]}}}),
+    );
+    // Read the second set as it is: turned a quarter. Moved back by a transform of that set: as the first.
+    let back = json!({"rotation": -std::f32::consts::FRAC_PI_2, "offset": [0.0, 1.0], "texCoord": 1});
+    for (name, transform, turned) in [("second", None, true), ("moved back", Some(back), false)] {
+        square_reading_second_coordinates(&project, name, transform);
+        let placed = run(&mut session, "scene.file.place", json!({"path": format!("models/{name}.gltf")}));
+        let id = bayleaf_core::StableId::parse_hex(placed["id"].as_str().unwrap()).unwrap();
+        // Red (0) or blue (2) at the square's top left, top right, bottom left and bottom right.
+        let corners = |session: &mut Session, what: &str| -> Option<[usize; 4]> {
+            let png = project.join(format!("{name} {what}.png"));
+            registry.execute(session, "scene.render", &json!({"path": png, "width": 64, "height": 64})).ok()?;
+            let image = bayleaf_render::assets::load_image(&png).unwrap();
+            Some([(23, 23), (41, 23), (23, 41), (41, 41)].map(|(x, y)| {
+                let at = ((y * image.width + x) * 4) as usize;
+                if image.rgba[at] > image.rgba[at + 2] { 0 } else { 2 }
+            }))
+        };
+        let own = corners(&mut session, "own");
+        let made = run(&mut session, "scene.mesh.materialGraph", json!({"id": id}));
+        assert!(!made["leftOut"].to_string().contains("texture coordinates"), "{name}: nothing of the coordinates is left out: {made}");
+        let graph = std::fs::read_to_string(project.join(made["material"].as_str().unwrap())).unwrap();
+        assert!(graph.contains("\"Second\""), "{name}: the graph reads the second set: {graph}");
+        let Some(own) = own else {
+            assert!(std::env::var_os("BAYLEAF_GPU_REQUIRED").is_none(), "scene.render drew nothing");
+            continue; // no GPU here
+        };
+        assert_eq!(own, if turned { [2, 2, 0, 0] } else { [0, 2, 0, 2] }, "{name}: the model's own material");
+        assert_eq!(corners(&mut session, "graph"), Some(own), "{name}: the graph draws the square as the model's own material does");
+        run(&mut session, "scene.object.delete", json!({"id": id}));
+    }
+    std::fs::remove_dir_all(&project).ok();
+}
+
 #[test]
 fn a_model_s_material_becomes_a_graph_beside_it_with_its_images_and_what_it_leaves_out() {
     let registry = CommandRegistry::with_builtins();
@@ -5636,7 +5733,7 @@ fn a_model_s_material_becomes_a_graph_beside_it_with_its_images_and_what_it_leav
     assert!(opened["problems"].as_array().unwrap().is_empty(), "{opened}");
     assert!(opened.to_string().contains(&images[0]), "the graph reads the image");
     let left_out = made["leftOut"].to_string();
-    for what in ["occlusion", "cutting out", "back faces", "second texture coordinates"] {
+    for what in ["occlusion", "cutting out", "back faces"] {
         assert!(left_out.contains(what), "{what} is named as left out: {left_out}");
     }
     // One undo step puts the mesh back on the model's own material.

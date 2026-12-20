@@ -44,6 +44,8 @@ pub(crate) fn mappable(item: &DrawItem) -> bool {
         && !item.additive
         && !item.is_transparent()
         && item.look.second_uvs == 0
+        && item.look.model_uvs & 0b1010_1010 == 0
+        && item.material.as_ref().is_none_or(|m| !m.reads_second_uvs)
         && item.fade.is_none_or(|[_, end]| end >= 0.0)
         && item.mesh.as_ref().is_none_or(|m| m.skeleton.is_none() && m.morphs.is_empty() && m.levels.is_empty())
 }

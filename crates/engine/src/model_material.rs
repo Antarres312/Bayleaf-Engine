@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use bayleaf_core::StableId;
 use bayleaf_graph::{Graph, GraphError, Link, PinRef};
-use bayleaf_render::assets::{AlphaMode, Image, ModelMaterial};
+use bayleaf_render::assets::{AlphaMode, Image, ModelMaterial, UvTransform};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -116,6 +116,44 @@ struct Images {
     emission: Option<String>,
 }
 
+/// Texture coordinates set `set` moved, turned and scaled by the model's texture transform `t`,
+/// as nodes of `graph` from row `top`: the Make Vector node that gives them.
+fn moved_coordinates(graph: &mut Graph, catalog: &bayleaf_graph::Catalog, set: usize, top: f32, t: UvTransform) -> Result<u32, GraphError> {
+    let add = |graph: &mut Graph, kind: &str, at: [f32; 2], values: &[(&str, Value)]| -> Result<u32, GraphError> {
+        let id = graph.add_node(catalog, kind, at)?;
+        for (name, value) in values {
+            graph.set_value(catalog, id, name, value.clone())?;
+        }
+        Ok(id)
+    };
+    let link =
+        |graph: &mut Graph, from: (u32, &str), to: (u32, &str)| graph.connect(catalog, Link { from: PinRef::new(from.0, from.1), to: PinRef::new(to.0, to.1) });
+    let (c, s) = (t.rotation.cos(), t.rotation.sin());
+    let set_value: &[(&str, Value)] = if set == 1 { &[("set", Value::String(bayleaf_render::material::UV_SETS[1].to_owned()))] } else { &[] };
+    let source = add(graph, "uv", [-760.0, top + 60.0], set_value)?;
+    let split = add(graph, "split", [-640.0, top + 60.0], &[])?;
+    link(graph, (source, "uv"), (split, "vector"))?;
+    // u' = c·sx·u − s·sy·v + ox, v' = s·sx·u + c·sy·v + oy.
+    let axis = |graph: &mut Graph, row: f32, along_u: f32, along_v: f32, offset: f32| -> Result<u32, GraphError> {
+        let from_u = add(graph, "multiply", [-520.0, row], &[("b", json!(along_u))])?;
+        link(graph, (split, "x"), (from_u, "a"))?;
+        let from_v = add(graph, "multiply", [-520.0, row + 60.0], &[("b", json!(along_v))])?;
+        link(graph, (split, "y"), (from_v, "a"))?;
+        let sum = add(graph, "add", [-400.0, row], &[])?;
+        link(graph, (from_u, "result"), (sum, "a"))?;
+        link(graph, (from_v, "result"), (sum, "b"))?;
+        let moved = add(graph, "add", [-280.0, row], &[("b", json!(offset))])?;
+        link(graph, (sum, "result"), (moved, "a"))?;
+        Ok(moved)
+    };
+    let u = axis(graph, top, c * t.scale[0], -s * t.scale[1], t.offset[0])?;
+    let v = axis(graph, top + 120.0, s * t.scale[0], c * t.scale[1], t.offset[1])?;
+    let vector = add(graph, "vector", [-160.0, top + 60.0], &[])?;
+    link(graph, (u, "result"), (vector, "x"))?;
+    link(graph, (v, "result"), (vector, "y"))?;
+    Ok(vector)
+}
+
 /// `own` as a material graph reading `images`, and what of it the graph leaves out.
 fn material_graph(own: &ModelMaterial, images: &Images) -> Result<(Graph, Vec<String>), GraphError> {
     let catalog = &bayleaf_render::material::CATALOG;
@@ -132,45 +170,38 @@ fn material_graph(own: &ModelMaterial, images: &Images) -> Result<(Graph, Vec<St
     let link =
         |graph: &mut Graph, from: (u32, &str), to: (u32, &str)| graph.connect(catalog, Link { from: PinRef::new(from.0, from.1), to: PinRef::new(to.0, to.1) });
 
-    // The texture coordinates, moved, turned and scaled as the file says.
-    let uv = match own.uv_transform.filter(|t| t.set == 0) {
-        Some(t) => {
-            let (c, s) = (t.rotation.cos(), t.rotation.sin());
-            let source = add(&mut graph, "uv", [-760.0, 200.0], &[])?;
-            let split = add(&mut graph, "split", [-640.0, 200.0], &[])?;
-            link(&mut graph, (source, "uv"), (split, "vector"))?;
-            // u' = c·sx·u − s·sy·v + ox, v' = s·sx·u + c·sy·v + oy.
-            let axis = |graph: &mut Graph, row: f32, along_u: f32, along_v: f32, offset: f32| -> Result<u32, GraphError> {
-                let from_u = add(graph, "multiply", [-520.0, row], &[("b", json!(along_u))])?;
-                link(graph, (split, "x"), (from_u, "a"))?;
-                let from_v = add(graph, "multiply", [-520.0, row + 60.0], &[("b", json!(along_v))])?;
-                link(graph, (split, "y"), (from_v, "a"))?;
-                let sum = add(graph, "add", [-400.0, row], &[])?;
-                link(graph, (from_u, "result"), (sum, "a"))?;
-                link(graph, (from_v, "result"), (sum, "b"))?;
-                let moved = add(graph, "add", [-280.0, row], &[("b", json!(offset))])?;
-                link(graph, (sum, "result"), (moved, "a"))?;
-                Ok(moved)
-            };
-            let u = axis(&mut graph, 140.0, c * t.scale[0], -s * t.scale[1], t.offset[0])?;
-            let v = axis(&mut graph, 260.0, s * t.scale[0], c * t.scale[1], t.offset[1])?;
-            let vector = add(&mut graph, "vector", [-160.0, 200.0], &[])?;
-            link(&mut graph, (u, "result"), (vector, "x"))?;
-            link(&mut graph, (v, "result"), (vector, "y"))?;
-            Some(vector)
+    // The texture coordinates each image reads, as the file says: the first set or the second,
+    // moved, turned and scaled by its texture transform where that moves the set (as the model's
+    // own material reads them). The first set as it is needs no node.
+    let set_of = |slot: u8| usize::from((own.second_uvs >> slot) & 1);
+    let read: Vec<u8> = [(0u8, images.base.is_some()), (1, images.metal_roughness.is_some()), (4, images.emission.is_some())]
+        .into_iter()
+        .filter(|(_, shown)| *shown)
+        .map(|(slot, _)| slot)
+        .collect();
+    let mut coordinates: [Option<u32>; 2] = [None, None];
+    for set in 0..2usize {
+        if !read.iter().any(|slot| set_of(*slot) == set) {
+            continue;
         }
-        None => None,
-    };
-    if own.uv_transform.is_some_and(|t| t.set != 0) {
-        left_out.push("the moved second texture coordinates (its images read them unmoved)".to_owned());
+        let top = 140.0 + 300.0 * set as f32;
+        let moved = own.uv_transform.filter(|t| usize::from(t.set.min(1)) == set);
+        coordinates[set] = match moved {
+            Some(t) => Some(moved_coordinates(&mut graph, catalog, set, top, t)?),
+            None if set == 1 => {
+                let node = graph.add_node(catalog, "uv", [-160.0, top + 60.0])?;
+                graph.set_value(catalog, node, "set", json!(bayleaf_render::material::UV_SETS[1]))?;
+                Some(node)
+            }
+            None => None,
+        };
     }
-    if own.second_uvs != 0 {
-        left_out.push("the second texture coordinates (its images read the first)".to_owned());
-    }
-    let image = |graph: &mut Graph, path: &str, row: f32| -> Result<u32, GraphError> {
+    let coordinates_pin = |node: u32, graph: &Graph| if graph.nodes.iter().any(|n| n.id == node && n.kind == "uv") { "uv" } else { "vector" };
+    let image = |graph: &mut Graph, path: &str, row: f32, slot: u8| -> Result<u32, GraphError> {
         let node = add(graph, "texture", [-40.0, row], &[("image", json!(path))])?;
-        if let Some(uv) = uv {
-            link(graph, (uv, "vector"), (node, "uv"))?;
+        if let Some(uv) = coordinates[set_of(slot)] {
+            let pin = coordinates_pin(uv, graph);
+            link(graph, (uv, pin), (node, "uv"))?;
         }
         Ok(node)
     };
@@ -186,7 +217,7 @@ fn material_graph(own: &ModelMaterial, images: &Images) -> Result<(Graph, Vec<St
     let mut base = (tinted, "result");
     let base_image = match &images.base {
         Some(path) => {
-            let node = image(&mut graph, path, 40.0)?;
+            let node = image(&mut graph, path, 40.0, 0)?;
             let times = add(&mut graph, "multiply", [240.0, -40.0], &[])?;
             link(&mut graph, base, (times, "a"))?;
             link(&mut graph, (node, "color"), (times, "b"))?;
@@ -220,7 +251,7 @@ fn material_graph(own: &ModelMaterial, images: &Images) -> Result<(Graph, Vec<St
     // Metallic and roughness: the numbers, times the image's blue and green.
     match &images.metal_roughness {
         Some(path) => {
-            let node = image(&mut graph, path, 200.0)?;
+            let node = image(&mut graph, path, 200.0, 1)?;
             let split = add(&mut graph, "split", [120.0, 220.0], &[])?;
             link(&mut graph, (node, "color"), (split, "vector"))?;
             let metallic = add(&mut graph, "multiply", [240.0, 200.0], &[("b", json!(own.metallic))])?;
@@ -247,7 +278,7 @@ fn material_graph(own: &ModelMaterial, images: &Images) -> Result<(Graph, Vec<St
             glow = (stronger, "result");
         }
         if let Some(path) = &images.emission {
-            let node = image(&mut graph, path, 400.0)?;
+            let node = image(&mut graph, path, 400.0, 4)?;
             let times = add(&mut graph, "multiply", [240.0, 360.0], &[])?;
             link(&mut graph, glow, (times, "a"))?;
             link(&mut graph, (node, "color"), (times, "b"))?;

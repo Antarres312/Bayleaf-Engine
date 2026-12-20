@@ -91,6 +91,8 @@ pub struct Outline {
 
 /// How an Image node's image repeats past 0 to 1: tiled, its edge pixels kept, or tiled mirrored.
 pub const IMAGE_WRAPS: &[&str] = &["Repeat", "Clamp", "Mirror"];
+/// Which set of a model's texture coordinates the Texture Coordinates node gives.
+pub const UV_SETS: &[&str] = &["First", "Second"];
 /// How an Image node reads between pixels: blended, or the nearest pixel (hard steps).
 pub const IMAGE_FILTERS: &[&str] = &["Linear", "Nearest"];
 /// The samplers Image nodes read through, one for each wrap and filter (wrap times the filters plus
@@ -446,14 +448,17 @@ pub const CATALOG: Catalog = Catalog {
             &[],
             &[pin("scale", "Scale", Vec3)],
         ),
-        node(
-            "uv",
-            "Texture Coordinates",
-            "Inputs",
-            "Where on the shape's surface the pixel is: 0 to 1 across each face, as a vector (u, v, 0).",
-            &[],
-            &[pin("uv", "Coordinates", Vec3)],
-        ),
+        NodeDef {
+            kind: "uv",
+            label: "Texture Coordinates",
+            category: "Inputs",
+            description: "Where on the shape's surface the pixel is: 0 to 1 across each face, as a vector (u, v, 0). Set chooses the model's first set of texture coordinates or its second (the first again on a model without one; a shape reading the second is not lit by a light map, which takes it).",
+            inputs: &[],
+            outputs: &[pin("uv", "Coordinates", Vec3)],
+            settings: &[SettingDef::new("set", "Set", SettingKind::Choice(UV_SETS))],
+            unique: false,
+            ..NodeDef::BASE
+        },
         PROPERTY_NODE,
         NodeDef {
             kind: "texture",
@@ -660,6 +665,9 @@ pub struct CompiledMaterial {
     pub roughness: Option<f32>,
     /// The properties the graph declares, in order: what each object (and each variant) may set.
     pub properties: Vec<MaterialProperty>,
+    /// Reads the second set of texture coordinates (a Texture Coordinates node set to Second),
+    /// which a light map would take: a shape drawn with it is not light-mapped.
+    pub reads_second_uvs: bool,
 }
 
 /// A property of a compiled material: its name and type, what it is unless something sets it, and
@@ -856,6 +864,8 @@ struct Compiler<'g> {
     /// The surface reads Ambient Light, so ambient occlusion darkens the share of the colour it
     /// gives (the shader works the surface out again without it).
     reads_ambient: bool,
+    /// Reads the second set of texture coordinates (a Texture Coordinates node set to Second).
+    reads_second_uvs: bool,
     /// Reads Each Light Sum: the sum of what the Each Light Output gives for each light.
     reads_each_light: bool,
     /// Has a Lit Surface node, which lights the surface itself in the 3D lights (sprites take none).
@@ -924,6 +934,7 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
         animated: false,
         uses_lights: false,
         reads_ambient: false,
+        reads_second_uvs: false,
         reads_each_light: false,
         lit_surface: false,
         values: Vec::new(),
@@ -1019,6 +1030,7 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
     let _ = writeln!(surface, "const USES_LIGHTS: bool = {};", compiler.uses_lights);
     let _ = writeln!(surface, "const CUSTOM_LIGHTING: bool = {custom};");
     let _ = writeln!(surface, "const READS_AMBIENT: bool = {};", compiler.reads_ambient);
+    let _ = writeln!(surface, "const MODEL_UV: bool = {};", compiler.properties.iter().any(|p| p.from_model.is_some()));
     let _ = writeln!(surface, "const OUTLINE: vec4<f32> = vec4<f32>({}, {});", vec_lit(outline_color), lit(outline_width));
     if let Some(o) = outline.filter(|o| o.around.banded()) {
         // Drawn another way, so a shader of its own (its key differs from the rim's).
@@ -1044,6 +1056,7 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
         values_key,
         roughness,
         properties: compiler.properties,
+        reads_second_uvs: compiler.reads_second_uvs,
     })
 }
 
@@ -1116,6 +1129,7 @@ fn each_light(graph: &Graph, surface: &mut Compiler<'_>) -> Result<String, Vec<P
         animated: false,
         uses_lights: false,
         reads_ambient: false,
+        reads_second_uvs: false,
         reads_each_light: false,
         lit_surface: false,
         values: std::mem::take(&mut surface.values),
@@ -1127,6 +1141,7 @@ fn each_light(graph: &Graph, surface: &mut Compiler<'_>) -> Result<String, Vec<P
     surface.values = std::mem::take(&mut part.values);
     surface.properties = std::mem::take(&mut part.properties);
     surface.animated |= part.animated;
+    surface.reads_second_uvs |= part.reads_second_uvs;
     let color = color.map_err(|p| vec![p])?;
     let mut code = String::from("const EACH_LIGHT: bool = true;\nfn bl_each_light(s: SurfaceIn, light: LightIn) -> vec3<f32> {\n");
     for line in &part.lines {
@@ -1394,7 +1409,14 @@ impl Compiler<'_> {
             "objectPosition" => ("(s.object + globals.origin.xyz)".to_owned(), Ty::V),
             "objectRotation" => ("s.rotation".to_owned(), Ty::V),
             "objectScale" => ("s.scale".to_owned(), Ty::V),
-            "uv" => ("vec3<f32>(s.uv, 0.0)".to_owned(), Ty::V),
+            "uv" => {
+                if self.choice(node, "set", UV_SETS) == 1 {
+                    self.reads_second_uvs = true;
+                    ("vec3<f32>(s.uv2, 0.0)".to_owned(), Ty::V)
+                } else {
+                    ("vec3<f32>(s.uv, 0.0)".to_owned(), Ty::V)
+                }
+            }
             "texture" => {
                 let sample = format!("n{node}_sample");
                 if self.sampled.insert(node) {
@@ -1675,7 +1697,14 @@ impl Compiler<'_> {
                     ));
                 }
             };
-            let uv = self.input_as(node, "uv", Ty::V)?;
+            // A model's map, its coordinates left as they are, reads the set the model gives it,
+            // moved by the model's texture transform (bl_model_uv); the drawing says which.
+            let own_coordinates = self.graph.link_into(node, "uv").is_none() && self.graph.value(node, "uv").is_none();
+            let uv = if self.properties[index].from_model.is_some() && own_coordinates {
+                format!("vec3<f32>(bl_model_uv(s, {slot}u), 0.0)")
+            } else {
+                self.input_as(node, "uv", Ty::V)?
+            };
             let sampler = if mode == 0 { "material_sampler".to_owned() } else { format!("bl_sampler_{mode}") };
             self.lines.push(format!("let {sample} = textureSample(t{slot}, {sampler}, ({uv}).xy);"));
         }

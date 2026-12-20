@@ -49,6 +49,7 @@ pub fn splat_material(layers: &[TerrainLayer]) -> CompiledMaterial {
         values_key: 0,
         roughness: None,
         properties: Vec::new(),
+        reads_second_uvs: false,
     }
 }
 

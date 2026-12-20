@@ -106,8 +106,13 @@ fn bl_moved_uv(uv: vec2<f32>, i: InstanceIn) -> vec2<f32> {
 }
 
 // Both sets of texture coordinates, the one the item's transform applies to moved.
+// A material whose image properties take the model's maps (MODEL_UV) leaves both as they are:
+// it moves the maps' coordinates itself (bl_model_uv), and its other images read them unmoved.
 fn bl_fill_uvs(out: ptr<function, VertexOut>, v: VertexIn, i: InstanceIn) {
-    if (((u32(i.look.x) >> 5u) & 1u) == 1u) {
+    if (MODEL_UV) {
+        (*out).uv = v.uv.xy;
+        (*out).uv2 = v.uv.zw;
+    } else if (((u32(i.look.x) >> 5u) & 1u) == 1u) {
         (*out).uv = v.uv.xy;
         (*out).uv2 = bl_moved_uv(v.uv.zw, i);
     } else {
