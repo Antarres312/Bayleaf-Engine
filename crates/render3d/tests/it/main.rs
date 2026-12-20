@@ -35,7 +35,12 @@ const OPTIONS: FrameOptions = FrameOptions::DEFAULT;
 /// Renders on the GPU when one is available. Set `BAYLEAF_GPU_REQUIRED=1` to fail instead of skip.
 fn gpu() -> Option<HeadlessGpu> {
     match HeadlessGpu::new().map(|gpu| gpu.with_paths(PATHS)) {
-        Ok(gpu) => Some(gpu),
+        Ok(gpu) => {
+            // A device the driver lost fails whatever the test does next, often with an error
+            // about the first thing made after (wgpu reports nothing when it is lost): say so.
+            gpu.device.set_device_lost_callback(|reason, message| eprintln!("the GPU device was lost ({reason:?}: {message}); rerun the test"));
+            Some(gpu)
+        }
         Err(RenderError::NoGpu(reason)) if std::env::var_os("BAYLEAF_GPU_REQUIRED").is_none() => {
             eprintln!("skipped: no graphics adapter ({reason})");
             None
@@ -4145,4 +4150,166 @@ fn a_material_variant_draws_with_its_own_values() {
     let drawn: Vec<_> = frame.items.iter().filter_map(|i| i.material.as_ref()).collect();
     assert_eq!(drawn[0].key, drawn[1].key, "the variant draws with its base's shader");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A mirror cube turned 45° and a mirror ball among a red, a green, a blue and a yellow cube on a
+/// glossy floor under the sky, with Object Reflections on, seen at 1280 by 720 from `eye` toward
+/// `target`.
+fn mirror_among_cubes(eye: Vec3, target: Vec3) -> bayleaf_render::Frame {
+    let mut scene = Scene::new();
+    let env = json!({"skyColor": [0.25, 0.45, 0.85], "horizonColor": [0.75, 0.8, 0.88], "groundColor": [0.25, 0.22, 0.2], "ambient": 1, "showSky": true});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let put = |scene: &mut Scene, model: &str, color: [f32; 4], metallic: f32, roughness: f32, position: [f32; 3], turn: f32, scale: [f32; 3]| {
+        let id = object(scene, "mesh", json!({"model": model, "color": color, "metallic": metallic, "roughness": roughness}), [0.0; 3], [0.0; 3]);
+        scene.set_component(id, "transform", json!({"position": position, "rotation": [0, turn, 0], "scale": scale})).unwrap();
+    };
+    put(&mut scene, "shapes/Plane.glb", [0.45, 0.45, 0.47, 1.0], 0.0, 0.15, [0.0; 3], 0.0, [30.0, 1.0, 30.0]);
+    put(&mut scene, "shapes/Cube.glb", [1.0; 4], 1.0, 0.0, [0.0, 1.0, 0.0], 45.0, [2.0; 3]);
+    put(&mut scene, "shapes/Sphere.glb", [1.0; 4], 1.0, 0.02, [-3.2, 0.8, 2.2], 0.0, [1.6; 3]);
+    put(&mut scene, "shapes/Cube.glb", [0.9, 0.08, 0.08, 1.0], 0.0, 0.6, [3.2, 0.75, 0.0], 0.0, [1.5; 3]);
+    put(&mut scene, "shapes/Cube.glb", [0.1, 0.8, 0.15, 1.0], 0.0, 0.6, [-3.2, 0.75, -1.0], 0.0, [1.5; 3]);
+    put(&mut scene, "shapes/Cube.glb", [0.1, 0.2, 0.9, 1.0], 0.0, 0.6, [0.0, 0.75, -3.5], 0.0, [1.5; 3]);
+    put(&mut scene, "shapes/Cube.glb", [0.9, 0.8, 0.1, 1.0], 0.0, 0.6, [-1.4, 0.4, 3.6], 0.0, [0.8; 3]);
+    object(&mut scene, "directionalLight", json!({"color": [1, 0.96, 0.9], "intensity": 3}), [0.0; 3], [-40.0, -35.0, 0.0]);
+    extract(&scene, CameraView::look_at(eye, target, 50.0, 16.0 / 9.0), OPTIONS)
+}
+
+/// Down `rows`, the first (or, `last`, the last) pixel across `xs` that `is`, in each row that has
+/// one.
+fn edge_down(image: &bayleaf_render::Image, xs: std::ops::Range<u32>, rows: std::ops::Range<u32>, last: bool, is: impl Fn([u8; 4]) -> bool) -> Vec<i64> {
+    rows.filter_map(|y| {
+        let mut found = xs.clone().filter(|&x| is(image.pixel(x, y).unwrap()));
+        if last { found.last() } else { found.next() }.map(i64::from)
+    })
+    .collect()
+}
+
+/// How many times an edge's place, row by row, turns back on itself by steps of 2 pixels or more:
+/// a straight or gently bent edge none or a few, a comb of streaks reaching out of it many.
+fn turns_back(edge: &[i64]) -> usize {
+    let steps: Vec<i64> = edge.windows(2).map(|w| w[1] - w[0]).filter(|d| d.abs() >= 2).collect();
+    steps.windows(2).filter(|s| s[0].signum() != s[1].signum()).count()
+}
+
+fn green(p: [u8; 4]) -> bool {
+    u32::from(p[1]) > u32::from(p[0]) + 40 && u32::from(p[1]) > u32::from(p[2]) + 40
+}
+
+/// Where a cube's reflection in the mirror cube comes down to the floor, its edge stays one edge,
+/// without streaks of the cube reaching into the floor's reflection beside it: the green cube's
+/// right edge in the left face and the red cube's left edge in the right face, seen low.
+#[test]
+fn a_cube_s_reflection_in_a_mirror_cube_meets_the_floor_without_a_comb() {
+    let Some(gpu) = gpu() else { return };
+    let low = gpu.render(&mirror_among_cubes(Vec3::new(0.2, 1.05, 4.5), Vec3::new(0.2, 1.3, 0.0)), 1280, 720).unwrap();
+    keep_picture(&low, "mirror_among_cubes_low");
+    let red_left = edge_down(&low, 560..760, 345..545, false, red);
+    let near = gpu.render(&mirror_among_cubes(Vec3::new(0.9, 1.3, 4.2), Vec3::new(0.6, 0.45, 0.6)), 1280, 720).unwrap();
+    keep_picture(&near, "mirror_among_cubes_near");
+    let green_right = edge_down(&near, 300..520, 150..340, true, green);
+    assert!(red_left.len() > 150 && green_right.len() > 150, "both reflections show: {} {}", red_left.len(), green_right.len());
+    assert!(turns_back(&red_left) <= 6, "the red cube's reflected edge turns back {} times: {red_left:?}", turns_back(&red_left));
+    assert!(turns_back(&green_right) <= 6, "the green cube's reflected edge turns back {} times: {green_right:?}", turns_back(&green_right));
+}
+
+/// Seen low, the mirror cube reflects the floor up to its horizon and the sky above it: no pixels
+/// along that line (or anywhere on the faces) stand out from all their neighbours.
+#[test]
+fn a_mirror_cube_s_reflected_horizon_is_one_clean_line() {
+    let Some(gpu) = gpu() else { return };
+    let frame = mirror_among_cubes(Vec3::new(0.2, 1.05, 4.5), Vec3::new(0.2, 1.3, 0.0));
+    let image = gpu.render(&frame, 1280, 720).unwrap();
+    keep_picture(&image, "mirror_among_cubes_horizon");
+    let stray = stray_pixels(&image, 365..845, 250..560, 30);
+    assert!(stray.len() <= 4, "pixels much darker or brighter than all four neighbours: {} of them, {:?}", stray.len(), &stray[..stray.len().min(12)]);
+}
+
+/// Seen close, a reflected cube's straight top edge runs straight in the mirror cube, not in steps
+/// the size of the pictures' texels: across its columns its row strays little from the straight
+/// line through them.
+#[test]
+fn a_close_up_of_a_reflected_edge_runs_straight() {
+    let Some(gpu) = gpu() else { return };
+    let image = gpu.render(&mirror_among_cubes(Vec3::new(1.0, 1.35, 1.75), Vec3::new(0.95, 1.3, 0.45)), 1280, 720).unwrap();
+    keep_picture(&image, "mirror_among_cubes_close");
+    // The first red row down each column: the red cube's reflected top edge.
+    let edge: Vec<(f64, f64)> =
+        (590..850u32).filter_map(|x| (270..330u32).find(|&y| red(image.pixel(x, y).unwrap())).map(|y| (f64::from(x), f64::from(y)))).collect();
+    assert!(edge.len() > 200, "the edge shows: {}", edge.len());
+    let n = edge.len() as f64;
+    let (mx, my) = (edge.iter().map(|e| e.0).sum::<f64>() / n, edge.iter().map(|e| e.1).sum::<f64>() / n);
+    let slope = edge.iter().map(|e| (e.0 - mx) * (e.1 - my)).sum::<f64>() / edge.iter().map(|e| (e.0 - mx).powi(2)).sum::<f64>();
+    let rms = (edge.iter().map(|e| (e.1 - my - slope * (e.0 - mx)).powi(2)).sum::<f64>() / n).sqrt();
+    assert!(rms < 0.6, "the edge strays {rms} pixels on average from a straight line: {edge:?}");
+}
+
+/// Twelve mirror balls in a ring, seen from outside it: more shiny objects than reflect pictures
+/// of their own ([`bayleaf_render::MAX_OBJECT_REFLECTIONS`]), the two furthest of those that do as
+/// far from the camera as the two nearest of those that do not (one on each side, mirrored).
+fn ring_of_mirror_balls() -> Scene {
+    let mut scene = Scene::new();
+    let env = json!({"skyColor": [0.25, 0.45, 0.85], "horizonColor": [0.75, 0.8, 0.88], "groundColor": [0.25, 0.22, 0.2], "ambient": 1, "showSky": true});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let floor =
+        object(&mut scene, "mesh", json!({"model": "shapes/Plane.glb", "color": [0.4, 0.4, 0.4, 1], "metallic": 0, "roughness": 0.8}), [0.0; 3], [0.0; 3]);
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [30, 1, 30]})).unwrap();
+    for k in 0..12 {
+        let turn = (k as f32 * 30.0).to_radians();
+        let ball = json!({"model": "shapes/Sphere.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0.05});
+        let id = object(&mut scene, "mesh", ball, [0.0; 3], [0.0; 3]);
+        scene
+            .set_component(id, "transform", json!({"position": [6.0 * turn.sin(), 0.6, 6.0 * turn.cos()], "rotation": [0, 0, 0], "scale": [1.2, 1.2, 1.2]}))
+            .unwrap();
+    }
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-40.0, -35.0, 0.0]);
+    scene
+}
+
+/// With more shiny objects than reflect pictures of their own, a camera swaying a little does not
+/// make two seen about as large take turns: each turn would draw the newcomer's six pictures again
+/// and switch both reflections, a flicker.
+#[test]
+fn shiny_objects_past_the_most_do_not_take_turns_as_the_camera_sways() {
+    let Some(gpu) = gpu() else { return };
+    let scene = ring_of_mirror_balls();
+    let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 64, 64);
+    let mut captured = Vec::new();
+    for step in 0..16 {
+        // Side to side by a few centimetres, looking at the ring's middle: the two balls each side
+        // of the furthest reflecting ones are by turns the nearer.
+        let sway = if step % 2 == 0 { 0.04 } else { -0.04 };
+        let eye = Vec3::new(sway, 2.5, 13.0);
+        let frame = extract(&scene, CameraView::look_at(eye, Vec3::new(0.0, 0.5, 0.0), 60.0, 1.0), OPTIONS);
+        renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+        let stats = renderer.stats();
+        assert_eq!(stats.object_reflections as usize, bayleaf_render::MAX_OBJECT_REFLECTIONS, "as many as may, every frame");
+        captured.push(stats.objects_captured);
+    }
+    assert_eq!(captured[0] as usize, bayleaf_render::MAX_OBJECT_REFLECTIONS, "the first frame draws each one's pictures");
+    let again: u32 = captured[1..].iter().sum();
+    assert!(again <= 1, "pictures drawn again as the camera swayed, frame by frame: {captured:?}");
+}
+
+/// Two views of the ring drawn by turns with one renderer, as the editor draws its camera preview
+/// after the Scene view, each showing best shiny objects the other does not: once both have drawn
+/// their objects' pictures (and the maps have grown to hold both), neither draws the other's out.
+#[test]
+fn two_views_drawn_by_turns_keep_both_their_shiny_objects_pictures() {
+    let Some(gpu) = gpu() else { return };
+    let scene = ring_of_mirror_balls();
+    let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 64, 64);
+    let front = extract(&scene, CameraView::look_at(Vec3::new(0.0, 2.5, 13.0), Vec3::new(0.0, 0.5, 0.0), 60.0, 1.0), OPTIONS);
+    let back = extract(&scene, CameraView::look_at(Vec3::new(0.0, 2.5, -13.0), Vec3::new(0.0, 0.5, 0.0), 60.0, 1.0), OPTIONS);
+    let mut captured = Vec::new();
+    for _ in 0..6 {
+        for frame in [&front, &back] {
+            renderer.render(&gpu.device, &gpu.queue, &target, frame);
+            captured.push(renderer.stats().objects_captured);
+        }
+    }
+    assert!(captured[0] > 0 && captured[1] > 0, "each view draws its objects' pictures first: {captured:?}");
+    // The maps grow once to hold both views' pictures, which may draw some of them again.
+    assert!(captured[4..].iter().all(|n| *n == 0), "then neither draws them again: {captured:?}");
 }

@@ -21,11 +21,21 @@
 //! scene, so a shape standing near a mirror shows in it enlarged, stretched and out of place. So
 //! each shiny shape the camera sees best ([`choose_objects`]) gets pictures of its own, drawn from
 //! its own middle with it left out, the sky in them. Their alpha keeps how far from that middle
-//! what each texel shows lies (the maps are floats; the sky is [`SKY_DISTANCE`]), so the shapes
-//! need no other texture: `bl_object_reflected` (`shaders/common.wgsl`) walks the reflected ray
-//! from the surface's point through those distances to where it meets what the pictures hold, and
-//! reads the colour there (as Szirmay-Kalos et al. 2005, "Approximate Ray-Tracing on the GPU with
-//! Distance Impostors", describe). They are drawn again as Scene Reflections are: when the scene
+//! the nearest surface each texel shows lies (the maps are half floats; the sky is
+//! [`SKY_DISTANCE`]), with in its lowest three bits how much of the texel that surface covers, so
+//! the shapes need no other texture: `bl_object_reflected` (`shaders/common.wgsl`) walks the
+//! reflected ray from the surface's point through those distances to where it meets what the
+//! pictures hold, and reads the colour there (as Szirmay-Kalos et al. 2005, "Approximate
+//! Ray-Tracing on the GPU with Distance Impostors", describe).
+//!
+//! Where one surface stands in front of another's outline, distances and colours are never blended
+//! across it: the distance pass keeps the distance of the surface most of a pixel's samples show,
+//! nearest first, with its share (`reflection_distance.wgsl`); the map's sharpest level reads the
+//! faces a texel at a time (`fs_texels`), and the shapes read the map a texel at a time
+//! (`bl_object_seen`), each blending only the texels of the surface that owns the point. The
+//! shares put an outline between texels, so a reflected edge runs straight rather than in texel
+//! steps. A blended distance would be a skin between near and far that a ray meets, drawing
+//! outlines as combs and dotted lines. They are drawn again as Scene Reflections are: when the scene
 //! changed and has kept still. Shapes not chosen (past [`MAX_OBJECT_REFLECTIONS`], larger than
 //! [`LARGEST_OBJECT_REFLECTION`], or inside a Reflection Volume) reflect what they did before.
 
@@ -213,10 +223,31 @@ pub fn is_shiny(item: &crate::DrawItem) -> bool {
         && roughness.is_some_and(|r| r <= SHINY_ROUGHNESS)
 }
 
+/// How many times larger than one already reflecting pictures of its own (as the camera sees
+/// them) a shiny object must look to take its place when there are more than
+/// [`MAX_OBJECT_REFLECTIONS`]: so two seen about as large do not take turns as the camera moves,
+/// each turn drawing the newcomer's six pictures and switching both reflections.
+pub const OBJECT_REFLECTION_HOLD: f32 = 1.25;
+
+/// How many frames a renderer keeps an object's pictures after the last that showed them, so the
+/// object does not draw them again if it comes back that soon, and two views drawn by turns (the
+/// editor's camera preview after its Scene view) keep both their objects' pictures: at most
+/// [`MAX_OBJECT_REFLECTIONS`] a frame that many frames back, in the layers the reflection maps have
+/// (20 at most).
+pub const OBJECT_KEEP_FRAMES: u64 = 3;
+
 /// The shiny objects of `frame` that reflect pictures of their own (Object Reflections), those the
 /// camera sees largest first, up to `most`; and the shiny objects left out, with why. None when the
-/// frame has Object Reflections off or shows no effects.
+/// frame has Object Reflections off or shows no effects. For a single picture; a renderer drawing
+/// frame after frame keeps those it chose ([`choose_objects_held`]).
 pub fn choose_objects(frame: &Frame, most: usize) -> (Vec<ObjectPick>, Vec<(StableId, LeftOut)>) {
+    choose_objects_held(frame, most, &[])
+}
+
+/// [`choose_objects`] for a frame after one whose objects `kept` reflected pictures of their own:
+/// each of those counts as seen [`OBJECT_REFLECTION_HOLD`] times larger than it is, so another
+/// takes its place only once the camera sees it clearly larger.
+pub fn choose_objects_held(frame: &Frame, most: usize, kept: &[StableId]) -> (Vec<ObjectPick>, Vec<(StableId, LeftOut)>) {
     if !frame.object_reflections || !frame.mode.shows_effects() {
         return (Vec::new(), Vec::new());
     }
@@ -260,6 +291,7 @@ pub fn choose_objects(frame: &Frame, most: usize) -> (Vec<ObjectPick>, Vec<(Stab
         // behind the eye counts least.
         let depth = -frame.camera.view.transform_point3(middle).z;
         let score = if depth + reach < 0.0 { -1.0 } else { reach / depth.max(reach) };
+        let score = if kept.contains(&object) { score * OBJECT_REFLECTION_HOLD + 1e-6 } else { score };
         seen.push((score, ObjectPick { object, middle, reach }));
     }
     seen.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.object.cmp(&b.1.object)));
@@ -326,8 +358,10 @@ fn layers_for(count: usize) -> u32 {
     [2, 4, 8, 10, 16, 20].into_iter().find(|n| *n as usize >= count).unwrap_or(20)
 }
 
-/// [`Probes::place`] over the layers' `slots`; layers no volume of the frame holds are let go.
-fn place_in(slots: &mut [Option<(StableId, u64)>], volumes: &[ReflectionVolumeItem]) -> Vec<(u32, bool)> {
+/// [`Probes::place`] over the layers' `slots`; layers no volume of the frame holds are let go,
+/// but for those of objects in `keep`, most wanted first, which a new volume takes only when no
+/// other layer is free (the least wanted first).
+fn place_in(slots: &mut [Option<(StableId, u64)>], volumes: &[ReflectionVolumeItem], keep: &[StableId]) -> Vec<(u32, bool)> {
     let mut placed: Vec<Option<(u32, bool)>> = volumes
         .iter()
         .map(|v| {
@@ -337,12 +371,21 @@ fn place_in(slots: &mut [Option<(StableId, u64)>], volumes: &[ReflectionVolumeIt
         })
         .collect();
     let held: Vec<u32> = placed.iter().flatten().map(|(layer, _)| *layer).collect();
-    let mut free = (0..slots.len() as u32).filter(|layer| !held.contains(layer));
+    // Free layers first, then those kept for other objects, the least wanted first.
+    let kept_by = |layer: u32| slots[layer as usize].and_then(|(object, _)| keep.iter().position(|k| *k == object));
+    let (mut free, mut kept): (Vec<u32>, Vec<u32>) = (0..slots.len() as u32).filter(|layer| !held.contains(layer)).partition(|layer| kept_by(*layer).is_none());
+    kept.sort_by_key(|layer| std::cmp::Reverse(kept_by(*layer)));
+    free.extend(kept);
+    let mut free = free.into_iter();
+    let mut fresh = Vec::new();
     for spot in placed.iter_mut().filter(|p| p.is_none()) {
         *spot = free.next().map(|layer| (layer, true));
+        fresh.extend(spot.map(|(layer, _)| layer));
     }
+    let keeps: Vec<bool> = (0..slots.len() as u32).map(|layer| kept_by(layer).is_some()).collect();
     for (layer, slot) in slots.iter_mut().enumerate() {
-        if !held.contains(&(layer as u32)) {
+        // A layer a new volume took holds nothing until it is drawn.
+        if fresh.contains(&(layer as u32)) || !(held.contains(&(layer as u32)) || keeps[layer]) {
             *slot = None;
         }
     }
@@ -410,9 +453,9 @@ pub(crate) struct Probes {
     /// The faces a volume is drawn into, kept for the next.
     capture: Option<Capture>,
     filter: Option<Filter>,
-    /// What stores an object's face with its distances, for faces drawn with or without
-    /// multisampling.
-    distance: Option<(bool, Distance)>,
+    /// What stores an object's face with its distances, for faces drawn with that many samples a
+    /// pixel.
+    distance: Option<(u32, Distance)>,
 }
 
 /// The pipeline that stores an object's reflection face with how far each pixel's surface is
@@ -423,11 +466,13 @@ struct Distance {
 }
 
 impl Distance {
-    fn new(device: &wgpu::Device, multisampled: bool) -> Self {
+    fn new(device: &wgpu::Device, samples: u32) -> Self {
+        let multisampled = samples > 1;
         let source = include_str!("shaders/reflection_distance.wgsl")
             .replace("@near", &format!("{NEAR:?}"))
             .replace("@far", &format!("{FAR:?}"))
-            .replace("@sky", &format!("{SKY_DISTANCE:?}"));
+            .replace("@sky", &format!("{SKY_DISTANCE:?}"))
+            .replace("@samples", &format!("{}u", samples.max(1)));
         let source = if multisampled { source } else { source.replace("texture_multisampled_2d<f32>", "texture_2d<f32>") };
         let texture = |binding, filterable, multisampled| wgpu::BindGroupLayoutEntry {
             binding,
@@ -491,7 +536,10 @@ struct Filter {
     layout: wgpu::BindGroupLayout,
     down: wgpu::RenderPipeline,
     convert: wgpu::RenderPipeline,
+    /// An object's sharpest level, with its distances.
+    texels_pass: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
+    texels: wgpu::Sampler,
     /// Each pass's numbers, at its own offset.
     steps: wgpu::Buffer,
     stride: u64,
@@ -539,14 +587,15 @@ impl Probes {
         self.levels.saturating_sub(1) as f32
     }
 
-    /// Makes the maps fit `volumes` (as large as the sharpest one asks, a layer for each), anew when
-    /// they do not; returns whether they were made anew (and so every volume must be drawn again).
-    pub(crate) fn fit(&mut self, device: &wgpu::Device, volumes: &[ReflectionVolumeItem]) -> bool {
+    /// Makes the maps fit `volumes` (as large as the sharpest one asks, a layer for each) and
+    /// `spare` more (pictures kept for objects the frame does not show), anew when they do not;
+    /// returns whether they were made anew (and so every volume must be drawn again).
+    pub(crate) fn fit(&mut self, device: &wgpu::Device, volumes: &[ReflectionVolumeItem], spare: usize) -> bool {
         let size = map_size(volumes.iter().map(|v| v.resolution).max().unwrap_or(16));
-        if self.size == size && self.slots.len() >= volumes.len() {
+        if self.size == size && self.slots.len() >= (volumes.len() + spare).min(layers_for(usize::MAX) as usize) {
             return false;
         }
-        let mut made = Self::new(device, size, layers_for(volumes.len()));
+        let mut made = Self::new(device, size, layers_for(volumes.len() + spare));
         made.capture = self.capture.take();
         made.filter = self.filter.take();
         made.distance = self.distance.take();
@@ -554,10 +603,11 @@ impl Probes {
         true
     }
 
-    /// Gives each of `volumes` a layer: the one it had, else one no volume of the frame holds.
+    /// Gives each of `volumes` a layer: the one it had, else one no volume of the frame holds,
+    /// keeping those of the objects in `keep` (most wanted first) while others are free.
     /// Returns each one's layer and whether it must be drawn now.
-    pub(crate) fn place(&mut self, volumes: &[ReflectionVolumeItem]) -> Vec<(u32, bool)> {
-        place_in(&mut self.slots, volumes)
+    pub(crate) fn place(&mut self, volumes: &[ReflectionVolumeItem], keep: &[StableId]) -> Vec<(u32, bool)> {
+        place_in(&mut self.slots, volumes, keep)
     }
 
     /// The layer holding `object`'s pictures, once they are drawn.
@@ -612,9 +662,9 @@ impl Probes {
     /// does, with how far from the face's camera each pixel's surface lies in alpha (Object
     /// Reflections), from the depth the face drew.
     pub(crate) fn store_face_distances(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, capture: &Capture, face: usize) {
-        let multisampled = capture.target.samples() > 1;
-        if self.distance.as_ref().is_none_or(|(m, _)| *m != multisampled) {
-            self.distance = Some((multisampled, Distance::new(device, multisampled)));
+        let samples = capture.target.samples();
+        if self.distance.as_ref().is_none_or(|(s, _)| *s != samples) {
+            self.distance = Some((samples, Distance::new(device, samples)));
         }
         let Some((_, distance)) = &self.distance else { return };
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -675,7 +725,7 @@ impl Probes {
             // The faces' level whose texels are about as far apart as the map's or the taps'.
             let apart = (3.54 / size).max(spread / 3.0);
             let read = (apart / face_texel).log2().clamp(0.0, capture.levels.saturating_sub(1) as f32);
-            steps.push([0.0, spread, read, f32::from(u8::from(distances && level == 0))]);
+            steps.push([0.0, spread, read, 0.0]);
         }
         let stride = filter.stride as usize / std::mem::size_of::<[f32; 4]>();
         let mut data = vec![[0.0f32; 4]; steps.len() * stride];
@@ -720,7 +770,8 @@ impl Probes {
                 array_layer_count: Some(1),
                 ..Default::default()
             });
-            Filter::pass(&mut encoder, &into, &filter.convert, &group, (at * filter.stride) as u32);
+            let pipeline = if distances && level == 0 { &filter.texels_pass } else { &filter.convert };
+            Filter::pass(&mut encoder, &into, pipeline, &group, (at * filter.stride) as u32);
             at += 1;
         }
         queue.submit([encoder.finish()]);
@@ -759,6 +810,12 @@ impl Filter {
                         has_dynamic_offset: true,
                         min_binding_size: wgpu::BufferSize::new(16),
                     },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -802,6 +859,8 @@ impl Filter {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
+        // An object's distances are read a texel at a time.
+        let texels = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("bayleaf reflection filter texels"), ..Default::default() });
         let stride = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(16);
         let steps = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("bayleaf reflection filter steps"),
@@ -809,7 +868,7 @@ impl Filter {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { down: make("fs_down"), convert: make("fs_convert"), layout, sampler, steps, stride }
+        Self { down: make("fs_down"), convert: make("fs_convert"), texels_pass: make("fs_texels"), layout, sampler, texels, steps, stride }
     }
 
     fn group(&self, device: &wgpu::Device, source: &wgpu::TextureView) -> wgpu::BindGroup {
@@ -823,6 +882,7 @@ impl Filter {
                     binding: 2,
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.steps, offset: 0, size: wgpu::BufferSize::new(16) }),
                 },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.texels) },
             ],
         })
     }
@@ -866,7 +926,7 @@ mod tests {
         };
         let mut slots = vec![None; 2];
         let mut place = |volumes: &[ReflectionVolumeItem]| {
-            let placed = place_in(&mut slots, volumes);
+            let placed = place_in(&mut slots, volumes, &[]);
             // Drawn: each placed layer now holds its volume.
             for ((layer, _), v) in placed.iter().zip(volumes) {
                 slots[*layer as usize] = Some((v.object, v.version));
@@ -881,5 +941,40 @@ mod tests {
         assert_eq!((again[0].0, again[1].0), (first[1].0, first[0].0), "each keeps its layer");
         let changed = place(&[volume(1, 8), volume(2, 7)]);
         assert!(changed[0].1 && !changed[1].1, "only the changed one is drawn again");
+    }
+
+    #[test]
+    fn a_kept_object_s_layer_outlasts_its_frame_and_is_given_up_last() {
+        let volume = |object: u128| ReflectionVolumeItem {
+            object: StableId::from_u128(object),
+            to_box: Mat4::IDENTITY,
+            capture: Vec3::splat(0.5),
+            extent: Vec3::ONE,
+            blend_distance: 0.0,
+            intensity: 1.0,
+            resolution: 64,
+            every_frame: false,
+            version: 7,
+        };
+        let id = StableId::from_u128;
+        let mut slots = vec![None; 4];
+        let mut place = |volumes: &[ReflectionVolumeItem], keep: &[StableId]| {
+            let placed = place_in(&mut slots, volumes, keep);
+            for ((layer, _), v) in placed.iter().zip(volumes) {
+                slots[*layer as usize] = Some((v.object, v.version));
+            }
+            placed
+        };
+        let first = place(&[volume(1), volume(2)], &[]);
+        // Another view's frame: 1 and 2 kept, 1 the more wanted.
+        place(&[volume(3), volume(4)], &[id(1), id(2)]);
+        let back = place(&[volume(1), volume(2)], &[id(3), id(4)]);
+        let layers = |placed: &[(u32, bool)]| placed.iter().map(|(layer, _)| *layer).collect::<Vec<_>>();
+        assert!(back.iter().all(|(_, stale)| !stale) && layers(&back) == layers(&first), "kept pictures are not drawn again, in their layers: {back:?}");
+        // With no layer free, a newcomer takes the least wanted kept one.
+        let new = place(&[volume(5), volume(1), volume(2)], &[id(3), id(4)]);
+        assert!(new[0].1 && !new[1].1 && !new[2].1, "{new:?}");
+        let after = place(&[volume(3), volume(4)], &[]);
+        assert!(!after[0].1 && after[1].1, "the more wanted kept its pictures, the least wanted is drawn again: {after:?}");
     }
 }

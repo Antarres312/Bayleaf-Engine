@@ -1238,6 +1238,25 @@ fn the_shiny_objects_seen_largest_reflect_their_own_pictures_and_the_rest_say_wh
     assert!(crate::choose_objects(&off, crate::MAX_OBJECT_REFLECTIONS).0.is_empty(), "turned off, none");
 }
 
+#[test]
+fn a_shiny_object_reflecting_its_own_pictures_keeps_them_until_another_shows_clearly_larger() {
+    let mut scene = Scene::new();
+    let shiny = |scene: &mut Scene, position: [f32; 3]| {
+        object(scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0.0}), position, [0.0; 3])
+    };
+    // One place for two: `near` a little nearer the camera than `held`, `nearer` much nearer.
+    let held = shiny(&mut scene, [-2.0, 0.5, -1.0]);
+    let near = shiny(&mut scene, [2.0, 0.5, -0.6]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 2.0, 8.0), Vec3::ZERO, 60.0, 1.0);
+    let chosen = |scene: &Scene, kept: &[StableId]| -> Vec<StableId> {
+        crate::choose_objects_held(&extract(scene, camera, OPTIONS), 1, kept).0.iter().map(|p| p.object).collect()
+    };
+    assert_eq!(chosen(&scene, &[]), vec![near], "chosen afresh, the one seen larger");
+    assert_eq!(chosen(&scene, &[held]), vec![held], "one already reflecting keeps its place against one a little larger");
+    let nearer = shiny(&mut scene, [0.0, 0.5, 5.0]);
+    assert_eq!(chosen(&scene, &[held]), vec![nearer], "but not against one clearly larger");
+}
+
 /// A material that glows in its colour property `tint`, times `images` image properties
 /// (`map1`, `map2`, ...) each read once, the first taking the model's base colour map.
 fn property_material(images: usize) -> Graph {
