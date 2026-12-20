@@ -235,6 +235,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"id": real, "element": "", "visible": "yes", "text": "x".repeat(5000)}),
         json!({"id": real, "name": "a:b", "what": "x".repeat(600), "into": "../../etc"}),
         json!({"id": real, "name": "Part", "what": "../../outside.bui", "into": "Nobody"}),
+        // scene.component.get: a component name past any type's.
+        json!({"id": real, "component": "x".repeat(10_000)}),
         // project.files.bringIn: a path of the wrong type, and a folder for one.
         json!({"path": ["C:/\\/bayleaf-no-such-folder/x.png"]}),
         json!({"path": {"folder": "assets/imported"}}),
@@ -620,6 +622,27 @@ fn reset_puts_a_component_or_one_script_back_to_its_defaults_in_one_undo_step() 
         assert!(registry.execute(&mut session, "scene.component.reset", &bad).is_err(), "{bad} is refused");
     }
     assert_eq!(session.scene().to_doc(), before);
+}
+
+#[test]
+fn get_reads_one_component_as_set_takes_it_and_says_why_it_cannot() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let light = json!({"color": [1, 0.5, 0.25], "intensity": 3, "range": 12});
+    let id = create(&registry, &mut session, json!({"name": "Lamp", "components": {"pointLight": light}}));
+    let got = registry.execute(&mut session, "scene.component.get", &json!({"id": id, "component": "pointLight"})).unwrap();
+    let inspected = registry.execute(&mut session, "scene.object.inspect", &json!({"id": id})).unwrap();
+    assert_eq!(got["value"], inspected["components"]["pointLight"], "the same fields inspect shows");
+    // What it gives, set back, changes nothing.
+    let before = session.scene().to_doc();
+    registry.execute(&mut session, "scene.component.set", &json!({"id": id, "component": "pointLight", "value": got["value"]})).unwrap();
+    assert_eq!(session.scene().to_doc(), before);
+
+    let said = |session: &mut Session, params: Value| registry.execute(session, "scene.component.get", &params).unwrap_err().to_string();
+    assert!(said(&mut session, json!({"id": id, "component": "mesh"})).contains("has no \"mesh\" component"));
+    assert!(said(&mut session, json!({"id": id, "component": "noSuchThing"})).contains("unknown component"));
+    assert!(said(&mut session, json!({"id": "0".repeat(32), "component": "pointLight"})).contains("object"));
+    assert!(registry.execute(&mut session, "scene.component.get", &json!({"id": id})).is_err(), "the component is named");
 }
 
 fn node(registry: &CommandRegistry, session: &mut Session, kind: &str) -> u64 {
@@ -4989,6 +5012,48 @@ fn enums_are_made_read_and_written_inside_the_roots_and_give_a_property_its_choi
     assert!(run(&mut session, "enum.get", json!({"path": dir.join("Difficulty.benum")})).is_ok());
     assert!(run(&mut session, "enum.set", json!({"path": dir.join("Difficulty.benum"), "values": ["A"]})).is_err());
     assert_eq!(std::fs::read_to_string(dir.join("Difficulty.benum")).unwrap(), before, "a refused write changes nothing");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// engine-issues 24: through the commands, a data file's text goes past a script property's 1024
+/// bytes, a list or map may be written as a plain array or object, and a refused value says which
+/// and why; a path outside the roots is refused.
+#[test]
+fn data_commands_take_long_text_and_plain_maps_and_say_why_a_value_is_refused() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-data-long-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);
+    let fields = json!([{"name": "start", "type": "text", "default": "start"}, {"name": "nodes", "type": "map:text:text", "default": {}}]);
+    run(&mut session, "data.shape.set", json!({"path": "dialogue.bshape", "shape": {"fields": fields}})).unwrap();
+    let shape = run(&mut session, "data.shape.get", json!({"path": "dialogue.bshape"})).unwrap();
+    assert_eq!(shape["shape"]["fields"][1]["default"], json!({"map": {}}), "a plain {{}} default is an empty map");
+
+    let long = "ą".repeat(600);
+    run(&mut session, "data.set", json!({"path": "kowal.bdata", "data": {"shape": "dialogue.bshape", "values": {"nodes": {"start": long}}}})).unwrap();
+    let read = run(&mut session, "data.get", json!({"path": "kowal.bdata"})).unwrap();
+    assert_eq!(read["fields"][1]["value"]["map"]["start"], json!(long), "a 1200-byte line is kept: {read}");
+    assert_eq!(read["problems"], json!([]));
+    run(&mut session, "data.field.set", json!({"path": "kowal.bdata", "name": "nodes", "value": {"map": {"start": "Hi", "end": long}}})).unwrap();
+
+    let too_long = "x".repeat(bayleaf_scene::data::MAX_TEXT + 1);
+    let refused = run(&mut session, "data.set", json!({"path": "kowal.bdata", "data": {"shape": "dialogue.bshape", "values": {"nodes": {"start": too_long}}}}));
+    let said = refused.unwrap_err().to_string();
+    assert!(said.contains("nodes") && said.contains("bytes") && said.contains(&bayleaf_scene::data::MAX_TEXT.to_string()), "{said}");
+    let said = run(&mut session, "data.field.set", json!({"path": "kowal.bdata", "name": "nodes", "value": {"start": 5}})).unwrap_err().to_string();
+    assert!(said.contains("nodes") && said.contains("\"start\""), "the key whose value does not fit is named: {said}");
+    assert_eq!(
+        run(&mut session, "data.get", json!({"path": "kowal.bdata"})).unwrap()["fields"][1]["value"]["map"]["start"],
+        "Hi",
+        "a refused change writes nothing"
+    );
+
+    // Outside the roots, refused.
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&dir)).unwrap()));
+    assert!(run(&mut session, "data.set", json!({"path": "../outside.bdata", "data": {"shape": "", "values": {}}})).is_err());
+    assert!(!dir.parent().unwrap().join("outside.bdata").exists());
     std::fs::remove_dir_all(&dir).ok();
 }
 

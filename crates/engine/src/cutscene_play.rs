@@ -71,6 +71,9 @@ pub(crate) struct Players {
     players: Vec<Player>,
     /// Cutscene files read this play, by path: the cutscene, or why it could not be read.
     files: HashMap<String, Result<Arc<Timeline>, String>>,
+    /// Objects with a Cutscene Player that were off in the world when they would have been read,
+    /// and whether they were starting then: each is read, and starts if so, when it first comes on.
+    waiting: Vec<(StableId, bool)>,
 }
 
 /// What a step or a request does to a cutscene, worked out before the scripts hear of it.
@@ -243,7 +246,12 @@ pub(crate) fn act(session: &mut Session, object: StableId, action: bayleaf_scrip
             return Err(problem);
         }
     }
-    let Some(index) = index_of(session, object) else { return Err(crate::msg!("it has no Cutscene Player that plays a cutscene")) };
+    let Some(index) = index_of(session, object) else {
+        if session.scene.contains(object) && !session.scene.is_active(object) {
+            return Err(crate::msg!("it is off; its Cutscene Player is read when it comes on"));
+        }
+        return Err(crate::msg!("it has no Cutscene Player that plays a cutscene"));
+    };
     match action {
         CutsceneAction::Play => begin(session, index),
         CutsceneAction::Stop => {
@@ -278,16 +286,52 @@ fn player_mut(session: &mut Session, index: usize) -> Option<&mut Player> {
 
 /// Reads the Cutscene Players of `roots` and everything under them (the whole scene for `None`)
 /// and, when `starting`, starts those that play on start. Returns what could not be read. Those of
-/// objects switched off are left out: they do not start when switched on later.
+/// objects off in the world wait, and are read (and start, as their Play On Start says) when their
+/// object first comes on.
 pub(crate) fn start_under(session: &mut Session, roots: Option<&[StableId]>, starting: bool) -> Vec<crate::Message> {
-    let found: Vec<(StableId, CutscenePlayer)> = session
+    let (on, off): (Vec<StableId>, Vec<StableId>) = session
         .scene
-        .active_world_matrices()
+        .world_matrices()
         .into_iter()
         .map(|(id, _)| id)
         .filter(|id| roots.is_none_or(|roots| roots.iter().any(|r| r == id || session.scene.is_inside(*id, *r))))
-        .filter_map(|id| Some((id, session.scene.get::<CutscenePlayer>(id).filter(|c| !c.cutscene.is_empty())?.clone())))
-        .collect();
+        .filter(|id| session.scene.get::<CutscenePlayer>(*id).is_some_and(|c| !c.cutscene.is_empty()))
+        .partition(|id| session.scene.is_active(*id));
+    if let Some(play) = session.play.as_mut() {
+        for id in off {
+            match play.cutscenes.waiting.iter_mut().find(|(w, _)| *w == id) {
+                Some((_, was_starting)) => *was_starting |= starting,
+                None => play.cutscenes.waiting.push((id, starting)),
+            }
+        }
+    }
+    start_objects(session, on, starting)
+}
+
+/// Reads (and starts, if they were starting) the Cutscene Players that were waiting for their
+/// objects to come on and now are.
+fn start_waiting(session: &mut Session) {
+    let Some(play) = session.play.as_mut() else { return };
+    if play.cutscenes.waiting.is_empty() {
+        return;
+    }
+    let came_on: Vec<(StableId, bool)> = play.cutscenes.waiting.iter().copied().filter(|(id, _)| session.scene.is_active(*id)).collect();
+    play.cutscenes.waiting.retain(|(id, _)| session.scene.contains(*id) && !came_on.iter().any(|(on, _)| on == id));
+    for starting in [true, false] {
+        let objects: Vec<StableId> = came_on.iter().filter(|(_, s)| *s == starting).map(|(id, _)| *id).collect();
+        if objects.is_empty() {
+            continue;
+        }
+        for problem in start_objects(session, objects, starting) {
+            session.say(Level::Error, problem);
+        }
+    }
+}
+
+/// Reads the Cutscene Players of `objects` and, when `starting`, starts those that play on start.
+fn start_objects(session: &mut Session, objects: Vec<StableId>, starting: bool) -> Vec<crate::Message> {
+    let found: Vec<(StableId, CutscenePlayer)> =
+        objects.into_iter().filter_map(|id| Some((id, session.scene.get::<CutscenePlayer>(id).filter(|c| !c.cutscene.is_empty())?.clone()))).collect();
     let mut problems = Vec::new();
     let mut begun = Vec::new();
     for (object, component) in found {
@@ -567,6 +611,7 @@ fn finish(session: &mut Session, index: usize, skipped: bool) {
 /// Moves every playing cutscene on by `dt` seconds: what it passes happens, then it shows where
 /// it is. A skip action pressed skips those that let it.
 pub(crate) fn step(session: &mut Session, dt: f32) {
+    start_waiting(session);
     let Some(play) = session.play.as_mut() else { return };
     // Objects that went take their cutscene with them.
     let (mut gone_camera, mut gone_post) = (false, false);

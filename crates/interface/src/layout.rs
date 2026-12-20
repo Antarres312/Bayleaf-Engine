@@ -4,7 +4,9 @@
 //! children into lines that each do so; a box with `columns` lays them in a grid instead. A child
 //! with `position: overlay` is out of the flow, over its parent's inner box at its anchor and
 //! offset, and children draw by their `layer`. Sizes are fixed (`px`), shares of the parent's inner
-//! size (`%`), or `auto`: what the content needs, an aspect ratio tying one to the other. Hidden
+//! size (`%`), or `auto`: what the content needs, an aspect ratio (or an image's own proportions)
+//! tying one to the other. Text wraps at the width its box ends up with, `minWidth` and `maxWidth`
+//! taken in, and its box is as tall as its lines are there. Hidden
 //! elements take no room. The same layout and screen size always give the same places.
 
 use crate::style::{Align, Direction, Justify, Length, Style, StyleSheet};
@@ -160,7 +162,7 @@ struct Node<'a> {
 /// length times `scale`. Parents come before their children, in the order they are drawn.
 pub fn layout<'a>(root: &'a Element, sheets: &[StyleSheet], screen: [f32; 2], scale: f32, measure: &dyn TextMeasure) -> Vec<Placed<'a>> {
     let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-    let Some(root) = build(root, sheets, scale) else { return Vec::new() };
+    let Some(root) = build(root, sheets, scale, measure) else { return Vec::new() };
     let screen_rect = Rect { x: 0.0, y: 0.0, w: screen[0].max(0.0), h: screen[1].max(0.0) };
     let [w, h] = outer_size(&root, Some(screen_rect.w), screen_rect.w, screen_rect.h, measure);
     let mut out = Vec::new();
@@ -168,13 +170,21 @@ pub fn layout<'a>(root: &'a Element, sheets: &[StyleSheet], screen: [f32; 2], sc
     out
 }
 
-fn build<'a>(element: &'a Element, sheets: &[StyleSheet], scale: f32) -> Option<Node<'a>> {
+fn build<'a>(element: &'a Element, sheets: &[StyleSheet], scale: f32, measure: &dyn TextMeasure) -> Option<Node<'a>> {
     let mut style = Style::of(element, sheets);
     if !style.visible {
         return None;
     }
     scale_style(&mut style, scale);
-    let children = element.children.iter().filter_map(|c| build(c, sheets, scale)).collect();
+    // `aspectRatio: image`: an image's own width over its height, once its picture's size is known.
+    if style.aspect_from_image {
+        style.aspect_ratio = (element.kind == Kind::Image)
+            .then(|| measure.image(&element.image))
+            .flatten()
+            .filter(|[w, h]| *w > 0.0 && *h > 0.0)
+            .map(|[w, h]| (w / h).clamp(crate::style::MIN_ASPECT_RATIO, crate::style::MAX_ASPECT_RATIO));
+    }
+    let children = element.children.iter().filter_map(|c| build(c, sheets, scale, measure)).collect();
     Some(Node { element, style, children })
 }
 
@@ -327,7 +337,13 @@ fn outer_size(node: &Node<'_>, width: Option<f32>, parent_w: f32, parent_h: f32,
     };
     let fixed_w = known(node.style.width, parent_w);
     let fixed_h = known(node.style.height, parent_h);
-    let content = content_size(node, fixed_w.or(width), fixed_h, measure);
+    // Text wraps at the width the box ends up with: the width there is for it kept between its
+    // smallest and largest, or at its largest when nothing else limits it.
+    let wrap = match fixed_w.or(width) {
+        Some(w) => Some(clamp(w, &node.style, parent_w, true)),
+        None => known(node.style.max_width, parent_w).map(|max| clamp(max, &node.style, parent_w, true)),
+    };
+    let content = content_size(node, wrap, fixed_h, measure);
     let mut w = clamp(fixed_w.unwrap_or(content[0]), &node.style, parent_w, true);
     let mut h = clamp(fixed_h.unwrap_or(content[1]), &node.style, parent_h, false);
     if let Some(ratio) = node.style.aspect_ratio {

@@ -270,7 +270,16 @@ fn field_rows(ui: &mut egui::Ui, t: &Tokens, field: &mut DataField, files: &[Str
     // choices from one.
     let list = field.choices_from.as_deref().map(|path| enums.names.list(enums.base, path).unwrap_or_default()).unwrap_or_default();
     let layout = PropertyLayout { name: "default".to_owned(), choices: list.values, flags: list.flags, ..PropertyLayout::default() };
-    let row = PropertyRow { name: "default", ty, shape, changed: field.default != ty.zero_of(shape), objects: &[], files, layout: Some(&layout) };
+    let row = PropertyRow {
+        name: "default",
+        ty,
+        shape,
+        changed: field.default != ty.zero_of(shape),
+        objects: &[],
+        files,
+        layout: Some(&layout),
+        text_limit: bayleaf_engine::scene::data::MAX_TEXT,
+    };
     let (outcome, reset) = if shape == PropertyShape::Single {
         value_editor::named_property(ui, &row, &mut field.default, "field default")
     } else {
@@ -447,8 +456,9 @@ fn layout_item(ui: &mut egui::Ui, data: &DataFile, shape: &DataShape, item: &Ins
 
 /// A field's row: its value in the file when it fits, else the shape's default (and a reset).
 fn field_row(ui: &mut egui::Ui, data: &DataFile, shape: &DataShape, layout: &PropertyLayout, files: &[String]) -> Option<DataEdit> {
-    let declared = shape.field(&layout.name)?.declared()?;
-    let set = data.values.get(&declared.name).filter(|v| declared.accepts(v));
+    let field = shape.field(&layout.name)?;
+    let declared = field.declared()?;
+    let set = data.values.get(&declared.name).filter(|v| field.misfit(v).is_none());
     let mut value = set.unwrap_or(&declared.default).clone();
     let row = PropertyRow {
         name: &declared.name,
@@ -458,6 +468,7 @@ fn field_row(ui: &mut egui::Ui, data: &DataFile, shape: &DataShape, layout: &Pro
         objects: &[],
         files,
         layout: Some(layout),
+        text_limit: bayleaf_engine::scene::data::MAX_TEXT,
     };
     let salt = ("data value", declared.name.as_str());
     let (outcome, reset) = if declared.shape == PropertyShape::Single {

@@ -287,7 +287,14 @@ pub struct Style {
     /// Width over height, kept as the box's size changes: its width is worked out first and its
     /// height follows, unless only its height is set, when its width follows.
     pub aspect_ratio: Option<f32>,
+    /// `aspectRatio: image`: the ratio is an image element's own picture's width over its height,
+    /// which the layout fills in when it knows the picture's size (`auto` for other elements).
+    pub aspect_from_image: bool,
 }
+
+/// The narrowest and widest aspect ratio, width over height.
+pub const MIN_ASPECT_RATIO: f32 = 0.01;
+pub const MAX_ASPECT_RATIO: f32 = 100.0;
 
 const WHITE: Color = Color([255, 255, 255, 255]);
 const ACCENT: Color = Color([95, 179, 249, 255]);
@@ -335,6 +342,7 @@ impl Style {
             offset: [0.0, 0.0],
             layer: 0,
             aspect_ratio: None,
+            aspect_from_image: false,
         };
         match kind {
             Kind::Row => style.direction = Direction::Row,
@@ -499,7 +507,14 @@ impl Style {
                     .filter(|n| n.abs() <= MAX_LAYER)
                     .ok_or_else(|| format!("{value:?} is a whole number from -{MAX_LAYER} to {MAX_LAYER}"))?;
             }
-            "aspectRatio" => self.aspect_ratio = aspect_ratio(value)?,
+            "aspectRatio" if value == "image" => {
+                self.aspect_ratio = None;
+                self.aspect_from_image = true;
+            }
+            "aspectRatio" => {
+                self.aspect_ratio = aspect_ratio(value)?;
+                self.aspect_from_image = false;
+            }
             other => return Err(format!("{other:?} is not a style property; see the list in docs/interface.md")),
         }
         Ok(())
@@ -547,6 +562,7 @@ fn offset(value: &str) -> Result<[f32; 2], String> {
 }
 
 /// `auto` (none), a number (`1.5`) or a share (`16/9`): width over height, from 0.01 to 100.
+/// (`image`, an image's own proportions, is read by [`Style::apply`].)
 fn aspect_ratio(value: &str) -> Result<Option<f32>, String> {
     if value == "auto" {
         return Ok(None);
@@ -555,7 +571,10 @@ fn aspect_ratio(value: &str) -> Result<Option<f32>, String> {
         Some((w, h)) => number(w.trim()).zip(number(h.trim())).filter(|(_, h)| *h > 0.0).map(|(w, h)| w / h),
         None => number(value),
     };
-    ratio.filter(|r| (0.01..=100.0).contains(r)).map(Some).ok_or_else(|| format!("{value:?} is auto, or width over height like 1, 1.5 or 16/9 (0.01 to 100)"))
+    ratio
+        .filter(|r| (MIN_ASPECT_RATIO..=MAX_ASPECT_RATIO).contains(r))
+        .map(Some)
+        .ok_or_else(|| format!("{value:?} is auto, image (an image's own proportions), or width over height like 1, 1.5 or 16/9 (0.01 to 100)"))
 }
 
 /// Whether a style property chooses the font (version 5).

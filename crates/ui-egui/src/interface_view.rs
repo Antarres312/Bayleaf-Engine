@@ -783,7 +783,7 @@ fn element_fields(
         crate::hint::info(
             ui,
             tl("Style values"),
-            tl("Lengths carry their unit: 12px, 50% or auto. Colours are #rrggbb or #rrggbbaa. Offsets may be below 0 (-8px 4px); an aspect ratio is width over height, like 1 or 16/9."),
+            tl("Lengths carry their unit: 12px, 50% or auto. Colours are #rrggbb or #rrggbbaa. Offsets may be below 0 (-8px 4px); an aspect ratio is width over height, like 1 or 16/9, or image for an image's own."),
         );
     });
     done.then(|| fields(draft))

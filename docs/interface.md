@@ -111,7 +111,7 @@ parent's inner size along the same axis) or `auto` (what the content needs). Sha
 | `direction` | `row` or `column`: the way children are laid out |
 | `gap` | a length in `px` between children |
 | `padding` | one, two (top and bottom, then left and right) or four (top, right, bottom, left) lengths in `px` |
-| `width`, `height`, `minWidth`, `minHeight`, `maxWidth`, `maxHeight` | `auto`, `px` or `%` |
+| `width`, `height`, `minWidth`, `minHeight`, `maxWidth`, `maxHeight` | `auto`, `px` or `%`; text wraps at the width its box ends up with, `minWidth` and `maxWidth` taken in, and the box is as tall as its lines are there |
 | `grow` | how much of the room left over it takes, against its siblings (0 by default) |
 | `shrink` | how much it gives up when there is too little room: 1 for text, which wraps; 0 for everything else, which keeps its size and runs past the box instead (a list's entries never shrink) |
 | `alignItems` | `start`, `center`, `end` or `stretch`: where children sit across the direction |
@@ -136,7 +136,7 @@ parent's inner size along the same axis) or `auto` (what the content needs). Sha
 | `anchor` | where an overlay sits in its parent's inner box: `topLeft` (the usual), `top`, `topRight`, `left`, `center`, `right`, `bottomLeft`, `bottom` or `bottomRight` (version 8) |
 | `offset` | one or two lengths in `px`, across (right) then down, that move an overlay from its anchor; they may be below 0, and one sets both (version 8) |
 | `layer` | a whole number from -100 to 100 (0 by default): the draw order among its siblings, higher over lower (version 8) |
-| `aspectRatio` | `auto` (the usual), or width over height: a number (`1`, `1.5`) or a share (`16/9`), from 0.01 to 100 (version 8) |
+| `aspectRatio` | `auto` (the usual), width over height: a number (`1`, `1.5`) or a share (`16/9`), from 0.01 to 100, or `image`: an image element's own picture's proportions (`auto` on other elements, and while the picture cannot be read) (version 8) |
 
 A value is written as text in the files; a plain number or `true`/`false` (`"grow": 1`) reads as the
 text it is written as, and is written back as text. A file that uses any property marked version 8
@@ -171,7 +171,9 @@ that shrink), and places them across by `alignItems`.
   changes: its width is worked out first (fixed, a share, stretched across a column or a grid
   cell, grown along a row, or its content) and its height follows, unless only its height is set,
   when its width follows the height. It does not stretch across a row, and does not grow down a
-  column. `min`/`max` sizes still apply after it.
+  column. `min`/`max` sizes still apply after it. `aspectRatio: image` takes the ratio from the
+  image element's own picture, so a portrait given only a width keeps its shape whatever picture
+  it shows.
 
 For a language read from right to left every one of them is mirrored with the rest of the
 interface: a grid starts on the right, a wrapping row's lines start on the right, and an overlay's
@@ -230,7 +232,9 @@ On a touch screen the first finger drives the pointer, so it presses a panel as 
 a finger that touches down where a panel's element takes the pointer is the panel's: the game does
 not get it for its own touches and gestures. Something in the scene in front of a panel keeps the pointer from it. A press on a panel gives it the
 keyboard and the gamepad (typing goes into its focused text field, the D-pad moves between its
-controls) until a press lands elsewhere. Commands and scripts treat a world interface as any other.
+controls) until a press lands elsewhere; so does a script's `ui_focus` or `play.ui.focus` moving
+the focus to one of its elements (moving it to an element on the screen gives them back to the
+screen). Commands and scripts treat a world interface as any other.
 Not yet: a world panel's elements in the accessibility tree.
 
 ## While the game plays

@@ -1368,7 +1368,16 @@ fn property_row(ui: &mut egui::Ui, card: &Card<'_>, name: &str, layout: Option<&
         },
     };
     let shape = declared.map_or(bayleaf_engine::scene::components::PropertyShape::Single, |p| p.shape);
-    let row = value_editor::PropertyRow { name, ty, shape, changed, objects: card.objects, files: card.files, layout };
+    let row = value_editor::PropertyRow {
+        name,
+        ty,
+        shape,
+        changed,
+        objects: card.objects,
+        files: card.files,
+        layout,
+        text_limit: bayleaf_engine::scene::components::MAX_PROPERTY_TEXT,
+    };
     let salt = ("script property", card.index, name);
     // A list or map edits item by item; one value in one row.
     let (outcome, reset) = if declared.is_some_and(|p| p.shape != bayleaf_engine::scene::components::PropertyShape::Single) {

@@ -53,6 +53,9 @@ pub struct GameInterfaces {
     pub(crate) world_fingers: HashSet<u64>,
     /// While a world panel is drawn: the boxes of its elements that take the pointer.
     pub(crate) taking: Option<Vec<egui::Rect>>,
+    /// While a world panel is drawn: its object (each panel is a context of its own, with its own
+    /// focus).
+    pub(crate) panel: Option<StableId>,
     /// The mouse stands in for a finger now (the Input Map's `touchFromMouse`).
     mouse_finger: bool,
     /// The on-screen controls drawn in the last frame and this one: name and box.
@@ -65,9 +68,9 @@ pub struct GameInterfaces {
     /// By object: how many times scripts and commands had moved its interface's focus when it
     /// was last followed here (`InterfaceState::focus_asked`).
     focus_followed: HashMap<StableId, u64>,
-    /// The named element the focus was on last frame, by object, to tell the scripts when the
-    /// player moves it.
-    focus_before: Option<(StableId, String)>,
+    /// The named element the focus was on last frame (by object and name), in the screen's
+    /// interfaces (`None`) and in each world panel, to tell the scripts when the player moves it.
+    focus_before: HashMap<Option<StableId>, (StableId, String)>,
 }
 
 /// The finger number the mouse takes when it stands in for one.
@@ -84,6 +87,12 @@ impl GameInterfaces {
     /// The project's fonts as egui draws them.
     pub(crate) fn fonts_mut(&mut self) -> &mut crate::game_fonts::GameFonts {
         &mut self.fonts
+    }
+
+    /// Whether a script or a command moved `object`'s interface's focus to an element since it
+    /// was last followed (so the keyboard and the gamepad go where it was moved).
+    pub(crate) fn focus_moved(&self, object: StableId, state: &bayleaf_engine::interface::InterfaceState) -> bool {
+        state.focus.is_some() && state.focus_asked != self.focus_followed.get(&object).copied().unwrap_or(0)
     }
 
     /// The gamepad this frame: the D-pad moves the focus between the interface's controls, and the
@@ -517,13 +526,17 @@ fn follow_focus(
 ) {
     let focused = ui.memory(|m| m.focused());
     let now = focused.and_then(|f| focusable.iter().find(|(_, _, id)| *id == f)).map(|(object, name, _)| (*object, name.clone()));
-    if now != cache.focus_before {
+    let before = cache.focus_before.get(&cache.panel);
+    if now.as_ref() != before {
         if let Some((object, name)) = &now
             && !said(*object, name)
         {
             inputs.push((*object, name.clone(), Input::Focused));
         }
-        cache.focus_before.clone_from(&now);
+        match now {
+            Some(now) => cache.focus_before.insert(cache.panel, now),
+            None => cache.focus_before.remove(&cache.panel),
+        };
     }
     for (object, name, count) in asked {
         if let Some((_, _, id)) = focusable.iter().find(|(o, n, _)| o == object && Some(n) == name.as_ref()) {

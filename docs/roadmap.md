@@ -1313,11 +1313,17 @@ Asked for or left open while building the Escape Room game; not started.
   `material.variant.set` is an undo step that puts the file back, a drag one step; the Inspector
   still edits only values.)
 - **`scene.component.get`**: no command reads one component; agents use `scene.object.inspect`.
+  (Done on `fix/engine-gaps`.)
 - **Images in materials** ignore a model's glTF texture transform and second UV set.
 - **Game interfaces:** focus sync for interfaces standing in the world is untested; `aspectRatio`
-  cannot take the image's own proportions.
+  cannot take the image's own proportions. (Done on `fix/engine-gaps`: tested, a script's or a
+  command's focus gives the panel the gamepad; `aspectRatio: image`; and text limited by `maxWidth`
+  is as tall as its lines.)
 - **Active switch:** Cutscene Players and Keyframe Animations of objects off when play starts do
-  not start when switched on later.
+  not start when switched on later. (Done on `fix/engine-gaps`.)
+- **Data files:** text was limited to 1024 bytes with an error that did not say so, and a map's
+  default had to be `{"map": {}}`. (Done on `fix/engine-gaps`: 64 KiB, errors that name the value
+  and the reason, plain arrays and objects taken.)
 - **Files changed on disk:** terrain height maps and plugin files saved with the scene, and
   intermediate nested prefabs, are not checked. (Done on `fix/editor-gaps`: `edit.changedOnDisk`
   lists them as `terrain`, `pluginFile` and `prefab` with a `depth`; scene and prefab saves refuse

@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.data",
-  "version": 1,
+  "version": 2,
   "shape": "data/enemy.bshape",
   "values": {
     "alpha": {

@@ -1754,8 +1754,8 @@ pub const MAX_PROPERTY_ITEMS: usize = 1024;
 
 /// A script property's value, stored in the scene as plain JSON: a number, `true`/`false`, three
 /// numbers (a vector or a colour) or text (text, or an object's name), or the items of a list or
-/// map property.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// map property. Read from JSON, anything else is refused with what a value can be.
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum PropertyValue {
     Flag(bool),
@@ -1772,46 +1772,188 @@ pub enum PropertyValue {
     },
 }
 
+/// What a value read from JSON can be, said when one is not.
+const VALUE_FORMS: &str = "a value is a number, true or false, three numbers [x, y, z], text, a list {\"list\": [values]} or a map {\"map\": {key: value}}";
+
+impl<'de> Deserialize<'de> for PropertyValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        PropertyValue::from_json(&value).map_err(serde::de::Error::custom)
+    }
+}
+
 impl PropertyValue {
+    /// The value a JSON value is as the scene keeps it (as [`PropertyValue`]'s variants are
+    /// written); what a value can be when it is none.
+    pub fn from_json(value: &serde_json::Value) -> Result<PropertyValue, String> {
+        use serde_json::Value;
+        let triple = |items: &[Value]| -> Option<[f32; 3]> {
+            match items {
+                [x, y, z] => Some([x.as_f64()? as f32, y.as_f64()? as f32, z.as_f64()? as f32]),
+                _ => None,
+            }
+        };
+        match value {
+            Value::Bool(b) => Ok(PropertyValue::Flag(*b)),
+            Value::Number(n) => n.as_f64().map(PropertyValue::Number).ok_or_else(|| format!("{n} is not a number a value holds")),
+            Value::String(t) => Ok(PropertyValue::Text(t.clone())),
+            Value::Array(items) => {
+                triple(items).map(PropertyValue::Triple).ok_or_else(|| format!("a list of {} items is not a value: {VALUE_FORMS}", items.len()))
+            }
+            Value::Object(fields) => {
+                if let Some(Value::Array(items)) = fields.get("list") {
+                    let list = items.iter().map(PropertyValue::from_json).collect::<Result<_, _>>()?;
+                    return Ok(PropertyValue::List { list });
+                }
+                if let Some(Value::Object(entries)) = fields.get("map") {
+                    let map = entries.iter().map(|(k, v)| Ok((k.clone(), PropertyValue::from_json(v)?))).collect::<Result<_, String>>()?;
+                    return Ok(PropertyValue::Map { map });
+                }
+                Err(format!("an object without \"list\" or \"map\" is not a value: {VALUE_FORMS}"))
+            }
+            Value::Null => Err(format!("null is not a value: {VALUE_FORMS}")),
+        }
+    }
+
+    /// A value of type `ty` in `shape` from JSON, as the scene keeps it (`{"list": [...]}`,
+    /// `{"map": {...}}`) or as a script's description lists it (a plain array or object), with its
+    /// text at most `text` bytes; else why not.
+    pub fn read_as(value: &serde_json::Value, ty: PropertyType, shape: PropertyShape, text: usize) -> Result<PropertyValue, String> {
+        let kept = PropertyValue::from_json(value);
+        if let Ok(kept) = &kept
+            && kept.fits_shape_within(ty, shape, text)
+        {
+            return Ok(kept.clone());
+        }
+        if let Some(described) = PropertyValue::from_described_within(value, ty, shape, text) {
+            return Ok(described);
+        }
+        // Why not: of the value as kept when it reads so, else as a plain array or object.
+        let plain = match shape {
+            PropertyShape::Single => None,
+            PropertyShape::List => value
+                .as_array()
+                .and_then(|items| Some(PropertyValue::List { list: items.iter().map(|v| PropertyValue::from_json(v).ok()).collect::<Option<_>>()? })),
+            PropertyShape::Map(_) => value.as_object().and_then(|entries| {
+                Some(PropertyValue::Map { map: entries.iter().map(|(k, v)| Some((k.clone(), PropertyValue::from_json(v).ok()?))).collect::<Option<_>>()? })
+            }),
+        };
+        let why = |v: &PropertyValue| v.misfit(ty, shape, text).unwrap_or_else(|| "it does not fit".to_owned());
+        Err(match (kept, plain) {
+            (Ok(kept), _) => why(&kept),
+            (Err(_), Some(plain)) => why(&plain),
+            (Err(error), None) => error,
+        })
+    }
+
     /// Whether the value can be a property of type `ty`: the right shape, finite numbers, a whole
     /// number in 32 bits, colours from 0 to 1, text not too long.
     pub fn fits(&self, ty: PropertyType) -> bool {
+        self.fits_within(ty, MAX_PROPERTY_TEXT)
+    }
+
+    /// As [`fits`](Self::fits), with text (not an object's name) of at most `text` bytes.
+    pub fn fits_within(&self, ty: PropertyType, text: usize) -> bool {
+        self.why_not(ty, text).is_none()
+    }
+
+    /// Why the value cannot be a property of type `ty` (with text of at most `text` bytes); `None`
+    /// when it can.
+    fn why_not(&self, ty: PropertyType, text: usize) -> Option<String> {
+        let bytes = |t: &str, most: usize| (t.len() > most).then(|| format!("the text is {} bytes; the limit is {most}", t.len()));
         match (ty, self) {
-            (PropertyType::Number, PropertyValue::Number(v)) => v.is_finite() && v.abs() <= f64::from(f32::MAX),
-            (PropertyType::WholeNumber, PropertyValue::Number(v)) => v.fract() == 0.0 && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(v),
-            (PropertyType::TrueFalse, PropertyValue::Flag(_)) => true,
-            (PropertyType::Vector, PropertyValue::Triple(v)) => v.iter().all(|n| n.is_finite()),
-            (PropertyType::Color, PropertyValue::Triple(v)) => v.iter().all(|n| (0.0..=1.0).contains(n)),
-            (PropertyType::Text | PropertyType::Object, PropertyValue::Text(t)) => t.len() <= MAX_PROPERTY_TEXT && !t.contains('\0'),
+            (PropertyType::Number, PropertyValue::Number(v)) => {
+                (!(v.is_finite() && v.abs() <= f64::from(f32::MAX))).then(|| format!("{v} is not a finite number of 32 bits"))
+            }
+            (PropertyType::WholeNumber, PropertyValue::Number(v)) => (!(v.fract() == 0.0 && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(v)))
+                .then(|| format!("{v} is not a whole number from {} to {}", i32::MIN, i32::MAX)),
+            (PropertyType::TrueFalse, PropertyValue::Flag(_)) => None,
+            (PropertyType::Vector, PropertyValue::Triple(v)) => (!v.iter().all(|n| n.is_finite())).then(|| "a vector's numbers are finite".to_owned()),
+            (PropertyType::Color, PropertyValue::Triple(v)) => {
+                (!v.iter().all(|n| (0.0..=1.0).contains(n))).then(|| "a colour's numbers are from 0 to 1".to_owned())
+            }
+            (PropertyType::Text | PropertyType::Object, PropertyValue::Text(t)) if t.contains('\0') => Some("the text holds a null character".to_owned()),
+            (PropertyType::Text, PropertyValue::Text(t)) => bytes(t, text),
+            (PropertyType::Object, PropertyValue::Text(t)) => bytes(t, MAX_PROPERTY_TEXT),
             (file, PropertyValue::Text(t)) if file.is_file() => {
                 let lower = t.to_ascii_lowercase();
-                t.is_empty() || (t.len() <= MAX_PROPERTY_PATH && !t.contains('\0') && file.extensions().iter().any(|e| lower.ends_with(&format!(".{e}"))))
+                let fits =
+                    t.is_empty() || (t.len() <= MAX_PROPERTY_PATH && !t.contains('\0') && file.extensions().iter().any(|e| lower.ends_with(&format!(".{e}"))));
+                (!fits).then(|| {
+                    format!(
+                        "a {} is the path of a .{} file of at most {MAX_PROPERTY_PATH} bytes, or empty for none",
+                        file.label(),
+                        file.extensions().join(" or .")
+                    )
+                })
             }
-            _ => false,
+            (ty, PropertyValue::List { .. } | PropertyValue::Map { .. }) => Some(format!("a {} is one value, not a list or map", ty.label())),
+            (ty, value) => Some(format!("{} is not a {}", value.kind_word(), ty.label())),
+        }
+    }
+
+    /// What kind of value this is, in a word or two.
+    fn kind_word(&self) -> &'static str {
+        match self {
+            PropertyValue::Flag(_) => "true/false",
+            PropertyValue::Number(_) => "a number",
+            PropertyValue::Triple(_) => "three numbers",
+            PropertyValue::Text(_) => "text",
+            PropertyValue::List { .. } => "a list",
+            PropertyValue::Map { .. } => "a map",
         }
     }
 
     /// A value of type `ty` in `shape` as a script's description lists it: one value, or a list
     /// (a plain array) or map (a plain object) of them. `None` when it does not fit.
     pub fn from_described(value: &serde_json::Value, ty: PropertyType, shape: PropertyShape) -> Option<PropertyValue> {
-        let one = |v: &serde_json::Value| serde_json::from_value::<PropertyValue>(v.clone()).ok().filter(|v| v.fits(ty));
+        Self::from_described_within(value, ty, shape, MAX_PROPERTY_TEXT)
+    }
+
+    /// As [`from_described`](Self::from_described), with text of at most `text` bytes.
+    pub fn from_described_within(value: &serde_json::Value, ty: PropertyType, shape: PropertyShape, text: usize) -> Option<PropertyValue> {
+        let one = |v: &serde_json::Value| PropertyValue::from_json(v).ok().filter(|v| v.fits_within(ty, text));
         let made = match shape {
             PropertyShape::Single => one(value)?,
             PropertyShape::List => PropertyValue::List { list: value.as_array()?.iter().map(one).collect::<Option<_>>()? },
             PropertyShape::Map(_) => PropertyValue::Map { map: value.as_object()?.iter().map(|(k, v)| Some((k.clone(), one(v)?))).collect::<Option<_>>()? },
         };
-        made.fits_shape(ty, shape).then_some(made)
+        made.fits_shape_within(ty, shape, text).then_some(made)
     }
 
     /// Whether the value can be a property of type `ty` in `shape`: one value that
     /// [`fits`](Self::fits), or a list or map of at most [`MAX_PROPERTY_ITEMS`] of them (keys of at
     /// most [`MAX_PROPERTY_TEXT`] bytes).
     pub fn fits_shape(&self, ty: PropertyType, shape: PropertyShape) -> bool {
+        self.fits_shape_within(ty, shape, MAX_PROPERTY_TEXT)
+    }
+
+    /// As [`fits_shape`](Self::fits_shape), with text (not keys or objects' names) of at most `text` bytes.
+    pub fn fits_shape_within(&self, ty: PropertyType, shape: PropertyShape, text: usize) -> bool {
+        self.misfit(ty, shape, text).is_none()
+    }
+
+    /// Why the value cannot be a property of type `ty` in `shape` (with text of at most `text`
+    /// bytes), naming the item or key that does not fit; `None` when it can.
+    pub fn misfit(&self, ty: PropertyType, shape: PropertyShape, text: usize) -> Option<String> {
+        let many = |n: usize| (n > MAX_PROPERTY_ITEMS).then(|| format!("it holds {n} items; the most is {MAX_PROPERTY_ITEMS}"));
         match (shape, self) {
-            (PropertyShape::Single, value) => value.fits(ty),
-            (PropertyShape::List, PropertyValue::List { list }) => list.len() <= MAX_PROPERTY_ITEMS && list.iter().all(|v| v.fits(ty)),
-            (PropertyShape::Map(key), PropertyValue::Map { map }) => map.len() <= MAX_PROPERTY_ITEMS && map.iter().all(|(k, v)| key.fits_key(k) && v.fits(ty)),
-            _ => false,
+            (PropertyShape::Single, value) => value.why_not(ty, text),
+            (PropertyShape::List, PropertyValue::List { list }) => {
+                many(list.len()).or_else(|| list.iter().enumerate().find_map(|(i, v)| Some(format!("item {i}: {}", v.why_not(ty, text)?))))
+            }
+            (PropertyShape::Map(key), PropertyValue::Map { map }) => many(map.len()).or_else(|| {
+                // A long key is shown by its start.
+                let shown = |k: &str| k.chars().take(40).collect::<String>();
+                map.iter().find_map(|(k, v)| {
+                    if !key.fits_key(k) {
+                        return Some(format!("the key {:?} is not a key of type {}", shown(k), key.label()));
+                    }
+                    Some(format!("the value under {:?}: {}", shown(k), v.why_not(ty, text)?))
+                })
+            }),
+            (PropertyShape::List, _) => Some(format!("{} is not a list: a list is written {{\"list\": [values]}}", self.kind_word())),
+            (PropertyShape::Map(_), _) => Some(format!("{} is not a map: a map is written {{\"map\": {{key: value}}}}", self.kind_word())),
         }
     }
 
