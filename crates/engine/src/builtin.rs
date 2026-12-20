@@ -174,5 +174,15 @@ fn restore(session: &mut Session, snapshot: Snapshot) -> Result<Snapshot, Comman
             session.dirty = true;
             Ok(Snapshot::Terrain(current))
         }
+        // Written at once, so put back at once; what they held instead goes the other way.
+        Snapshot::Files(files) => {
+            let mut current = Vec::with_capacity(files.len());
+            for (path, before) in files.into_iter().rev() {
+                let now = crate::put_file_back(&path, before.as_deref()).map_err(|why| CommandError::Said(crate::msg!("{why}", why = why)))?;
+                current.push((path, now));
+            }
+            current.reverse();
+            Ok(Snapshot::Files(current))
+        }
     }
 }

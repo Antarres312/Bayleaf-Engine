@@ -337,7 +337,7 @@ Material Variant, in a material's menu in the Project panel, makes one beside it
 | `scene.component.set` | `{id, component: "mesh", value}` with `materialValues`, as any field | yes |
 | `asset.create` | `{kind: "materialVariant", folder, name, base}` | no |
 | `material.variant.get` | `{path}`: `{base, bases, values, properties, unused}`, `bases` the chain of bases nearest first | no |
-| `material.variant.set` | `{path, base?, name?, value?}`: a new base, or a value (`null` gives back the base's); a change that would make the variant its own base is refused and the file left as it was | no (written to the file) |
+| `material.variant.set` | `{path, base?, name?, value?}`: a new base, or a value (`null` gives back the base's); a change that would make the variant its own base is refused and the file left as it was | yes: written to the file at once, and undo puts the file back (none in play mode, or for a change that leaves the file as it was) |
 
 ## Animation states
 

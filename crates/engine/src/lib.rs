@@ -205,6 +205,9 @@ enum Snapshot {
     /// tile and those beside it that a brush reached.
     #[cfg(feature = "terrain")]
     Terrain(Vec<(PathBuf, Vec<u8>)>),
+    /// Project files a command wrote at once (a material variant's), each by its full path as it
+    /// was before (`None`: there was none).
+    Files(Vec<(PathBuf, Option<Vec<u8>>)>),
 }
 
 /// Undo and redo together keep at most this many bytes of steps; the oldest steps go first.
@@ -234,6 +237,7 @@ impl Snapshot {
             Self::Graph(_, bytes) | Self::Timeline(bytes) => bytes.len(),
             #[cfg(feature = "terrain")]
             Self::Terrain(maps) => maps.iter().map(|(_, bytes)| bytes.len()).sum(),
+            Self::Files(files) => files.iter().map(|(_, bytes)| bytes.as_ref().map_or(0, Vec::len)).sum(),
         }
     }
 
@@ -253,6 +257,7 @@ impl Snapshot {
             Self::Timeline(_) => Doc::Timeline,
             #[cfg(feature = "terrain")]
             Self::Terrain(_) => Doc::Scene,
+            Self::Files(_) => Doc::Files,
         }
     }
 
@@ -264,6 +269,7 @@ impl Snapshot {
             Self::Timeline(_) => "timeline",
             #[cfg(feature = "terrain")]
             Self::Terrain(_) => "terrain",
+            Self::Files(_) => "file",
         }
     }
 
@@ -325,6 +331,8 @@ pub(crate) enum Doc {
     Graph(u64),
     /// The open timeline.
     Timeline,
+    /// Project files written at once: never unsaved.
+    Files,
 }
 
 /// Which document a command changes, and so what its undo step restores.
@@ -342,6 +350,9 @@ pub enum Mutates {
     /// that a brush reaches); one undo step, and the
     /// scene is marked modified (saving it writes the map).
     Terrain,
+    /// Writes project files at once (a material variant's), each noted with [`Session::wrote_file`];
+    /// one undo step puts them back as they were. Outside play mode only, like every undo step.
+    File,
 }
 
 /// Frames between trims of the images and models a view keeps ([`Session::keep_within_budgets`]).
@@ -437,6 +448,9 @@ pub struct Session {
     /// The objects hidden in the Scene view themselves (Hidden in Scene View): the editor's, for
     /// this session, not the scene's ([`scene_view_hidden`]).
     scene_view_hidden: std::collections::BTreeSet<bayleaf_core::StableId>,
+    /// The files a [`Mutates::File`] command wrote, each by its full path as it was before, for
+    /// its undo step.
+    file_writes: Vec<(PathBuf, Option<Vec<u8>>)>,
 }
 
 /// Paints the game's interfaces for `scene.render`. They are drawn by the editor's layer, which
@@ -1010,7 +1024,19 @@ impl Session {
                     timeline.dirty = false;
                 }
             }
+            Doc::Files => {}
         }
+    }
+
+    /// A [`Mutates::File`] command is about to write the file at `path` (a full path the
+    /// confinement allowed): what it holds now goes into the command's undo step. The first note
+    /// of a file in a command counts.
+    pub(crate) fn wrote_file(&mut self, path: &Path) {
+        if self.file_writes.iter().any(|(p, _)| p == path) {
+            return;
+        }
+        let before = if bayleaf_core::files::is_file(path) { bayleaf_core::files::read(path).ok() } else { None };
+        self.file_writes.push((path.to_path_buf(), before));
     }
 
     /// The scene's saved point and floor, swapped with those of a prefab opened or closed on its
@@ -1117,6 +1143,40 @@ impl Session {
             if !step.kept.iter().any(|(p, _)| *p == path) {
                 step.kept.push((path, before));
             }
+        }
+        self.trim_history();
+    }
+
+    /// Makes the files a [`Mutates::File`] command wrote an undo step, or part of the step with
+    /// the same `merge_key` before it (which keeps the first copy of each file). A failed command's
+    /// files are put back as they were; files it left as they were, and play mode, make no step.
+    fn record_file_step(&mut self, id: &str, succeeded: bool, merge_key: Option<&str>) {
+        let written = std::mem::take(&mut self.file_writes);
+        if !succeeded {
+            for (path, before) in written.into_iter().rev() {
+                if let Err(why) = put_file_back(&path, before.as_deref()) {
+                    self.log(Level::Error, why);
+                }
+            }
+            return;
+        }
+        let now = |path: &Path| if bayleaf_core::files::is_file(path) { bayleaf_core::files::read(path).ok() } else { None };
+        let changed: Vec<(PathBuf, Option<Vec<u8>>)> = written.into_iter().filter(|(path, before)| now(path) != *before).collect();
+        if changed.is_empty() || self.is_playing() {
+            return;
+        }
+        self.redo.clear();
+        let serial = self.fresh_serial();
+        match self.undo.last_mut() {
+            Some(HistoryStep { before: Snapshot::Files(files), merge_key: key, serial: at, .. }) if merge_key.is_some() && key.as_deref() == merge_key => {
+                for (path, before) in changed {
+                    if !files.iter().any(|(p, _)| *p == path) {
+                        files.push((path, before));
+                    }
+                }
+                *at = serial;
+            }
+            _ => self.undo.push(HistoryStep::new(id, Snapshot::Files(changed), merge_key, serial)),
         }
         self.trim_history();
     }
@@ -1463,6 +1523,12 @@ impl CommandRegistry {
             // Every terrain command refuses without the module.
             #[cfg(not(feature = "terrain"))]
             Mutates::Terrain => return (spec.run)(session, params),
+            Mutates::File => {
+                session.file_writes.clear();
+                let result = (spec.run)(session, params);
+                session.record_file_step(id, result.is_ok(), merge_key);
+                return result;
+            }
         };
         match (spec.run)(session, params) {
             // A timeline edit that changed nothing is no undo step.
