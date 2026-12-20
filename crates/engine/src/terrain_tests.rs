@@ -50,6 +50,72 @@ fn a_stroke_is_one_undo_step_and_saving_the_scene_writes_its_height_map() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Another program writes a height map the session holds: read again while it has no unsaved
+/// sculpting, asked about while it has (Keep Mine, Reload from Disk), and never written over by a
+/// save unless forced.
+#[test]
+fn a_height_map_changed_on_disk_is_read_again_when_clean_and_not_written_over_when_sculpted() {
+    let (registry, mut session, dir, id) = terrain_session("disk");
+    let file = dir.join("level-terrain.bterrain");
+    let run = |session: &mut Session, command: &str, params: Value| registry.execute(session, command, &params);
+    let raise = |session: &mut Session, at: [f64; 2]| {
+        run(session, "terrain.sculpt", json!({"id": id, "tool": "raise", "points": [at], "radius": 4, "strength": 1, "falloff": 0})).unwrap();
+    };
+    let terrain_listed = |session: &mut Session| {
+        let changed = run(session, "edit.changedOnDisk", Value::Null).unwrap()["changed"].clone();
+        changed.as_array().unwrap().iter().find(|c| c["kind"] == "terrain").cloned()
+    };
+    let flat = std::fs::read(&file).unwrap();
+    // Theirs: the map raised far from the middle, written by a session of its own.
+    raise(&mut session, [20.0, 20.0]);
+    run(&mut session, "scene.save", Value::Null).unwrap();
+    let theirs = std::fs::read(&file).unwrap();
+    std::fs::write(&file, &flat).unwrap();
+    run(&mut session, "scene.open", json!({"path": dir.join("level.bscene")})).unwrap();
+    assert_eq!(height_at(&registry, &mut session, &id, 20.0, 20.0), 0.0, "held as the flat file");
+
+    // Clean: listed without unsaved changes, and read again.
+    std::fs::write(&file, &theirs).unwrap();
+    let listed = terrain_listed(&mut session).expect("the changed map is listed");
+    assert_eq!(listed["dirty"], false);
+    let (read, waiting) = crate::disk_changes::follow(&mut session);
+    assert_eq!((read.len(), waiting.len()), (1, 0));
+    assert!(height_at(&registry, &mut session, &id, 20.0, 20.0) > 0.5, "their heights");
+    assert!(terrain_listed(&mut session).is_none());
+
+    // Sculpted here: it waits, and saving does not write over theirs.
+    raise(&mut session, [0.0, 0.0]);
+    std::fs::write(&file, &flat).unwrap();
+    let (read, waiting) = crate::disk_changes::follow(&mut session);
+    assert!(read.is_empty() && waiting.iter().any(|c| c.dirty), "{waiting:?}");
+    assert!(matches!(run(&mut session, "scene.save", Value::Null), Err(crate::CommandError::ChangedOnDisk(_))));
+    assert_eq!(std::fs::read(&file).unwrap(), flat, "their file stays");
+    let named = json!({"kind": "terrain", "path": file});
+    assert!(run(&mut session, "edit.reloadFromDisk", named.clone()).is_err(), "unsaved sculpting needs discard");
+    // Keep Mine: the next save writes ours.
+    run(&mut session, "edit.keepMine", named.clone()).unwrap();
+    run(&mut session, "scene.save", Value::Null).unwrap();
+    assert_ne!(std::fs::read(&file).unwrap(), flat, "ours is written");
+
+    // Reload from Disk with discard: theirs, and the sculpting's undo steps go.
+    raise(&mut session, [0.0, 0.0]);
+    std::fs::write(&file, &flat).unwrap();
+    let mut discard = named.clone();
+    discard["discard"] = json!(true);
+    run(&mut session, "edit.reloadFromDisk", discard).unwrap();
+    assert_eq!(height_at(&registry, &mut session, &id, 0.0, 0.0), 0.0, "their flat map");
+    let history = run(&mut session, "edit.history", Value::Null).unwrap();
+    assert!(!history["undo"].as_array().unwrap().iter().any(|s| s["kind"] == "terrain"), "{history}");
+
+    // Forced, a save writes over theirs.
+    raise(&mut session, [0.0, 0.0]);
+    std::fs::write(&file, &theirs).unwrap();
+    run(&mut session, "scene.save", json!({"force": true})).unwrap();
+    assert_ne!(std::fs::read(&file).unwrap(), theirs);
+    assert!(terrain_listed(&mut session).is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn painted_weights_stay_normalised_through_the_commands() {
     let (registry, mut session, dir, id) = terrain_session("paint");

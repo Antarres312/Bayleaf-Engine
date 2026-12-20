@@ -91,7 +91,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Save Prefab",
             menu: "",
             shortcut: "",
-            params: "{force?}: writes the open prefab to its file; returns {path}. Refused when another program changed the file since it was opened or last saved (edit.changedOnDisk); force writes over it",
+            params: "{force?}: writes the open prefab to its file, with the height maps sculpted and the files plugins kept while it is open; returns {path}. Refused when another program changed the file since it was opened or last saved, or one of those since it was read or kept (edit.changedOnDisk); force writes over them",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: |s| if s.prefab_edits.is_empty() { Err(crate::msg!("no prefab is open")) } else { Ok(()) },
@@ -367,6 +367,9 @@ fn prefab_save(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         && let Some(edit) = session.prefab_edits.last_mut()
     {
         crate::disk_changes::refuse_changed(&mut edit.disk, &target)?;
+    }
+    if !p.force {
+        crate::disk_changes::refuse_changed_with_scene(session, true)?;
     }
     let (path, disk) = write_objects(session, &target, objects, true)?;
     if let Some(edit) = session.prefab_edits.last_mut() {

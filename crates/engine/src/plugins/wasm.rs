@@ -129,6 +129,8 @@ impl Files {
                 list.push((full.clone(), before.0, before.1));
             }
         }
+        // What its file held before it was first kept, to tell another program's writes.
+        super::held::note_disk(&mut held, &full);
         held.files.insert(full, Some(bytes.to_vec()));
         Ok(())
     }

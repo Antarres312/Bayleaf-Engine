@@ -35,7 +35,7 @@ pub const TILE: u32 = 16;
 const MAGIC: &[u8; 4] = b"BTRN";
 /// The size of a `.bterrain` file of the largest map: its header, then a height, the layer weights
 /// and a hole byte for each sample.
-const MAX_FILE_BYTES: u64 = 16 + (RESOLUTION.1 as u64).pow(2) * (4 * (1 + MAX_LAYERS as u64) + 1);
+pub const MAX_FILE_BYTES: u64 = 16 + (RESOLUTION.1 as u64).pow(2) * (4 * (1 + MAX_LAYERS as u64) + 1);
 /// The file format's version; a change bumps it. Version 1 had no holes; it still reads, without any.
 pub const VERSION: u32 = 2;
 

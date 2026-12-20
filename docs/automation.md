@@ -147,7 +147,8 @@ game). A script past the limit, and a script that stops, are said in `engine.con
 The undo history: `edit.undo` and `edit.redo` go back and forward a step, and `edit.history` lists
 the steps, `{undo: [...], redo: [...], bytes, budgetBytes, maxSteps}`, the oldest step to undo
 first and the next to redo first, each `{command, kind, bytes}` (`kind` is `scene`, `graph`,
-`timeline` or `terrain`; a scene step also says how many `objects` it holds). A scene step keeps
+`timeline`, `terrain` or `file`, a project file a command wrote at once, such as a material
+variant's, which undo puts back; a scene step also says how many `objects` it holds). A scene step keeps
 only the objects its command touched, so its `bytes` follow the edit, not the scene's size.
 
 Placing and saved views: `scene.object.align {ids, axis, to}` moves objects along `x`, `y` or `z`
@@ -197,28 +198,37 @@ An agent's own session and a running editor can hold the same file open: the age
 `scenes/main.bscene` while the editor shows it, or the other way round. Neither writes over the
 other's work without saying so.
 
-Each open document remembers what its file held when it was opened or last saved: the scene, the
-prefab open on its own (`prefab.open`), each open graph and the open timeline. It keeps the file's
+Each open document remembers what its file held when it was opened or last saved: the scene, each
+prefab open on its own (`prefab.open`; the innermost, and those it was opened from), each open graph
+and the open timeline. So do the files saved with the scene: each Terrain height map the session
+holds (from when it was read or last written) and each file a plugin keeps until saving (from when
+it was first kept). It keeps the file's
 time and size and a hash of its bytes, so a session's own saves never count as changes, and a
 second write within one tick of a coarse file clock (16 ms on Windows, 2 s on FAT drives) with the
 same size still does. Looking costs a time-and-size query per file; a file is read again only when
 those differ or are less than 2 seconds old.
 
 - `edit.changedOnDisk` lists the open documents whose files another program changed since:
-  `{changed: [{kind, id?, path, dirty, underneath, version}]}`. `kind` is `scene`, `prefab`, `graph`
-  (with its `id`) or `timeline`; `dirty` says it has unsaved changes in this session; `underneath`
-  marks the scene waiting under an open prefab; `version` is the same for the same file contents.
-  A file that was deleted is not listed: saving writes it again.
-- `edit.reloadFromDisk` (`{kind, id?, discard?}`) reads the document again in place of what is open
-  and says so in the console. It refuses unsaved changes unless `discard`, and refuses the scene
-  while a prefab is open in front of it. Its undo and redo steps go: they were made on the old copy,
-  so the history starts again from the reloaded document. Selection and views in the editor stay
-  where their objects still are.
-- `edit.keepMine` (`{kind, id?}`) keeps what is open: the file as it is now counts as seen, the
-  document has unsaved changes, and the next save writes over the file.
+  `{changed: [{kind, id?, depth?, path, dirty, underneath, version}]}`. `kind` is `scene`, `prefab`,
+  `graph` (with its `id`), `timeline`, `terrain` (a height map) or `pluginFile` (a file a plugin
+  keeps, which always has unsaved changes); `dirty` says it has unsaved changes in this session;
+  `underneath` marks the scene, or a prefab (with its `depth`, 0 the first opened), waiting under
+  the prefab open in front of it, which is looked at again once it is in front; `version` is the
+  same for the same file contents. A file that was deleted is not listed: saving writes it again.
+- `edit.reloadFromDisk` (`{kind, id?, path?, discard?}`) reads the document again in place of what
+  is open and says so in the console. It refuses unsaved changes unless `discard`, and refuses the
+  scene or a prefab while a prefab is open in front of it. Its undo and redo steps go: they were
+  made on the old copy, so the history starts again from the reloaded document. Selection and views
+  in the editor stay where their objects still are. A height map or kept file is named by the `path`
+  `edit.changedOnDisk` gives: the session lets go of its copy (and a height map's sculpting undo
+  steps go), so it is read from the file as it is.
+- `edit.keepMine` (`{kind, id?, path?}`) keeps what is open: the file as it is now counts as seen,
+  the document has unsaved changes, and the next save writes over the file.
 - `scene.save`, `scene.saveAs` onto the scene's own file, `prefab.save`, `graph.save` and
   `timeline.save` refuse to write over a file that changed since it was opened or last saved, and
-  say so; `force: true` writes over it.
+  say so; `force: true` writes over it. Saving the scene (or a prefab) also refuses while a height
+  map or kept file with unsaved changes, which it would write, changed on disk; `force` writes over
+  those too.
 
 In an agent's own session (`bayleaf-cli mcp` without `--bridge`), each call first reads again every
 open document that changed on disk and has no unsaved changes there, saying so in the console, so
@@ -231,7 +241,8 @@ plays). A document without unsaved changes is reloaded quietly; the status bar a
 the file and offers **Keep Mine** (which has the keyboard; the next save writes over the file) or
 **Reload from Disk** (losing the changes made in the editor). Esc puts the question off until the
 file changes again. Saving over a file changed since asks **Overwrite**, **Reload from Disk** or
-**Cancel** (which has the keyboard, as has Esc). Interface layouts, lighting and post-processing
+**Cancel** (which has the keyboard, as has Esc); a scene save refused for a height map or a kept file
+asks about that file. Interface layouts, lighting and post-processing
 assets, styles and the other assets the Inspector edits are written at once and read again when
 their files change, so they hold no unsaved copy.
 
