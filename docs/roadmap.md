@@ -1341,6 +1341,10 @@ Asked for or left open while building the Escape Room game; not started.
 - **Script cost:** a field change, spawn or destroy every step still rebuilds the scripts' whole
   view (needs a per-object component-change log); `raycast` tests every collider (needs a spatial
   index); other play systems still walk every object each step.
+- **Stopped unfinished on 2026-12-20, not merged or checked:** `fix/script-cost` (a per-object
+  component-change log, rays and areas through a tree, play systems skipping a walk when no object
+  has their component, a busy-mode example; its changelog line, measurements and checks were not
+  done).
 - **Baked light:** a scene naming its bake file from the wrong folder (baked before the
   relative-path fix) is not found; it needs a rebake or a rename. Ambient Light is not darkened by
   screen-space ambient occlusion. (Done on `fix/render-gaps`: such a name is mended when the scene
