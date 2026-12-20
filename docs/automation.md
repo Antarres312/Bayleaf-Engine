@@ -536,7 +536,8 @@ outline seen from the middle), it goes on; a point already past what the picture
 object stands on the floor) reads them toward itself, and a ray that meets nothing reads the
 pictures along its own direction where they show something far off there (8 times the object's
 reach or more), and the sky's reflection where they show something near (2 times or less; between,
-a blend) or the sky, since it passes that by. What the middle cannot see (behind another shape's
+a blend) or, on a smooth surface, the sky (a rough one shows the pictures' blurred sky), since
+it passes that by. What the middle cannot see (behind another shape's
 outline, as seen from it) the ray cannot meet: a ray that went behind an outline with a surface
 past it (the floor behind a cube) and met nothing shows that surface just past the outline, the
 nearest guess, so where a cube stands on the floor its reflection meets the floor's in one edge.

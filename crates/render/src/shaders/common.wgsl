@@ -588,11 +588,14 @@ fn bl_object_reflected(look: u32, pos: vec3<f32>, dir: vec3<f32>, roughness: f32
     if (met >= SKY_DISTANCE && !hidden) {
         // Met nothing: what the pictures show along the ray's direction is right only where it
         // lies far off (the further, the less the step from the middle to the point moves it);
-        // what stands near in that direction the ray passes by, and `beyond` shows, as it does
-        // where they show the sky (`beyond` is the sky's reflection along the ray itself, without
-        // the pictures' texels, whose outlines blend in the colour of what stood there).
-        let far = smoothstep(2.0 * reach, 8.0 * reach, sharp.far) * f32(sharp.far < SKY_DISTANCE * 0.5);
-        return vec4<f32>(mix(beyond, color, far), 1.0 + met);
+        // what stands near in that direction the ray passes by, and `beyond` shows. Where they
+        // show the sky, a smooth surface shows `beyond` too (the sky's reflection along the ray
+        // itself, without the pictures' texels, whose outlines blend in the colour of what stood
+        // there), a rough one the pictures' blurred sky, as drawn.
+        let sky = sharp.far >= SKY_DISTANCE * 0.5;
+        let ahead = select(beyond, mix(beyond, blurred, clamp(lod, 0.0, 1.0)), sky);
+        let far = smoothstep(2.0 * reach, 8.0 * reach, sharp.far) * f32(!sky);
+        return vec4<f32>(mix(ahead, color, far), 1.0 + met);
     }
     return vec4<f32>(color, 1.0 + met);
 }
