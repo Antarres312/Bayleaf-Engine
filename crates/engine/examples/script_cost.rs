@@ -1,8 +1,10 @@
 //! How long a play step's scripts take in a scene of many still objects and a few scripted ones.
 //!
-//! `cargo run --release -p bayleaf-engine --features physics --example script_cost -- [objects] [steps] [plain]`
+//! `cargo run --release -p bayleaf-engine --features physics --example script_cost -- [objects] [steps] [plain|busy]`
 //! (1000 objects and 200 steps unless given). A fourth script reads a component field each step,
-//! unless `plain` is given. It prints the average of `profile.frames`: the whole
+//! unless `plain` is given. With `busy`, more scripts change the scene each step as games do: one
+//! sets a light's intensity, one spawns a prefab whose own script destroys it the step after, and
+//! one casts a long ray across the boxes. It prints the average of `profile.frames`: the whole
 //! step, the scripts, the scripts' own calls (`byScript`) and physics, in milliseconds. The host's
 //! own share is the scripts' time less their calls'.
 
@@ -50,6 +52,44 @@ const LOOK: &str = r#"(module
     (func (export "bayleaf_update") (param $dt f32)
       (drop (call $ray (f32.const 0) (f32.const 10) (f32.const 0) (f32.const 0) (f32.const -1) (f32.const 0) (f32.const 100) (i32.const 0)))))"#;
 
+/// Sets its Point Light's intensity each step, so a component other than a transform changes.
+const TINT: &str = r#"(module
+    (import "bayleaf" "self_handle" (func $me (result i32)))
+    (import "bayleaf" "component_set" (func $set (param i32 i32 i32 i32 i32 i32) (result i32)))
+    (memory (export "memory") 1)
+    (data (i32.const 100) "pointLight")
+    (data (i32.const 120) "intensity")
+    (func (export "bayleaf_abi") (result i32) i32.const 1)
+    (func (export "bayleaf_update") (param $dt f32)
+      (f32.store (i32.const 0) (f32.add (f32.load (i32.const 0)) (local.get $dt)))
+      (drop (call $set (call $me) (i32.const 100) (i32.const 10) (i32.const 120) (i32.const 9) (i32.const 0)))))"#;
+
+/// Spawns a spark each step.
+const SPAWN: &str = r#"(module
+    (import "bayleaf" "spawn" (func $spawn (param i32 i32 f32 f32 f32) (result i32)))
+    (memory (export "memory") 1)
+    (data (i32.const 100) "spark.bprefab")
+    (func (export "bayleaf_abi") (result i32) i32.const 1)
+    (func (export "bayleaf_update") (param $dt f32)
+      (drop (call $spawn (i32.const 100) (i32.const 13) (f32.const 0) (f32.const 5) (f32.const 0)))))"#;
+
+/// A spark's script: it destroys its object in its first step.
+const FIZZLE: &str = r#"(module
+    (import "bayleaf" "self_handle" (func $me (result i32)))
+    (import "bayleaf" "destroy" (func $destroy (param i32) (result i32)))
+    (memory (export "memory") 1)
+    (func (export "bayleaf_abi") (result i32) i32.const 1)
+    (func (export "bayleaf_update") (param $dt f32)
+      (drop (call $destroy (call $me)))))"#;
+
+/// Casts a long ray over the boxes each step, which meets none of them.
+const SCAN: &str = r#"(module
+    (import "bayleaf" "raycast" (func $ray (param f32 f32 f32 f32 f32 f32 f32 i32) (result i32)))
+    (memory (export "memory") 1)
+    (func (export "bayleaf_abi") (result i32) i32.const 1)
+    (func (export "bayleaf_update") (param $dt f32)
+      (drop (call $ray (f32.const -1) (f32.const 2) (f32.const -1) (f32.const 1) (f32.const 0) (f32.const 1) (f32.const 100) (i32.const 0)))))"#;
+
 fn run(registry: &CommandRegistry, session: &mut Session, id: &str, params: Value) -> Value {
     registry.execute(session, id, &params).unwrap_or_else(|e| panic!("{id}: {e}"))
 }
@@ -58,10 +98,12 @@ fn main() {
     let mut args = std::env::args().skip(1).take(2).map(|a| a.parse::<usize>().unwrap_or_else(|_| panic!("not a number: {a}")));
     let objects = args.next().unwrap_or(1000);
     let steps = args.next().unwrap_or(200);
-    let plain = std::env::args().nth(3).is_some_and(|a| a == "plain");
+    let mode = std::env::args().nth(3).unwrap_or_default();
+    let (plain, busy) = (mode == "plain", mode == "busy");
     let dir = std::env::temp_dir().join(format!("bayleaf-script-cost-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    for (name, text) in [("spin", SPIN), ("find", FIND), ("look", LOOK), ("field", FIELD)] {
+    for (name, text) in [("spin", SPIN), ("find", FIND), ("look", LOOK), ("field", FIELD), ("tint", TINT), ("spawn", SPAWN), ("fizzle", FIZZLE), ("scan", SCAN)]
+    {
         std::fs::write(dir.join(format!("{name}.wasm")), wat::parse_str(text).unwrap()).unwrap();
     }
     let registry = CommandRegistry::with_builtins();
@@ -79,11 +121,24 @@ fn main() {
             }}),
         );
     }
-    let scripted: &[&str] = if plain { &["spin", "find", "look"] } else { &["spin", "find", "look", "field"] };
+    let scripted: &[&str] = match () {
+        _ if plain => &["spin", "find", "look"],
+        _ if busy => &["spin", "find", "look", "field", "tint", "spawn", "scan"],
+        _ => &["spin", "find", "look", "field"],
+    };
     for name in scripted {
-        run(&registry, &mut session, "scene.object.create", json!({"name": name, "components": {"scripts": [{"module": format!("{name}.wasm")}]}}));
+        let mut components = json!({"scripts": [{"module": format!("{name}.wasm")}]});
+        if *name == "tint" {
+            components["pointLight"] = json!({"color": [1, 1, 1], "intensity": 1, "range": 8});
+        }
+        run(&registry, &mut session, "scene.object.create", json!({"name": name, "components": components}));
     }
     run(&registry, &mut session, "scene.saveAs", json!({"path": dir.join("cost.bscene")}));
+    if busy {
+        let spark = run(&registry, &mut session, "scene.object.create", json!({"name": "Spark", "components": {"scripts": [{"module": "fizzle.wasm"}]}}));
+        run(&registry, &mut session, "scene.prefab.create", json!({"id": spark["id"], "path": dir.join("spark.bprefab")}));
+        run(&registry, &mut session, "scene.object.delete", json!({"id": spark["id"]}));
+    }
     run(&registry, &mut session, "play.start", Value::Null);
     run(&registry, &mut session, "play.step", json!({"seconds": 1.0 / 60.0, "steps": 20}));
     run(&registry, &mut session, "profile.start", json!({}));
@@ -97,7 +152,11 @@ fn main() {
     let number = |key: &str| average[key].as_f64().unwrap_or(0.0);
     println!(
         "{objects} objects{}, {} steps: step {:.3} ms, scripts {:.3} ms (their own calls {own:.3} ms), physics {:.3} ms",
-        if plain { "" } else { ", a script reading fields" },
+        match () {
+            _ if plain => "",
+            _ if busy => ", scripts reading and setting fields, spawning, destroying and casting rays",
+            _ => ", a script reading fields",
+        },
         frames.len(),
         number("step"),
         number("scripts"),
