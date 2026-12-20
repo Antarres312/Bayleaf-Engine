@@ -8293,6 +8293,76 @@ fn a_prefab_gets_a_variant_from_its_menu_which_marks_its_own_changes_and_reverts
 }
 
 #[test]
+fn a_material_variants_double_click_or_enter_selects_its_base_and_a_missing_base_is_said() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-material-variant-base-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    // Frames as close as a real display's, so two clicks can be a double click.
+    let mut harness = Harness::builder()
+        .renderer(lazy_renderer())
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(64)
+        .build_ui_state(|ui, editor: &mut Editor| editor.ui(ui, None), Editor::default());
+    harness.run();
+    let editor = harness.state_mut();
+    editor.dispatch("project.new", &json!({ "path": dir }), None).unwrap();
+    std::fs::create_dir_all(dir.join("materials/surfaces")).unwrap();
+    std::fs::create_dir_all(dir.join("variants")).unwrap();
+    editor.dispatch("asset.create", &json!({ "kind": "material", "folder": "materials/surfaces", "name": "toon" }), None).unwrap();
+    let create_variant = |editor: &mut Editor, name: &str, base: &str| {
+        editor.dispatch("asset.create", &json!({ "kind": "materialVariant", "folder": "variants", "name": name, "base": base }), None).unwrap();
+    };
+    create_variant(editor, "wood", "materials/surfaces/toon.bmaterial");
+    // A variant of a variant: its own base is the variant, not the graph under both.
+    create_variant(editor, "dark wood", "variants/wood.bmaterial");
+    let lost = dir.join("variants").join("lost.bmaterial");
+    std::fs::write(&lost, r#"{ "format": "bayleaf.materialVariant", "version": 1, "base": "materials/gone.bmaterial", "values": {} }"#).unwrap();
+    editor.project.current = dir.join("variants");
+    editor.project.rescan_soon();
+    harness.run_steps(2);
+    let inspected = |harness: &Harness<'static, Editor>| harness.state().inspected_file.as_ref().map(|f| f.path.clone());
+
+    // Enter on a variant with the keyboard: its base is selected, has the keyboard and shows in the Inspector.
+    harness.get_by_label("dark wood, Material").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let wood = dir.join("variants").join("wood.bmaterial");
+    assert_eq!(harness.state().project.selected.as_deref(), Some(wood.as_path()), "{}", harness.state().status);
+    assert_eq!(inspected(&harness).as_deref(), Some(wood.as_path()));
+    assert!(harness.get_by_label("wood, Material").is_focused(), "the keyboard moves to the base");
+    assert!(harness.state().status.contains("the base of dark wood"), "said: {}", harness.state().status);
+
+    // A double-click on that one, a variant too: its base, in another folder, which opens.
+    harness.run_steps(40);
+    let graphs = harness.state().session.graphs().len();
+    harness.get_by_label("wood, Material").click();
+    harness.step();
+    harness.get_by_label("wood, Material").click();
+    harness.run();
+    let toon = dir.join("materials").join("surfaces").join("toon.bmaterial");
+    assert_eq!(harness.state().project.selected.as_deref(), Some(toon.as_path()), "{}", harness.state().status);
+    assert_eq!(harness.state().project.current, toon.parent().unwrap(), "the base's folder opens");
+    assert_eq!(inspected(&harness).as_deref(), Some(toon.as_path()), "the Inspector shows the base");
+    assert!(harness.query_by_label("Open Base").is_none(), "the base is a graph, not a variant");
+    assert!(harness.get_by_label("toon, Material").is_focused());
+    assert_eq!(harness.state().session.graphs().len(), graphs, "selected, not opened");
+
+    // A base that is missing is said, and the variant stays selected (it does not compile, and says so).
+    harness.state_mut().project.current = dir.join("variants");
+    harness.run_steps(40);
+    harness.get_by_label_contains("lost, Material").click();
+    harness.step();
+    harness.get_by_label_contains("lost, Material").click();
+    harness.run();
+    assert!(harness.state().status.contains("is missing"), "said: {}", harness.state().status);
+    assert_eq!(harness.state().project.selected.as_deref(), Some(lost.as_path()));
+    assert_eq!(inspected(&harness).as_deref(), Some(lost.as_path()));
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_interface_panels_add_menu_adds_a_language_menu() {
     let mut harness = harness();
     let dir = std::env::temp_dir().join(format!("bayleaf-ui-language-menu-{}", std::process::id()));

@@ -325,6 +325,9 @@ pub(crate) struct ProjectView {
     pub(crate) selected: Option<PathBuf>,
     /// Every selected file and folder, in the order they were selected; holds `selected`.
     selection: Vec<PathBuf>,
+    /// A file selected from elsewhere (a variant's base) that comes into view, with the keyboard on
+    /// it, when its tile or row is next drawn; the folders holding it open in the folder list.
+    reveal: Option<PathBuf>,
     /// Where a Shift+click or Shift+arrow range starts.
     anchor: Option<PathBuf>,
     /// Icon size in points; 0 means the default.
@@ -672,6 +675,41 @@ impl ProjectView {
         self.selected.as_deref() == Some(path) || self.selection.iter().any(|p| p == path)
     }
 
+    /// Whether the file to reveal is in a folder under `folder`, so `folder` opens in the folder list.
+    fn reveals_inside(&self, folder: &Path) -> bool {
+        self.reveal.as_deref().and_then(Path::parent).is_some_and(|holder| holder != folder && holder.starts_with(folder))
+    }
+
+    /// A file to reveal is given the keyboard once (`revealed`, when drawn); another folder
+    /// opened, or the file gone, drops it.
+    fn settle_reveal(&mut self, revealed: bool) {
+        if revealed || self.reveal.as_ref().is_some_and(|r| r.parent() != Some(self.current.as_path()) || !r.is_file()) {
+            self.reveal = None;
+        }
+    }
+
+    /// Selects the file `path` alone and opens its folder, where it comes into view with the
+    /// keyboard on it; a search or a filter that would hide it is cleared.
+    fn reveal(&mut self, path: PathBuf, packs: &crate::packs_view::PackCache, usages: &crate::usages_view::UsageCache) {
+        if let Some(folder) = path.parent() {
+            self.current = folder.to_path_buf();
+            if !self.tree.get(folder).is_some_and(|entries| entries.iter().any(|e| e.path == path)) {
+                // Made since the folders were read.
+                self.scanned = None;
+            }
+        }
+        self.filter.clear();
+        if self.pack_filter.as_ref().is_some_and(|pack| !self.project_relative(&path).is_some_and(|r| packs.holding(&r).contains(pack))) {
+            self.pack_filter = None;
+        }
+        if self.show_unused && !usages.is_unused(&path) {
+            self.show_unused = false;
+        }
+        self.anchor = Some(path.clone());
+        self.set_selection(vec![path.clone()], Some(path.clone()));
+        self.reveal = Some(path);
+    }
+
     /// Selects `paths` (in order), the last one clicked being `primary`; nothing when empty.
     fn set_selection(&mut self, paths: Vec<PathBuf>, primary: Option<PathBuf>) {
         let mut unique: Vec<PathBuf> = Vec::with_capacity(paths.len());
@@ -872,6 +910,8 @@ enum Action {
     /// Opens a keyframe animation in the Keyframes panel.
     OpenKeyframes(PathBuf),
     OpenGraph(PathBuf),
+    /// Selects the material this material variant is made from (its base) in the panel.
+    SelectBase(PathBuf),
     AddScript(String),
     /// Offers the nodes the graph in use makes of this file (relative to the project), in the Graph panel.
     AddToGraph(String),
@@ -962,6 +1002,8 @@ struct Outcome {
     shown: Vec<(PathBuf, egui::Rect, egui::Id)>,
     /// Pack commands asked for by the Packs menu.
     pack_changes: Vec<crate::packs_view::Change>,
+    /// The file to reveal was drawn, given the keyboard and scrolled to.
+    revealed: bool,
 }
 
 pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
@@ -1043,6 +1085,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         view.current = folder;
         view.filter.clear();
     }
+    view.settle_reveal(outcome.revealed);
     view.focused = outcome.focused;
     view.focus_contents = false;
     let many = view.selection.len() > 1;
@@ -1090,6 +1133,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         Some(Action::CreateMaterialVariant(base)) => create_material_variant(editor, &base),
         Some(Action::OpenKeyframes(path)) => crate::timeline_view::open(editor, &path),
         Some(Action::OpenGraph(path)) => editor.open_graph(&path),
+        Some(Action::SelectBase(variant)) => select_base(editor, &variant),
         Some(Action::StartNew(kind, folder)) => {
             let text = CREATABLE.iter().find(|(k, ..)| *k == kind).map_or("New Asset", |(.., start)| start).to_owned();
             start_naming(editor, kind, folder, None, text);
@@ -1729,11 +1773,14 @@ fn top_folders(ui: &mut egui::Ui, view: &ProjectView, rows: &mut Vec<egui::Rect>
         let at_top = view.current == dir;
         let id = ui.make_persistent_id(("project top folder", name));
         let hover = if dir.as_os_str().is_empty() { "No project folder: open or save a scene".to_owned() } else { dir.display().to_string() };
-        let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
             ui.ctx(),
             id,
             open || view.current.starts_with(&dir) && !dir.as_os_str().is_empty(),
         );
+        if view.reveals_inside(&dir) {
+            state.set_open(true);
+        }
         let expanded = state.is_open();
         state
             .show_header(ui, |ui| {
@@ -1762,7 +1809,11 @@ fn folder_tree(ui: &mut egui::Ui, view: &ProjectView, dir: &Path, rows: &mut Vec
         if has_subfolders {
             let id = ui.make_persistent_id(("project folder", &entry.path));
             let open_by_default = view.current.starts_with(&entry.path);
-            let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open_by_default);
+            let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open_by_default);
+            // The folders holding a file revealed open, so the folder showing it is in the list.
+            if view.reveals_inside(&entry.path) {
+                state.set_open(true);
+            }
             let expanded = state.is_open();
             state
                 .show_header(ui, |ui| {
@@ -2089,6 +2140,7 @@ fn file_entries(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Namin
                     let response = with_packs(response, packs);
                     outcome.shown.push((entry.path.clone(), response.rect, response.id));
                     interact(ui, &response, view, entry, selected_object, outcome);
+                    reveal_here(&response, view, entry, outcome);
                 }
             });
         }
@@ -2110,6 +2162,7 @@ fn file_entries(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Namin
                 rows.push(response.rect);
                 outcome.shown.push((entry.path.clone(), response.rect, response.id));
                 interact(ui, &response, view, entry, selected_object, outcome);
+                reveal_here(&response, view, entry, outcome);
             }
             theme::stripes(ui, slot, rows.into_iter(), full_width);
         }
@@ -2374,6 +2427,9 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
         if entry.kind == Kind::Folder {
             outcome.enter = Some(entry.path.clone());
         }
+    } else if response.has_focus() && entry.kind == Kind::Material && ui.input(|i| i.key_pressed(egui::Key::Enter)) && is_material_variant(&entry.path) {
+        // Enter on a material variant does what its double-click does: its base is selected.
+        outcome.action = Some(Action::SelectBase(entry.path.clone()));
     }
     // A Rust script is dragged as its module, and built first when it has none yet.
     let module = (entry.kind == Kind::ScriptSource).then(|| format!("{relative}.wasm"));
@@ -2663,6 +2719,8 @@ fn default_action(entry: &Entry) -> Option<Action> {
         Kind::Interface => Some(Action::OpenInterface(path)),
         Kind::GameText => Some(Action::OpenGameText(path)),
         Kind::Scene | Kind::Project => Some(Action::OpenScene(path)),
+        // A material variant has no graph of its own: the material it is made from is selected.
+        Kind::Material if is_material_variant(&path) => Some(Action::SelectBase(path)),
         Kind::Material | Kind::VisualScript | Kind::AnimationStates | Kind::BehaviourTree => Some(Action::OpenGraph(path)),
         Kind::Prefab => Some(Action::OpenPrefab(path)),
         Kind::KeyframeAnimation => Some(Action::OpenKeyframes(path)),
@@ -3237,6 +3295,51 @@ fn variant_item(ui: &mut egui::Ui, entry: &Entry, many: bool, outcome: &mut Outc
         outcome.action = Some(action(entry.path.clone()));
         ui.close();
     }
+}
+
+/// Whether the `.bmaterial` at `path` is a material variant (it names a base) rather than a graph.
+fn is_material_variant(path: &Path) -> bool {
+    bayleaf_engine::material_props::read_variant_file(path).is_some()
+}
+
+/// Gives the keyboard to the file being revealed once its tile or row is drawn, and scrolls to it.
+fn reveal_here(response: &egui::Response, view: &ProjectView, entry: &Entry, outcome: &mut Outcome) {
+    if view.reveal.as_ref() == Some(&entry.path) {
+        response.request_focus();
+        response.scroll_to_me(Some(egui::Align::Center));
+        outcome.revealed = true;
+    }
+}
+
+/// Selects the material the variant at `variant` is made from (its own base, also when that is a
+/// variant too) in the panel: its folder opens with it in view and the keyboard on it, and the
+/// Inspector shows it, where a double-click or Open in Graph Editor opens its graph. A base that is
+/// missing or outside the project is said in the status bar, read out, and the selection stays.
+fn select_base(editor: &mut Editor, variant: &Path) {
+    let name = variant.file_name().map_or_else(|| variant.display().to_string(), |n| n.to_string_lossy().into_owned());
+    let base = match bayleaf_engine::material_props::read_variant_file(variant) {
+        Some(Ok(read)) => read.base,
+        Some(Err(problem)) => return say(editor, crate::i18n::tf("{name} cannot be read: {problem}", &[("name", &name), ("problem", &problem)])),
+        // A graph again (changed on disk): it opens as one.
+        None => return editor.open_graph(variant),
+    };
+    let full = bayleaf_core::files::plain(&editor.session.script_dir().join(&base));
+    if !editor.project.is_in_project(&full) {
+        return say(editor, crate::i18n::tf("The base of {name}, {base}, is outside the project", &[("name", &name), ("base", &base)]));
+    }
+    if !full.is_file() {
+        return say(editor, crate::i18n::tf("The base of {name}, {base}, is missing", &[("name", &name), ("base", &base)]));
+    }
+    editor.project.reveal(full.clone(), &editor.packs, &editor.usages);
+    editor.select_only(None);
+    editor.inspected_file = Some(crate::file_inspector::Inspected::new(full));
+    say(editor, crate::i18n::tf("Selected {base}, the base of {name}", &[("base", &base), ("name", &name)]));
+}
+
+/// Shows `text` in the status bar and reads it out: it tells of a change away from the focus.
+fn say(editor: &mut Editor, text: String) {
+    editor.status = text.clone();
+    editor.said = Some(text);
 }
 
 /// Makes a variant of the material `base` beside it, named after it, and shows it in the Inspector.
