@@ -1300,13 +1300,10 @@ Asked for or left open while building the Escape Room game; not started.
 - **Stopped unfinished on 2026-12-19, not merged or checked** (each on its own branch):
   `fix/reflection-artefacts` (combs, dotted horizons and texel steps in Object Reflections; more
   than 8 shiny objects no longer taking turns; the flaky test and the kept-pictures cache were not
-  done), `feature/hide-in-scene-view` (Hidden in Scene View: `scene.view.hide`, `.hidden`,
-  `.showAll`, an eye in each Hierarchy row; golden files and checks not finished) and
-  `fix/variant-double-click` (double-clicking a material variant selects its base; a WIP commit).
+  done) and `fix/variant-double-click` (double-clicking a material variant selects its base; a WIP commit).
 - **Hierarchy row controls in fixed columns.** The Active checkbox sits in a column pinned to
   the left edge of the Hierarchy for every object, not after the indent and the fold arrow, so
-  the boxes line up. An eye there hides the object in the editor only (the Hidden in Scene View
-  set). Above the list, a menu chooses which of these columns show, since more will come; the
+  the boxes line up, as the Hidden in Scene View eye already does. Above the list, a menu chooses which of these columns show, since more will come; the
   choice is kept with the editor layout, and each control stays reachable by keyboard and named
   for screen readers.
 - **Material variants:** a change to a variant's values has no undo step; the variant's Inspector
