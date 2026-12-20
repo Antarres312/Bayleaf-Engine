@@ -11000,8 +11000,8 @@ fn the_active_switch_in_the_hierarchy_and_the_inspector_turns_an_object_and_what
     harness.check_accessibility();
 }
 
-/// Hidden in Scene View: the eye after each Hierarchy row's Active switch. Flipped from the
-/// keyboard, it hides the object and what is under it in the Scene view only: the rows say so in
+/// Hidden in Scene View: the eye on each Hierarchy row, in a column at the panel's left edge
+/// whatever the row's depth. Flipped from the keyboard, it hides the object and what is under it in the Scene view only: the rows say so in
 /// words, the status bar reads it out, the object stays selected, and the scene is neither changed
 /// nor given an undo step. Show All, above the tree, brings everything back.
 #[test]
@@ -11019,6 +11019,11 @@ fn the_eye_in_a_hierarchy_row_hides_an_object_and_what_is_under_it_in_the_scene_
     let toggled = |harness: &Harness<'static, Editor>, label: &str| harness.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled();
     assert_eq!(toggled(&harness, "Hidden in Scene View: Room"), Some(Toggled::False));
     assert!(harness.query_by_label_contains("hidden in the Scene view").is_none(), "no Show All line while nothing is hidden");
+    // The eyes line up at the left whatever the depth; the Lamp's row, under the Room, is indented.
+    let left = |harness: &Harness<'static, Editor>, label: &str| harness.get_by_label(label).rect().left();
+    assert_eq!(left(&harness, "Hidden in Scene View: Room"), left(&harness, "Hidden in Scene View: Lamp"));
+    assert!(left(&harness, "Hidden in Scene View: Lamp") < left(&harness, "Active: Room"), "the eyes come before the rows");
+    assert!(left(&harness, "Active: Lamp") > left(&harness, "Active: Room"));
 
     harness.get_by_role_and_label(Role::CheckBox, "Hidden in Scene View: Room").focus();
     harness.run();

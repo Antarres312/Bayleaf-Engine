@@ -14,7 +14,8 @@
 //! it). An object switched off, and everything under it, is drawn dimmed and says so after its
 //! name ("off", or "parent off" for one whose own switch is on), in words, not only by colour.
 //!
-//! After it comes the eye of Hidden in Scene View (Tab reaches it, Space or Enter flips it): the
+//! In a column at the panel's left edge, whatever the row's depth, stands each object's eye of
+//! Hidden in Scene View (Tab reaches it before the row's Active switch, Space or Enter flips it): the
 //! Scene view leaves the object and what is under it out while editing, and only there. A hidden
 //! row shows a struck-out eye and says "hidden" ("parent hidden" under a hidden object) after its
 //! name. Above the tree a line says how many are hidden, with Show All.
@@ -30,6 +31,8 @@ use crate::{Editor, inspector};
 
 /// Width of the open/close arrow, so leaves line up with branches.
 const ARROW_WIDTH: f32 = 18.0;
+/// Width of the column of eyes (Hidden in Scene View) at the panel's left edge.
+const EYE_COLUMN: f32 = LIST_ROW;
 /// Share of a row's height at the top and bottom that means "before" and "after" instead of "into".
 const EDGE_ZONE: f32 = 0.28;
 
@@ -99,6 +102,8 @@ struct RowState {
     hidden: std::collections::BTreeSet<StableId>,
     /// An object's eye flipped: the object and whether it is now hidden in the Scene view.
     hide: Option<(StableId, bool)>,
+    /// Where the column of eyes begins: the panel's left edge.
+    column: f32,
 }
 
 /// Whether the Scene view shows a row's object: hidden itself, or under a hidden object.
@@ -181,45 +186,53 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         // Reserved first, so the stripes are painted under the rows drawn after it.
         let stripe_slot = ui.painter().add(egui::Shape::Noop);
         let full_width = ui.max_rect().x_range();
-        let scene = editor.session.scene();
-        if filter.is_empty() {
-            // The scene itself heads the tree and holds every top object.
-            let state_id = ui.make_persistent_id("hierarchy scene");
-            let mut collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), state_id, true);
-            if new_child_of(scene, &state, None) {
-                collapsing.set_open(true);
-            }
-            collapsing.show_header(ui, |ui| scene_row(ui, &scene_name, &mut state)).body(|ui| {
-                if scene.object_count() == 0 {
-                    inspector::empty_state(ui, "Empty scene", "Use + to add an object.");
+        // The eyes stand in a column at the panel's left edge, whatever a row's depth; the tree
+        // goes to their right.
+        state.column = full_width.min;
+        ui.horizontal_top(|ui| {
+            ui.add_space(EYE_COLUMN);
+            ui.vertical(|ui| {
+                let scene = editor.session.scene();
+                if filter.is_empty() {
+                    // The scene itself heads the tree and holds every top object.
+                    let state_id = ui.make_persistent_id("hierarchy scene");
+                    let mut collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), state_id, true);
+                    if new_child_of(scene, &state, None) {
+                        collapsing.set_open(true);
+                    }
+                    collapsing.show_header(ui, |ui| scene_row(ui, &scene_name, &mut state)).body(|ui| {
+                        if scene.object_count() == 0 {
+                            inspector::empty_state(ui, "Empty scene", "Use + to add an object.");
+                        } else {
+                            tree(ui, scene, None, &mut state, None);
+                        }
+                    });
+                    theme::stripes(ui, stripe_slot, state.rows.iter().map(|(_, r)| *r), full_width);
+                    // The space below the tree, and the scene's row, take drops to the top.
+                    let root_zone = empty_space(ui, &mut state);
+                    moved = handle_drop(ui, t, scene, &state.rows, (root_zone, state.scene_row), &selection);
                 } else {
-                    tree(ui, scene, None, &mut state, None);
+                    // The object being renamed stays in the list, so a new object can be named.
+                    let renaming = state.renaming.as_ref().map(|r| r.id);
+                    let matches: Vec<StableId> = scene
+                        .world_matrices()
+                        .into_iter()
+                        .map(|(id, _)| id)
+                        .filter(|id| renaming == Some(*id) || scene.name(*id).is_some_and(|n| n.to_lowercase().contains(&filter)))
+                        .collect();
+                    if matches.is_empty() {
+                        inspector::empty_state(ui, "No matches", "No object name contains the filter text.");
+                    }
+                    for id in matches {
+                        let marks = (is_prefab(scene, id), Shown::of(scene, id), Seen::of(scene, &state.hidden, id));
+                        ui.horizontal(|ui| draggable_row(ui, id, scene.name(id).unwrap_or("Object"), marks, &mut state));
+                    }
+                    theme::stripes(ui, stripe_slot, state.rows.iter().map(|(_, r)| *r), full_width);
+                    empty_space(ui, &mut state);
                 }
+                script_dropped = script_drop(ui, t, &state.rows);
             });
-            theme::stripes(ui, stripe_slot, state.rows.iter().map(|(_, r)| *r), full_width);
-            // The space below the tree, and the scene's row, take drops to the top.
-            let root_zone = empty_space(ui, &mut state);
-            moved = handle_drop(ui, t, scene, &state.rows, (root_zone, state.scene_row), &selection);
-        } else {
-            // The object being renamed stays in the list, so a new object can be named.
-            let renaming = state.renaming.as_ref().map(|r| r.id);
-            let matches: Vec<StableId> = scene
-                .world_matrices()
-                .into_iter()
-                .map(|(id, _)| id)
-                .filter(|id| renaming == Some(*id) || scene.name(*id).is_some_and(|n| n.to_lowercase().contains(&filter)))
-                .collect();
-            if matches.is_empty() {
-                inspector::empty_state(ui, "No matches", "No object name contains the filter text.");
-            }
-            for id in matches {
-                let marks = (is_prefab(scene, id), Shown::of(scene, id), Seen::of(scene, &state.hidden, id));
-                ui.horizontal(|ui| draggable_row(ui, id, scene.name(id).unwrap_or("Object"), marks, &mut state));
-            }
-            theme::stripes(ui, stripe_slot, state.rows.iter().map(|(_, r)| *r), full_width);
-            empty_space(ui, &mut state);
-        }
-        script_dropped = script_drop(ui, t, &state.rows);
+        });
     });
     if state.scene_selected && !editor.scene_selected {
         editor.select_scene();
@@ -452,12 +465,14 @@ fn active_switch(ui: &mut egui::Ui, id: StableId, name: &str, shown: Shown, stat
     }
 }
 
-/// An object's eye of Hidden in Scene View, after its Active switch: open while the Scene view
+/// An object's eye of Hidden in Scene View, in the column at the panel's left edge on its row (before
+/// the row's indent and Active switch): open while the Scene view
 /// shows it, closed and struck out while it hides it; a check box to screen readers, checked while
 /// the object itself is hidden.
 fn hide_toggle(ui: &mut egui::Ui, id: StableId, name: &str, seen: Seen, state: &mut RowState) {
     let t = theme::tokens(ui);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(LIST_ROW, LIST_ROW), egui::Sense::click());
+    let rect = egui::Rect::from_min_size(egui::pos2(state.column, ui.cursor().top()), egui::vec2(EYE_COLUMN, LIST_ROW));
+    let response = ui.interact(rect, egui::Id::new(("hierarchy hide", id.as_u128())), egui::Sense::click());
     let hidden = seen == Seen::Hidden;
     // No visible label: the accessible name says which object it hides.
     let label = crate::i18n::tf("Hidden in Scene View: {name}", &[("name", name)]);
@@ -510,8 +525,8 @@ fn paint_eye(painter: &egui::Painter, r: egui::Rect, open: bool, stroke: egui::S
 /// placed prefab, whether it is on, and whether the Scene view shows it.
 fn draggable_row(ui: &mut egui::Ui, id: StableId, name: &str, (prefab, shown, seen): (bool, Shown, Seen), state: &mut RowState) {
     state.starts.push(ui.cursor().left());
-    active_switch(ui, id, name, shown, state);
     hide_toggle(ui, id, name, seen, state);
+    active_switch(ui, id, name, shown, state);
     let width = ui.available_width();
     if state.renaming.as_ref().is_some_and(|r| r.id == id) {
         rename_field(ui, id, name, width, state);
