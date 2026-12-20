@@ -4306,6 +4306,11 @@ fn a_material_variant_draws_with_its_own_values() {
 /// glossy floor under the sky, with Object Reflections on, seen at 1280 by 720 from `eye` toward
 /// `target`.
 fn mirror_among_cubes(eye: Vec3, target: Vec3) -> bayleaf_render::Frame {
+    mirror_among_cubes_with(eye, target, true)
+}
+
+/// [`mirror_among_cubes`], with or without its red cube.
+fn mirror_among_cubes_with(eye: Vec3, target: Vec3, with_red: bool) -> bayleaf_render::Frame {
     let mut scene = Scene::new();
     let env = json!({"skyColor": [0.25, 0.45, 0.85], "horizonColor": [0.75, 0.8, 0.88], "groundColor": [0.25, 0.22, 0.2], "ambient": 1, "showSky": true});
     object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
@@ -4316,7 +4321,9 @@ fn mirror_among_cubes(eye: Vec3, target: Vec3) -> bayleaf_render::Frame {
     put(&mut scene, "shapes/Plane.glb", [0.45, 0.45, 0.47, 1.0], 0.0, 0.15, [0.0; 3], 0.0, [30.0, 1.0, 30.0]);
     put(&mut scene, "shapes/Cube.glb", [1.0; 4], 1.0, 0.0, [0.0, 1.0, 0.0], 45.0, [2.0; 3]);
     put(&mut scene, "shapes/Sphere.glb", [1.0; 4], 1.0, 0.02, [-3.2, 0.8, 2.2], 0.0, [1.6; 3]);
-    put(&mut scene, "shapes/Cube.glb", [0.9, 0.08, 0.08, 1.0], 0.0, 0.6, [3.2, 0.75, 0.0], 0.0, [1.5; 3]);
+    if with_red {
+        put(&mut scene, "shapes/Cube.glb", [0.9, 0.08, 0.08, 1.0], 0.0, 0.6, [3.2, 0.75, 0.0], 0.0, [1.5; 3]);
+    }
     put(&mut scene, "shapes/Cube.glb", [0.1, 0.8, 0.15, 1.0], 0.0, 0.6, [-3.2, 0.75, -1.0], 0.0, [1.5; 3]);
     put(&mut scene, "shapes/Cube.glb", [0.1, 0.2, 0.9, 1.0], 0.0, 0.6, [0.0, 0.75, -3.5], 0.0, [1.5; 3]);
     put(&mut scene, "shapes/Cube.glb", [0.9, 0.8, 0.1, 1.0], 0.0, 0.6, [-1.4, 0.4, 3.6], 0.0, [0.8; 3]);
@@ -4391,6 +4398,33 @@ fn a_close_up_of_a_reflected_edge_runs_straight() {
     let slope = edge.iter().map(|e| (e.0 - mx) * (e.1 - my)).sum::<f64>() / edge.iter().map(|e| (e.0 - mx).powi(2)).sum::<f64>();
     let rms = (edge.iter().map(|e| (e.1 - my - slope * (e.0 - mx)).powi(2)).sum::<f64>() / n).sqrt();
     assert!(rms < 0.6, "the edge strays {rms} pixels on average from a straight line: {edge:?}");
+}
+
+/// Seen close, the floor that the mirror cube's middle cannot see behind the red cube (where the
+/// rays pass behind it) is guessed: it keeps close to the floor that shows there with the red cube
+/// taken away, rather than a lighter wedge beside the cube's reflection.
+#[test]
+fn the_floor_a_mirror_cube_s_middle_cannot_see_behind_a_cube_keeps_close_to_the_floor_there() {
+    let Some(gpu) = gpu() else { return };
+    let (eye, target) = (Vec3::new(1.0, 1.35, 1.75), Vec3::new(0.95, 1.3, 0.45));
+    let image = gpu.render(&mirror_among_cubes(eye, target), 1280, 720).unwrap();
+    keep_picture(&image, "mirror_among_cubes_hidden_floor");
+    let without = gpu.render(&mirror_among_cubes_with(eye, target, false), 1280, 720).unwrap();
+    // Left of the red cube's reflection, below where its top shows: the floor behind it, and the
+    // floor the middle sees in front of it.
+    let mut differences: Vec<u32> = Vec::new();
+    for y in (470..650).step_by(2) {
+        for x in (470..572).step_by(2) {
+            let (with, bare) = (image.pixel(x, y).unwrap(), without.pixel(x, y).unwrap());
+            if !red(with) {
+                differences.push((0..3).map(|c| u32::from(with[c].abs_diff(bare[c]))).max().unwrap_or(0));
+            }
+        }
+    }
+    assert!(differences.len() > 2000, "the floor shows: {}", differences.len());
+    differences.sort_unstable();
+    let most = differences[differences.len() * 9 / 10];
+    assert!(most <= 6, "nine in ten of the floor's pixels there are within {most} levels of the floor without the cube");
 }
 
 /// Twelve mirror balls in a ring, seen from outside it: more shiny objects than reflect pictures

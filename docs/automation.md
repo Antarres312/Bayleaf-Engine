@@ -554,8 +554,11 @@ reach or more), and the sky's reflection where they show something near (2 times
 a blend) or, on a smooth surface, the sky (a rough one shows the pictures' blurred sky), since
 it passes that by. What the middle cannot see (behind another shape's
 outline, as seen from it) the ray cannot meet: a ray that went behind an outline with a surface
-past it (the floor behind a cube) and met nothing shows that surface just past the outline, the
-nearest guess, so where a cube stands on the floor its reflection meets the floor's in one edge.
+past it (the floor behind a cube) and met nothing shows a guess of that surface: taken as flat
+through what the pictures show just in front of the outline and at two points beside it, met by
+the ray, its colour carried on from those three as it changes across them (where they are not one
+surface, the colour just in front of the outline). So where a cube stands on the floor its
+reflection meets the floor's in one edge, and the floor behind it keeps close to the floor beside.
 So a cube beside a mirror cube shows in it at its true place and size, and the floor meets the
 mirror where it does.
 Shiny means a lit, solid 3D shape (not a sprite, text, an unlit or see-through shape, nor a Flat
