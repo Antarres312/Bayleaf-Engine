@@ -1313,7 +1313,9 @@ Asked for or left open while building the Escape Room game; not started.
   (Done on `fix/engine-gaps`.)
 - **Images in materials** ignore a model's glTF texture transform and second UV set.
 - **Game interfaces:** focus sync for interfaces standing in the world is untested; `aspectRatio`
-  cannot take the image's own proportions.
+  cannot take the image's own proportions. (Done on `fix/engine-gaps`: tested, a script's or a
+  command's focus gives the panel the gamepad; `aspectRatio: image`; and text limited by `maxWidth`
+  is as tall as its lines.)
 - **Active switch:** Cutscene Players and Keyframe Animations of objects off when play starts do
   not start when switched on later. (Done on `fix/engine-gaps`.)
 - **Data files:** text was limited to 1024 bytes with an error that did not say so, and a map's

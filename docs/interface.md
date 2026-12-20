@@ -232,7 +232,9 @@ On a touch screen the first finger drives the pointer, so it presses a panel as 
 a finger that touches down where a panel's element takes the pointer is the panel's: the game does
 not get it for its own touches and gestures. Something in the scene in front of a panel keeps the pointer from it. A press on a panel gives it the
 keyboard and the gamepad (typing goes into its focused text field, the D-pad moves between its
-controls) until a press lands elsewhere. Commands and scripts treat a world interface as any other.
+controls) until a press lands elsewhere; so does a script's `ui_focus` or `play.ui.focus` moving
+the focus to one of its elements (moving it to an element on the screen gives them back to the
+screen). Commands and scripts treat a world interface as any other.
 Not yet: a world panel's elements in the accessibility tree.
 
 ## While the game plays
