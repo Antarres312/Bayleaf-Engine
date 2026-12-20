@@ -177,6 +177,25 @@ pub struct Personalization {
     pub right_drag: RightDrag,
     /// The game's folder opens in the system's file manager when an export succeeds.
     pub open_export_folder: bool,
+    /// Which columns of row controls the Hierarchy shows at its left edge.
+    pub hierarchy_columns: HierarchyColumns,
+}
+
+/// The columns of row controls at the Hierarchy's left edge, each lined up for every object
+/// whatever its depth. All show at first; the menu above the list turns them off and on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HierarchyColumns {
+    /// The eye of Hidden in Scene View.
+    pub hidden_in_scene_view: bool,
+    /// The Active switch.
+    pub active: bool,
+}
+
+impl Default for HierarchyColumns {
+    fn default() -> Self {
+        Self { hidden_in_scene_view: true, active: true }
+    }
 }
 
 impl Default for Personalization {
@@ -194,6 +213,7 @@ impl Default for Personalization {
             snap: SnapSteps::default(),
             right_drag: RightDrag::default(),
             open_export_folder: true,
+            hierarchy_columns: HierarchyColumns::default(),
         }
     }
 }
@@ -564,5 +584,13 @@ mod tests {
         assert!(!Personalization::default().to_text().contains("accent"), "the theme's own is not written");
         let newer = Personalization::from_text(r#"{"accent":"someNewHue","treeLines":false}"#).unwrap();
         assert!(newer.accent.is_none() && !newer.tree_lines, "the rest still reads");
+    }
+
+    #[test]
+    fn the_hierarchys_columns_come_back_and_older_settings_show_them_all() {
+        let mine = Personalization { hierarchy_columns: super::HierarchyColumns { hidden_in_scene_view: false, active: true }, ..Default::default() };
+        assert_eq!(Personalization::from_text(&mine.to_text()), Some(mine));
+        let old = Personalization::from_text(r#"{"treeLines":false}"#).unwrap();
+        assert!(old.hierarchy_columns.hidden_in_scene_view && old.hierarchy_columns.active, "kept before the columns could be chosen: all show");
     }
 }
