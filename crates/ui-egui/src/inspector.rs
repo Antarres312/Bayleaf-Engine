@@ -2320,8 +2320,8 @@ fn object_reflection_note(ui: &mut egui::Ui, t: &crate::theme::Tokens, why: bayl
         )
         .to_owned(),
         bayleaf_render::LeftOut::TooMany => crate::i18n::tf(
-            "Reflects Scene Reflections, not pictures of its own (Object Reflections): the Scene view shows {most} other shiny objects larger.",
-            &[("most", &bayleaf_render::MAX_OBJECT_REFLECTIONS.to_string())],
+            "Reflects Scene Reflections, not pictures of its own (Object Reflections): {most} other shiny objects have them. One that has them keeps them until another shows {times} times larger in the Scene view, so this one takes a place only once it shows that much larger than one of them.",
+            &[("most", &bayleaf_render::MAX_OBJECT_REFLECTIONS.to_string()), ("times", &bayleaf_render::OBJECT_REFLECTION_HOLD.to_string())],
         ),
         bayleaf_render::LeftOut::InVolume => {
             tl("Reflects the pictures of the Reflection Volume around it, not pictures of its own (Object Reflections).").to_owned()
