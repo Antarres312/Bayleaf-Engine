@@ -788,6 +788,12 @@ impl Session {
         }
     }
 
+    /// The path a command's `path` param names for `access`: a relative one from the project folder
+    /// (or the scene's, as [`Session::script_dir`] says), resolved and checked as [`Session::allowed`] does.
+    fn allowed_in_project(&self, path: &Path, access: confine::Access) -> Result<PathBuf, CommandError> {
+        self.allowed(&self.script_dir().join(path), access)
+    }
+
     /// The folder that paths in the scene (script modules, materials) start from: the project
     /// folder, or the scene's own folder when it belongs to no project.
     pub fn script_dir(&self) -> PathBuf {
@@ -806,6 +812,7 @@ impl Session {
     /// The scene's file. A file gives the project (and its modules); a new scene without one stays
     /// in the project that was open, so its paths still start at the project folder.
     fn set_scene_path(&mut self, path: Option<PathBuf>) {
+        let path = path.map(from_working_folder);
         if path.is_some() {
             self.project_dir = path.as_deref().and_then(project_cmds::project_dir_of);
             self.modules = modules::listed_in(self.project_dir.as_deref());
@@ -1564,6 +1571,21 @@ fn put_file_back(path: &Path, before: Option<&[u8]>) -> Result<Option<Vec<u8>>, 
         None => Ok(()),
     };
     done.map(|()| now).map_err(|e| format!("cannot put {} back: {e}", path.display()))
+}
+
+/// A scene's path as a whole path: one given from the folder the program runs in (`bayleaf-cli`
+/// with `--scene scenes/lab.bscene`) is joined to that folder, so the project above the scene is
+/// found and the scene's files (its materials, lighting, baked light) are read from, and baked
+/// into, the project folder, as when the editor opens it. Left as it is where there is no such
+/// folder (a browser).
+fn from_working_folder(path: PathBuf) -> PathBuf {
+    #[cfg(not(target_arch = "wasm32"))]
+    if path.is_relative()
+        && let Ok(folder) = std::env::current_dir()
+    {
+        return folder.join(path);
+    }
+    path
 }
 
 /// Parses a params object (null counts as `{}`) into `T`.

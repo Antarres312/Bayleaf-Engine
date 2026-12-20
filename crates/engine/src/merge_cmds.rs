@@ -81,7 +81,7 @@ fn in_project(session: &Session) -> Result<(), crate::Message> {
 
 /// The text of `path`, which the session may read.
 fn read(session: &Session, path: &Path) -> Result<(PathBuf, String), CommandError> {
-    let path = session.allowed(path, Access::Read)?;
+    let path = session.allowed_in_project(path, Access::Read)?;
     let size = std::fs::metadata(&path).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?.len();
     if size > MAX_FILE {
         return Err(CommandError::Said(crate::msg!("{path} is too large to merge", path = path.display())));
@@ -113,7 +113,7 @@ struct MergeParams {
 
 fn merge_files(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: MergeParams = parse(params)?;
-    let output = session.allowed(p.output.as_deref().unwrap_or(&p.ours), Access::Write)?;
+    let output = session.allowed_in_project(p.output.as_deref().unwrap_or(&p.ours), Access::Write)?;
     let (_, ours) = read(session, &p.ours)?;
     let (_, theirs) = read(session, &p.theirs)?;
     let base = match &p.base {
@@ -134,7 +134,7 @@ struct PathParams {
 /// The file at `path` with its conflicts, and whether it held conflict markers.
 fn conflicted(session: &Session, path: &Path, access: Access) -> Result<(PathBuf, Merged, bool), CommandError> {
     if access == Access::Write {
-        session.allowed(path, Access::Write)?;
+        session.allowed_in_project(path, Access::Write)?;
     }
     let (path, text) = read(session, path)?;
     let markers = bayleaf_scene::merge::has_markers(&text);

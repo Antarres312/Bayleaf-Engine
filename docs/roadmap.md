@@ -1286,6 +1286,40 @@ Y, while the characters share a folder and the sounds another.
 The feature's user-visible names are checked and recorded in `docs/feature-names.md` before it is
 built.
 
+## To do (noted 2026-12-19)
+
+Asked for or left open while building the Escape Room game; not started.
+
+- **A standard-lit node for custom lighting.** Custom Lighting Output keeps taking a colour. What
+  is missing is a node that shades a surface the standard way (base colour, a Normal that a Normal
+  Map bends, roughness, metallic and the rest) and gives its colour, and its light, to work on,
+  so a toon material can band a normal-mapped surface; the light nodes there (Main Light, All
+  Lights, Other Lights, Ambient Light, This Light's N·L) should read the same bent normal. An image
+  property taking the model's own normal map then lets one toon material serve every model. The
+  outline stays on the shape.
+- **Stopped unfinished on 2026-12-19, not merged or checked** (each on its own branch):
+  `fix/reflection-artefacts` (combs, dotted horizons and texel steps in Object Reflections; more
+  than 8 shiny objects no longer taking turns; the flaky test and the kept-pictures cache were not
+  done), `feature/hide-in-scene-view` (Hidden in Scene View: `scene.view.hide`, `.hidden`,
+  `.showAll`, an eye in each Hierarchy row; golden files and checks not finished) and
+  `fix/variant-double-click` (double-clicking a material variant selects its base; a WIP commit).
+- **Material variants:** a change to a variant's values has no undo step; the variant's Inspector
+  edits only values, its base graph needs Open Base.
+- **`scene.component.get`**: no command reads one component; agents use `scene.object.inspect`.
+- **Images in materials** ignore a model's glTF texture transform and second UV set.
+- **Game interfaces:** focus sync for interfaces standing in the world is untested; `aspectRatio`
+  cannot take the image's own proportions.
+- **Active switch:** Cutscene Players and Keyframe Animations of objects off when play starts do
+  not start when switched on later.
+- **Files changed on disk:** terrain height maps and plugin files saved with the scene, and
+  intermediate nested prefabs, are not checked.
+- **Script cost:** a field change, spawn or destroy every step still rebuilds the scripts' whole
+  view (needs a per-object component-change log); `raycast` tests every collider (needs a spatial
+  index); other play systems still walk every object each step.
+- **Baked light:** a scene naming its bake file from the wrong folder (baked before the
+  relative-path fix) is not found; it needs a rebake or a rename. Ambient Light is not darkened by
+  screen-space ambient occlusion.
+
 ## Later
 
 Large enough to need their own design before they are planned:

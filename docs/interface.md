@@ -335,7 +335,9 @@ field, as the player would. `play.ui.focus` (`{id, element}`) moves the focus as
 `play.ui.style` (`{id, element, property, value}`) and `play.ui.class` (`{id, element, class,
 change: add | remove | only}`) change an element as a script would, and `play.ui.state` says which
 element has the focus (`focused`) and each element's `classes` and own `style` as they are now.
-`asset.create` makes a layout (`interface`) or a style file (`interfaceStyle`).
+`play.ui.text`, `play.ui.value`, `play.ui.show`, `play.ui.add` and `play.ui.remove` change it as a
+script does (`docs/automation.md`). `asset.create` makes a layout (`interface`) or a style file
+(`interfaceStyle`).
 
 ## Not yet
 

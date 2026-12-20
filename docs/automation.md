@@ -20,7 +20,11 @@ required; without them the agent entry point refuses to start.
 - `--automation-read-root <DIR>`: a folder the agent may read. Repeat for more.
 - `--automation-write-root <DIR>`: a folder the agent may write and read. Repeat for more.
 
-Relative paths in commands start at the first write root. Paths are resolved before the check, so
+Relative paths that name the project's files (`scene.open`, `scene.saveAs`, `graph.open`,
+`graph.save`, `timeline.open`, `timeline.save`, the `merge.*` files, prefabs and assets) start at
+the open project's folder, or at the open scene's folder when it belongs to no project; other
+relative paths (a `scene.render` picture, an export folder), and every one while neither is open,
+start at the first write root. Either way they are checked as below. Paths are resolved before the check, so
 `..` and symbolic links cannot reach outside. A refused command fails with a message that names the
 path and the allowed folders, and nothing is written. While playing, `audio.playing` lists the sounds playing, and `audio.play` and `audio.stop` play
 or stop an object's Audio Source; agents' sessions play them silently, in time. `stream.areas` lists the
@@ -62,6 +66,18 @@ bayleaf-cli mcp --automation-read-root examples/demo --automation-write-root out
 The server speaks the Model Context Protocol over stdio (JSON-RPC 2.0, one message per line). Each
 command is one tool, named with `_` for `.` (`scene_object_create`). Commands that change nothing
 are marked read-only. A failed command returns a tool result with `isError: true` and the reason.
+
+`scene.component.set` (`{id, component, value, add?}`) sets a component the object has; with
+`add: true` it adds one the object lacks first, set to `value`, in the same undo step (a value that
+does not fit adds nothing). Without `add` a missing component is an error, so a set aimed at the
+wrong object does not quietly give it a component.
+
+A scene's path given with no project open (`--scene`, or `scene.open` before any project) may be
+relative to the folder the program runs in, as `bayleaf-cli batch steps.json --scene
+scenes/lab.bscene` from the project folder: the scene belongs to the nearest folder above it with a
+`.bproject` file either way, and the files it names (materials, lighting, baked light) are read
+from, and baked into, that project folder, as when the editor opens it. With a project open,
+relative paths start at the project folder, as above.
 
 Merging scenes and prefabs and mending their conflicts are commands too (`merge.files`,
 `merge.conflicts`, `merge.resolve`; `docs/version-control.md`), so an agent can finish a merge.
@@ -769,6 +785,13 @@ then says so in its `warnings`.
 `{"skyColor": [0.1, 0.1, 0.3], "ambient": 0.4, "sun": false}` sets those values until play stops, and
 `{}` only reads them; it returns `{lighting}` by the same names. The lighting asset does not change.
 
+`game.state` (`{prefix?}`) gives the values scripts keep in the game's state (`set_game_value`,
+`set_player_value`, `set_saved_value`): `{playing, game, players: [{object, name, values}], saved,
+savedFile, savedProblem, outcome}`; with `prefix`, only the values whose names start with it.
+Outside play mode only the saved values exist. While the game plays, `game.state.set` (`{name,
+value, player?, saved?}`, or `{values: {name: number}, ...}` for several at once, all or none) sets
+them as scripts do, so a test can start the game in the middle of an act.
+
 `play.message` (`{name, value?, id?}`) sends the scripts of object `id`, or of every object, a message
 while the game plays, as an Inspector button of a script does. A script's description may lay out its
 Inspector card (`inspector`, see `docs/script-abi.md`); `graph.property.set` takes a visual script
@@ -783,6 +806,15 @@ Prefabs open inside one another; `session.open_prefabs` lists them. `prefab.save
 innermost one to its file, and `prefab.close` (`{discard?}`) goes back a level, refusing unsaved
 changes unless `discard`; the copies underneath then follow the file, keeping their own changes.
 While a prefab is open, play mode, saving the scene and opening another scene or project wait.
+
+Object ids stay from session to session: the scene file holds every object's id, also those of the
+objects inside placed prefab copies, and an agent can keep them. When a scene opens, its copies
+update from their prefab files, and each object the file still has keeps its id: the one at the
+same place among the copy's objects (in hierarchy order) whose names' path from the copy's root
+(`Bulb`, `Shade/Cord`) is the same, or else the only one with that path. An object a prefab file
+gained since gets a new id, which the scene keeps once saved; one whose place and path both
+changed (renamed and moved in its prefab) gets a new one too. To find such an object again,
+`scene.object.find` (`{name, parent?}`) looks it up by name below the copy's root.
 
 A variant is a prefab made from another, its base (scene format 69). `prefab.variant.create`
 (`{base, path}`) writes a new `.bprefab` that names its `base` and keeps only its `changes`: changed
@@ -1186,6 +1218,13 @@ element, value | text}`) moves a slider or types into a text field, and `play.ui
 element}`) moves the focus, as the player would; the object's scripts hear it (`focused:<name>` for
 the focus). `play.ui.style` (`{id, element, property, value}`) and `play.ui.class` (`{id, element,
 class, change: add | remove | only}`) restyle an element as a script would.
+What a script does to an interface, an agent does too, and no message reaches the scripts:
+`play.ui.text` (`{id, element, text}`) and `play.ui.value` (`{id, element, value}`) set an element's
+text or value, `play.ui.show` (`{id, element?, visible}`) shows or hides an element or, without
+`element`, the whole interface, `play.ui.add` (`{id, name, what, into?}`) adds an element of a kind,
+or a layout file as a part, into a named element or the root, and `play.ui.remove` (`{id,
+element}`) takes one away. A name the interface does not have, a kind or file that cannot be made,
+and a name taken already are refused; stopping puts the interface back as its files say.
 An element whose `bind` is `text:<key>` shows that game text in the language the game plays in,
 and `text:<key>#<value name>` a counted text in the form the language uses for that game value's
 number (rounded; 0 while not set), with `{count}` filled; one that holds others bound to

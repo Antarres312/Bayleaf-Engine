@@ -9,6 +9,11 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
+# A script's own method named like one of `Script`'s may silently run the trait's instead
+# (`docs/script-abi.md`, "Names `Script` keeps"); clippy says so.
+[workspace.lints.clippy]
+same_name_method = "warn"
+
 [workspace.dependencies]
 bayleaf-script-sdk = { path = "../crates/script-sdk" }
 

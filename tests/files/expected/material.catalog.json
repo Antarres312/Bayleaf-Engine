@@ -329,6 +329,29 @@
       "unique": false
     },
     {
+      "category": "Lights",
+      "description": "The light from all around at this point that a matte surface facing the surface's normal gets, as the engine's own lighting gives it there: the sky's (or the image of the surroundings'), a Baked Light Area's where there is one, or the still shape's own light map; and how bright that is as one number. Times a colour, it is that colour in the shade, so a toon band in shadow darkens in a closed room.",
+      "inputs": [],
+      "kind": "ambientLight",
+      "label": "Ambient Light",
+      "outputs": [
+        {
+          "default": null,
+          "label": "Color",
+          "name": "color",
+          "type": "color"
+        },
+        {
+          "default": null,
+          "label": "Strength",
+          "name": "strength",
+          "type": "float"
+        }
+      ],
+      "settings": [],
+      "unique": false
+    },
+    {
       "category": "Inputs",
       "description": "From the point towards the camera.",
       "inputs": [],

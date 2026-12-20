@@ -361,7 +361,20 @@ impl World {
     fn follow_moves(&mut self, scene: &Scene) {
         for (id, body) in &mut self.bodies {
             let Some(placed) = &body.placed else { continue };
-            if scene.get::<Transform>(*id) == Some(placed) {
+            let now = scene.get::<Transform>(*id);
+            if now == Some(placed) {
+                continue;
+            }
+            // A character only turned or sized keeps its place and where it was coming from, so
+            // frames between steps stay smooth; its body turns.
+            if body.character.is_some()
+                && let Some(now) = now.filter(|now| now.position == placed.position)
+            {
+                body.placed = Some(now.clone());
+                if let (Some(world), Some(rb)) = (scene.world_matrix(*id), self.world.bodies.get_mut(body.handle)) {
+                    let turned = rp::Pose::new(rb.translation(), pose_of(world).0.rotation.angle());
+                    rb.set_position(turned, true);
+                }
                 continue;
             }
             body.placed = None;

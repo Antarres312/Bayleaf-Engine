@@ -336,11 +336,25 @@ impl World {
     }
 
     /// Puts each dynamic body and character whose object was moved since the last step (by a
-    /// script's Set Position, a command) where the object now is, keeping its velocity.
+    /// script's Set Position, a command) where the object now is, keeping its velocity. A
+    /// character only turned or sized (a script turning it every step, as a mouse look does) keeps
+    /// its place and where it was coming from, so frames between steps stay smooth; its body turns.
     fn follow_moves(&mut self, scene: &Scene) {
         for (id, body) in &mut self.bodies {
             let Some(placed) = &body.placed else { continue };
-            if scene.get::<Transform>(*id) == Some(placed) {
+            let now = scene.get::<Transform>(*id);
+            if now == Some(placed) {
+                continue;
+            }
+            if body.character.is_some()
+                && let Some(now) = now.filter(|now| now.position == placed.position)
+            {
+                body.placed = Some(now.clone());
+                if let (Some(world), Some(rb)) = (scene.world_matrix(*id), self.world.bodies.get_mut(body.handle)) {
+                    let turned = rp::Pose::from_parts(rb.translation(), pose_of(world).0.rotation);
+                    rb.set_position(turned, true);
+                    rb.set_next_kinematic_position(turned);
+                }
                 continue;
             }
             body.placed = None;
