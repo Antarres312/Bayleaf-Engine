@@ -350,7 +350,7 @@ fn the_each_light_part_reads_only_this_light_and_the_rest_only_its_sum() {
     assert!(problems.iter().any(|p| p.node == Some(light) && p.message.contains("Each Light Output")), "{problems:?}");
 
     // An image, or another Lights node, in the part run for each light: refused, naming it.
-    for kind in ["texture", "mainLight", "allLights", "ambientLight"] {
+    for kind in ["texture", "mainLight", "allLights", "ambientLight", "litSurface"] {
         let mut inside = g.clone();
         inside.links.retain(|l| l.to.node != each);
         let node = inside.add_node(&CATALOG, kind, [0.0, 0.0]).unwrap();
@@ -373,6 +373,41 @@ fn the_each_light_part_reads_only_this_light_and_the_rest_only_its_sum() {
     unread.links.retain(|l| l.to.node != out);
     let problems = compile(&unread).unwrap_err();
     assert!(problems.iter().any(|p| p.node == Some(each) && p.message.contains("Each Light Sum")), "{problems:?}");
+}
+
+/// A toon material that bands a normal-mapped surface: a normal map into the Custom Lighting
+/// Output's Normal, and Lit Surface's light cut into bands as its colour. The normal is bent in a
+/// function of its own, which the shader runs before the lights that read it.
+#[test]
+fn a_custom_lighting_normal_is_bent_before_the_lights_and_nothing_lit_leads_into_it() {
+    let mut g = Graph::empty(&CATALOG);
+    let out = g.add_node(&CATALOG, "customLighting", [0.0, 0.0]).unwrap();
+    let image = g.add_node(&CATALOG, "texture", [0.0, 0.0]).unwrap();
+    g.set_value(&CATALOG, image, "image", json!("bumps.png")).unwrap();
+    let map = g.add_node(&CATALOG, "normalMap", [0.0, 0.0]).unwrap();
+    link(&mut g, image, "color", map, "color");
+    link(&mut g, map, "normal", out, "normal");
+    let lit = g.add_node(&CATALOG, "litSurface", [0.0, 0.0]).unwrap();
+    let bands = g.add_node(&CATALOG, "posterize", [0.0, 0.0]).unwrap();
+    link(&mut g, lit, "strength", bands, "value");
+    link(&mut g, bands, "result", out, "color");
+    let compiled = compile(&g).unwrap_or_else(|p| panic!("{p:?}"));
+    let bent = compiled.surface.split("fn bl_surface_normal").nth(1).expect("the normal has its own function");
+    assert!(compiled.surface.contains("BENT_NORMAL: bool = true") && bent.contains("textureSample"), "{}", compiled.surface);
+    assert!(compiled.lights && compiled.in_2d().is_err(), "Lit Surface lights it in the 3D lights, which sprites do not take");
+    // Left flat, the shader keeps its own normal.
+    let mut flat = g.clone();
+    flat.links.retain(|l| l.to.node != out || l.to.pin != "normal");
+    assert!(compile(&flat).unwrap().surface.contains("BENT_NORMAL: bool = false"));
+
+    // What reads the lights cannot lead into the Normal, which the lights are worked out from.
+    for kind in ["allLights", "ambientLight", "litSurface"] {
+        let mut lit_normal = g.clone();
+        let node = lit_normal.add_node(&CATALOG, kind, [0.0, 0.0]).unwrap();
+        link(&mut lit_normal, node, "strength", map, "strength");
+        let problems = compile(&lit_normal).unwrap_err();
+        assert!(problems.iter().any(|p| p.node == Some(node) && p.message.contains("Normal")), "{kind}: {problems:?}");
+    }
 }
 
 #[test]

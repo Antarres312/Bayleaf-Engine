@@ -34,6 +34,7 @@ pub fn splat_material(layers: &[TerrainLayer]) -> CompiledMaterial {
         surface.push_str(include_str!("shaders/splat.wgsl"));
     }
     surface.push_str(crate::material::NO_EACH_LIGHT);
+    surface.push_str(crate::material::NO_BENT_NORMAL);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     surface.hash(&mut hasher);
     CompiledMaterial {

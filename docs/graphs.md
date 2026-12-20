@@ -113,7 +113,7 @@ and what both shaders compile against is in `crates/render/src/shaders/material.
 **Object Color** reads the sprite's colour times its image, **Texture Coordinates** run across the
 sprite, and the base colour takes the light of 2D lights as a plain sprite's colour does, with the
 emission added; metallic and roughness do nothing, and Custom Lighting Output shows its colour as
-it is. **Main Light**, **Other Lights**, **All Lights**, **Each Light Sum** and **Ambient Light** read 3D lights, which
+it is. **Main Light**, **Other Lights**, **All Lights**, **Each Light Sum**, **Ambient Light** and **Lit Surface** read 3D lights, which
 sprites do not take: a sprite whose material uses them is drawn without it, and the Inspector and
 `scene.render` say why.
 The **Image** node reads a PNG or JPEG file (relative to the project folder) by the surface's texture
@@ -187,7 +187,30 @@ Light is that colour as the engine's lighting shows it in the shade, so a shadow
 dark in a closed tunnel and bright under the open sky, where a fixed shadow colour is as bright in
 both. Ambient Light is the same for every light, so it cannot lead into an Each Light Output (the
 compiler says so on the node); add it to the Each Light Sum instead. It does not take the screen's
-ambient occlusion, which darkens only the engine's own lighting. Either output has an outline
+ambient occlusion, which darkens only the engine's own lighting.
+
+**Lit Surface** lights a surface as the engine does with a Material Output, from its **Base Color**,
+**Metallic**, **Roughness**, **Emission** and **Occlusion** (which darkens only the light from all
+around), to work on in a Custom Lighting Output: its **Color** (the light from all around, each
+light with its shadow, the reflections of the surroundings, and the emission added), the light it
+sends back evenly (**Diffuse**) and the light it mirrors (**Specular**) apart, and **Strength**: how
+bright the light reaching it is, as one number (what a white matte surface there would show), to
+cut into bands. Its Color alone, with a flat Normal, is the surface as the Material Output draws it
+(fog is the output's). It runs the engine's own lighting in the material (`bl_lit_surface` in
+`crates/render3d/src/shaders/mesh.wgsl`, the function the mesh shader's own lighting is), so it
+costs as much as that lighting again; it cannot lead into an Each Light Output. Sprites take 2D
+lights only: on them it gives its Base Color unlit.
+
+The Custom Lighting Output has a **Normal**, as the Material Output has: linked or set (a Normal
+Map node's), it turns the surface before anything else reads which way it faces, so **Main Light**,
+**Other Lights**, **All Lights**, **Ambient Light**, This Light's **N·L** in an Each Light Output,
+Lit Surface and the **Normal** node all follow its bumps, and a toon material bands a normal-mapped
+surface. The normal is one for the surface, at the output, rather than an input of Lit Surface:
+the light nodes and every Lit Surface then read the same bent normal, and a toon graph made of the
+light nodes alone can bend it too. The compiler makes what leads into it a function of its own,
+`bl_surface_normal(s)`, which the shader runs before the lights; so it reads the surface unbent and
+no light (a Lights node or Lit Surface there is refused, naming the node), and its images are the
+material's (the same slots). Shadows still test the shape's own normal. Either output has an outline
 option (Outline Width in world units, up to 1, and Outline Color), and Outline Around says what it
 goes round:
 

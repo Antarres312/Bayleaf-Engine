@@ -1296,7 +1296,8 @@ Asked for or left open while building the Escape Room game; not started.
   so a toon material can band a normal-mapped surface; the light nodes there (Main Light, All
   Lights, Other Lights, Ambient Light, This Light's N·L) should read the same bent normal. An image
   property taking the model's own normal map then lets one toon material serve every model. The
-  outline stays on the shape.
+  outline stays on the shape. (Done on `feature/standard-lit-node`: the Lit Surface node, and a
+  Normal on the Custom Lighting Output that every light node reads; `docs/graphs.md`.)
 - **Stopped unfinished on 2026-12-19, not merged or checked** (each on its own branch):
   `fix/reflection-artefacts` (combs, dotted horizons and texel steps in Object Reflections; more
   than 8 shiny objects no longer taking turns; the flaky test and the kept-pictures cache were not

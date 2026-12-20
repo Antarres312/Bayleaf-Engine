@@ -211,8 +211,12 @@ pub const CATALOG: Catalog = Catalog {
             kind: "customLighting",
             label: "Custom Lighting Output",
             category: "Output",
-            description: "The colour the surface shows, worked out by the graph itself (with the Lights nodes) instead of the engine's lighting.",
-            inputs: &[PinDef::with("color", "Color", Color, PinDefault::Color([0.8, 0.8, 0.8])), number("alpha", "Opacity", Float, 1.0)],
+            description: "The colour the surface shows, worked out by the graph itself (with the Lights nodes and Lit Surface) instead of the engine's lighting. Normal, when linked or set, turns the surface the way a normal map says, as the Material Output's does, before the rest of the graph reads it: the Lights nodes, This Light's N·L, Lit Surface and the Normal node all follow the bumps (what leads into Normal reads the surface unbent, and no light).",
+            inputs: &[
+                PinDef::with("color", "Color", Color, PinDefault::Color([0.8, 0.8, 0.8])),
+                number("alpha", "Opacity", Float, 1.0),
+                PinDef::with("normal", "Normal", Vec3, PinDefault::Vec3(FLAT_NORMAL)),
+            ],
             outputs: &[],
             settings: OUTLINE_SETTINGS,
             unique: true,
@@ -284,6 +288,24 @@ pub const CATALOG: Catalog = Catalog {
             &[],
             &[pin("color", "Color", Color), pin("strength", "Strength", Float)],
         ),
+        NodeDef {
+            kind: "litSurface",
+            label: "Lit Surface",
+            category: "Lights",
+            description: "The surface lit as the engine lights it with a Material Output (the light from all around, each light with its shadow, reflections of the surroundings), to work on in a Custom Lighting Output: the colour (with Emission added), the light it sends back evenly (Diffuse) and the light it mirrors (Specular) apart, and how bright the light reaching it is as one number (what a white matte surface there would show), to cut into bands. It faces the surface's normal, which the Custom Lighting Output's Normal bends. Meshes only: sprites get their colour unlit.",
+            inputs: &[
+                PinDef::with("baseColor", "Base Color", Color, PinDefault::Color([0.8, 0.8, 0.8])),
+                number("metallic", "Metallic", Float, 0.0),
+                number("roughness", "Roughness", Float, 0.5),
+                PinDef::with("emissive", "Emission", Color, PinDefault::Color([0.0, 0.0, 0.0])),
+                number("occlusion", "Occlusion", Float, 1.0),
+            ],
+            outputs: &[pin("color", "Color", Color), pin("diffuse", "Diffuse", Color), pin("specular", "Specular", Color), pin("strength", "Strength", Float)],
+            settings: &[],
+            unique: false,
+            search: &["standard", "lit", "shaded", "pbr", "physically based", "toon"],
+            ..NodeDef::BASE
+        },
         node("viewDirection", "View Direction", "Inputs", "From the point towards the camera.", &[], &[pin("direction", "Direction", Vec3)]),
         node(
             "screenPosition",
@@ -623,7 +645,7 @@ pub struct CompiledMaterial {
     pub animated: bool,
     /// An outline around the shape.
     pub outline: Option<Outline>,
-    /// Reads the 3D lights (Main Light, Other Lights, All Lights, Each Light Sum, Ambient Light),
+    /// Reads the 3D lights (Main Light, Other Lights, All Lights, Each Light Sum, Ambient Light, Lit Surface),
     /// which sprites do not take.
     pub lights: bool,
     /// The numbers and colours set in the graph, which the shader reads from `material_values`
@@ -801,7 +823,7 @@ impl CompiledMaterial {
     /// Whether the 2D path can draw this material on sprites, and why not.
     pub fn in_2d(&self) -> Result<(), String> {
         if self.lights {
-            return Err("its Main Light, Other Lights, All Lights, Each Light Sum or Ambient Light node reads the 3D lights, which sprites do not take (they take the light of Lights 2D)".to_owned());
+            return Err("its Main Light, Other Lights, All Lights, Each Light Sum, Ambient Light or Lit Surface node reads the 3D lights, which sprites do not take (they take the light of Lights 2D)".to_owned());
         }
         Ok(())
     }
@@ -823,6 +845,8 @@ struct Compiler<'g> {
     /// The sampler each texture slot is read through (of [`IMAGE_SAMPLERS`]): an image read two
     /// ways takes two slots, so each slot pairs with one sampler (as OpenGL counts them).
     modes: Vec<usize>,
+    /// The nodes whose shared line is written in the function being compiled: an image's sample,
+    /// a Lit Surface's lighting.
     sampled: std::collections::HashSet<u32>,
     done: HashMap<(u32, &'static str), Code>,
     animated: bool,
@@ -831,6 +855,8 @@ struct Compiler<'g> {
     uses_lights: bool,
     /// Reads Each Light Sum: the sum of what the Each Light Output gives for each light.
     reads_each_light: bool,
+    /// Has a Lit Surface node, which lights the surface itself in the 3D lights (sprites take none).
+    lit_surface: bool,
     /// The numbers and colours set in the graph, read from `material_values`.
     values: Vec<[f32; 4]>,
     /// Which part of the graph is being compiled: the surface, or what leads into the Each Light
@@ -849,6 +875,9 @@ enum Part {
     Surface,
     /// What leads into the Each Light Output: `bl_each_light`, run for each light in the light loop.
     EachLight,
+    /// What leads into the Custom Lighting Output's Normal: `bl_surface_normal`, run before the
+    /// lights are worked out, as they read the normal it gives.
+    Normal,
 }
 
 /// The per-light function of a material without an Each Light Output: it gives no light, and the
@@ -857,6 +886,16 @@ enum Part {
 pub const NO_EACH_LIGHT: &str = "const EACH_LIGHT: bool = false;
 fn bl_each_light(s: SurfaceIn, light: LightIn) -> vec3<f32> {
     return vec3<f32>(0.0);
+}
+";
+
+/// The bent normal of a surface whose normal nothing bends before the lights: the shader keeps
+/// its own. Every surface a mesh or sprite shader draws with ends with it (the compiled ones with a
+/// Custom Lighting Output's Normal write their own); a Material Output's Normal bends the normal in
+/// `surface`, for the engine's lighting only.
+pub const NO_BENT_NORMAL: &str = "const BENT_NORMAL: bool = false;
+fn bl_surface_normal(s: SurfaceIn) -> vec3<f32> {
+    return s.normal;
 }
 ";
 
@@ -882,6 +921,7 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
         animated: false,
         uses_lights: false,
         reads_each_light: false,
+        lit_surface: false,
         values: Vec::new(),
         part: Part::Surface,
         properties: Vec::new(),
@@ -925,13 +965,14 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
         return Err(problems);
     }
     let each_light = each_light(graph, &mut compiler)?;
+    let bent_normal = if custom { bent_normal(graph, output.id, &mut compiler)? } else { NO_BENT_NORMAL.to_owned() };
     if custom {
         let (color, alpha) = (fields[0].clone(), fields[1].clone());
         fields = vec!["vec3<f32>(0.0)".to_owned(), "0.0".to_owned(), "1.0".to_owned(), color, alpha];
     }
     // The surface's own normal, bent by the output's Normal when it is linked or set; and all the
-    // light from around.
-    let bent = !custom && (graph.link_into(output.id, "normal").is_some() || graph.value(output.id, "normal").is_some());
+    // light from around. A Custom Lighting Output's Normal bent it before the lights (`bl_surface_normal`).
+    let bent = !custom && bends(graph, output.id);
     let normal = if bent {
         match compiler.input(output.id, "normal").and_then(|value| convert(value, Ty::V).map_err(|m| problem(output.id, &m))) {
             Ok(mapped) => format!("bl_normal_map(s.normal, s.position, s.uv, normalize(({mapped}) + vec3<f32>(0.0, 0.0, 1e-6)))"),
@@ -970,6 +1011,7 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
     let _ = writeln!(surface, "    return Surface({});\n}}", fields.join(", "));
     let (outline_color, outline_width) = outline.map_or(([0.0; 3], 0.0), |o| (o.color, o.width));
     surface.push_str(&each_light);
+    surface.push_str(&bent_normal);
     let _ = writeln!(surface, "const USES_LIGHTS: bool = {};", compiler.uses_lights);
     let _ = writeln!(surface, "const CUSTOM_LIGHTING: bool = {custom};");
     let _ = writeln!(surface, "const OUTLINE: vec4<f32> = vec4<f32>({}, {});", vec_lit(outline_color), lit(outline_width));
@@ -980,7 +1022,7 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     surface.hash(&mut hasher);
     transparent.hash(&mut hasher);
-    let lights = compiler.uses_lights;
+    let lights = compiler.uses_lights || compiler.lit_surface;
     let values_key = values_key(&compiler.values);
     let roughness = (!custom && graph.link_into(output.id, "roughness").is_none())
         .then(|| graph.value(output.id, "roughness").map_or(Some(DEFAULT_ROUGHNESS), bayleaf_graph::as_f32))
@@ -998,6 +1040,40 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
         roughness,
         properties: compiler.properties,
     })
+}
+
+/// Whether an output's Normal is linked or set.
+fn bends(graph: &Graph, output: u32) -> bool {
+    graph.link_into(output, "normal").is_some() || graph.value(output, "normal").is_some()
+}
+
+/// The surface's normal as the Custom Lighting Output's Normal bends it, as `bl_surface_normal`, or
+/// [`NO_BENT_NORMAL`] when it is left flat. The shader works it out before the lights, which read
+/// it, so what leads into it reads the surface unbent and no light; its images and values are the
+/// surface's own (the same slots).
+fn bent_normal(graph: &Graph, output: u32, surface: &mut Compiler<'_>) -> Result<String, Vec<Problem>> {
+    if !bends(graph, output) {
+        return Ok(NO_BENT_NORMAL.to_owned());
+    }
+    // Its own function: the lines and the samples written in it are not the surface's.
+    let lines = std::mem::take(&mut surface.lines);
+    let done = std::mem::take(&mut surface.done);
+    let sampled = std::mem::take(&mut surface.sampled);
+    let uses_lights = surface.uses_lights;
+    surface.part = Part::Normal;
+    let mapped = surface.input_as(output, "normal", Ty::V);
+    surface.part = Part::Surface;
+    surface.uses_lights = uses_lights;
+    let own = std::mem::replace(&mut surface.lines, lines);
+    surface.done = done;
+    surface.sampled = sampled;
+    let mapped = mapped.map_err(|p| vec![p])?;
+    let mut code = String::from("const BENT_NORMAL: bool = true;\nfn bl_surface_normal(s: SurfaceIn) -> vec3<f32> {\n");
+    for line in &own {
+        let _ = writeln!(code, "    {line}");
+    }
+    let _ = writeln!(code, "    return bl_normal_map(s.normal, s.position, s.uv, normalize(({mapped}) + vec3<f32>(0.0, 0.0, 1e-6)));\n}}");
+    Ok(code)
 }
 
 /// The Material Output's Roughness when the graph leaves it as it starts.
@@ -1035,6 +1111,7 @@ fn each_light(graph: &Graph, surface: &mut Compiler<'_>) -> Result<String, Vec<P
         animated: false,
         uses_lights: false,
         reads_each_light: false,
+        lit_surface: false,
         values: std::mem::take(&mut surface.values),
         part: Part::EachLight,
         properties: std::mem::take(&mut surface.properties),
@@ -1073,6 +1150,12 @@ fn refused_in(part: Part, kind: &str, label: &str) -> Option<String> {
         (Part::EachLight, "eachLightSum") => {
             Some("Each Light Sum cannot lead into the Each Light Output: it adds up what that output gives".to_owned())
         }
+        (Part::EachLight, "litSurface") => {
+            Some("Lit Surface cannot lead into the Each Light Output, which runs once for each light: it lights the surface with all of them; use it in the rest of the graph".to_owned())
+        }
+        (Part::Normal, "mainLight" | "otherLights" | "allLights" | "ambientLight" | "eachLightSum" | "litSurface" | "thisLight") => Some(format!(
+            "{label} cannot lead into the Custom Lighting Output's Normal: the lights are worked out from the normal it gives, after it"
+        )),
         _ => None,
     }
 }
@@ -1442,6 +1525,27 @@ impl Compiler<'_> {
             "ambientLight" => {
                 self.uses_lights = true;
                 if pin == "strength" { ("dot(s.ambient, vec3<f32>(0.2126, 0.7152, 0.0722))".to_owned(), Ty::F) } else { ("s.ambient".to_owned(), Ty::V) }
+            }
+            "litSurface" => {
+                self.lit_surface = true;
+                let lit = name("lit");
+                // Its lighting is worked out once, whichever of its outputs are read.
+                if self.sampled.insert(node) {
+                    let base = self.input_as(node, "baseColor", Ty::V)?;
+                    let metallic = self.input_as(node, "metallic", Ty::F)?;
+                    let roughness = self.input_as(node, "roughness", Ty::F)?;
+                    let occlusion = self.input_as(node, "occlusion", Ty::F)?;
+                    self.lines.push(format!("let {lit} = bl_lit_surface(s, {base}, {metallic}, {roughness}, {occlusion});"));
+                }
+                match pin {
+                    "color" => {
+                        let emissive = self.input_as(node, "emissive", Ty::V)?;
+                        (format!("({lit}.color + max({emissive}, vec3<f32>(0.0)))"), Ty::V)
+                    }
+                    "diffuse" => (format!("{lit}.diffuse"), Ty::V),
+                    "specular" => (format!("{lit}.specular"), Ty::V),
+                    _ => (format!("dot({lit}.light, vec3<f32>(0.2126, 0.7152, 0.0722))"), Ty::F),
+                }
             }
             "thisLight" => match pin {
                 "nDotL" => ("light.n_dot_l".to_owned(), Ty::F),

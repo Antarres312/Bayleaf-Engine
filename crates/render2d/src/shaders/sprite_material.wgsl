@@ -15,6 +15,13 @@
 
 // @material
 
+// A Lit Surface node: sprites do not take the 3D lights (a material that reads them is left off
+// sprites), so its colour as it is, under a light of 1.
+fn bl_lit_surface(s: SurfaceIn, base: vec3<f32>, metallic: f32, roughness: f32, occlusion: f32) -> LitSurface {
+    let color = max(base, vec3<f32>(0.0));
+    return LitSurface(color, color, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 // @surface
 
 fn material_shade(in: VertexOut, lit: bool) -> vec4<f32> {
@@ -27,7 +34,12 @@ fn material_shade(in: VertexOut, lit: bool) -> vec4<f32> {
     let clip = globals.view_proj * vec4<f32>(in.world_pos, 1.0);
     let screen = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
     let none = vec3<f32>(0.0);
-    let s = surface(SurfaceIn(in.world_pos, normal, view, in.color * texel, vec4<f32>(0.0, 1.0, 0.0, 1.0), globals.camera_pos.w, in.across, in.across, vec4<f32>(0.0), vec4<f32>(0.0), normal, none, 1.0, none, none, none, none, screen, in.local, in.object, in.rotation, in.scale));
+    var input = SurfaceIn(in.world_pos, normal, view, in.color * texel, vec4<f32>(0.0, 1.0, 0.0, 1.0), globals.camera_pos.w, in.across, in.across, vec4<f32>(0.0), vec4<f32>(0.0), normal, none, 1.0, none, none, none, none, screen, in.local, in.object, in.rotation, in.scale);
+    // Custom Lighting Output's Normal turns the sprite before the graph reads its normal.
+    if (BENT_NORMAL) {
+        input.normal = bl_surface_normal(input);
+    }
+    let s = surface(input);
     var color = max(s.base, vec3<f32>(0.0));
     // The way the material turns the pixel (its Normal), with z out of the sprite's side the
     // lights stand on: a flat one takes the light a plain sprite takes.

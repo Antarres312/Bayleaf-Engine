@@ -75,6 +75,18 @@ struct LightIn {
     main: f32,
 };
 
+// What a material's Lit Surface node gives: the surface lit the engine's own way (without the
+// light it gives off), the light it sends back evenly (matte) and the light it mirrors, and the
+// light reaching it, as a white matte surface there would show it. The shader that draws a
+// surface works it out (`bl_lit_surface`): meshes in the 3D lights; sprites, which take 2D lights
+// only, are given their colour unlit.
+struct LitSurface {
+    color: vec3<f32>,
+    diffuse: vec3<f32>,
+    specular: vec3<f32>,
+    light: vec3<f32>,
+};
+
 // Bends normal n by a tangent-space normal map value. The tangent frame comes from how position
 // and texture coordinates change across the screen, so models and sprites need no stored tangents
 // (the cotangent frame of Schüler 2013, "Normal Mapping Without Precomputed Tangents"). Texture v

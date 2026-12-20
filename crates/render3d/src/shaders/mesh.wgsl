@@ -299,6 +299,135 @@ fn light_around(world_pos: vec3<f32>, n: vec3<f32>, sides: u32, uv2: vec2<f32>, 
     return Around(ambient, baked.w);
 }
 
+// A surface lit the engine's own way (physically based: matte light, mirrored light rougher or
+// sharper by roughness, metal colouring its reflections): the light from all around and each
+// light's, worked out for a point at `world_pos` facing `n` (shadows test `geometric`), seen from
+// `v`. `lights` is how many lights take part (the first ones, then `cluster`'s). What shade() draws,
+// and what a material's Lit Surface node gives.
+struct Standard {
+    // All of it but the light given off.
+    color: vec3<f32>,
+    // What it sends back evenly (matte), from around and from the lights.
+    diffuse: vec3<f32>,
+    // What it mirrors: the surroundings and the lights' highlights.
+    specular: vec3<f32>,
+    // The light reaching it, from around (past occlusion) and from the lights (each as much as the
+    // surface faces it, past its shadow): what a white matte surface there would show.
+    light: vec3<f32>,
+    // For ambient occlusion and screen reflections, as Shaded has them.
+    darkened: vec3<f32>,
+    weight: vec3<f32>,
+    screen_weight: vec3<f32>,
+    env: vec3<f32>,
+    met: f32,
+};
+
+fn bl_standard(world_pos: vec3<f32>, n: vec3<f32>, geometric: vec3<f32>, v: vec3<f32>, base: vec3<f32>, metallic: f32, roughness: f32, occlusion_in: f32, sides: u32, uv2: vec2<f32>, look: u32, cluster: u32, lights: u32, unlit_view: bool, lighting_only: bool) -> Standard {
+    let f0 = mix(vec3<f32>(0.04), base, metallic);
+    let n_dot_v = max(dot(n, v), 1e-4);
+    let r = roughness + 1.0;
+    let k = r * r / 8.0;
+
+    // The light from all around, for the diffuse part.
+    let around_light = light_around(world_pos, n, sides, uv2, unlit_view);
+    let ambient = around_light.ambient;
+    // Reflections: what lies in the mirror direction. A smooth surface sees the sky as drawn; a
+    // rough one sees it blurred, which the hemisphere light stands in for. Rough surfaces also
+    // brighten less at grazing angles (Fresnel with the roughness taken into account).
+    let mirror = reflect(-v, n);
+    let blurred = select(mix(globals.ambient_ground.rgb, globals.ambient.rgb, mirror.y * 0.5 + 0.5), vec3<f32>(1.0), unlit_view);
+    var sharp = blurred;
+    if (globals.sky_horizon.w > 0.5) {
+        sharp = bl_sky(mirror);
+    }
+    var env = mix(sharp, blurred, roughness);
+    // An image of the surroundings lights the point from all around, and rougher surfaces reflect
+    // its more blurred copies.
+    if (globals.sky_view.x > 0.5) {
+        env = bl_sky_image(mirror, roughness * globals.sky_view.w);
+    }
+    // Inside a Baked Light Area, the light baked from all around (the sky past what hides it, and
+    // light bounced off shapes) in place of the even light; rough surfaces reflect it too.
+    if (around_light.baked > 0.0) {
+        env = mix(env, bl_baked(world_pos, mirror).rgb, around_light.baked * roughness);
+    }
+    // A shiny object with pictures of its own (Object Reflections): what they show along the ray,
+    // at its true place. Else inside a Reflection Volume, what it drew around it: the shapes
+    // nearby, not only the sky.
+    let own = bl_object_reflected(look, world_pos, mirror, roughness, env);
+    var met = SKY_DISTANCE;
+    if (own.w > 0.0) {
+        env = own.rgb;
+        met = own.w - 1.0;
+    } else {
+        let volumes = bl_reflected(world_pos, mirror, roughness);
+        if (volumes.w > 0.0) {
+            env = volumes.rgb + env * (1.0 - volumes.w);
+        }
+    }
+    // A Flat Mirror's shape: what its mirrored camera saw, in place of all that. Screen reflections
+    // leave it alone (its weight for them is none).
+    let mirrored = select(vec4<f32>(0.0), bl_mirrored((look >> 8u) & 3u, world_pos, n, roughness), !lighting_only);
+    env = mix(env, mirrored.rgb, mirrored.w);
+    let grazing = max(vec3<f32>(1.0 - roughness), f0) - f0;
+    let ambient_f = f0 + grazing * pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 5.0);
+    // Occlusion darkens only the light from all around.
+    let occlusion = clamp(occlusion_in, 0.0, 1.0);
+    let diffuse_around = ambient * (vec3<f32>(1.0) - ambient_f) * (1.0 - metallic) * base * occlusion;
+    let reflected_around = env * ambient_f * occlusion;
+    var color = diffuse_around + reflected_around;
+    // Apart, for Lit Surface: what it sends back evenly, what it mirrors, and the light reaching it.
+    var diffuse_sum = diffuse_around;
+    var specular_sum = reflected_around;
+    var reaching = ambient * occlusion;
+    // What ambient occlusion may darken: the diffuse light from around, and the reflection only as
+    // much as the surface is rough, so a mirror's reflection stays sharp and clean.
+    let darkened = diffuse_around + reflected_around * (roughness * roughness);
+    let weight = select(ambient_f * occlusion, vec3<f32>(0.0), lighting_only);
+    // What screen reflections may replace: none of a Flat Mirror's.
+    let screen_weight = weight * (1.0 - mirrored.w);
+    let count = min(u32(globals.ambient.w), MAX_LIGHTS);
+    for (var index = 0u; index < lights; index = index + 1u) {
+        // The first lights light every point; then those of the point's cluster.
+        var light: Light;
+        var reach: LightReach;
+        if (index < count) {
+            light = globals.lights[index];
+            reach = light_reach(index, world_pos, geometric);
+        } else {
+            light = bl_cluster_light(cluster, index - count);
+            reach = reach_of(light, -1, world_pos, geometric);
+        }
+        let l = reach.dir;
+        let falloff = reach.falloff;
+        let h = normalize(v + l);
+        let n_dot_l = max(dot(n, l), 0.0);
+        let n_dot_h = max(dot(n, h), 0.0);
+        let f = fresnel_schlick(max(dot(h, v), 0.0), f0);
+        let g = geometry_schlick_ggx(n_dot_v, k) * geometry_schlick_ggx(n_dot_l, k);
+        let specular = distribution_ggx(n_dot_h, roughness) * g * f / (4.0 * n_dot_v * n_dot_l + 1e-4);
+        let diffuse = (vec3<f32>(1.0) - f) * (1.0 - metallic) * base / PI;
+        color = color + (diffuse + specular) * light.radiance.rgb * n_dot_l * falloff;
+        diffuse_sum = diffuse_sum + diffuse * light.radiance.rgb * n_dot_l * falloff;
+        specular_sum = specular_sum + specular * light.radiance.rgb * n_dot_l * falloff;
+        reaching = reaching + light.radiance.rgb * n_dot_l * falloff / PI;
+    }
+    return Standard(color, diffuse_sum, specular_sum, reaching, darkened, weight, screen_weight, env, met);
+}
+
+// A material's Lit Surface node: the surface lit as the engine lights it, facing the surface's
+// normal (Custom Lighting Output's Normal bends it), in the lights of the point and its cluster.
+fn bl_lit_surface(s: SurfaceIn, base: vec3<f32>, metallic: f32, roughness: f32, occlusion: f32) -> LitSurface {
+    let mode = globals.view_mode.x;
+    let unlit_view = mode > 0.5 && mode < 1.5;
+    let cluster = bl_cluster(s.position, s.screen);
+    let count = min(u32(globals.ambient.w), MAX_LIGHTS);
+    let lights = select(count + bl_cluster_count(cluster), 0u, unlit_view);
+    let n = normalize(s.normal);
+    let lit = bl_standard(s.position, n, n, s.view, max(base, vec3<f32>(0.0)), clamp(metallic, 0.0, 1.0), clamp(roughness, 0.045, 1.0), occlusion, u32(s.look.w + 0.5), s.uv2, u32(s.look.x), cluster, lights, unlit_view, false);
+    return LitSurface(lit.color, lit.diffuse, lit.specular, lit.light);
+}
+
 // @surface
 
 // A pixel of a shape: its colour, and for screen reflections (see bayleaf_render's ssr.wgsl) what
@@ -379,6 +508,12 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
     // What the material reads of the pixel; its Each Light Output's function reads it too, before
     // the lights are filled in.
     var input = SurfaceIn(in.world_pos, n, v, in.color, in.params, globals.camera_pos.w, in.uv, in.uv2, in.glow, in.look, light_dir, light_color, light_shadow, other_light, all_light, each_light, vec3<f32>(0.0), screen, in.local, in.object, in.rotation, in.scale);
+    // A material's own lighting with a Normal (Custom Lighting Output's): the surface faces the
+    // way it bends it before anything reads the normal, so its light nodes and its Normal node,
+    // and the light it shades with, follow the bumps. Shadows still test the shape's own normal.
+    if (BENT_NORMAL) {
+        input.normal = bl_surface_normal(input);
+    }
     if (USES_LIGHTS) {
         // The first lights light every point; then those of the point's cluster. Only the first
         // cast shadows.
@@ -392,7 +527,7 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
                 light = bl_cluster_light(cluster, index - count);
                 reach = reach_of(light, -1, in.world_pos, n);
             }
-            let n_dot_l = dot(n, reach.dir);
+            let n_dot_l = dot(input.normal, reach.dir);
             let given = light.radiance.rgb * max(n_dot_l, 0.0) * reach.falloff;
             all_light = all_light + given;
             let main = index == 0u && count > 0u;
@@ -415,7 +550,7 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
         input.each_light = each_light;
         // The light from all around, as the engine's own lighting takes it (Ambient Light).
         let unlit = globals.view_mode.x > 0.5 && globals.view_mode.x < 1.5;
-        input.ambient = light_around(in.world_pos, n, sides, in.uv2, unlit).ambient;
+        input.ambient = light_around(in.world_pos, input.normal, sides, in.uv2, unlit).ambient;
     }
     // The surface is worked out before any branch that returns, so its images can pick their
     // smaller copies from how fast the texture coordinates change across the screen.
@@ -484,88 +619,14 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
     let base = select(max(s.base, vec3<f32>(0.0)), vec3<f32>(LIGHTING_GREY), lighting_only);
     let metallic = select(clamp(s.metallic, 0.0, 1.0), 0.0, lighting_only);
     let roughness = clamp(s.roughness, 0.045, 1.0);
-    let f0 = mix(vec3<f32>(0.04), base, metallic);
-    let n_dot_v = max(dot(n, v), 1e-4);
-    let r = roughness + 1.0;
-    let k = r * r / 8.0;
-
-    // The light from all around, for the diffuse part.
-    let around_light = light_around(in.world_pos, n, sides, in.uv2, unlit_view);
-    let ambient = around_light.ambient;
-    // Reflections: what lies in the mirror direction. A smooth surface sees the sky as drawn; a
-    // rough one sees it blurred, which the hemisphere light stands in for. Rough surfaces also
-    // brighten less at grazing angles (Fresnel with the roughness taken into account).
-    let mirror = reflect(-v, n);
-    let blurred = select(mix(globals.ambient_ground.rgb, globals.ambient.rgb, mirror.y * 0.5 + 0.5), vec3<f32>(1.0), unlit_view);
-    var sharp = blurred;
-    if (globals.sky_horizon.w > 0.5) {
-        sharp = bl_sky(mirror);
-    }
-    var env = mix(sharp, blurred, roughness);
-    // An image of the surroundings lights the point from all around, and rougher surfaces reflect
-    // its more blurred copies.
-    if (globals.sky_view.x > 0.5) {
-        env = bl_sky_image(mirror, roughness * globals.sky_view.w);
-    }
-    // Inside a Baked Light Area, the light baked from all around (the sky past what hides it, and
-    // light bounced off shapes) in place of the even light; rough surfaces reflect it too.
-    if (around_light.baked > 0.0) {
-        env = mix(env, bl_baked(in.world_pos, mirror).rgb, around_light.baked * roughness);
-    }
-    // A shiny object with pictures of its own (Object Reflections): what they show along the ray,
-    // at its true place. Else inside a Reflection Volume, what it drew around it: the shapes
-    // nearby, not only the sky.
-    let own = bl_object_reflected(u32(in.look.x), in.world_pos, mirror, roughness, env);
-    var met = SKY_DISTANCE;
-    if (own.w > 0.0) {
-        env = own.rgb;
-        met = own.w - 1.0;
-    } else {
-        let volumes = bl_reflected(in.world_pos, mirror, roughness);
-        if (volumes.w > 0.0) {
-            env = volumes.rgb + env * (1.0 - volumes.w);
-        }
-    }
-    // A Flat Mirror's shape: what its mirrored camera saw, in place of all that. Screen reflections
-    // leave it alone (its weight for them is none).
-    let mirrored = select(vec4<f32>(0.0), bl_mirrored((u32(in.look.x) >> 8u) & 3u, in.world_pos, n, roughness), !lighting_only);
-    env = mix(env, mirrored.rgb, mirrored.w);
-    let grazing = max(vec3<f32>(1.0 - roughness), f0) - f0;
-    let ambient_f = f0 + grazing * pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 5.0);
-    // Occlusion darkens only the light from all around.
-    let occlusion = clamp(s.occlusion, 0.0, 1.0);
-    let diffuse_around = ambient * (vec3<f32>(1.0) - ambient_f) * (1.0 - metallic) * base * occlusion;
-    let reflected_around = env * ambient_f * occlusion;
-    var color = diffuse_around + reflected_around;
-    // What ambient occlusion may darken: the diffuse light from around, and the reflection only as
-    // much as the surface is rough, so a mirror's reflection stays sharp and clean.
-    let darkened = diffuse_around + reflected_around * (roughness * roughness);
-    let weight = select(ambient_f * occlusion, vec3<f32>(0.0), lighting_only);
-    // What screen reflections may replace: none of a Flat Mirror's.
-    let screen_weight = weight * (1.0 - mirrored.w);
     let lights = select(count + extra, 0u, unlit_view || !lit);
-    for (var index = 0u; index < lights; index = index + 1u) {
-        // The first lights light every point; then those of the point's cluster.
-        var light: Light;
-        var reach: LightReach;
-        if (index < count) {
-            light = globals.lights[index];
-            reach = light_reach(index, in.world_pos, geometric);
-        } else {
-            light = bl_cluster_light(cluster, index - count);
-            reach = reach_of(light, -1, in.world_pos, geometric);
-        }
-        let l = reach.dir;
-        let falloff = reach.falloff;
-        let h = normalize(v + l);
-        let n_dot_l = max(dot(n, l), 0.0);
-        let n_dot_h = max(dot(n, h), 0.0);
-        let f = fresnel_schlick(max(dot(h, v), 0.0), f0);
-        let g = geometry_schlick_ggx(n_dot_v, k) * geometry_schlick_ggx(n_dot_l, k);
-        let specular = distribution_ggx(n_dot_h, roughness) * g * f / (4.0 * n_dot_v * n_dot_l + 1e-4);
-        let diffuse = (vec3<f32>(1.0) - f) * (1.0 - metallic) * base / PI;
-        color = color + (diffuse + specular) * light.radiance.rgb * n_dot_l * falloff;
-    }
+    let lit_by = bl_standard(in.world_pos, n, geometric, v, base, metallic, roughness, s.occlusion, sides, in.uv2, u32(in.look.x), cluster, lights, unlit_view, lighting_only);
+    var color = lit_by.color;
+    let darkened = lit_by.darkened;
+    let weight = lit_by.weight;
+    let screen_weight = lit_by.screen_weight;
+    let env = lit_by.env;
+    let met = lit_by.met;
 
     if (lighting_only) {
         return Shaded(vec4<f32>(color, alpha), vec3<f32>(0.0), weight, n, roughness, share_of(darkened, color), met);
