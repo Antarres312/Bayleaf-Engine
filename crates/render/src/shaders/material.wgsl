@@ -87,6 +87,23 @@ struct LitSurface {
     light: vec3<f32>,
 };
 
+// The texture coordinates texture slot `slot` of a material reads a model's own map at (an image
+// property that takes it from the model, its coordinates left as they are): two bits a slot of
+// `look.x` (see bayleaf_render's `Look::model_uvs`) say which set the map reads (the second when
+// the high bit is set) and whether the model's texture transform moves it (the low bit). The
+// transform's offset and scale are then in `glow` (xy, zw) and its turn in `look.y`. Without a
+// model map, its own coordinates: the first set as it is.
+fn bl_model_uv(s: SurfaceIn, slot: u32) -> vec2<f32> {
+    let state = (u32(s.look.x) >> (slot * 2u)) & 3u;
+    let uv = select(s.uv, s.uv2, state >= 2u);
+    if ((state & 1u) == 0u) {
+        return uv;
+    }
+    let c = cos(s.look.y);
+    let n = sin(s.look.y);
+    return mat2x2<f32>(c, n, -n, c) * (uv * s.glow.zw) + s.glow.xy;
+}
+
 // Bends normal n by a tangent-space normal map value. The tangent frame comes from how position
 // and texture coordinates change across the screen, so models and sprites need no stored tangents
 // (the cotangent frame of Schüler 2013, "Normal Mapping Without Precomputed Tangents"). Texture v

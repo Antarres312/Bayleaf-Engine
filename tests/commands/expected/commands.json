@@ -2206,7 +2206,7 @@
     "label": "Material Graph from Model",
     "menu": "",
     "shortcut": "",
-    "params": "{id, part?}: the own material of the model the object's mesh draws (of part `part`, counted from 0; the first when left out) becomes a material graph beside the model, which the mesh then uses; the material's images are written beside it as PNG files. Returns {material, images, leftOut}: leftOut names what the graph cannot do yet (a normal map, occlusion, cutting out by alpha, hidden back faces, unlit, second texture coordinates)",
+    "params": "{id, part?}: the own material of the model the object's mesh draws (of part `part`, counted from 0; the first when left out) becomes a material graph beside the model, which the mesh then uses; the material's images are written beside it as PNG files. Returns {material, images, leftOut}: leftOut names what the graph cannot do yet (a normal map, occlusion, cutting out by alpha, hidden back faces, unlit); its images read the texture coordinates the model gives them (the first set or the second, moved by its texture transform)",
     "prompt": "none",
     "enabled": true
   },

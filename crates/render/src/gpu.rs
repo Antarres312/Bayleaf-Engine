@@ -228,7 +228,10 @@ impl InstanceRaw {
                 // Its place plus 1 among the Object Reflections rides above the mirror's two bits:
                 // 1024 for the first.
                 let own = object_slot.map_or(0.0, |slot| 1024.0 * f32::from(slot));
-                (look.emissive.extend(look.occlusion).to_array(), [f32::from(look.second_uvs) + mirror + own, look.uv_rotation, alpha, sides + light_map])
+                // A material graph showing a model's maps moves their coordinates itself: its
+                // glow carries the model's texture transform's offset and scale (bl_model_uv).
+                let glow = if look.model_uvs != 0 { item.uv_rect } else { look.emissive.extend(look.occlusion).to_array() };
+                (glow, [f32::from(look.second_uvs) + f32::from(look.model_uvs) + mirror + own, look.uv_rotation, alpha, sides + light_map])
             }
         };
         Self {

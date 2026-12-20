@@ -1049,7 +1049,7 @@
     },
     {
       "category": "Inputs",
-      "description": "Where on the shape's surface the pixel is: 0 to 1 across each face, as a vector (u, v, 0).",
+      "description": "Where on the shape's surface the pixel is: 0 to 1 across each face, as a vector (u, v, 0). Set chooses the model's first set of texture coordinates or its second (the first again on a model without one; a shape reading the second is not lit by a light map, which takes it).",
       "inputs": [],
       "kind": "uv",
       "label": "Texture Coordinates",
@@ -1061,7 +1061,18 @@
           "type": "vec3"
         }
       ],
-      "settings": [],
+      "settings": [
+        {
+          "kind": {
+            "choice": [
+              "First",
+              "Second"
+            ]
+          },
+          "label": "Set",
+          "name": "set"
+        }
+      ],
       "unique": false
     },
     {

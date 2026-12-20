@@ -561,6 +561,13 @@ pub struct Look {
     /// A bit for each texture slot that reads the second set of texture coordinates, and bit 5
     /// when `uv_rect` and `uv_rotation` move the second set instead of the first.
     pub second_uvs: u8,
+    /// For a material graph whose image properties take the model's maps: two bits for each of
+    /// its texture slots (slot 0 the lowest) saying how a map shown there reads the model's texture
+    /// coordinates, as the model's own material would: the high bit for the second set, the low
+    /// bit when `uv_rect` and `uv_rotation` (the model's texture transform) move it. 0 for its own
+    /// coordinates, the first set as it is. The material moves them itself (`bl_model_uv` in
+    /// material.wgsl), so its other images read them unmoved.
+    pub model_uvs: u8,
     /// Radians the texture coordinates turn (counter-clockwise) after `uv_rect`'s scale.
     pub uv_rotation: f32,
     /// How far the wind sways it: its points move about this share of their height above its
@@ -582,6 +589,7 @@ impl Look {
         alpha: None,
         double_sided: true,
         second_uvs: 0,
+        model_uvs: 0,
         uv_rotation: 0.0,
         wind: 0.0,
         light_map: None,
@@ -1614,17 +1622,27 @@ fn push_model_parts(
     items: &mut Vec<DrawItem>,
     mut item: DrawItem,
     model: &Arc<bayleaf_assets::MeshData>,
-    mut images: impl FnMut(Option<&bayleaf_assets::ModelMaterial>) -> Vec<Option<Arc<Image>>>,
+    mut images: impl FnMut(Option<&bayleaf_assets::ModelMaterial>) -> (Vec<Option<Arc<Image>>>, u8),
 ) {
+    // Each part's maps read the texture coordinates its own material gives them.
+    let mut with = |piece: &mut DrawItem, own: Option<&bayleaf_assets::ModelMaterial>| {
+        let (textures, model_uvs) = images(own);
+        piece.textures = textures;
+        piece.look.model_uvs = model_uvs;
+        if let Some(t) = own.and_then(|own| own.uv_transform).filter(|_| model_uvs & 0b0101_0101 != 0) {
+            piece.uv_rect = [t.offset[0], t.offset[1], t.scale[0], t.scale[1]];
+            piece.look.uv_rotation = t.rotation;
+        }
+    };
     if model.parts.len() > 1 {
         for part in &model.parts {
             let mut piece = item.clone();
             piece.part = Some((part.first, part.count));
-            piece.textures = images(part.material.as_ref());
+            with(&mut piece, part.material.as_ref());
             items.push(piece);
         }
     } else {
-        item.textures = images(model.material.as_ref());
+        with(&mut item, model.material.as_ref());
         items.push(item);
     }
 }
@@ -1672,6 +1690,39 @@ pub fn material_images_from(
         }
     }
     images
+}
+
+/// How `material`'s texture slots read the texture coordinates of the model's own material `own`
+/// where they show its maps ([`Look::model_uvs`]): the set each map reads and whether the model's
+/// texture transform moves it, as the model's own material reads them. A slot showing the
+/// object's own image, the variant's or the default keeps its own coordinates.
+pub fn model_uvs(material: &CompiledMaterial, values: &crate::material::PropertyValues, own: Option<&bayleaf_assets::ModelMaterial>) -> u8 {
+    let Some(own) = own else { return 0 };
+    let mut bits = 0u8;
+    for property in material.properties.iter().filter(|p| p.ty == bayleaf_graph::VariableType::Image && !p.chosen) {
+        let Some(map) = property.from_model else { continue };
+        if values.get(&property.name).is_some_and(|v| property.ty.fits(v)) || model_map(own, map).is_none() {
+            continue;
+        }
+        let second = (own.second_uvs >> map_slot(map)) & 1 == 1;
+        let moved = own.uv_transform.is_some_and(|t| (t.set == 1) == second);
+        let state = u8::from(second) << 1 | u8::from(moved);
+        for slot in property.textures.iter().filter(|slot| **slot < crate::material::MAX_TEXTURES) {
+            bits |= state << (slot * 2);
+        }
+    }
+    bits
+}
+
+/// The place of a map among a model material's images ([`bayleaf_assets::ModelMaterial::IMAGE_ORDER`]).
+fn map_slot(map: bayleaf_graph::ModelMap) -> u8 {
+    use bayleaf_graph::ModelMap;
+    match map {
+        ModelMap::BaseColor => 0,
+        ModelMap::MetallicRoughness => 1,
+        ModelMap::Normal => 2,
+        ModelMap::Emission => 4,
+    }
 }
 
 /// The map of kind `map` a model's own material has.
@@ -1724,7 +1775,7 @@ fn push_mesh_parts(items: &mut Vec<DrawItem>, item: DrawItem, mesh: &Mesh, asset
     let (material, model) = (item.material.clone(), item.mesh.clone());
     match (&material, &model) {
         (Some(m), Some(made)) if m.from_model() => {
-            push_model_parts(items, item, made, |own| material_images(m, &mesh.material_values, Some(own), assets));
+            push_model_parts(items, item, made, |own| (material_images(m, &mesh.material_values, Some(own), assets), model_uvs(m, &mesh.material_values, own)));
         }
         _ => push_parts(items, item, model.as_ref()),
     }
@@ -2045,6 +2096,7 @@ fn apply_model_material(item: &mut DrawItem, own: &bayleaf_assets::ModelMaterial
         alpha: Some(own.alpha),
         double_sided: own.double_sided,
         second_uvs,
+        model_uvs: 0,
         uv_rotation: own.uv_transform.map_or(0.0, |t| t.rotation),
         wind: 0.0,
         light_map: None,

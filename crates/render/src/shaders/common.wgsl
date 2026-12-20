@@ -492,6 +492,56 @@ fn bl_object_gap(layer: i32, start: vec3<f32>, dir: vec3<f32>, reach: f32, s: f3
     return far - shown;
 }
 
+// What a ray from `start` along `dir` that went behind an outline and met nothing past it shows,
+// `seen` being the surface the pictures show just in front of that outline (in the direction of
+// `at`, a point of the ray `step` back from where it went behind). The middle cannot see where the
+// ray meets that surface behind the outline, so it is guessed: the surface taken as flat through
+// what the pictures show there and at two points beside it (one further back along the ray, one
+// across it), the ray met with that plane, and the colour there carried on from the three as it
+// changes across them. Where the three are not one surface, or the ray does not meet the plane
+// ahead, `seen`'s own colour.
+fn bl_object_hidden(layer: i32, start: vec3<f32>, dir: vec3<f32>, at: vec3<f32>, step: f32, seen: ObjectSeen) -> vec3<f32> {
+    let d0 = at / max(length(at), 1e-6);
+    let back = at - dir * step;
+    let d1 = back / max(length(back), 1e-6);
+    let side = normalize(cross(d0, dir) + vec3<f32>(1e-6, 0.0, 0.0));
+    let aside = at + side * (3.54 * 3.0 / f32(textureDimensions(reflection_maps, 0).x)) * length(at);
+    let d2 = aside / max(length(aside), 1e-6);
+    let s1 = bl_object_seen(layer, d1);
+    let s2 = bl_object_seen(layer, d2);
+    let apart = bl_object_apart(f32(textureDimensions(reflection_maps, 0).x));
+    // Beside points of another surface (a nearer one in front, or one much further off) or of the
+    // sky are not on that surface.
+    let others = vec2<f32>(s1.far, s2.far);
+    if (any(others * apart < vec2<f32>(seen.far)) || any(others > vec2<f32>(seen.far * apart * apart * apart))) {
+        return seen.color;
+    }
+    let x0 = d0 * seen.far;
+    let e1 = d1 * s1.far - x0;
+    let e2 = d2 * s2.far - x0;
+    let normal = cross(e1, e2);
+    let facing = dot(dir, normal);
+    if (abs(facing) < 1e-6 * max(dot(normal, normal), 1e-12)) {
+        return seen.color;
+    }
+    let t = dot(x0 - start, normal) / facing;
+    if (t <= 0.0) {
+        return seen.color;
+    }
+    // Where the ray meets the plane, in steps of e1 and e2 from x0 (as far as eight of them).
+    let r = start + dir * t - x0;
+    let a = dot(e1, e1);
+    let b = dot(e1, e2);
+    let c = dot(e2, e2);
+    let det = a * c - b * b;
+    if (det <= 1e-12 * a * c) {
+        return seen.color;
+    }
+    let u = clamp((c * dot(r, e1) - b * dot(r, e2)) / det, -8.0, 8.0);
+    let v = clamp((a * dot(r, e2) - b * dot(r, e1)) / det, -8.0, 8.0);
+    return max(seen.color + (s1.color - seen.color) * u + (s2.color - seen.color) * v, vec3<f32>(0.0));
+}
+
 // What an object's own pictures show a point `pos` of its surface looking along `dir` (unit
 // length), as rough as `roughness`, for an item whose look's x (`look`) carries its place plus 1
 // among the frame's Object Reflections above bit 10; w 0 for an item that has none, else 1 plus how
@@ -501,8 +551,8 @@ fn bl_object_gap(layer: i32, start: vec3<f32>, dir: vec3<f32>, reach: f32, s: f3
 // in the direction of that point from their middle, so what stands beside the object shows at its
 // own place and size. A ray that only passes behind something's outline (where the distances jump,
 // so the halvings do not close the gap) goes on. One that meets nothing, having passed behind an
-// outline with a surface past it, goes on to what the middle cannot see: it shows that surface
-// just past the outline (the floor behind a cube), as the nearest guess. One that meets nothing
+// outline with a surface past it, goes on to what the middle cannot see: it shows a guess of that
+// surface (the floor behind a cube) where the ray would meet it (bl_object_hidden). One that meets nothing
 // otherwise reads the pictures along its own direction where they show something far off, and
 // shows `beyond` (the sky's reflection) where they show something near or the sky.
 fn bl_object_reflected(look: u32, pos: vec3<f32>, dir: vec3<f32>, roughness: f32, beyond: vec3<f32>) -> vec4<f32> {
@@ -521,6 +571,8 @@ fn bl_object_reflected(look: u32, pos: vec3<f32>, dir: vec3<f32>, roughness: f32
     // Where the ray first passed behind an outline with a surface past it (not the sky): a
     // direction just in front of that surface.
     var hidden_dir = dir;
+    var hidden_at = vec3<f32>(0.0);
+    var hidden_step = 0.0;
     var hidden = false;
     var passed = false;
     // A point already at or past what the pictures show from the middle (where the object touches
@@ -568,8 +620,9 @@ fn bl_object_reflected(look: u32, pos: vec3<f32>, dir: vec3<f32>, roughness: f32
                     // outline's own blended texels.
                     let across = max(length(cross(dir, p / far)), 0.05);
                     let texel = 3.54 / f32(textureDimensions(reflection_maps, 0).x);
-                    let back = p - dir * (3.0 * texel * far / across);
-                    hidden_dir = back / max(length(back), 1e-6);
+                    hidden_step = 3.0 * texel * far / across;
+                    hidden_at = p - dir * hidden_step;
+                    hidden_dir = hidden_at / max(length(hidden_at), 1e-6);
                     hidden = true;
                 }
             }
@@ -580,7 +633,10 @@ fn bl_object_reflected(look: u32, pos: vec3<f32>, dir: vec3<f32>, roughness: f32
     if (met >= SKY_DISTANCE && hidden) {
         seen_dir = hidden_dir;
     }
-    let sharp = bl_object_seen(layer, seen_dir);
+    var sharp = bl_object_seen(layer, seen_dir);
+    if (met >= SKY_DISTANCE && hidden) {
+        sharp.color = bl_object_hidden(layer, start, dir, hidden_at, hidden_step, sharp);
+    }
     // Rough surfaces read the blurred levels; the sharpest reads the texels as above.
     let lod = roughness * globals.reflections.y;
     let blurred = textureSampleLevel(reflection_maps, reflection_sampler, bl_octahedral(seen_dir), layer, lod).rgb;
