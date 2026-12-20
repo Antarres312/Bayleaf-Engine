@@ -231,11 +231,12 @@ fn seed(id: StableId) -> u64 {
 }
 
 /// Gives each object with a Behaviour Tree a runner (spawned ones too), and drops those of objects
-/// that went or changed their tree.
+/// that went, were switched off (a tree starts over when its object comes back) or changed their
+/// tree.
 fn sync(session: &mut Session, b: &mut Behaviours) {
     let wanted: Vec<(StableId, BehaviourTree)> = session
         .scene
-        .world_matrices()
+        .active_world_matrices()
         .into_iter()
         .filter_map(|(id, _)| session.scene.get::<BehaviourTree>(id).filter(|t| !t.tree.is_empty()).map(|t| (id, t.clone())))
         .collect();
@@ -493,10 +494,11 @@ struct PlayWorld<'a> {
 }
 
 impl PlayWorld<'_> {
-    /// Objects that may match: every object of the scene but `me`. Sight sees an object whether
-    /// or not it has a collider; physics, when it runs, only decides what blocks the view.
+    /// Objects that may match: every object of the scene switched on but `me`. Sight sees an
+    /// object whether or not it has a collider; physics, when it runs, only decides what blocks
+    /// the view.
     fn near(&self, me: StableId) -> Vec<StableId> {
-        self.session.scene.world_matrices().into_iter().map(|(id, _)| id).filter(|id| *id != me).collect()
+        self.session.scene.active_world_matrices().into_iter().map(|(id, _)| id).filter(|id| *id != me).collect()
     }
 
     /// Whether nothing stands between `from` and object `target` at `to`.
@@ -528,7 +530,7 @@ impl World for PlayWorld<'_> {
         let here = Vec3::from(position_of(self.session, me)?);
         self.session
             .scene
-            .world_matrices()
+            .active_world_matrices()
             .into_iter()
             .filter(|(id, _)| *id != me && matches(self.session, *id, find))
             .map(|(id, m)| (id, m.w_axis.truncate().as_vec3().distance_squared(here)))

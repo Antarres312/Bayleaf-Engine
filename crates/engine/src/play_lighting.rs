@@ -74,7 +74,7 @@ pub(crate) fn current(session: &Session) -> Lighting {
         return lighting.clone();
     }
     let scene = &session.scene;
-    let environment = scene.world_matrices().into_iter().find_map(|(id, _)| scene.get::<Environment>(id).cloned()).unwrap_or_default();
+    let environment = scene.active_world_matrices().into_iter().find_map(|(id, _)| scene.get::<Environment>(id).cloned()).unwrap_or_default();
     Lighting::from_environment(&environment, Sun { enabled: false, ..Sun::default() })
 }
 

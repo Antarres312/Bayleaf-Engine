@@ -46,6 +46,10 @@ pub(crate) struct Play {
     /// Sound for this play session (heard or silent).
     #[cfg(feature = "audio")]
     pub(crate) audio: Option<bayleaf_audio::Audio>,
+    /// Objects whose Audio Source plays on start but was off in the world when it would have
+    /// started: it starts when the object comes on.
+    #[cfg(feature = "audio")]
+    pub(crate) sounds_waiting: std::collections::BTreeSet<bayleaf_core::StableId>,
     /// Scenes added while playing (Load Scene with Add), with their top objects, in load order.
     loaded: Vec<(String, Vec<bayleaf_core::StableId>)>,
     /// Streamed Areas that are not away.
@@ -208,7 +212,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Game State",
             menu: "",
             shortcut: "",
-            params: "none; the game's values and each player's (both empty at first), saved values kept between plays (in the project's saves/progress.json), and outcome: \"won\", \"lost\" or null",
+            params: "{prefix?}; the game's values scripts keep (set_game_value) and each player's (both empty at first), saved values kept between plays (in the project's saves/progress.json), and outcome: \"won\", \"lost\" or null; with prefix, only the values whose names start with it",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -219,7 +223,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Set Game Value",
             menu: "",
             shortcut: "",
-            params: "{name, value, player?, saved?}: sets a value in the game's state, a player's (an object with Player Control) or, with saved: true, a saved one; play mode only",
+            params: "{name, value, player?, saved?} or {values: {name: number}, player?, saved?}: sets a value (or several at once, as a test starting mid-game does) in the game's state, a player's (an object with Player Control) or, with saved: true, a saved one; play mode only",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: playing,
@@ -478,6 +482,8 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         navigation: None,
         #[cfg(feature = "audio")]
         audio: Some(sound_open.0),
+        #[cfg(feature = "audio")]
+        sounds_waiting: std::collections::BTreeSet::new(),
         pointer_before: None,
         pointer_lock: false,
         gestures: bayleaf_script::touch::GestureTracker::default(),
@@ -1479,8 +1485,13 @@ pub(crate) fn after_message(session: &mut Session) {
 
 fn apply_requests(session: &mut Session) {
     let Some(play) = session.play.as_mut() else { return };
+    let mut switched = false;
     for request in play.host.take_requests() {
         match request {
+            Request::SetActive { by, object, active } => {
+                crate::active::switch_for_script(session, by, object, active);
+                switched = true;
+            }
             Request::Destroy(object) => {
                 if session.scene.contains(object) {
                     let _ = session.scene.delete_object(object);
@@ -1695,6 +1706,9 @@ fn apply_requests(session: &mut Session) {
                 }
             }
         }
+    }
+    if switched {
+        crate::active::settle(session);
     }
 }
 
@@ -2247,8 +2261,9 @@ fn keep_saved(session: &mut Session) {
 }
 
 /// The game's state as JSON: the game's values, each player's, the saved ones and how the game
-/// ended. Outside play mode only saved values exist, as the project holds them.
-fn state_json(session: &Session) -> Value {
+/// ended, the values only those whose names start with `prefix`. Outside play mode only saved
+/// values exist, as the project holds them.
+fn state_json(session: &Session, prefix: &str) -> Value {
     let (state, problem) = match session.play.as_ref() {
         Some(play) => (play.host.state(), None),
         None => match crate::saved::read_saved(session) {
@@ -2256,30 +2271,47 @@ fn state_json(session: &Session) -> Value {
             Err(problem) => (bayleaf_script::GameState::default(), Some(problem)),
         },
     };
-    let players: Vec<Value> = state.players.iter().map(|(id, values)| json!({ "object": id, "name": session.scene.name(*id), "values": values })).collect();
+    let starting = |values: &std::collections::BTreeMap<String, f64>| -> std::collections::BTreeMap<String, f64> {
+        values.iter().filter(|(name, _)| name.starts_with(prefix)).map(|(name, value)| (name.clone(), *value)).collect()
+    };
+    let players: Vec<Value> =
+        state.players.iter().map(|(id, values)| json!({ "object": id, "name": session.scene.name(*id), "values": starting(values) })).collect();
     let outcome = state.outcome.map(|won| if won { "won" } else { "lost" });
     let file = crate::saved::saved_path(session);
     json!({
         "playing": session.is_playing(),
-        "game": state.game,
+        "game": starting(&state.game),
         "players": players,
-        "saved": state.saved,
+        "saved": starting(&state.saved),
         "savedFile": file,
         "savedProblem": problem,
         "outcome": outcome,
     })
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateParams {
+    /// Only the values whose names start with it.
+    #[serde(default)]
+    prefix: String,
+}
+
 fn game_state(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
-    parse::<NoParams>(params)?;
-    Ok(state_json(session))
+    let p: StateParams = parse(params)?;
+    Ok(state_json(session, &p.prefix))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StateSetParams {
-    name: String,
-    value: f64,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    value: Option<f64>,
+    /// Several values at once, in place of `name` and `value`.
+    #[serde(default)]
+    values: Option<std::collections::BTreeMap<String, f64>>,
     /// A player object; the game's own state when left out.
     #[serde(default)]
     player: Option<bayleaf_core::StableId>,
@@ -2299,14 +2331,28 @@ fn game_state_set(session: &mut Session, params: &Value) -> Result<Value, Comman
         (None, true) => bayleaf_script::Scope::Saved,
         (None, false) => bayleaf_script::Scope::Game,
     };
+    let values: Vec<(String, f64)> = match (p.name, p.value, p.values) {
+        (Some(name), Some(value), None) => vec![(name, value)],
+        (None, None, Some(values)) if !values.is_empty() => values.into_iter().collect(),
+        _ => return Err(CommandError::BadParams("give name and value, or values: {name: number}".to_owned())),
+    };
     let play = session.play.as_mut().ok_or_else(|| CommandError::Said(crate::msg!("the game state exists only in play mode")))?;
-    if !play.host.with_state(|state| state.set(scope, &p.name, p.value)) {
+    // All or none: a name or number that does not fit, or a full state, sets nothing.
+    let set = play.host.with_state(|state| {
+        let before = state.clone();
+        let fits = values.iter().all(|(name, value)| state.set(scope, name, *value));
+        if !fits {
+            *state = before;
+        }
+        fits
+    });
+    if !set {
         return Err(CommandError::BadParams(format!(
             "give a name of 1 to 64 bytes and a finite number; a state holds at most {} values",
             bayleaf_script::MAX_STATE_VALUES
         )));
     }
-    Ok(state_json(session))
+    Ok(state_json(session, ""))
 }
 
 /// Forgets the project's saved values, and in play mode the ones the game holds.

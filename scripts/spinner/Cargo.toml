@@ -10,3 +10,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 bayleaf-script-sdk = { workspace = true }
+
+[lints]
+workspace = true

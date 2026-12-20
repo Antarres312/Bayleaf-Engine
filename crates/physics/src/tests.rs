@@ -291,6 +291,36 @@ fn scripts_set_and_add_a_characters_carried_velocity_in_any_direction() {
     }
 }
 
+#[test]
+fn a_character_turned_or_flipped_every_frame_moves_as_smoothly_as_one_left_alone() {
+    for precision in [Precision::Single, Precision::Double] {
+        for two_d in [false, true] {
+            let (mut still, still_walker) = walled_character(two_d, json!({}));
+            let (mut turned, turned_walker) = walled_character(two_d, json!({}));
+            let mut still_physics = Physics::build(&still, GRAVITY, precision);
+            let mut turned_physics = Physics::build(&turned, GRAVITY, precision);
+            assert!(still_physics.walk(still_walker, [1.0, 0.0, 0.0]) && turned_physics.walk(turned_walker, [1.0, 0.0, 0.0]));
+            // Frames come more often than steps, so frames between steps show the walker between
+            // its places.
+            for frame in 0..40 {
+                // A script turns one walker every frame (a mouse look); in 2D it faces the other way.
+                let mut transform = turned.get::<Transform>(turned_walker).unwrap().clone();
+                if two_d {
+                    transform.scale[0] = if frame % 2 == 0 { -1.0 } else { 1.0 };
+                } else {
+                    transform.rotation[1] += 5.0;
+                }
+                turned.set(turned_walker, transform).unwrap();
+                still_physics.step(&mut still, STEP * 0.3);
+                turned_physics.step(&mut turned, STEP * 0.3);
+                let (a, b) = (x(&still, still_walker), x(&turned, turned_walker));
+                assert!((a - b).abs() < 1e-4, "frame {frame}: the turned walker is where the other is (2D {two_d}): {a} and {b}");
+            }
+            assert!(x(&turned, turned_walker) > 0.1, "it walked (2D {two_d})");
+        }
+    }
+}
+
 /// Steps until the character, dropped from a height, stands; and the fastest it fell.
 fn fall(two_d: bool, body: serde_json::Value, precision: Precision) -> (u32, f32) {
     let (mut scene, walker) = walled_character(two_d, body);
@@ -1322,4 +1352,28 @@ fn a_limited_ball_joint_holds_its_turn_and_a_joint_takes_the_one_of_its_name_bes
         let anchor = world_point(&scene, follower, [-1.0, 0.0, 0.0]);
         assert!((anchor.x - f64::from(x)).abs() < 0.1 && (anchor.y - 5.0).abs() < 0.1, "held by its own leader at x = {x}: {anchor}");
     }
+}
+
+#[test]
+fn a_floor_under_an_object_switched_off_loses_its_body_and_gets_it_back_where_it_is() {
+    let mut scene = Scene::new();
+    let room = scene.create_object(None, "Room").unwrap();
+    let floor = floor(&mut scene);
+    scene.reparent(floor, Some(room), None).unwrap();
+    let crate_id = crate_box(&mut scene, "Crate", 1.0);
+    let mut physics = Physics::build(&scene, GRAVITY, Precision::Single);
+    let down = bayleaf_core::math::DVec3::NEG_Y;
+    let from = bayleaf_core::math::DVec3::new(5.0, 10.0, 5.0);
+    assert!(physics.raycast(from, down, 100.0, super::Filter::ALL).is_some_and(|hit| hit.object == floor));
+    scene.set_active(room, false).unwrap();
+    physics.sync(&scene);
+    assert!(physics.raycast(from, down, 100.0, super::Filter::ALL).is_none(), "a ray passes where the floor was, before any step");
+    for _ in 0..60 {
+        physics.step(&mut scene, STEP);
+    }
+    assert!(y(&scene, crate_id) < -0.5, "the crate fell through: y = {}", y(&scene, crate_id));
+    scene.set_active(room, true).unwrap();
+    physics.sync(&scene);
+    let hit = physics.raycast(from, down, 100.0, super::Filter::ALL);
+    assert!(hit.as_ref().is_some_and(|hit| hit.object == floor), "the floor is back: {hit:?} {} bodies", physics.len());
 }

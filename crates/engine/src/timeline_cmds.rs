@@ -443,7 +443,7 @@ fn check_extension(path: &std::path::Path) -> Result<(), CommandError> {
 
 fn write(session: &Session, path: &std::path::Path, timeline: &Timeline) -> Result<(PathBuf, bayleaf_core::files::OnDisk), CommandError> {
     check_extension(path)?;
-    let path = session.allowed(path, Access::Write)?;
+    let path = session.allowed_in_project(path, Access::Write)?;
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| failed(format!("cannot make {}: {e}", parent.display())))?;
     }
@@ -500,7 +500,7 @@ struct PathParams {
 fn timeline_open(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: PathParams = parse(params)?;
     check_extension(&p.path)?;
-    let path = session.allowed(&p.path, Access::Read)?;
+    let path = session.allowed_in_project(&p.path, Access::Read)?;
     if session.timeline.as_ref().and_then(|d| d.path.as_deref()).is_some_and(|open| same_file(open, &path)) {
         return timeline_get(session, &Value::Null);
     }
@@ -551,7 +551,7 @@ fn timeline_save(session: &mut Session, params: &Value) -> Result<Value, Command
     let p: SaveParams = parse(params)?;
     let open = doc(session)?;
     let path = p.path.or_else(|| open.path.clone()).ok_or_else(|| CommandError::BadParams("this timeline has no file yet; give a path".to_owned()))?;
-    let target = session.allowed(&path, Access::Write)?;
+    let target = session.allowed_in_project(&path, Access::Write)?;
     if open.path.as_deref().is_some_and(|own| same_file(own, &target)) && !p.force {
         crate::disk_changes::refuse_changed(&mut doc_mut(session)?.disk, &target)?;
     }

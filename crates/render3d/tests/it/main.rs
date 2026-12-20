@@ -2489,6 +2489,54 @@ fn baked_light_darkens_a_ball_under_a_roof_that_the_even_sky_light_leaves_bright
     assert!(even > roofed + 80, "the even light lights the ball's top ({even}); the baked light knows the roof hides the sky ({roofed})");
 }
 
+/// A ball under a bright sky and no lights, seen from close by, with `material`: closed in a box of
+/// six slabs whose Baked Light Area knows they keep the sky out, or alone in the open. The
+/// brightness of the ball's middle.
+fn ball_in_a_box(gpu: &HeadlessGpu, material: Arc<bayleaf_render::CompiledMaterial>, closed: bool) -> u32 {
+    let mut scene = Scene::new();
+    let ball = mesh(&mut scene, "sphere", [0.0, 0.0, 0.0]);
+    scene
+        .set_component(ball, "mesh", json!({"model": "shapes/Sphere.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "material": "m.bmaterial"}))
+        .unwrap();
+    if closed {
+        for axis in 0..3 {
+            for side in [-1.6, 1.6] {
+                let (mut at, mut scale) = ([0.0; 3], [3.4; 3]);
+                at[axis] = side;
+                scale[axis] = 0.2;
+                let slab = mesh(&mut scene, "cube", at);
+                scene.set_component(slab, "transform", json!({"position": at, "rotation": [0, 0, 0], "scale": scale})).unwrap();
+            }
+        }
+    }
+    let env = json!({"skyColor": [1, 1, 1], "horizonColor": [1, 1, 1], "groundColor": [1, 1, 1], "ambient": 2, "showSky": false});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.3, 1.3), Vec3::ZERO, 60.0, 1.0);
+    let mut frame = extract_with(&scene, camera, OPTIONS, &mut Materials(Some("m.bmaterial"), material));
+    frame.lights.clear();
+    if closed {
+        let to_frame = bayleaf_render::bake::box_to(frame.camera.relative(bayleaf_core::math::DMat4::IDENTITY), [3.0, 3.0, 3.0]);
+        let settings = bayleaf_render::bake::BakeSettings { counts: [3, 3, 3], bounces: 1, rays: 128, light_map_detail: 0.0 };
+        let baked = Arc::new(bayleaf_render::bake::bake(&frame, to_frame, settings));
+        frame.baked_lights = vec![bayleaf_render::BakedLightItem { to_box: to_frame.inverse(), baked }];
+    }
+    let middle = camera_pixel(&frame.camera, Vec3::new(0.0, 0.0, 0.5), 64);
+    brightness(gpu.render(&frame, 64, 64).unwrap().pixel(middle.0, middle.1).unwrap())
+}
+
+#[test]
+fn ambient_light_is_dark_inside_a_closed_baked_box_and_bright_in_the_open() {
+    let Some(gpu) = gpu() else { return };
+    let ambient = Arc::new(compile(&showing_light("ambientLight", "color", 0.5).0).unwrap_or_else(|p| panic!("{p:?}")));
+    let (open, closed) = (ball_in_a_box(&gpu, Arc::clone(&ambient), false), ball_in_a_box(&gpu, ambient, true));
+    assert!(open > closed + 120, "the sky's light in the open ({open}), the box's baked dark inside it ({closed})");
+    // A fixed shade, which Ambient Light replaces, is as bright in both.
+    let (fixed, _, _) = showing_light("objectColor", "color", 0.5);
+    let fixed = Arc::new(compile(&fixed).unwrap());
+    let (open, closed) = (ball_in_a_box(&gpu, Arc::clone(&fixed), false), ball_in_a_box(&gpu, fixed, true));
+    assert!(open.abs_diff(closed) < 30, "a fixed shade ignores the box: {open} and {closed}");
+}
+
 #[test]
 fn a_decal_colours_the_floor_inside_its_box_only_and_takes_the_light_where_it_lies() {
     let Some(gpu) = gpu() else { return };

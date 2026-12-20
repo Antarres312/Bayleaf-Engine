@@ -148,6 +148,29 @@ impl SceneComponent for Layer {
     }
 }
 
+/// Whether an object is switched on. An object switched off, and everything under it, is left out
+/// of the game: it is not drawn or heard, has no physics body, is not found by rays and areas, and
+/// its scripts and behaviour tree do not run. An object without the component is on: switching an
+/// object on takes the component away ([`crate::Scene::set_active`]), so files keep it only on
+/// objects switched off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Active(pub bool);
+
+impl Default for Active {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+impl SceneComponent for Active {
+    const NAME: &'static str = "active";
+    const LABEL: &'static str = "Active";
+    const REMOVABLE: bool = true;
+    /// The Inspector shows it as the switch before the name.
+    const LISTED: bool = false;
+}
+
 /// The basic shapes, all one unit across and centred on the origin. A project holds each as a
 /// model file in its `shapes` folder ([`Shape::model`]), which a Mesh names like any other model;
 /// the engine also makes each in code, for where that file is not there.

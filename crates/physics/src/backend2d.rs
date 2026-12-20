@@ -172,7 +172,11 @@ impl World {
     fn sync_objects(&mut self, scene: &Scene) {
         // In id order, here and for joints: a HashMap's order changes from run to run, and the
         // order bodies and joints come and go in decides Rapier's handles and so its solving order.
-        let mut gone: Vec<StableId> = self.bodies.keys().filter(|id| !scene.contains(**id)).copied().collect();
+        // Only objects switched on have bodies: one switched off (or under one) loses its body, and
+        // gets a new one where it is when it is switched on again.
+        let objects = scene.active_world_matrices();
+        let on: std::collections::HashSet<StableId> = objects.iter().map(|(id, _)| *id).collect();
+        let mut gone: Vec<StableId> = self.bodies.keys().filter(|id| !on.contains(*id)).copied().collect();
         gone.sort_unstable();
         for id in gone {
             if let Some(body) = self.bodies.remove(&id) {
@@ -182,7 +186,7 @@ impl World {
         }
         self.owners.retain(|handle, _| self.world.colliders.get(*handle).is_some());
         self.one_way.retain(|handle, _| self.world.colliders.get(*handle).is_some());
-        for (id, world) in scene.world_matrices() {
+        for &(id, world) in &objects {
             if self.bodies.contains_key(&id) {
                 continue;
             }
@@ -218,7 +222,7 @@ impl World {
             }
             self.bodies.insert(id, Body { handle, kind, scale, depth, placed: None, before: None, character: None });
         }
-        self.sync_tile_maps(scene);
+        self.sync_tile_maps(scene, &on);
         self.sync_joints(scene);
         self.sync_layers(scene);
     }
@@ -227,8 +231,9 @@ impl World {
     /// maps that are gone or have no solid tile. Only the layers that collide count; on a square
     /// grid each row's run of solid cells side by side is one rectangle, on the others each solid
     /// cell is its diamond or hexagon.
-    fn sync_tile_maps(&mut self, scene: &Scene) {
-        let mut stale: Vec<StableId> = self.maps.iter().filter(|(id, (_, made))| scene.get::<TileMap>(**id) != Some(made)).map(|(id, _)| *id).collect();
+    fn sync_tile_maps(&mut self, scene: &Scene, on: &std::collections::HashSet<StableId>) {
+        let mut stale: Vec<StableId> =
+            self.maps.iter().filter(|(id, (_, made))| !on.contains(*id) || scene.get::<TileMap>(**id) != Some(made)).map(|(id, _)| *id).collect();
         stale.sort_unstable();
         for id in stale {
             if let Some((handle, _)) = self.maps.remove(&id) {
@@ -237,7 +242,7 @@ impl World {
         }
         self.owners.retain(|handle, _| self.world.colliders.get(*handle).is_some());
         self.one_way.retain(|handle, _| self.world.colliders.get(*handle).is_some());
-        for (id, world) in scene.world_matrices() {
+        for (id, world) in scene.active_world_matrices() {
             if self.maps.contains_key(&id) {
                 continue;
             }
@@ -274,6 +279,13 @@ impl World {
             }
             self.maps.insert(id, (handle, map.clone()));
         }
+    }
+
+    /// Makes and drops bodies for what changed in the scene since the last step (objects switched
+    /// on or off, added or deleted) and brings scene queries up to date at once, moving nothing.
+    pub(crate) fn sync(&mut self, scene: &Scene) {
+        self.sync_objects(scene);
+        self.world.detect_collisions(&OneWay(&self.one_way), &self.collector);
     }
 
     pub(crate) fn step(&mut self, scene: &mut Scene, dt: f32) -> Vec<Contact> {
@@ -349,7 +361,20 @@ impl World {
     fn follow_moves(&mut self, scene: &Scene) {
         for (id, body) in &mut self.bodies {
             let Some(placed) = &body.placed else { continue };
-            if scene.get::<Transform>(*id) == Some(placed) {
+            let now = scene.get::<Transform>(*id);
+            if now == Some(placed) {
+                continue;
+            }
+            // A character only turned or sized keeps its place and where it was coming from, so
+            // frames between steps stay smooth; its body turns.
+            if body.character.is_some()
+                && let Some(now) = now.filter(|now| now.position == placed.position)
+            {
+                body.placed = Some(now.clone());
+                if let (Some(world), Some(rb)) = (scene.world_matrix(*id), self.world.bodies.get_mut(body.handle)) {
+                    let turned = rp::Pose::new(rb.translation(), pose_of(world).0.rotation.angle());
+                    rb.set_position(turned, true);
+                }
                 continue;
             }
             body.placed = None;
@@ -820,8 +845,14 @@ impl World {
     /// (or at once, for the world). Changed limits and motors apply to the joint; other changes
     /// make it again where the bodies are now.
     fn sync_joints(&mut self, scene: &Scene) {
-        let mut stale: Vec<StableId> =
-            self.joints.keys().filter(|id| !self.bodies.contains_key(id) || scene.get::<Joint2d>(**id).is_none()).copied().collect();
+        // A joint whose other body went (its object deleted or switched off) went with it, and is
+        // made again once that body is back.
+        let mut stale: Vec<StableId> = self
+            .joints
+            .iter()
+            .filter(|(id, (handle, _))| !self.bodies.contains_key(id) || scene.get::<Joint2d>(**id).is_none() || !self.world.impulse_joints.contains(*handle))
+            .map(|(id, _)| *id)
+            .collect();
         stale.sort_unstable();
         for id in stale {
             if let Some((handle, _)) = self.joints.remove(&id) {
@@ -833,7 +864,7 @@ impl World {
             return;
         }
         wanted.sort_unstable_by_key(|(id, _)| *id);
-        let objects = scene.world_matrices();
+        let objects = scene.active_world_matrices();
         for (id, settings) in wanted {
             if let Some((handle, made)) = self.joints.get(&id).cloned() {
                 if made == settings {

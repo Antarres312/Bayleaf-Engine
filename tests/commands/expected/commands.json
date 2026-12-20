@@ -88,7 +88,7 @@
     "label": "List Objects",
     "menu": "",
     "shortcut": "",
-    "params": "none; returns the object tree",
+    "params": "none; returns the object tree: {id, name, children}, and active: false on an object switched off",
     "prompt": "none",
     "enabled": true
   },
@@ -223,7 +223,7 @@
     "label": "Inspect Object",
     "menu": "",
     "shortcut": "",
-    "params": "{id}; returns {id, parent, children, components, world: {position, rotation, scale, right, up, forward}}: world is where the object is in the world, its parents' transforms taken in (rotation in Euler degrees; right, up and forward its +X, +Y and -Z, each of length 1)",
+    "params": "{id}; returns {id, parent, children, active: its own switch, activeInWorld: it and every object above it switched on, components, world: {position, rotation, scale, right, up, forward}}: world is where the object is in the world, its parents' transforms taken in (rotation in Euler degrees; right, up and forward its +X, +Y and -Z, each of length 1)",
     "prompt": "selectedObject",
     "enabled": true
   },
@@ -250,7 +250,7 @@
     "label": "Set Component Value",
     "menu": "",
     "shortcut": "",
-    "params": "{id, component, value}",
+    "params": "{id, component, value, add? = false}; with add, a component the object lacks is added first, in the same undo step",
     "prompt": "selectedObject",
     "enabled": true
   },
@@ -425,7 +425,7 @@
     "label": "Game State",
     "menu": "",
     "shortcut": "",
-    "params": "none; the game's values and each player's (both empty at first), saved values kept between plays (in the project's saves/progress.json), and outcome: \"won\", \"lost\" or null",
+    "params": "{prefix?}; the game's values scripts keep (set_game_value) and each player's (both empty at first), saved values kept between plays (in the project's saves/progress.json), and outcome: \"won\", \"lost\" or null; with prefix, only the values whose names start with it",
     "prompt": "none",
     "enabled": true
   },
@@ -434,7 +434,7 @@
     "label": "Set Game Value",
     "menu": "",
     "shortcut": "",
-    "params": "{name, value, player?, saved?}: sets a value in the game's state, a player's (an object with Player Control) or, with saved: true, a saved one; play mode only",
+    "params": "{name, value, player?, saved?} or {values: {name: number}, player?, saved?}: sets a value (or several at once, as a test starting mid-game does) in the game's state, a player's (an object with Player Control) or, with saved: true, a saved one; play mode only",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "play mode is not running"
@@ -2364,6 +2364,51 @@
     "enabled": true
   },
   {
+    "id": "play.ui.text",
+    "label": "Set Interface Text",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, element, text}: while playing, sets the named element's text (up to 4096 bytes) as a script's set_interface_text does; no message reaches the scripts",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "play.ui.value",
+    "label": "Set Interface Value",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, element, value}: while playing, sets the named element's value (a toggle's 0 or 1, a slider's number, a progress bar's fill) as a script's set_interface_value does; no message reaches the scripts",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "play.ui.show",
+    "label": "Show Interface Element",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, element?, visible}: while playing, shows or hides the named element, or the whole interface without element, as a script's show_interface does",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "play.ui.add",
+    "label": "Add Interface Element While Playing",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, name, what, into?}: while playing, adds an element named name (1 to 48 bytes, no colons) into the element named into (the root when left out): what is a kind (button, text, progress...) or a layout file (.bui) used as a part, whose elements are then named <name>/<element>; as a script's add_interface_element does",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "play.ui.remove",
+    "label": "Remove Interface Element While Playing",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, element}: while playing, removes the named element with what it holds, as a script's remove_interface_element does",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "input.asset",
     "label": "Read Input Map",
     "menu": "",
@@ -3100,6 +3145,15 @@
     "menu": "",
     "shortcut": "",
     "params": "{ids: [id], layer: name | number}: puts the objects on a layer of the project (Project Settings > Layers; 0 \"Default\", 1 \"Player\", 2 \"Triggers\", others as the project names them, by name or number 0 to 31). Physics meets only the layers the project's table says meet, and queries take the layers they look on. On Default an object needs no layer component, and it loses its own",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "scene.object.setActive",
+    "label": "Set Active",
+    "menu": "",
+    "shortcut": "",
+    "params": "{ids: [id], active: true | false}: switches the objects on or off, as one undo step. An object switched off, and everything under it, is left out of the game: it is not drawn or heard, has no physics body, is not met by rays and areas, navigation and behaviour trees skip it, and its scripts wait (they get the message \"deactivated\" as it goes off and \"activated\" as it comes back). scene.object.inspect says {active, activeInWorld}. While the game plays it lasts until play stops. Returns {changed: how many objects' own switch changed}",
     "prompt": "none",
     "enabled": true
   },

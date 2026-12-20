@@ -341,7 +341,7 @@ pub fn show_scaled(ui: &mut egui::Ui, area: egui::Rect, scale: f32, session: &mu
 fn show_screen(ui: &mut egui::Ui, area: egui::Rect, scale: f32, session: &mut Session, cache: &mut GameInterfaces, interactive: bool) -> bool {
     let scene = session.scene();
     let mut list: Vec<(StableId, Interface)> = scene
-        .world_matrices()
+        .active_world_matrices()
         .into_iter()
         .filter_map(|(id, _)| scene.get::<Interface>(id).cloned().map(|c| (id, c)))
         .filter(|(_, c)| !c.layout.is_empty() && c.space != "world")

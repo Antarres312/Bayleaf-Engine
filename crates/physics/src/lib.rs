@@ -610,6 +610,15 @@ impl Physics {
         contacts
     }
 
+    /// Makes and drops bodies at once for what changed in the scene since the last step (objects
+    /// switched on or off, added or deleted), so rays and areas asked before the next step see it.
+    /// Nothing moves.
+    pub fn sync(&mut self, scene: &Scene) {
+        for backend in self.backends_mut() {
+            on!(backend, w => w.sync(scene));
+        }
+    }
+
     /// Pushes a dynamic body by an impulse (mass times change of velocity), in world space.
     pub fn apply_impulse(&mut self, id: StableId, impulse: [f32; 3]) -> bool {
         self.backends_mut().any(|b| on!(b, w => w.apply_impulse(id, impulse)))

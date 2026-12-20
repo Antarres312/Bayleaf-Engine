@@ -1,17 +1,17 @@
 {
   "format": "bayleaf.scene",
-  "version": 84,
+  "version": 85,
   "objects": [
     {
       "id": "4f544dde8791ff643cc046a552719cc2",
       "order": 1,
       "components": {
         "mesh": {
-          "color": [0.8199999928474426, 0.3499999940395355, 0.2199999988079071, 1.0],
+          "color": [0.82, 0.35, 0.22, 1.0],
           "material": "materials/glow.bmaterial",
           "metallic": 0.0,
           "model": "shapes/Cube.glb",
-          "roughness": 0.4000000059604645,
+          "roughness": 0.4,
           "shading": "asMade"
         },
         "name": "Spinning Cube",
@@ -37,7 +37,7 @@
         "camera": {
           "far": 1000.0,
           "fov": 60.0,
-          "near": 0.10000000149011612,
+          "near": 0.1,
           "pixelsPerUnit": 0.0,
           "projection": "perspective",
           "size": 5.0
@@ -55,11 +55,11 @@
       "order": 5,
       "components": {
         "mesh": {
-          "color": [0.25, 0.6000000238418579, 0.8999999761581421, 1.0],
+          "color": [0.25, 0.6, 0.9, 1.0],
           "material": "materials/glow.bmaterial",
-          "metallic": 0.10000000149011612,
+          "metallic": 0.1,
           "model": "shapes/Sphere.glb",
-          "roughness": 0.3499999940395355,
+          "roughness": 0.35,
           "shading": "asMade"
         },
         "name": "Floating Orb",
@@ -69,9 +69,9 @@
           }
         ],
         "transform": {
-          "position": [-2.5, 1.2000000476837158, 1.5],
+          "position": [-2.5, 1.2, 1.5],
           "rotation": [0.0, 0.0, 0.0],
-          "scale": [0.800000011920929, 0.800000011920929, 0.800000011920929]
+          "scale": [0.8, 0.8, 0.8]
         }
       }
     },
@@ -80,10 +80,10 @@
       "order": 2,
       "components": {
         "mesh": {
-          "color": [0.949999988079071, 0.7799999713897705, 0.3499999940395355, 1.0],
+          "color": [0.95, 0.78, 0.35, 1.0],
           "metallic": 1.0,
           "model": "shapes/Sphere.glb",
-          "roughness": 0.30000001192092896,
+          "roughness": 0.3,
           "shading": "asMade"
         },
         "name": "Player",
@@ -107,11 +107,11 @@
       "id": "943fe1457f5309fddb13504f8c2d2aac",
       "components": {
         "mesh": {
-          "color": [0.30000001192092896, 0.36000001430511475, 0.3199999928474426, 1.0],
+          "color": [0.3, 0.36, 0.32, 1.0],
           "material": "materials/checker_floor.bmaterial",
           "metallic": 0.0,
           "model": "shapes/Plane.glb",
-          "roughness": 0.949999988079071,
+          "roughness": 0.95,
           "shading": "asMade"
         },
         "name": "Ground",
@@ -127,8 +127,8 @@
       "order": 3,
       "components": {
         "directionalLight": {
-          "color": [1.0, 0.9599999785423279, 0.8999999761581421],
-          "intensity": 3.200000047683716,
+          "color": [1.0, 0.96, 0.9],
+          "intensity": 3.2,
           "shadows": true
         },
         "name": "Sun",

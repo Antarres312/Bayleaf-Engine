@@ -276,6 +276,14 @@ pub const CATALOG: Catalog = Catalog {
             &[],
             &[pin("color", "Color", Color), pin("strength", "Strength", Float)],
         ),
+        node(
+            "ambientLight",
+            "Ambient Light",
+            "Lights",
+            "The light from all around at this point that a matte surface facing the surface's normal gets, as the engine's own lighting gives it there: the sky's (or the image of the surroundings'), a Baked Light Area's where there is one, or the still shape's own light map; and how bright that is as one number. Times a colour, it is that colour in the shade, so a toon band in shadow darkens in a closed room.",
+            &[],
+            &[pin("color", "Color", Color), pin("strength", "Strength", Float)],
+        ),
         node("viewDirection", "View Direction", "Inputs", "From the point towards the camera.", &[], &[pin("direction", "Direction", Vec3)]),
         node(
             "screenPosition",
@@ -615,8 +623,8 @@ pub struct CompiledMaterial {
     pub animated: bool,
     /// An outline around the shape.
     pub outline: Option<Outline>,
-    /// Reads the 3D lights (Main Light, Other Lights, All Lights, Each Light Sum), which sprites do
-    /// not take.
+    /// Reads the 3D lights (Main Light, Other Lights, All Lights, Each Light Sum, Ambient Light),
+    /// which sprites do not take.
     pub lights: bool,
     /// The numbers and colours set in the graph, which the shader reads from `material_values`
     /// (each in its own slot), so changing one needs no new shader: only these differ.
@@ -793,7 +801,7 @@ impl CompiledMaterial {
     /// Whether the 2D path can draw this material on sprites, and why not.
     pub fn in_2d(&self) -> Result<(), String> {
         if self.lights {
-            return Err("its Main Light, Other Lights, All Lights or Each Light Sum node reads the 3D lights, which sprites do not take (they take the light of Lights 2D)".to_owned());
+            return Err("its Main Light, Other Lights, All Lights, Each Light Sum or Ambient Light node reads the 3D lights, which sprites do not take (they take the light of Lights 2D)".to_owned());
         }
         Ok(())
     }
@@ -818,7 +826,8 @@ struct Compiler<'g> {
     sampled: std::collections::HashSet<u32>,
     done: HashMap<(u32, &'static str), Code>,
     animated: bool,
-    /// Reads Main Light, Other Lights, All Lights or Each Light Sum, so the shader works them out first.
+    /// Reads Main Light, Other Lights, All Lights, Each Light Sum or Ambient Light, so the shader works
+    /// them out first.
     uses_lights: bool,
     /// Reads Each Light Sum: the sum of what the Each Light Output gives for each light.
     reads_each_light: bool,
@@ -1057,6 +1066,10 @@ fn refused_in(part: Part, kind: &str, label: &str) -> Option<String> {
         (Part::EachLight, "mainLight" | "otherLights" | "allLights") => Some(format!(
             "{label} cannot lead into the Each Light Output, which runs once for each light; use This Light's outputs there"
         )),
+        (Part::EachLight, "ambientLight") => Some(
+            "Ambient Light cannot lead into the Each Light Output, which runs once for each light: the light from all around is the same for every light; add it to the Each Light Sum in the rest of the graph"
+                .to_owned(),
+        ),
         (Part::EachLight, "eachLightSum") => {
             Some("Each Light Sum cannot lead into the Each Light Output: it adds up what that output gives".to_owned())
         }
@@ -1425,6 +1438,10 @@ impl Compiler<'_> {
                     self.reads_each_light = true;
                 }
                 if pin == "strength" { (format!("dot({field}, vec3<f32>(0.2126, 0.7152, 0.0722))"), Ty::F) } else { (field.to_owned(), Ty::V) }
+            }
+            "ambientLight" => {
+                self.uses_lights = true;
+                if pin == "strength" { ("dot(s.ambient, vec3<f32>(0.2126, 0.7152, 0.0722))".to_owned(), Ty::F) } else { ("s.ambient".to_owned(), Ty::V) }
             }
             "thisLight" => match pin {
                 "nDotL" => ("light.n_dot_l".to_owned(), Ty::F),

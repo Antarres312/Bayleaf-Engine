@@ -62,7 +62,7 @@ impl bayleaf_engine::InterfacePainter for InterfacePictures {
     fn screen(&mut self, session: &mut Session, width: u32, height: u32, pictures: &[(String, bayleaf_render::Image)]) -> Option<Vec<u8>> {
         let scene = session.scene();
         let any = scene
-            .world_matrices()
+            .active_world_matrices()
             .into_iter()
             .any(|(id, _)| scene.get::<bayleaf_engine::scene::components::Interface>(id).is_some_and(|c| !c.layout.is_empty() && c.space != "world"));
         if !any {

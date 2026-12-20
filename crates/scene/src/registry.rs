@@ -268,6 +268,7 @@ impl ComponentRegistry {
                 ComponentKind::of::<Name>(),
                 ComponentKind::of::<Transform>(),
                 ComponentKind::of::<Layer>(),
+                ComponentKind::of::<crate::components::Active>(),
                 ComponentKind::of::<Mesh>(),
                 ComponentKind::of::<Sprite>(),
                 ComponentKind::of::<TileMap>(),

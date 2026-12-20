@@ -86,7 +86,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "List Objects",
             menu: "",
             shortcut: "",
-            params: "none; returns the object tree",
+            params: "none; returns the object tree: {id, name, children}, and active: false on an object switched off",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -251,7 +251,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Inspect Object",
             menu: "",
             shortcut: "",
-            params: "{id}; returns {id, parent, children, components, world: {position, rotation, scale, right, up, forward}}: world is where the object is in the world, its parents' transforms taken in (rotation in Euler degrees; right, up and forward its +X, +Y and -Z, each of length 1)",
+            params: "{id}; returns {id, parent, children, active: its own switch, activeInWorld: it and every object above it switched on, components, world: {position, rotation, scale, right, up, forward}}: world is where the object is in the world, its parents' transforms taken in (rotation in Euler degrees; right, up and forward its +X, +Y and -Z, each of length 1)",
             prompt: Prompt::SelectedObject,
             mutates: Mutates::No,
             enabled: always,
@@ -284,7 +284,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Set Component Value",
             menu: "",
             shortcut: "",
-            params: "{id, component, value}",
+            params: "{id, component, value, add? = false}; with add, a component the object lacks is added first, in the same undo step",
             prompt: Prompt::SelectedObject,
             mutates: Mutates::Scene,
             enabled: always,
@@ -380,6 +380,9 @@ struct SetParams {
     id: StableId,
     component: String,
     value: Value,
+    /// Adds the component first when the object lacks it, in the same undo step.
+    #[serde(default)]
+    add: bool,
 }
 
 fn scene_new(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -392,7 +395,7 @@ fn scene_new(session: &mut Session, params: &Value) -> Result<Value, CommandErro
 fn scene_open(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     session.no_prefab_open("opening a scene")?;
     let p: PathParams = parse(params)?;
-    let path = session.allowed(&p.path, crate::confine::Access::Read)?;
+    let path = session.allowed_in_project(&p.path, crate::confine::Access::Read)?;
     let (scene, disk) = crate::disk_changes::read_scene(&path)?;
     let objects = scene.object_count();
     let warnings = session.replace_scene(scene, Some(path), Some(disk));
@@ -431,7 +434,7 @@ struct SaveAsParams {
 fn scene_save_as(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     session.no_prefab_open("saving the scene")?;
     let p: SaveAsParams = parse(params)?;
-    let path = session.allowed(&p.path, crate::confine::Access::Write)?;
+    let path = session.allowed_in_project(&p.path, crate::confine::Access::Write)?;
     write_scene(session, &path, p.force)?;
     session.set_scene_path(Some(path.clone()));
     session.dirty = false;
@@ -715,7 +718,7 @@ fn overlay_lines(
         Some((hi - lo, (lo + hi) * 0.5))
     };
     let mut lines = Vec::new();
-    for (id, world) in scene.world_matrices() {
+    for (id, world) in scene.active_world_matrices() {
         if let Some(wire) = collider_wire(scene, id, world, &mut model_box) {
             lines.extend(wire.overlay_lines(origin, if wire.trigger { TRIGGER_COLOR } else { COLLIDER_COLOR }, 2.0));
         }
@@ -742,7 +745,7 @@ fn particles_at(session: &Session, time: f64) -> bayleaf_particles::Particles {
 
 /// Whether any object shows an interface.
 fn has_interfaces(scene: &Scene) -> bool {
-    scene.world_matrices().into_iter().any(|(id, _)| scene.get::<bayleaf_scene::components::Interface>(id).is_some_and(|c| !c.layout.is_empty()))
+    scene.active_world_matrices().into_iter().any(|(id, _)| scene.get::<bayleaf_scene::components::Interface>(id).is_some_and(|c| !c.layout.is_empty()))
 }
 
 /// Lays `layer` (premultiplied RGBA) over `pixels` (RGBA) of the same size.
@@ -780,8 +783,19 @@ fn scene_document(session: &mut Session, params: &Value) -> Result<Value, Comman
     Ok(json!({ "path": session.scene_path, "dirty": session.dirty, "scene": session.scene.to_doc() }))
 }
 
+/// The objects under `parent` and theirs; an object switched off says `"active": false`.
 fn tree(scene: &Scene, parent: Option<StableId>) -> Vec<Value> {
-    scene.children(parent).iter().map(|id| json!({ "id": id, "name": scene.name(*id), "children": tree(scene, Some(*id)) })).collect()
+    scene
+        .children(parent)
+        .iter()
+        .map(|id| {
+            let mut node = json!({ "id": id, "name": scene.name(*id), "children": tree(scene, Some(*id)) });
+            if !scene.is_active_self(*id) {
+                node["active"] = json!(false);
+            }
+            node
+        })
+        .collect()
 }
 
 fn scene_objects(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
@@ -899,7 +913,9 @@ fn object_inspect(session: &mut Session, params: &Value) -> Result<Value, Comman
         let axis = |v: bayleaf_core::math::DVec4| v.truncate().normalize_or_zero().to_array().map(|c| c + 0.0);
         json!({ "position": t.position, "rotation": t.rotation, "scale": t.scale, "right": axis(m.x_axis), "up": axis(m.y_axis), "forward": axis(-m.z_axis) })
     });
-    Ok(json!({ "id": p.id, "parent": scene.parent(p.id), "children": scene.children(Some(p.id)), "components": components, "world": world }))
+    Ok(
+        json!({ "id": p.id, "parent": scene.parent(p.id), "children": scene.children(Some(p.id)), "active": scene.is_active_self(p.id), "activeInWorld": scene.is_active(p.id), "components": components, "world": world }),
+    )
 }
 
 #[derive(Deserialize)]
@@ -1066,6 +1082,11 @@ fn object_reparent(session: &mut Session, params: &Value) -> Result<Value, Comma
 
 fn component_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: SetParams = parse(params)?;
+    // Only with `add`: without it a missing component stays an error, which catches a set aimed
+    // at the wrong object. A value that does not fit takes the added component back with it.
+    if p.add && !session.scene.has_component(p.id, &p.component) {
+        add_component(session, p.id, &p.component, &p.value)?;
+    }
     let value = crate::plugins::checked(session, &p.component, &p.value)?.unwrap_or(p.value);
     session.scene.set_component(p.id, &p.component, value)?;
     crate::prefab_cmds::note_override(&mut session.scene, p.id, &p.component);
@@ -1074,16 +1095,23 @@ fn component_set(session: &mut Session, params: &Value) -> Result<Value, Command
 
 fn component_add(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: ComponentParams = parse(params)?;
-    if let Some(module) = crate::modules::component_off(session, &p.component) {
-        return Err(CommandError::Failed(crate::modules::off_message(&format!("The component {}", p.component), module)));
-    }
-    if crate::plugins::is_plugin_component(session, &p.component) {
-        crate::plugins::add_component(session, p.id, &p.component, &Value::Null)?;
-    } else {
-        session.scene.add_component(p.id, &p.component)?;
-    }
+    add_component(session, p.id, &p.component, &Value::Null)?;
     crate::prefab_cmds::note_override(&mut session.scene, p.id, &p.component);
     Ok(json!({}))
+}
+
+/// Adds `component` to object `id`, refused when its module is off; a plugin's component starts
+/// as `value` (its defaults for null).
+fn add_component(session: &mut Session, id: StableId, component: &str, value: &Value) -> Result<(), CommandError> {
+    if let Some(module) = crate::modules::component_off(session, component) {
+        return Err(CommandError::Failed(crate::modules::off_message(&format!("The component {component}"), module)));
+    }
+    if crate::plugins::is_plugin_component(session, component) {
+        crate::plugins::add_component(session, id, component, value)?;
+    } else {
+        session.scene.add_component(id, component)?;
+    }
+    Ok(())
 }
 
 fn component_remove(session: &mut Session, params: &Value) -> Result<Value, CommandError> {

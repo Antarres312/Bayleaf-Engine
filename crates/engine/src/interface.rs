@@ -312,7 +312,7 @@ pub(crate) fn refresh_values(session: &mut Session) {
     }
     let scene = &session.scene;
     let objects: Vec<(StableId, String)> = scene
-        .world_matrices()
+        .active_world_matrices()
         .into_iter()
         .filter_map(|(id, _)| scene.get::<bayleaf_scene::components::Interface>(id).filter(|c| !c.layout.is_empty()).map(|c| (id, c.layout.clone())))
         .collect();
@@ -565,6 +565,36 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Set Interface Class",
             "{id, element, class, change: \"add\" | \"remove\" | \"only\"}: while playing, adds a class to the named element, takes it off, or makes it its only class (none when class is empty), so the style rules of that class apply to it or stop",
             play_class,
+        ),
+        spec(
+            "play.ui.text",
+            "Set Interface Text",
+            "{id, element, text}: while playing, sets the named element's text (up to 4096 bytes) as a script's set_interface_text does; no message reaches the scripts",
+            play_text,
+        ),
+        spec(
+            "play.ui.value",
+            "Set Interface Value",
+            "{id, element, value}: while playing, sets the named element's value (a toggle's 0 or 1, a slider's number, a progress bar's fill) as a script's set_interface_value does; no message reaches the scripts",
+            play_value,
+        ),
+        spec(
+            "play.ui.show",
+            "Show Interface Element",
+            "{id, element?, visible}: while playing, shows or hides the named element, or the whole interface without element, as a script's show_interface does",
+            play_show,
+        ),
+        spec(
+            "play.ui.add",
+            "Add Interface Element While Playing",
+            "{id, name, what, into?}: while playing, adds an element named name (1 to 48 bytes, no colons) into the element named into (the root when left out): what is a kind (button, text, progress...) or a layout file (.bui) used as a part, whose elements are then named <name>/<element>; as a script's add_interface_element does",
+            play_add,
+        ),
+        spec(
+            "play.ui.remove",
+            "Remove Interface Element While Playing",
+            "{id, element}: while playing, removes the named element with what it holds, as a script's remove_interface_element does",
+            play_remove,
         ),
     ]
 }
@@ -957,6 +987,119 @@ fn play_press(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     if !element.on_click.is_empty() {
         session.interface_input(p.id, &p.element, Input::Clicked(element.on_click.clone())).map_err(CommandError::Failed)?;
     }
+    Ok(json!({}))
+}
+
+/// The named element of `id`'s interface as it shows while playing, refused when there is none.
+fn shown_element(session: &Session, id: StableId, name: &str) -> Result<Element, CommandError> {
+    let (root, _, _) = playing_interface(session, id)?;
+    root.walk()
+        .into_iter()
+        .find(|e| !name.is_empty() && e.name == name)
+        .cloned()
+        .ok_or_else(|| CommandError::BadParams(format!("no element is named {name:?}")))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextParams {
+    id: StableId,
+    element: String,
+    text: String,
+}
+
+fn play_text(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: TextParams = parse(params)?;
+    if p.text.len() > bayleaf_interface::MAX_TEXT {
+        return Err(CommandError::BadParams(format!("an element's text is at most {} bytes", bayleaf_interface::MAX_TEXT)));
+    }
+    shown_element(session, p.id, &p.element)?;
+    apply(session, p.id, p.id, p.element, bayleaf_script::InterfaceChange::Text(p.text));
+    Ok(json!({}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ValueParams {
+    id: StableId,
+    element: String,
+    value: f64,
+}
+
+fn play_value(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: ValueParams = parse(params)?;
+    if !p.value.is_finite() {
+        return Err(CommandError::BadParams("give a finite value".to_owned()));
+    }
+    shown_element(session, p.id, &p.element)?;
+    apply(session, p.id, p.id, p.element, bayleaf_script::InterfaceChange::Value(p.value));
+    Ok(json!({}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShowParams {
+    id: StableId,
+    /// The whole interface when left out.
+    #[serde(default)]
+    element: Option<String>,
+    visible: bool,
+}
+
+fn play_show(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: ShowParams = parse(params)?;
+    let element = match p.element {
+        Some(element) => {
+            shown_element(session, p.id, &element)?;
+            element
+        }
+        None => {
+            playing_interface(session, p.id)?;
+            String::new()
+        }
+    };
+    apply(session, p.id, p.id, element, bayleaf_script::InterfaceChange::Visible(p.visible));
+    Ok(json!({}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlayAddParams {
+    id: StableId,
+    name: String,
+    what: String,
+    /// The root when left out.
+    #[serde(default)]
+    into: Option<String>,
+}
+
+fn play_add(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: PlayAddParams = parse(params)?;
+    if p.what.len() > 512 {
+        return Err(CommandError::BadParams("what is a kind or a layout file's path of at most 512 bytes".to_owned()));
+    }
+    let (root, _, _) = playing_interface(session, p.id)?;
+    let names: Vec<&str> = root.walk().into_iter().map(|e| e.name.as_str()).collect();
+    let into = p.into.unwrap_or_default();
+    if !into.is_empty() && !names.contains(&into.as_str()) {
+        return Err(CommandError::BadParams(format!("no element is named {into:?}")));
+    }
+    if names.contains(&p.name.as_str()) {
+        return Err(CommandError::BadParams(format!("an element is named {:?} already", p.name)));
+    }
+    // Made here first, so what cannot be made is refused instead of only logged.
+    new_element(session, &p.name, &p.what).map_err(CommandError::BadParams)?;
+    if session.interface_state(p.id).is_some_and(|s| s.added.len() >= MAX_ADDED) {
+        return Err(CommandError::BadParams(format!("at most {MAX_ADDED} elements are added to one interface while the game plays")));
+    }
+    apply(session, p.id, p.id, p.name, bayleaf_script::InterfaceChange::Add { parent: into, what: p.what });
+    Ok(json!({}))
+}
+
+fn play_remove(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: PressParams = parse(params)?;
+    shown_element(session, p.id, &p.element)?;
+    apply(session, p.id, p.id, p.element, bayleaf_script::InterfaceChange::Remove);
     Ok(json!({}))
 }
 

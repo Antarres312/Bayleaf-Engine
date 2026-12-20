@@ -206,6 +206,9 @@ scripts set each property's options in their panel.
 | `raycast_all` | `(in, layers, out, cap: i32) -> i32` | every collider on the `layers` (as `overlap` counts them) a ray meets, or a ball moving along it: reads 8 `f32` at `in` as `sweep` does (origin xyz, direction xyz, radius, max). Gives how many there are and writes up to `cap` hits of 20 bytes at `out`, nearest first, each the handle (`i32`) then the distance, and the hit point xyz (`f32`) where the ray or ball first meets it. Faults as `sweep` does, and for a `cap` below 0 |
 | `layer_of` | `(handle: i32) -> i32` | the layer the object is on as the step began, 0 to 31 (0, Default, for one without a layer); no such object is a fault |
 | `layer_set` | `(handle: i32, layer: i32) -> i32` | puts the object on a layer after the step; `1` when asked, `0` when this call already asked 64 times. Physics meets only the layers Project Settings > Layers says meet. A layer outside 0 to 31, or no such object, is a fault |
+| `active_of` | `(handle: i32) -> i32` | `1` when the object's own Active switch is on, `0` when it is off, as the step began; no such object is a fault. Rust: `Object::active`; visual scripts: Is Active (Active) |
+| `active_in_world` | `(handle: i32) -> i32` | `1` when the object is on in the world (it and every object above it switched on), else `0`, as the step began; no such object is a fault. Rust: `Object::active_in_world`; visual scripts: Is Active (Active in World) |
+| `active_set` | `(handle: i32, on: i32) -> i32` | switches the object on (`on` not 0) or off after the step, and everything under it with it; `1` when asked, `0` when this call already asked 64 times. A handle found while the object is off (by name, kind or tag, or kept from before) switches it on again. No such object is a fault. Rust: `Object::set_active`; visual scripts: Set Active |
 | `sprite_image` | `(handle: i32, ptr: i32, len: i32) -> i32` | shows another image on the object's Sprite after the step, all of it: a PNG or JPEG relative to the project folder (`\` reads as `/`; at most 512 bytes), or empty for none; the scene's file does not change. In a game exported with its sprites' images packed into sheets, an image that was packed shows from its sheet, its Region set to its part of it (the export writes where each image went to `sheets/index.json`); in the editor, and for an image that was not packed, the sprite shows the image itself. `1` when asked, `0` when this call already asked 64 times; an object without a Sprite says so in the console. Another kind of file, or no such object, is a fault. Rust: `Object::set_sprite_image`; visual scripts: Set Sprite Image |
 | `picture_refresh` | `(handle: i32) -> i32` | asks the camera on the object to draw its Camera Picture again at the next frame drawn, as `picture.refresh` does: for a picture drawn When Asked (pictures drawn every frame or every few frames are drawn then anyway). `1` when asked, `0` when this call already asked 64 times; an object whose camera has no Camera Picture that is on and names a file says so in the console. No such object is a fault. Added after `sprite_image`: modules that do not import it load as before. Rust: `Object::refresh_picture`; visual scripts: Draw Camera Picture Again |
 | `layer_named` | `(ptr, len: i32) -> i32` | the number of the project's layer with this name (letter case aside), or `-1` when it has none. Layers 0, 1 and 2 are always Default, Player and Triggers |
@@ -521,6 +524,17 @@ step: `collision` and `collisionEnd` when colliders start and stop touching, `tr
 the time limit of the scene's Game Rules), every object's scripts get `gameWon` or `gameLost` once,
 with the value 0. After a save game is loaded they get `gameLoaded` (Rust: `GAME_LOADED`).
 
+An object switched off (its Active switch, or one of an object above it) is left out of the running
+game: its scripts get no calls (no `bayleaf_update`, messages, contacts, drawing), rays and areas
+pass through it, it has no physics body, and it is not drawn or heard. Finding by name, kind or tag
+still gives its handle, so a script can switch it on. When an object comes on in the world during
+play its scripts get `activated` (value 0) before their next update; when it goes off they get
+`deactivated` (value 0) at the start of the next step, the last call until it comes on again (Rust:
+`ACTIVATED`, `DEACTIVATED`; visual scripts: On Activated, On Deactivated). A script of an object off
+when play starts waits for its `bayleaf_init` and `bayleaf_start` until the object first comes on, then
+gets `activated`. These are messages rather than exports of their own, so a module built for an
+older host still loads, and one that does not listen for them misses nothing it relied on.
+
 An Interface sends its object's scripts `pressed:<name>` when the player presses one of its buttons
 (value 0), and `changed:<name>` when a toggle, slider or text field changes (the new value; a text
 field's length in characters). They arrive at once, between steps (`docs/interface.md`).
@@ -670,6 +684,18 @@ looks temporary (inside the system's temporary folder, a tool's worktree such as
 `.claude/worktrees`, or a linked git worktree), `script.new` warns in its `warnings` and the console:
 the project's scripts stop building once that folder goes. A workspace whose SDK path no longer
 holds the SDK gets the folder chosen now when the next script joins it.
+
+**Names `Script` keeps.** A script's own method named like one of `Script`'s, called as
+`self.name()`, may run `Script`'s instead, with no error and no warning: Rust picks a trait method
+whose `self` fits before an inherent one whose `self` must be borrowed differently, so a helper
+`fn draw(&self)` called inside `update(&mut self)` runs `Script::draw(&mut self)` (which does
+nothing unless the script overrides it). The names are `read_properties`, `init`, `start`, `update`,
+`update_many`, `message`, `call`, `draw` and `draw_selected`, and the constants `PROPERTIES`,
+`MENU`, `INSPECTOR`, `EVENTS`, `FUNCTIONS`, `BASE`, `ALONE`, `DRAWS` and `DRAWS_SELECTED`. Name
+helpers otherwise (`draw_health_bar`), or call one as `Self::draw(self)`, which takes the type's
+own. Clippy's `same_name_method` lint finds such a method: put `#![warn(clippy::same_name_method)]`
+at the top of the script's `src/lib.rs` and run `cargo clippy --target wasm32-unknown-unknown`.
+The example scripts in `scripts/` keep the lint on.
 
 Two parts of `Script` are there for speed when a script runs on many objects. `read_properties`
 reads the properties the script uses into its own fields: it runs before `init`, and again before
