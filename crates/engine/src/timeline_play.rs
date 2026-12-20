@@ -93,6 +93,10 @@ pub(crate) fn set_playing(session: &mut Session, object: StableId, play: bool) -
 /// `None`), and starts those that play on start. Returns what could not be read. Those of objects
 /// switched off are left out: they do not start when switched on later.
 pub(crate) fn start_under(session: &mut Session, roots: Option<&[StableId]>) -> Vec<crate::Message> {
+    // Each spawn asks: a scene without Keyframe Animations is not walked.
+    if !session.scene.any_has::<KeyframeAnimation>() {
+        return Vec::new();
+    }
     let found: Vec<(StableId, KeyframeAnimation)> = session
         .scene
         .active_world_matrices()

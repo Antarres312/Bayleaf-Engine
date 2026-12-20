@@ -564,6 +564,10 @@ fn sync(session: &mut Session) {
     session.animation.weights.retain(|id, _| scene.contains(*id));
     session.animation.frames.retain(|id, _| scene.contains(*id));
     let sprites = crate::modules::is_on(session, "animation2d");
+    // A scene without animated objects is not walked each step.
+    if !session.scene.any_has::<ModelAnimation>() && !(sprites && session.scene.any_has::<SpriteAnimation>()) {
+        return;
+    }
     let wanted: Vec<(StableId, bool)> = session
         .scene
         .world_matrices()

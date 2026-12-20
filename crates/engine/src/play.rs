@@ -2044,12 +2044,17 @@ fn sync_object_input(session: &Session, host: &ScriptHost, assets: &mut InputAss
         return problems;
     }
     assets.synced = Some(shape);
-    let wanted: Vec<(bayleaf_core::StableId, bayleaf_scene::components::InputMap)> = session
-        .scene
-        .world_matrices()
-        .into_iter()
-        .filter_map(|(id, _)| session.scene.get::<bayleaf_scene::components::InputMap>(id).filter(|c| !c.asset.is_empty()).map(|c| (id, c.clone())))
-        .collect();
+    // A scene without Input Maps is not walked.
+    let wanted: Vec<(bayleaf_core::StableId, bayleaf_scene::components::InputMap)> = if session.scene.any_has::<bayleaf_scene::components::InputMap>() {
+        session
+            .scene
+            .world_matrices()
+            .into_iter()
+            .filter_map(|(id, _)| session.scene.get::<bayleaf_scene::components::InputMap>(id).filter(|c| !c.asset.is_empty()).map(|c| (id, c.clone())))
+            .collect()
+    } else {
+        Vec::new()
+    };
     host.with_input(|set| {
         set.objects.retain(|id, _| wanted.iter().any(|(w, _)| w == id));
         set.assets.retain(|id, _| wanted.iter().any(|(w, _)| w == id));

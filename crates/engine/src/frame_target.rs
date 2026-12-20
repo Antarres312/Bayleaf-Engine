@@ -12,6 +12,9 @@ const ASPECT: f64 = 16.0 / 9.0;
 
 /// The objects switched on with a Frame Target that names a target.
 pub(crate) fn framers(scene: &Scene) -> Vec<StableId> {
+    if !scene.any_has::<FrameTarget>() {
+        return Vec::new();
+    }
     scene
         .active_world_matrices()
         .into_iter()

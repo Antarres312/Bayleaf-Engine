@@ -226,7 +226,8 @@ mod imp {
     /// objects under `roots`. One off in the world waits, and starts when its object comes on.
     /// Returns what could not play.
     pub(crate) fn start_sources(session: &mut Session, roots: Option<&[StableId]>) -> Vec<crate::Message> {
-        if !crate::modules::is_on(session, "audio") {
+        // Each spawn asks: a scene without Audio Sources is not walked.
+        if !crate::modules::is_on(session, "audio") || !session.scene.any_has::<AudioSource>() {
             return Vec::new();
         }
         let (starting, waiting): (Vec<StableId>, Vec<StableId>) = session

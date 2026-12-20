@@ -311,6 +311,13 @@ pub(crate) fn refresh_values(session: &mut Session) {
         return;
     }
     let scene = &session.scene;
+    // A scene without interfaces is not walked each step.
+    if !scene.any_has::<bayleaf_scene::components::Interface>() {
+        if let Some(play) = session.play.as_mut() {
+            play.host.set_interface_values(bayleaf_script::InterfaceValues::new());
+        }
+        return;
+    }
     let objects: Vec<(StableId, String)> = scene
         .active_world_matrices()
         .into_iter()

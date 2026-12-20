@@ -399,6 +399,11 @@ impl Particles {
     /// particles with them (one switched on again starts afresh).
     pub fn step(&mut self, scene: &Scene, dt: f32) {
         let dt = if dt.is_finite() { dt.clamp(0.0, 0.25) } else { 0.0 };
+        // A scene without emitters is not walked each step.
+        if !scene.any_has::<ParticleEmitter>() {
+            self.emitters.clear();
+            return;
+        }
         let mut seen = Vec::new();
         for (id, world) in scene.active_world_matrices() {
             let Some(e) = scene.get::<ParticleEmitter>(id) else { continue };

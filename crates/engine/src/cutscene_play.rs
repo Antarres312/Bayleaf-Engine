@@ -280,6 +280,10 @@ fn player_mut(session: &mut Session, index: usize) -> Option<&mut Player> {
 /// and, when `starting`, starts those that play on start. Returns what could not be read. Those of
 /// objects switched off are left out: they do not start when switched on later.
 pub(crate) fn start_under(session: &mut Session, roots: Option<&[StableId]>, starting: bool) -> Vec<crate::Message> {
+    // Each spawn asks: a scene without Cutscene Players is not walked.
+    if !session.scene.any_has::<CutscenePlayer>() {
+        return Vec::new();
+    }
     let found: Vec<(StableId, CutscenePlayer)> = session
         .scene
         .active_world_matrices()

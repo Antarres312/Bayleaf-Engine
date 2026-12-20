@@ -234,12 +234,17 @@ fn seed(id: StableId) -> u64 {
 /// that went, were switched off (a tree starts over when its object comes back) or changed their
 /// tree.
 fn sync(session: &mut Session, b: &mut Behaviours) {
-    let wanted: Vec<(StableId, BehaviourTree)> = session
-        .scene
-        .active_world_matrices()
-        .into_iter()
-        .filter_map(|(id, _)| session.scene.get::<BehaviourTree>(id).filter(|t| !t.tree.is_empty()).map(|t| (id, t.clone())))
-        .collect();
+    // A scene without trees is not walked.
+    let wanted: Vec<(StableId, BehaviourTree)> = if session.scene.any_has::<BehaviourTree>() {
+        session
+            .scene
+            .active_world_matrices()
+            .into_iter()
+            .filter_map(|(id, _)| session.scene.get::<BehaviourTree>(id).filter(|t| !t.tree.is_empty()).map(|t| (id, t.clone())))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let keep: HashSet<StableId> = wanted.iter().map(|(id, _)| *id).collect();
     b.agents.retain(|id, a| keep.contains(id) && wanted.iter().any(|(w, t)| w == id && t.tree == a.path));
     // A Character a dropped tree walked stops walking.
