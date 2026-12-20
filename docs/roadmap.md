@@ -1298,10 +1298,10 @@ Asked for or left open while building the Escape Room game; not started.
   property taking the model's own normal map then lets one toon material serve every model. The
   outline stays on the shape. (Done on `feature/standard-lit-node`: the Lit Surface node, and a
   Normal on the Custom Lighting Output that every light node reads; `docs/graphs.md`.)
-- **Stopped unfinished on 2026-12-19, not merged or checked** (each on its own branch):
-  `fix/reflection-artefacts` (combs, dotted horizons and texel steps in Object Reflections; more
-  than 8 shiny objects no longer taking turns; the flaky test and the kept-pictures cache were not
-  done).
+- **Object Reflections leftovers:** where the object's middle cannot see, the fill is a guess (a
+  faint wedge and a 1-px line where it meets the floor's reflection); some reflected edges wobble
+  by 1-2 px with 4x MSAA; the Inspector's note does not mention that a chosen object keeps its
+  pictures until another shows 1.25 times larger.
 - **Hierarchy row controls in fixed columns.** The Active checkbox sits in a column pinned to
   the left edge of the Hierarchy for every object, not after the indent and the fold arrow, so
   the boxes line up, as the Hidden in Scene View eye already does. Above the list, a menu chooses which of these columns show, since more will come; the
