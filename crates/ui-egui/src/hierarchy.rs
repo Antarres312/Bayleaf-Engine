@@ -472,7 +472,7 @@ fn active_switch(ui: &mut egui::Ui, id: StableId, name: &str, shown: Shown, stat
 fn hide_toggle(ui: &mut egui::Ui, id: StableId, name: &str, seen: Seen, state: &mut RowState) {
     let t = theme::tokens(ui);
     let rect = egui::Rect::from_min_size(egui::pos2(state.column, ui.cursor().top()), egui::vec2(EYE_COLUMN, LIST_ROW));
-    let response = ui.interact(rect, egui::Id::new(("hierarchy hide", id.as_u128())), egui::Sense::click());
+    let response = ui.interact(rect, ui.make_persistent_id(("hierarchy hide", id.as_u128())), egui::Sense::click());
     let hidden = seen == Seen::Hidden;
     // No visible label: the accessible name says which object it hides.
     let label = crate::i18n::tf("Hidden in Scene View: {name}", &[("name", name)]);
