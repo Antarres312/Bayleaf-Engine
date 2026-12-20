@@ -183,7 +183,8 @@ fn a_change_to_a_material_variant_is_an_undo_step_that_puts_its_file_back() {
     run(&mut session, "asset.create", json!({"kind": "materialVariant", "folder": "materials", "name": "red", "base": "materials/toon.bmaterial"})).unwrap();
     let file = dir.join("materials/red.bmaterial");
     let made = std::fs::read(&file).unwrap();
-    let values = |session: &mut Session| registry.execute(session, "material.variant.get", &json!({"path": "materials/red.bmaterial"})).unwrap()["values"].clone();
+    let values =
+        |session: &mut Session| registry.execute(session, "material.variant.get", &json!({"path": "materials/red.bmaterial"})).unwrap()["values"].clone();
     let steps = session.history().len();
     run(&mut session, "material.variant.set", json!({"path": "materials/red.bmaterial", "name": "tint", "value": [1, 0, 0]})).unwrap();
     assert_eq!(session.history().len(), steps + 1, "one undo step");
@@ -195,7 +196,9 @@ fn a_change_to_a_material_variant_is_an_undo_step_that_puts_its_file_back() {
 
     // A drag's changes with one key are one step, back to before the drag.
     let drag = |session: &mut Session, value: Value| {
-        registry.execute_merging(session, "material.variant.set", &json!({"path": "materials/red.bmaterial", "name": "tint", "value": value}), Some("drag")).unwrap();
+        registry
+            .execute_merging(session, "material.variant.set", &json!({"path": "materials/red.bmaterial", "name": "tint", "value": value}), Some("drag"))
+            .unwrap();
     };
     let steps = session.history().len();
     drag(&mut session, json!([0, 1, 0]));

@@ -476,7 +476,8 @@ fn active_switch(ui: &mut egui::Ui, id: StableId, name: &str, shown: Shown, stat
     let left = state.column + if state.columns.hidden_in_scene_view { EYE_COLUMN } else { 0.0 };
     let rect = egui::Rect::from_min_size(egui::pos2(left, ui.cursor().top()), egui::vec2(ACTIVE_COLUMN, LIST_ROW));
     // A child of its own over the column, so the row's cursor stays where the tree goes on.
-    let mut column = ui.new_child(egui::UiBuilder::new().id_salt(("hierarchy active", id.as_u128())).max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    let mut column = ui
+        .new_child(egui::UiBuilder::new().id_salt(("hierarchy active", id.as_u128())).max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
     column.add_space(((ACTIVE_COLUMN - column.spacing().icon_width) / 2.0).max(0.0));
     let response = column.add(egui::Checkbox::without_text(&mut on));
     // No visible label: the accessible name says which object it switches.
@@ -966,7 +967,8 @@ fn columns_menu(editor: &mut Editor, ui: &mut egui::Ui) {
     let button = egui::Button::new("…").min_size(egui::vec2(ROW_HEIGHT, ROW_HEIGHT));
     let (menu, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
         ui.label(egui::RichText::new(tl("Columns")).small().color(theme::tokens(ui).text_muted));
-        ui.checkbox(&mut columns.hidden_in_scene_view, tl("Hidden in Scene View")).on_hover_text(tl("The eye on each row that hides the object in the Scene view while editing"));
+        ui.checkbox(&mut columns.hidden_in_scene_view, tl("Hidden in Scene View"))
+            .on_hover_text(tl("The eye on each row that hides the object in the Scene view while editing"));
         ui.checkbox(&mut columns.active, tl("Active")).on_hover_text(tl("The switch on each row that turns the object on or off"));
     });
     let label = tl("Hierarchy Columns");

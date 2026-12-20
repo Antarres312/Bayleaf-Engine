@@ -362,12 +362,18 @@ impl HeldParams {
             ("terrain", None) => {
                 let given = path()?;
                 let held = crate::terrain_cmds::held_paths(session);
-                Held::Terrain(held.into_iter().find(|p| same_file(p, &given)).ok_or_else(|| CommandError::BadParams(format!("no height map {} is held", given.display())))?)
+                Held::Terrain(
+                    held.into_iter()
+                        .find(|p| same_file(p, &given))
+                        .ok_or_else(|| CommandError::BadParams(format!("no height map {} is held", given.display())))?,
+                )
             }
             ("pluginFile", None) => {
                 let given = path()?;
                 let kept = crate::plugins::held::unsaved(session);
-                Held::PluginFile(kept.into_iter().find(|p| same_file(p, &given)).ok_or_else(|| CommandError::BadParams(format!("no plugin keeps {}", given.display())))?)
+                Held::PluginFile(
+                    kept.into_iter().find(|p| same_file(p, &given)).ok_or_else(|| CommandError::BadParams(format!("no plugin keeps {}", given.display())))?,
+                )
             }
             ("graph", None) => return Err(CommandError::BadParams("a graph is named by its id (graph.list)".to_owned())),
             _ => return Err(CommandError::BadParams("kind is scene, prefab, graph, timeline, terrain or pluginFile".to_owned())),
@@ -401,7 +407,8 @@ fn held_path(session: &Session, held: &Held) -> Result<(PathBuf, bool), CommandE
         }
         Held::Underneath(_) => Err(CommandError::Said(crate::msg!("the prefab waits underneath the one open in front of it: go back to it first"))),
         Held::Terrain(path) => {
-            let dirty = crate::terrain_cmds::map_dirty(session, path).ok_or_else(|| CommandError::BadParams(format!("no height map {} is held", path.display())))?;
+            let dirty =
+                crate::terrain_cmds::map_dirty(session, path).ok_or_else(|| CommandError::BadParams(format!("no height map {} is held", path.display())))?;
             Ok((path.clone(), dirty))
         }
         Held::PluginFile(path) => {
