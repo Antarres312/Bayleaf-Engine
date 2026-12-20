@@ -2627,6 +2627,48 @@ fn ambient_light_is_dark_inside_a_closed_baked_box_and_bright_in_the_open() {
     assert!(open.abs_diff(closed) < 30, "a fixed shade ignores the box: {open} and {closed}");
 }
 
+/// A cube standing on a floor under an even sky and no lights, both drawn with `material`, seen
+/// from in front and above: the brightness of the floor at the cube's foot, without ambient
+/// occlusion and with it.
+fn floor_at_a_cube_s_foot(gpu: &HeadlessGpu, material: Arc<bayleaf_render::CompiledMaterial>) -> (u32, u32) {
+    let mut scene = Scene::new();
+    let floor = mesh(&mut scene, "plane", [0.0; 3]);
+    let shade = json!({"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "material": "m.bmaterial"});
+    scene.set_component(floor, "mesh", shade).unwrap();
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [8, 1, 8]})).unwrap();
+    let cube = mesh(&mut scene, "cube", [0.0, 0.5, 0.0]);
+    scene
+        .set_component(cube, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "material": "m.bmaterial"}))
+        .unwrap();
+    let env = json!({"skyColor": [1, 1, 1], "horizonColor": [1, 1, 1], "groundColor": [1, 1, 1], "ambient": 1, "showSky": false});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 2.0, 2.6), Vec3::new(0.0, 0.3, 0.0), 60.0, 1.0);
+    let mut frame = extract_with(&scene, camera, OPTIONS, &mut Materials(Some("m.bmaterial"), material));
+    frame.lights.clear();
+    let foot = camera_pixel(&frame.camera, Vec3::new(0.0, 0.0, 0.55), 64);
+    let plain = brightness(gpu.render(&frame, 64, 64).unwrap().pixel(foot.0, foot.1).unwrap());
+    frame.post.occlusion = 1.0;
+    frame.post.occlusion_radius = 0.6;
+    let occluded = brightness(gpu.render(&frame, 64, 64).unwrap().pixel(foot.0, foot.1).unwrap());
+    (plain, occluded)
+}
+
+#[test]
+fn ambient_occlusion_darkens_the_ambient_light_node_as_it_darkens_the_engine_s_light_from_around() {
+    let Some(gpu) = gpu() else { return };
+    let ambient = Arc::new(compile(&showing_light("ambientLight", "color", 0.5).0).unwrap_or_else(|p| panic!("{p:?}")));
+    let (plain, occluded) = floor_at_a_cube_s_foot(&gpu, ambient);
+    assert!(occluded + 30 < plain, "occlusion darkens the Ambient Light at the cube's foot: {plain} without, {occluded} with");
+    // The engine's own shading darkens there too, by much the same.
+    let standard = Arc::new(compile(&Graph::new(&CATALOG)).unwrap());
+    let (lit, lit_occluded) = floor_at_a_cube_s_foot(&gpu, standard);
+    assert!(lit_occluded + 30 < lit, "the standard shading darkens there: {lit} and {lit_occluded}");
+    // A fixed shade, which no light from around gives, stays.
+    let fixed = Arc::new(compile(&showing_light("objectColor", "color", 0.5).0).unwrap());
+    let (plain, occluded) = floor_at_a_cube_s_foot(&gpu, fixed);
+    assert!(plain.abs_diff(occluded) < 6, "occlusion leaves a fixed shade: {plain} and {occluded}");
+}
+
 #[test]
 fn a_decal_colours_the_floor_inside_its_box_only_and_takes_the_light_where_it_lies() {
     let Some(gpu) = gpu() else { return };

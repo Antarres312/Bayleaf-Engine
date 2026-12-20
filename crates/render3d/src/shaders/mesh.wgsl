@@ -555,6 +555,15 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
     // The surface is worked out before any branch that returns, so its images can pick their
     // smaller copies from how fast the texture coordinates change across the screen.
     let s = surface(input);
+    // For ambient occlusion, a material's own lighting that reads Ambient Light is worked out again
+    // without it, in the pass screen effects read: occlusion darkens what that takes away, as the
+    // engine's own lighting has it darken its light from all around.
+    var without_ambient = vec3<f32>(0.0);
+    if (CUSTOM_LIGHTING && READS_AMBIENT && !lit) {
+        var dark = input;
+        dark.ambient = vec3<f32>(0.0);
+        without_ambient = max(surface(dark).emissive, vec3<f32>(0.0));
+    }
     // A one-sided model's back faces are left out (after the surface, whose images need every
     // pixel of a quad).
     if ((sides & 1u) != 0u && !facing) {
@@ -602,7 +611,13 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
         if (mode > 0.5) {
             return plain(vec4<f32>(own, alpha));
         }
-        return plain(vec4<f32>(fogged(own, in.world_pos), alpha));
+        var shaded = plain(vec4<f32>(fogged(own, in.world_pos), alpha));
+        if (READS_AMBIENT) {
+            // Fog hides as much of the Ambient Light's share as of the rest.
+            let given = max(own - without_ambient, vec3<f32>(0.0)) * (1.0 - fog_hidden(in.world_pos));
+            shaded.around = share_of(given, shaded.color.rgb);
+        }
+        return shaded;
     }
     if (in.params.w > 0.5 && !lighting_only) {
         // Sprites and unlit models: their colour times their image, without light.

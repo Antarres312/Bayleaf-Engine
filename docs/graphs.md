@@ -186,8 +186,11 @@ Material Output shows its colour as it is: the graph does the lighting. A colour
 Light is that colour as the engine's lighting shows it in the shade, so a shadow band made so is
 dark in a closed tunnel and bright under the open sky, where a fixed shadow colour is as bright in
 both. Ambient Light is the same for every light, so it cannot lead into an Each Light Output (the
-compiler says so on the node); add it to the Each Light Sum instead. It does not take the screen's
-ambient occlusion, which darkens only the engine's own lighting.
+compiler says so on the node); add it to the Each Light Sum instead. The screen's ambient
+occlusion darkens the share of the colour that Ambient Light gives, as it darkens the engine's own
+light from all around: the shader works the colour out a second time with Ambient Light at zero (in
+the pass the screen effects read, and only for a material that reads it), and what that takes away
+is what occlusion may darken.
 
 **Lit Surface** lights a surface as the engine does with a Material Output, from its **Base Color**,
 **Metallic**, **Roughness**, **Emission** and **Occlusion** (which darkens only the light from all

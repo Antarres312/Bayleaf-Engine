@@ -853,6 +853,9 @@ struct Compiler<'g> {
     /// Reads Main Light, Other Lights, All Lights, Each Light Sum or Ambient Light, so the shader works
     /// them out first.
     uses_lights: bool,
+    /// The surface reads Ambient Light, so ambient occlusion darkens the share of the colour it
+    /// gives (the shader works the surface out again without it).
+    reads_ambient: bool,
     /// Reads Each Light Sum: the sum of what the Each Light Output gives for each light.
     reads_each_light: bool,
     /// Has a Lit Surface node, which lights the surface itself in the 3D lights (sprites take none).
@@ -920,6 +923,7 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
         done: HashMap::new(),
         animated: false,
         uses_lights: false,
+        reads_ambient: false,
         reads_each_light: false,
         lit_surface: false,
         values: Vec::new(),
@@ -1014,6 +1018,7 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
     surface.push_str(&bent_normal);
     let _ = writeln!(surface, "const USES_LIGHTS: bool = {};", compiler.uses_lights);
     let _ = writeln!(surface, "const CUSTOM_LIGHTING: bool = {custom};");
+    let _ = writeln!(surface, "const READS_AMBIENT: bool = {};", compiler.reads_ambient);
     let _ = writeln!(surface, "const OUTLINE: vec4<f32> = vec4<f32>({}, {});", vec_lit(outline_color), lit(outline_width));
     if let Some(o) = outline.filter(|o| o.around.banded()) {
         // Drawn another way, so a shader of its own (its key differs from the rim's).
@@ -1110,6 +1115,7 @@ fn each_light(graph: &Graph, surface: &mut Compiler<'_>) -> Result<String, Vec<P
         done: HashMap::new(),
         animated: false,
         uses_lights: false,
+        reads_ambient: false,
         reads_each_light: false,
         lit_surface: false,
         values: std::mem::take(&mut surface.values),
@@ -1524,6 +1530,7 @@ impl Compiler<'_> {
             }
             "ambientLight" => {
                 self.uses_lights = true;
+                self.reads_ambient |= self.part == Part::Surface;
                 if pin == "strength" { ("dot(s.ambient, vec3<f32>(0.2126, 0.7152, 0.0722))".to_owned(), Ty::F) } else { ("s.ambient".to_owned(), Ty::V) }
             }
             "litSurface" => {

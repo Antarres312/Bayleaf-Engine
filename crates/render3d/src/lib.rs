@@ -1033,6 +1033,7 @@ fn surface(s: SurfaceIn) -> Surface {
 }
 const USES_LIGHTS: bool = false;
 const CUSTOM_LIGHTING: bool = false;
+const READS_AMBIENT: bool = false;
 const OUTLINE: vec4<f32> = vec4<f32>(0.0);
 ";
 
