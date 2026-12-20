@@ -8346,12 +8346,12 @@ fn a_material_variants_double_click_or_enter_selects_its_base_and_a_missing_base
     assert!(harness.get_by_label("toon, Material").is_focused());
     assert_eq!(harness.state().session.graphs().len(), graphs, "selected, not opened");
 
-    // A base that is missing is said, and the variant stays selected.
+    // A base that is missing is said, and the variant stays selected (it does not compile, and says so).
     harness.state_mut().project.current = dir.join("variants");
     harness.run_steps(40);
-    harness.get_by_label("lost, Material").click();
+    harness.get_by_label_contains("lost, Material").click();
     harness.step();
-    harness.get_by_label("lost, Material").click();
+    harness.get_by_label_contains("lost, Material").click();
     harness.run();
     assert!(harness.state().status.contains("is missing"), "said: {}", harness.state().status);
     assert_eq!(harness.state().project.selected.as_deref(), Some(lost.as_path()));

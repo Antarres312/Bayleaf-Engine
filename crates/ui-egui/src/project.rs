@@ -680,6 +680,14 @@ impl ProjectView {
         self.reveal.as_deref().and_then(Path::parent).is_some_and(|holder| holder != folder && holder.starts_with(folder))
     }
 
+    /// A file to reveal is given the keyboard once (`revealed`, when drawn); another folder
+    /// opened, or the file gone, drops it.
+    fn settle_reveal(&mut self, revealed: bool) {
+        if revealed || self.reveal.as_ref().is_some_and(|r| r.parent() != Some(self.current.as_path()) || !r.is_file()) {
+            self.reveal = None;
+        }
+    }
+
     /// Selects the file `path` alone and opens its folder, where it comes into view with the
     /// keyboard on it; a search or a filter that would hide it is cleared.
     fn reveal(&mut self, path: PathBuf, packs: &crate::packs_view::PackCache, usages: &crate::usages_view::UsageCache) {
@@ -1077,10 +1085,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         view.current = folder;
         view.filter.clear();
     }
-    // A file to reveal is given the keyboard once; another folder opened, or it gone, drops it.
-    if outcome.revealed || view.reveal.as_ref().is_some_and(|r| r.parent() != Some(view.current.as_path()) || !r.is_file()) {
-        view.reveal = None;
-    }
+    view.settle_reveal(outcome.revealed);
     view.focused = outcome.focused;
     view.focus_contents = false;
     let many = view.selection.len() > 1;
