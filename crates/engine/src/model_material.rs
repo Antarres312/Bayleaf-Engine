@@ -180,13 +180,13 @@ fn material_graph(own: &ModelMaterial, images: &Images) -> Result<(Graph, Vec<St
         .map(|(slot, _)| slot)
         .collect();
     let mut coordinates: [Option<u32>; 2] = [None, None];
-    for set in 0..2usize {
+    for (set, coordinate) in coordinates.iter_mut().enumerate() {
         if !read.iter().any(|slot| set_of(*slot) == set) {
             continue;
         }
         let top = 140.0 + 300.0 * set as f32;
         let moved = own.uv_transform.filter(|t| usize::from(t.set.min(1)) == set);
-        coordinates[set] = match moved {
+        *coordinate = match moved {
             Some(t) => Some(moved_coordinates(&mut graph, catalog, set, top, t)?),
             None if set == 1 => {
                 let node = graph.add_node(catalog, "uv", [-160.0, top + 60.0])?;

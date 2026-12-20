@@ -6154,7 +6154,7 @@ fn a_baked_light_named_from_the_scene_s_folder_is_found_beside_the_scene_and_sav
         assert!(editor.console().iter().any(|line| line.text.contains(&right)), "{wrong}: the console says so too");
         assert!(editor.is_dirty(), "{wrong}: the mended name is a change to save");
         run(&mut editor, "scene.save", json!({}));
-        assert_eq!(saved_name(), [right.clone()], "{wrong}: saving keeps the mended name");
+        assert_eq!(saved_name(), std::slice::from_ref(&right), "{wrong}: saving keeps the mended name");
 
         let mut again = Session::default();
         let reopened = run(&mut again, "scene.open", json!({"path": scene}));
