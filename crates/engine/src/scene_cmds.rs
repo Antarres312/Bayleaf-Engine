@@ -39,8 +39,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Save Scene",
             menu: "File/Save Scene",
             shortcut: "Ctrl+S",
-            params: "{force?}: writes the scene to its file. Refused when another program changed the file since it was opened or last \
-                     saved (edit.changedOnDisk); force writes over it",
+            params: "{force?}: writes the scene to its file, with its Terrains' changed height maps and the files plugins keep until \
+                     saving. Refused when another program changed the file since it was opened or last saved, or one of those since it \
+                     was read or kept (edit.changedOnDisk); force writes over them",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: |s| {
@@ -444,12 +445,16 @@ fn scene_save_as(session: &mut Session, params: &Value) -> Result<Value, Command
     Ok(json!({ "path": path }))
 }
 
-/// Writes the scene to `path` with its height maps and the files plugins kept, unless `path` is
-/// the scene's own file and another program changed it since (and not `force`).
+/// Writes the scene to `path` with its height maps and the files plugins kept, unless (and not
+/// `force`) `path` is the scene's own file and another program changed it since, or changed a
+/// height map or kept file with unsaved changes here since it was read or kept.
 fn write_scene(session: &mut Session, path: &std::path::Path, force: bool) -> Result<(), CommandError> {
     let own = session.scene_path.as_deref().is_some_and(|own| crate::disk_changes::same_file(own, path));
     if own && !force {
         crate::disk_changes::refuse_changed(&mut session.scene_disk, path)?;
+    }
+    if !force {
+        crate::disk_changes::refuse_changed_with_scene(session, false)?;
     }
     let disk = crate::disk_changes::write_scene_file(&session.scene, path)?;
     // Its own file holds what was written even when a height map then fails to.

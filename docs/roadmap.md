@@ -1306,9 +1306,12 @@ Asked for or left open while building the Escape Room game; not started.
   the left edge of the Hierarchy for every object, not after the indent and the fold arrow, so
   the boxes line up, as the Hidden in Scene View eye already does. Above the list, a menu chooses which of these columns show, since more will come; the
   choice is kept with the editor layout, and each control stays reachable by keyboard and named
-  for screen readers.
+  for screen readers. (Done on `fix/editor-gaps`: Active switches in a column after the eyes; the
+  Hierarchy Columns menu, kept with the editor's settings.)
 - **Material variants:** a change to a variant's values has no undo step; the variant's Inspector
-  edits only values, its base graph needs Open Base.
+  edits only values, its base graph needs Open Base. (The undo step is done on `fix/editor-gaps`:
+  `material.variant.set` is an undo step that puts the file back, a drag one step; the Inspector
+  still edits only values.)
 - **`scene.component.get`**: no command reads one component; agents use `scene.object.inspect`.
 - **Images in materials** ignore a model's glTF texture transform and second UV set.
 - **Game interfaces:** focus sync for interfaces standing in the world is untested; `aspectRatio`
@@ -1316,7 +1319,9 @@ Asked for or left open while building the Escape Room game; not started.
 - **Active switch:** Cutscene Players and Keyframe Animations of objects off when play starts do
   not start when switched on later.
 - **Files changed on disk:** terrain height maps and plugin files saved with the scene, and
-  intermediate nested prefabs, are not checked.
+  intermediate nested prefabs, are not checked. (Done on `fix/editor-gaps`: `edit.changedOnDisk`
+  lists them as `terrain`, `pluginFile` and `prefab` with a `depth`; scene and prefab saves refuse
+  them unless forced.)
 - **Script cost:** a field change, spawn or destroy every step still rebuilds the scripts' whole
   view (needs a per-object component-change log); `raycast` tests every collider (needs a spatial
   index); other play systems still walk every object each step.

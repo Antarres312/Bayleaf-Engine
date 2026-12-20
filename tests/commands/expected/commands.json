@@ -60,7 +60,7 @@
     "label": "Save Scene",
     "menu": "File/Save Scene",
     "shortcut": "Ctrl+S",
-    "params": "{force?}: writes the scene to its file. Refused when another program changed the file since it was opened or last saved (edit.changedOnDisk); force writes over it",
+    "params": "{force?}: writes the scene to its file, with its Terrains' changed height maps and the files plugins keep until saving. Refused when another program changed the file since it was opened or last saved, or one of those since it was read or kept (edit.changedOnDisk); force writes over them",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "the scene has no file yet; use Save Scene As"
@@ -286,7 +286,7 @@
     "label": "Files Changed on Disk",
     "menu": "",
     "shortcut": "",
-    "params": "none; returns {changed: [{kind, id?, path, dirty, underneath, version}]}: the open documents (kind scene, prefab, graph with its id, or timeline) whose files another program changed since they were opened or last saved. dirty: it has unsaved changes here; underneath: the scene waits under an open prefab; version: the same text for the same file contents, while this program runs. Asks each file's time and size, and reads it only when they differ or are too new to trust",
+    "params": "none; returns {changed: [{kind, id?, depth?, path, dirty, underneath, version}]}: the open documents (kind scene, prefab, graph with its id, or timeline) and the files saved with the scene (kind terrain: a height map the session holds; kind pluginFile: a file a plugin keeps until saving, which always has unsaved changes) whose files another program changed since they were opened, read or last saved. dirty: it has unsaved changes here; underneath: the scene, or a prefab (with its depth, 0 the first opened), waits under the prefab open in front of it, and is looked at again after going back; version: the same text for the same file contents, while this program runs. Asks each file's time and size, and reads it only when they differ or are too new to trust",
     "prompt": "none",
     "enabled": true
   },
@@ -295,7 +295,7 @@
     "label": "Reload from Disk",
     "menu": "",
     "shortcut": "",
-    "params": "{kind, id?, discard?}: reads the document (kind scene, prefab (the innermost one open), graph with its id, or timeline) again from its file, in place of what is open; its undo and redo steps go. Refuses unsaved changes unless discard. Returns {kind, path, warnings}",
+    "params": "{kind, id?, path?, discard?}: reads the document (kind scene, prefab (the innermost one open), graph with its id, or timeline) again from its file, in place of what is open; its undo and redo steps go. Kind terrain or pluginFile with the path edit.changedOnDisk gives: lets go of the height map (its sculpting's undo steps go) or the plugin's kept file, so the file is read as it is. Refuses unsaved changes unless discard. Returns {kind, path, warnings}",
     "prompt": "none",
     "enabled": true
   },
@@ -304,7 +304,7 @@
     "label": "Keep Mine",
     "menu": "",
     "shortcut": "",
-    "params": "{kind, id?}: keeps the document as it is open although its file changed on disk: the file as it is now counts as seen, the document has unsaved changes, and the next save writes over the file",
+    "params": "{kind, id?, path?}: keeps the document (or with kind terrain or pluginFile, the height map or kept file at path) as it is open although its file changed on disk: the file as it is now counts as seen, it has unsaved changes, and the next save writes over the file",
     "prompt": "none",
     "enabled": true
   },
@@ -1726,7 +1726,7 @@
     "label": "Save Prefab",
     "menu": "",
     "shortcut": "",
-    "params": "{force?}: writes the open prefab to its file; returns {path}. Refused when another program changed the file since it was opened or last saved (edit.changedOnDisk); force writes over it",
+    "params": "{force?}: writes the open prefab to its file, with the height maps sculpted and the files plugins kept while it is open; returns {path}. Refused when another program changed the file since it was opened or last saved, or one of those since it was read or kept (edit.changedOnDisk); force writes over them",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "no prefab is open"
@@ -2134,7 +2134,7 @@
     "label": "Change Material Variant",
     "menu": "",
     "shortcut": "",
-    "params": "{path, base?, name?, value?}: in a material variant's file, its base (another .bmaterial: a material graph or a variant, not itself) and/or the value of property name (a number, three numbers, or an image's path, \"\" for none; null gives it the base's again); returns what material.variant.get does. Records no undo step",
+    "params": "{path, base?, name?, value?}: in a material variant's file, its base (another .bmaterial: a material graph or a variant, not itself) and/or the value of property name (a number, three numbers, or an image's path, \"\" for none; null gives it the base's again); returns what material.variant.get does. One undo step puts the file back as it was (none in play mode)",
     "prompt": "none",
     "enabled": true
   },

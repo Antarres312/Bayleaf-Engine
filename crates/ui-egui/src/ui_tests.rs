@@ -5374,8 +5374,8 @@ fn personalization_turns_the_hierarchys_lines_to_nested_objects_and_its_striped_
     harness.run_steps(3);
     let inner = harness.get_by_label("Inner A").rect();
     let last = harness.get_by_label("Inner B").rect();
-    // The last child's row begins at its Active switch, before its name.
-    let begins = harness.get_by_label("Active: Inner B").rect().left();
+    // The last child's row begins at its name: the switches stand in their column at the left.
+    let begins = last.left();
     // Left of where the last child's row begins, where the line from its parent turns to it (an
     // unstriped row); and the far end of the second object row, which is striped.
     let lane = egui::Rect::from_x_y_ranges(begins - 28.0..=begins - 1.0, last.y_range());
@@ -10896,6 +10896,57 @@ fn a_scene_changed_on_disk_is_reloaded_or_asked_about() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A Terrain's height map another program wrote, saved with the scene: read again quietly while it
+/// has no unsaved sculpting; asked about while it has, and a save of the scene asks about the map,
+/// whose Reload from Disk takes theirs.
+#[test]
+fn a_height_map_changed_on_disk_is_reloaded_or_asked_about() {
+    let (mut harness, dir) = project_harness("disk-terrain");
+    let made = harness.state_mut().dispatch("terrain.create", &json!({ "resolution": 17, "size": [16, 16], "height": 8 }), None).unwrap();
+    let id = made["id"].as_str().unwrap().to_owned();
+    let map = dir.join(made["heights"].as_str().unwrap());
+    let file = map.file_name().unwrap().to_string_lossy().into_owned();
+    let look_now = |harness: &mut Harness<'static, Editor>| {
+        harness.state_mut().disk.next = 0.0;
+        harness.run_steps(3);
+    };
+    let height = |harness: &mut Harness<'static, Editor>| {
+        let read = harness.state_mut().dispatch("terrain.sample", &json!({ "id": id, "points": [[0, 0]] }), None).unwrap();
+        read["samples"][0]["y"].as_f64().unwrap()
+    };
+    let raise = |harness: &mut Harness<'static, Editor>| {
+        let stroke = json!({ "id": id, "tool": "raise", "points": [[0, 0]], "radius": 4, "strength": 1, "falloff": 0 });
+        harness.state_mut().dispatch("terrain.sculpt", &stroke, None).unwrap();
+    };
+    harness.state_mut().dispatch("scene.save", &serde_json::Value::Null, None).unwrap();
+    let flat = std::fs::read(&map).unwrap();
+    raise(&mut harness);
+    harness.state_mut().dispatch("scene.save", &serde_json::Value::Null, None).unwrap();
+    let theirs = std::fs::read(&map).unwrap();
+    std::fs::write(&map, &flat).unwrap();
+    look_now(&mut harness);
+    assert_eq!(height(&mut harness), 0.0, "no unsaved sculpting: read again");
+    assert!(harness.query_by_label(&format!("{file} changed on disk and was reloaded")).is_some(), "the status bar says so");
+
+    raise(&mut harness);
+    std::fs::write(&map, &theirs).unwrap();
+    look_now(&mut harness);
+    assert!(harness.query_by_label(&format!("{file} changed on disk")).is_some(), "unsaved sculpting: the editor asks");
+    harness.check_accessibility();
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(3);
+
+    // Saving the scene asks about the map, and Reload from Disk takes theirs.
+    assert!(harness.state_mut().dispatch("scene.save", &serde_json::Value::Null, None).is_none(), "the save waits for the answer");
+    harness.run_steps(3);
+    assert!(harness.query_by_label(&format!("{file} changed on disk")).is_some(), "the question names the map");
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Reload from Disk").click();
+    harness.run_steps(3);
+    assert_eq!(std::fs::read(&map).unwrap(), theirs, "nothing written over");
+    assert!(height(&mut harness) > 0.5, "their heights");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn a_camera_picture_s_card_offers_its_picture_files_and_draws_it_now() {
     let (mut harness, dir) = project_harness("camera-picture");
@@ -11070,6 +11121,62 @@ fn the_active_switch_in_the_hierarchy_and_the_inspector_turns_an_object_and_what
     harness.check_accessibility();
 }
 
+/// The Hierarchy's row controls stand in columns at its left edge: the Active switches line up
+/// for every object whatever its depth, before the indent and the fold arrows. The Columns menu above
+/// the list, from the keyboard, takes a column away and brings it back, and the editor's settings
+/// keep the choice.
+#[test]
+fn the_hierarchys_active_switches_line_up_in_a_column_that_the_columns_menu_shows_or_hides() {
+    use egui::accesskit::Role;
+    let mut harness = harness();
+    create_named(&mut harness, "Room");
+    let room = harness.state().selected.unwrap();
+    let shelf = harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Shelf", "parent": room }), None).unwrap();
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Lamp", "parent": shelf["id"] }), None).unwrap();
+    harness.state_mut().select_only(None);
+    harness.run_steps(2);
+    let left = |harness: &Harness<'static, Editor>, label: &str| harness.get_by_label(label).rect().left();
+    let name = left(&harness, "Room");
+    assert_eq!(left(&harness, "Active: Room"), left(&harness, "Active: Shelf"), "the switches line up whatever the depth");
+    assert_eq!(left(&harness, "Active: Room"), left(&harness, "Active: Lamp"));
+    assert!(left(&harness, "Active: Lamp") < left(&harness, "Room"), "and stand before every row's name");
+    assert!(left(&harness, "Room") < left(&harness, "Lamp"), "the names keep their indent");
+    harness.check_accessibility();
+
+    // The Columns menu, by the keyboard: the eyes go, and the switches take their place at the edge.
+    harness.get_by_label("Hierarchy Columns").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let eyes = harness.get_by_role_and_label(Role::CheckBox, "Hidden in Scene View");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&eyes).toggled(), Some(egui::accesskit::Toggled::True), "both columns show at first");
+    let switches = left(&harness, "Active: Room");
+    eyes.click();
+    harness.run_steps(2);
+    assert!(!harness.state().personalization.hierarchy_columns.hidden_in_scene_view, "the editor keeps the choice");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Hidden in Scene View: Room").is_none(), "no eyes while their column is off");
+    assert!(left(&harness, "Active: Room") < switches, "the switches move to the edge");
+    assert_eq!(left(&harness, "Active: Lamp"), left(&harness, "Active: Room"), "still lined up");
+    let name_without_eyes = left(&harness, "Room");
+    assert!(name_without_eyes < name, "the tree moves up to the switches");
+    let mut again = Editor::default();
+    again.restore_personalization(&harness.state().personalization_text());
+    assert!(!again.personalization.hierarchy_columns.hidden_in_scene_view, "remembered with the editor's settings");
+    harness.check_accessibility();
+
+    // Without the switches too, the names move up to the edge; an object off still says so.
+    harness.state_mut().personalization.hierarchy_columns.active = false;
+    harness.state_mut().dispatch("scene.object.setActive", &json!({ "ids": [room], "active": false }), None).unwrap();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Active: Room").is_none());
+    assert!(left(&harness, "Room off") < left(&harness, "Lamp parent off"), "the names keep their indent");
+    assert!(left(&harness, "Room off") < name_without_eyes, "the tree moves up to the edge");
+    assert!(harness.query_by_label("Lamp parent off").is_some(), "the rows still say in words what is off");
+    harness.check_accessibility();
+}
+
 /// Hidden in Scene View: the eye on each Hierarchy row, in a column at the panel's left edge
 /// whatever the row's depth. Flipped from the keyboard, it hides the object and what is under it in the Scene view only: the rows say so in
 /// words, the status bar reads it out, the object stays selected, and the scene is neither changed
@@ -11092,8 +11199,7 @@ fn the_eye_in_a_hierarchy_row_hides_an_object_and_what_is_under_it_in_the_scene_
     // The eyes line up at the left whatever the depth; the Lamp's row, under the Room, is indented.
     let left = |harness: &Harness<'static, Editor>, label: &str| harness.get_by_label(label).rect().left();
     assert_eq!(left(&harness, "Hidden in Scene View: Room"), left(&harness, "Hidden in Scene View: Lamp"));
-    assert!(left(&harness, "Hidden in Scene View: Lamp") < left(&harness, "Active: Room"), "the eyes come before the rows");
-    assert!(left(&harness, "Active: Lamp") > left(&harness, "Active: Room"));
+    assert!(left(&harness, "Hidden in Scene View: Lamp") < left(&harness, "Active: Room"), "the eyes come before the switches");
 
     harness.get_by_role_and_label(Role::CheckBox, "Hidden in Scene View: Room").focus();
     harness.run();

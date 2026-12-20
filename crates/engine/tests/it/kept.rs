@@ -127,8 +127,43 @@ fn phase(registry: &CommandRegistry, session: &mut Session, project: &Path, mode
     run(registry, session, "prefab.close", Value::Null);
     assert!(unsaved(session) == 0 && on_disk(&west).is_some_and(|b| b != west_saved), "{mode}: saving the prefab writes it");
 
+    changed_on_disk(registry, session, &west, mode);
+
     // Ids differ between the two runs; what was reached and how high do not.
     json!({"reached": [first["patches"].as_array().map(Vec::len), second["patches"].as_array().map(Vec::len)], "heights": [west_high, east_high]})
+}
+
+/// Another program writes a map a plugin keeps (`west`, saved before): listed with unsaved changes,
+/// saving refuses to write over it, Keep Mine lets it, and Reload from Disk takes theirs.
+fn changed_on_disk(registry: &CommandRegistry, session: &mut Session, west: &Option<PathBuf>, mode: &str) {
+    let sculpt = |registry: &CommandRegistry, session: &mut Session| {
+        registry.execute(session, "example.ground.sculpt", &json!({"points": [[0, 0]], "radius": 2, "amount": 0.2})).unwrap();
+    };
+    sculpt(registry, session);
+    let west_path = west.clone().expect("the west map has a file");
+    let theirs = vec![0_u8; 17 * 17 * 2];
+    std::fs::write(&west_path, &theirs).unwrap();
+    let changed = run(registry, session, "edit.changedOnDisk", Value::Null)["changed"].clone();
+    let listed = changed.as_array().unwrap().iter().find(|c| c["kind"] == "pluginFile").cloned();
+    let listed = listed.unwrap_or_else(|| panic!("{mode}: the kept map is listed: {changed}"));
+    assert_eq!(listed["dirty"], true, "{mode}");
+    let refused = registry.execute(session, "scene.save", &Value::Null);
+    assert!(matches!(refused, Err(bayleaf_engine::CommandError::ChangedOnDisk(_))), "{mode}: {refused:?}");
+    assert_eq!(on_disk(west), Some(theirs.clone()), "{mode}: their file stays");
+    run(registry, session, "edit.keepMine", json!({"kind": "pluginFile", "path": listed["path"]}));
+    run(registry, session, "scene.save", Value::Null);
+    let ours = on_disk(west);
+    assert!(ours.as_ref().is_some_and(|b| *b != theirs), "{mode}: Keep Mine, and the save writes ours");
+    sculpt(registry, session);
+    std::fs::write(&west_path, &theirs).unwrap();
+    let named = json!({"kind": "pluginFile", "path": west_path});
+    assert!(registry.execute(session, "edit.reloadFromDisk", &named).is_err(), "{mode}: a kept file needs discard");
+    let mut discard = named.clone();
+    discard["discard"] = json!(true);
+    run(registry, session, "edit.reloadFromDisk", discard);
+    assert_eq!(unsaved(session), 0, "{mode}: let go of");
+    run(registry, session, "scene.save", Value::Null);
+    assert_eq!(on_disk(west), Some(theirs), "{mode}: theirs stays, the plugin reading it");
 }
 
 #[test]

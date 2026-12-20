@@ -6,9 +6,15 @@
 //! Mine (`edit.keepMine`: the next save writes over the file) or Reload from Disk (losing the
 //! changes made here). Esc puts the question off; saving then asks again.
 //!
+//! The files saved with the scene are watched the same way: a Terrain's height map (read again
+//! when it has no unsaved sculpting) and a file a plugin keeps until saving (always asked about).
+//! A prefab waiting under another opened from it, like the scene under a prefab, is looked at again
+//! after going back to it.
+//!
 //! A save the engine refuses because the file changed since it was opened or last saved
 //! ([`bayleaf_engine::CommandError::ChangedOnDisk`]) is held, and the editor asks: Overwrite (the
-//! save again with `force`), Reload from Disk, or Cancel.
+//! save again with `force`), Reload from Disk, or Cancel. A scene or prefab save refused for a
+//! height map or a kept file asks about that file.
 
 use std::path::{Path, PathBuf};
 
@@ -58,12 +64,20 @@ fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-/// `{kind, id?}` of a changed document as `edit.changedOnDisk` lists it.
+/// `{kind, id?, depth?, path?}` of a changed document as `edit.changedOnDisk` lists it: a graph by
+/// its id, a prefab waiting underneath by its depth, a height map or kept file by its path.
 fn held_of(changed: &Value) -> Value {
-    match changed.get("id") {
-        Some(id) => json!({ "kind": changed["kind"], "id": id }),
-        None => json!({ "kind": changed["kind"] }),
+    let mut held = json!({ "kind": changed["kind"] });
+    if let Some(id) = changed.get("id") {
+        held["id"] = id.clone();
     }
+    if let Some(depth) = changed.get("depth") {
+        held["depth"] = depth.clone();
+    }
+    if matches!(changed["kind"].as_str(), Some("terrain" | "pluginFile")) {
+        held["path"] = changed["path"].clone();
+    }
+    held
 }
 
 /// Looks at the open files about twice a second, and when the window gets the focus. Not while
@@ -89,7 +103,7 @@ pub(crate) fn poll(editor: &mut Editor, ctx: &egui::Context) {
         let held = held_of(item);
         let file = item["path"].as_str().map(|p| file_name(Path::new(p))).unwrap_or_default();
         if item["underneath"] == true {
-            // The scene under an open prefab is looked at again after going back.
+            // The scene, or a prefab, under an open prefab is looked at again after going back.
             continue;
         }
         let version = item["version"].as_str().unwrap_or_default().to_owned();
@@ -121,8 +135,26 @@ fn reload_quietly(editor: &mut Editor, held: &Value, file: &str) -> bool {
     read
 }
 
-/// The document a save command writes, as the `edit.*` commands name it, and its file's name.
-fn saved_by(editor: &Editor, id: &str) -> Option<(Value, String)> {
+/// The document a save command writes, as the `edit.*` commands name it, and its file's name: for
+/// the scene or a prefab whose own file did not change, the height map or kept file saved with it
+/// that did.
+fn saved_by(editor: &mut Editor, id: &str) -> Option<(Value, String)> {
+    let own = own_file(editor, id)?;
+    if matches!(id, "scene.save" | "scene.saveAs" | "prefab.save")
+        && let Ok(result) = editor.registry.execute(&mut editor.session, "edit.changedOnDisk", &Value::Null)
+    {
+        let changed = result["changed"].as_array().cloned().unwrap_or_default();
+        let own_changed = changed.iter().any(|c| held_of(c) == own.0 && c["underneath"] != true);
+        let with_it = changed.iter().find(|c| matches!(c["kind"].as_str(), Some("terrain" | "pluginFile")) && c["dirty"] == true);
+        if !own_changed && let Some(item) = with_it {
+            return Some((held_of(item), item["path"].as_str().map(|p| file_name(Path::new(p))).unwrap_or_default()));
+        }
+    }
+    Some(own)
+}
+
+/// The document a save command writes, by its own file.
+fn own_file(editor: &Editor, id: &str) -> Option<(Value, String)> {
     let session = &editor.session;
     let (held, path): (Value, PathBuf) = match id {
         "scene.save" | "scene.saveAs" => (json!({ "kind": "scene" }), session.scene_path()?.to_path_buf()),

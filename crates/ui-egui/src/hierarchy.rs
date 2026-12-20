@@ -10,15 +10,19 @@
 //! a new top object; a row's context menu has the same list under Add, for a new child. The menu
 //! key or Shift+F10 opens the context menu of the focused row.
 //!
-//! Each row starts with its object's Active switch (a check box, so Tab reaches it and Space flips
-//! it). An object switched off, and everything under it, is drawn dimmed and says so after its
-//! name ("off", or "parent off" for one whose own switch is on), in words, not only by colour.
+//! The row controls stand in columns at the panel's left edge, lined up whatever the row's depth,
+//! and the tree goes to their right. The Columns menu above the list chooses which show; the choice
+//! is kept with the editor's settings. Tab reaches a row's controls in the order of the columns, then
+//! its name.
 //!
-//! In a column at the panel's left edge, whatever the row's depth, stands each object's eye of
-//! Hidden in Scene View (Tab reaches it before the row's Active switch, Space or Enter flips it): the
+//! The first column holds each object's eye of Hidden in Scene View (Space or Enter flips it): the
 //! Scene view leaves the object and what is under it out while editing, and only there. A hidden
 //! row shows a struck-out eye and says "hidden" ("parent hidden" under a hidden object) after its
 //! name. Above the tree a line says how many are hidden, with Show All.
+//!
+//! The second holds its Active switch (a check box, so Space flips it). An object switched off, and
+//! everything under it, is drawn dimmed and says so after its name ("off", or "parent off" for one
+//! whose own switch is on), in words, not only by colour, also while the column is not shown.
 
 use crate::i18n::tl;
 use bayleaf_core::StableId;
@@ -26,6 +30,7 @@ use bayleaf_engine::scene::Scene;
 use bayleaf_engine::scene::components::Shape;
 use serde_json::{Value, json};
 
+use crate::personalization::HierarchyColumns;
 use crate::theme::{self, LIST_ROW, ROW_HEIGHT, Tokens};
 use crate::{Editor, inspector};
 
@@ -33,6 +38,8 @@ use crate::{Editor, inspector};
 const ARROW_WIDTH: f32 = 18.0;
 /// Width of the column of eyes (Hidden in Scene View) at the panel's left edge.
 const EYE_COLUMN: f32 = LIST_ROW;
+/// Width of the column of Active switches, after the eyes.
+const ACTIVE_COLUMN: f32 = LIST_ROW;
 /// Share of a row's height at the top and bottom that means "before" and "after" instead of "into".
 const EDGE_ZONE: f32 = 0.28;
 
@@ -81,7 +88,7 @@ struct RowState {
     /// A click with Ctrl or Shift held, resolved once every row is drawn.
     modified_click: Option<(StableId, egui::Modifiers)>,
     rows: Vec<(StableId, egui::Rect)>,
-    /// Where each row of `rows` begins, at its Active switch (its name comes after the switches).
+    /// Where each row of `rows` begins, at its name (after the indent and the fold arrow).
     starts: Vec<f32>,
     /// A context-menu command and the object it applies to.
     command: Option<(&'static str, StableId)>,
@@ -102,8 +109,10 @@ struct RowState {
     hidden: std::collections::BTreeSet<StableId>,
     /// An object's eye flipped: the object and whether it is now hidden in the Scene view.
     hide: Option<(StableId, bool)>,
-    /// Where the column of eyes begins: the panel's left edge.
+    /// Where the columns of row controls begin: the panel's left edge.
     column: f32,
+    /// Which of the columns show.
+    columns: HierarchyColumns,
 }
 
 /// Whether the Scene view shows a row's object: hidden itself, or under a hidden object.
@@ -168,6 +177,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         renaming: editor.renaming.take(),
         scene_selected: editor.scene_selected,
         hidden: editor.session.hidden_in_scene_view().clone(),
+        columns: editor.personalization.hierarchy_columns,
         ..RowState::default()
     };
     let scene_name = editor.session.scene_path().and_then(|p| p.file_stem()).map_or_else(|| tl("Untitled").to_owned(), |n| n.to_string_lossy().into_owned());
@@ -186,11 +196,14 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         // Reserved first, so the stripes are painted under the rows drawn after it.
         let stripe_slot = ui.painter().add(egui::Shape::Noop);
         let full_width = ui.max_rect().x_range();
-        // The eyes stand in a column at the panel's left edge, whatever a row's depth; the tree
-        // goes to their right.
+        // The row controls stand in columns at the panel's left edge, whatever a row's depth; the
+        // tree goes to their right.
         state.column = full_width.min;
+        let columns = columns_width(state.columns);
         ui.horizontal_top(|ui| {
-            ui.add_space(EYE_COLUMN);
+            if columns > 0.0 {
+                ui.add_space(columns);
+            }
             ui.vertical(|ui| {
                 let scene = editor.session.scene();
                 if filter.is_empty() {
@@ -449,10 +462,24 @@ fn rename_field(ui: &mut egui::Ui, id: StableId, current: &str, width: f32, stat
     state.rows.push((id, response.rect));
 }
 
-/// An object's Active switch at the start of its row.
+/// How wide the columns shown take, before the tree.
+fn columns_width(columns: HierarchyColumns) -> f32 {
+    let eye = if columns.hidden_in_scene_view { EYE_COLUMN } else { 0.0 };
+    let active = if columns.active { ACTIVE_COLUMN } else { 0.0 };
+    eye + active
+}
+
+/// An object's Active switch, in its column on the object's row (after the eyes, before the row's
+/// indent), so the switches line up whatever the depth.
 fn active_switch(ui: &mut egui::Ui, id: StableId, name: &str, shown: Shown, state: &mut RowState) {
     let mut on = shown != Shown::Off;
-    let response = ui.add(egui::Checkbox::without_text(&mut on));
+    let left = state.column + if state.columns.hidden_in_scene_view { EYE_COLUMN } else { 0.0 };
+    let rect = egui::Rect::from_min_size(egui::pos2(left, ui.cursor().top()), egui::vec2(ACTIVE_COLUMN, LIST_ROW));
+    // A child of its own over the column, so the row's cursor stays where the tree goes on.
+    let mut column = ui
+        .new_child(egui::UiBuilder::new().id_salt(("hierarchy active", id.as_u128())).max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    column.add_space(((ACTIVE_COLUMN - column.spacing().icon_width) / 2.0).max(0.0));
+    let response = column.add(egui::Checkbox::without_text(&mut on));
     // No visible label: the accessible name says which object it switches.
     let label = crate::i18n::tf("Active: {name}", &[("name", name)]);
     ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label.as_str()));
@@ -466,7 +493,7 @@ fn active_switch(ui: &mut egui::Ui, id: StableId, name: &str, shown: Shown, stat
 }
 
 /// An object's eye of Hidden in Scene View, in the column at the panel's left edge on its row (before
-/// the row's indent and Active switch): open while the Scene view
+/// the Active switches and the row's indent): open while the Scene view
 /// shows it, closed and struck out while it hides it; a check box to screen readers, checked while
 /// the object itself is hidden.
 fn hide_toggle(ui: &mut egui::Ui, id: StableId, name: &str, seen: Seen, state: &mut RowState) {
@@ -525,8 +552,12 @@ fn paint_eye(painter: &egui::Painter, r: egui::Rect, open: bool, stroke: egui::S
 /// placed prefab, whether it is on, and whether the Scene view shows it.
 fn draggable_row(ui: &mut egui::Ui, id: StableId, name: &str, (prefab, shown, seen): (bool, Shown, Seen), state: &mut RowState) {
     state.starts.push(ui.cursor().left());
-    hide_toggle(ui, id, name, seen, state);
-    active_switch(ui, id, name, shown, state);
+    if state.columns.hidden_in_scene_view {
+        hide_toggle(ui, id, name, seen, state);
+    }
+    if state.columns.active {
+        active_switch(ui, id, name, shown, state);
+    }
     let width = ui.available_width();
     if state.renaming.as_ref().is_some_and(|r| r.id == id) {
         rename_field(ui, id, name, width, state);
@@ -664,7 +695,7 @@ fn tree(ui: &mut egui::Ui, scene: &Scene, parent: Option<StableId>, state: &mut 
             let below = state.rows.get(first_row).zip(state.starts.get(first_row)).map(|((_, row), start)| Guide { x: start - icon / 2.0, top: row.bottom() });
             header.body(|ui| tree(ui, scene, Some(id), state, below));
         }
-        // The lines join each row where it begins, before its switches.
+        // The lines join each row where it begins, at its name.
         if let (Some((_, row)), Some(start)) = (state.rows.get(first_row), state.starts.get(first_row)) {
             let end = if leaf { start - 4.0 } else { start - ARROW_WIDTH + 1.0 };
             joins.push((*row, end));
@@ -929,7 +960,23 @@ fn hidden_line(editor: &mut Editor, ui: &mut egui::Ui) {
     }
 }
 
-/// A small Add button (empty object and ready-made objects) followed by the search field.
+/// The Columns menu: which columns of row controls the Hierarchy shows at its left edge. The choice
+/// is the person's own, kept with the editor's settings.
+fn columns_menu(editor: &mut Editor, ui: &mut egui::Ui) {
+    let columns = &mut editor.personalization.hierarchy_columns;
+    let button = egui::Button::new("…").min_size(egui::vec2(ROW_HEIGHT, ROW_HEIGHT));
+    let (menu, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+        ui.label(egui::RichText::new(tl("Columns")).small().color(theme::tokens(ui).text_muted));
+        ui.checkbox(&mut columns.hidden_in_scene_view, tl("Hidden in Scene View"))
+            .on_hover_text(tl("The eye on each row that hides the object in the Scene view while editing"));
+        ui.checkbox(&mut columns.active, tl("Active")).on_hover_text(tl("The switch on each row that turns the object on or off"));
+    });
+    let label = tl("Hierarchy Columns");
+    ui.ctx().accesskit_node_builder(menu.id, |node| node.set_label(label));
+    menu.on_hover_text(tl("Choose which columns of row controls the Hierarchy shows"));
+}
+
+/// A small Add button (empty object and ready-made objects), the search field and the Columns menu.
 fn toolbar(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut action: Option<Value> = None;
     ui.horizontal(|ui| {
@@ -940,11 +987,12 @@ fn toolbar(editor: &mut Editor, ui: &mut egui::Ui) {
         ui.ctx().accesskit_node_builder(add.id, |node| node.set_label("Add Object"));
         add.on_hover_text(tl("Add an object"));
         let search = ui.add_sized(
-            [ui.available_width(), ROW_HEIGHT],
+            [(ui.available_width() - ROW_HEIGHT - ui.spacing().item_spacing.x).max(ROW_HEIGHT), ROW_HEIGHT],
             egui::TextEdit::singleline(&mut editor.hierarchy_filter).hint_text(tl("Search")).align(egui::Align2::LEFT_CENTER),
         );
         // The hint is not an accessible name; give the field one.
         ui.ctx().accesskit_node_builder(search.id, |node| node.set_label("Search objects"));
+        columns_menu(editor, ui);
     });
     if let Some(params) = action {
         editor.dispatch("scene.object.create", &params, None);

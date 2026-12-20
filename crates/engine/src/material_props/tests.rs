@@ -175,3 +175,47 @@ fn per_object_values_are_a_prefab_copys_override_and_undo_as_one_step() {
     assert_eq!(tint(&properties(&registry, &mut session, &plain))["value"], json!([1, 1, 0]), "the other copy follows the prefab");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_change_to_a_material_variant_is_an_undo_step_that_puts_its_file_back() {
+    let (registry, mut session, dir, _) = project("variant-undo");
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);
+    run(&mut session, "asset.create", json!({"kind": "materialVariant", "folder": "materials", "name": "red", "base": "materials/toon.bmaterial"})).unwrap();
+    let file = dir.join("materials/red.bmaterial");
+    let made = std::fs::read(&file).unwrap();
+    let values =
+        |session: &mut Session| registry.execute(session, "material.variant.get", &json!({"path": "materials/red.bmaterial"})).unwrap()["values"].clone();
+    let steps = session.history().len();
+    run(&mut session, "material.variant.set", json!({"path": "materials/red.bmaterial", "name": "tint", "value": [1, 0, 0]})).unwrap();
+    assert_eq!(session.history().len(), steps + 1, "one undo step");
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(values(&mut session), json!({}), "undo takes the value away again");
+    assert_eq!(std::fs::read(&file).unwrap(), made, "and puts the file back as it was");
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(values(&mut session)["tint"], json!([1, 0, 0]), "redo sets it again");
+
+    // A drag's changes with one key are one step, back to before the drag.
+    let drag = |session: &mut Session, value: Value| {
+        registry
+            .execute_merging(session, "material.variant.set", &json!({"path": "materials/red.bmaterial", "name": "tint", "value": value}), Some("drag"))
+            .unwrap();
+    };
+    let steps = session.history().len();
+    drag(&mut session, json!([0, 1, 0]));
+    drag(&mut session, json!([0, 0, 1]));
+    assert_eq!(session.history().len(), steps + 1, "one step for the drag");
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(values(&mut session)["tint"], json!([1, 0, 0]), "back to before the drag");
+
+    // Refused or changing nothing: no step. In play mode: none either.
+    let steps = session.history().len();
+    assert!(run(&mut session, "material.variant.set", json!({"path": "materials/red.bmaterial", "name": "tint", "value": 2})).is_err());
+    run(&mut session, "material.variant.set", json!({"path": "materials/red.bmaterial", "name": "tint", "value": [1, 0, 0]})).unwrap();
+    assert_eq!(session.history().len(), steps, "nothing changed, no step");
+    run(&mut session, "play.start", Value::Null).unwrap();
+    let playing = session.history().len();
+    run(&mut session, "material.variant.set", json!({"path": "materials/red.bmaterial", "name": "tint", "value": [0, 0, 0]})).unwrap();
+    assert_eq!(session.history().len(), playing, "play mode makes no undo step");
+    run(&mut session, "play.stop", Value::Null).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

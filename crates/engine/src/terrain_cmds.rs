@@ -6,6 +6,11 @@
 //! A height map is read when first drawn or edited and kept here; brushes change this copy, each
 //! stroke one undo step (the map's bytes before it), and saving the scene writes the changed maps
 //! to their files.
+//!
+//! Each map held also keeps what its file held when read or written (`docs/automation.md`, "Files
+//! changed on disk"): one another program changed is read again when it has no unsaved changes
+//! here ([`reload_map`]), its sculpting kept otherwise ([`keep_map`]), and saving refuses to write
+//! over it unless forced ([`refuse_changed`]).
 
 #[cfg(feature = "terrain")]
 use serde_json::Value;
@@ -157,6 +162,45 @@ pub(crate) fn save_all(session: &mut Session) -> Result<usize, CommandError> {
     imp::save_all(session)
 }
 
+/// The held maps whose files another program changed since they were read or written: each by its
+/// full path, whether it has unsaved changes here, and the file's version.
+pub(crate) fn changed_maps(session: &Session) -> Vec<(std::path::PathBuf, bool, u64)> {
+    imp::changed_maps(session)
+}
+
+/// Refuses saving while a map with unsaved changes (all of them, or those `only` names) changed on
+/// disk since it was read or written.
+pub(crate) fn refuse_changed(session: &Session, only: Option<&[std::path::PathBuf]>) -> Result<(), CommandError> {
+    imp::refuse_changed(session, only)
+}
+
+/// Lets go of the held map at `path`, so it is read again from its file when next needed, and
+/// drops the undo steps of its sculpting: they were made on the old copy.
+pub(crate) fn reload_map(session: &mut Session, path: &std::path::Path) -> Result<(), CommandError> {
+    imp::reload_map(session, path)
+}
+
+/// Keeps the held map at `path` as it is although its file changed: the file as it is now counts
+/// as seen, and the next save writes over it.
+pub(crate) fn keep_map(session: &mut Session, path: &std::path::Path) -> Result<(), CommandError> {
+    imp::keep_map(session, path)
+}
+
+/// The paths of the maps the open prefab edit changed: what prefab.save writes.
+pub(crate) fn kept_paths(session: &Session) -> Vec<std::path::PathBuf> {
+    imp::kept_paths(session)
+}
+
+/// The full paths of the maps the session holds.
+pub(crate) fn held_paths(session: &Session) -> Vec<std::path::PathBuf> {
+    imp::held_paths(session)
+}
+
+/// Whether the map held at `path` has unsaved changes; `None` when none is held there.
+pub(crate) fn map_dirty(session: &Session, path: &std::path::Path) -> Option<bool> {
+    imp::map_dirty(session, path)
+}
+
 pub(crate) use imp::Terrains;
 
 /// Where a ray from `origin` along `direction` (world space) first meets a surface of the scene: a
@@ -194,6 +238,7 @@ mod imp {
     use bayleaf_render::assets::collision::ColliderMesh;
 
     use bayleaf_core::StableId;
+    use bayleaf_core::files::{OnDisk, Since};
     use bayleaf_core::math::{DMat4, DVec3};
     use bayleaf_scene::Scene;
     use bayleaf_scene::components::Transform;
@@ -216,6 +261,8 @@ mod imp {
         generation: u64,
         /// Changed since it was read or written.
         dirty: bool,
+        /// What its file held when it was read or written; `None` for one never on disk.
+        disk: Option<OnDisk>,
     }
 
     /// The height maps the session holds, by their full path, and what the views drew of them.
@@ -265,12 +312,34 @@ mod imp {
         session.allowed(&session.script_dir().join(&terrain.heights), access)
     }
 
+    /// Reads the map at `path`, with what its file held.
+    fn read_map(path: &Path) -> Result<(HeightMap, OnDisk), String> {
+        let len = bayleaf_core::files::len(path).map_err(|e| e.to_string())?;
+        if len > bayleaf_terrain::MAX_FILE_BYTES {
+            return Err(format!("the file is too large for a height map ({len} bytes, at most {})", bayleaf_terrain::MAX_FILE_BYTES));
+        }
+        let (bytes, disk) = OnDisk::read(path).map_err(|e| e.to_string())?;
+        Ok((HeightMap::from_bytes(&bytes)?, disk))
+    }
+
+    /// Writes `map` to `path`; what the file holds now.
+    fn write_map(map: &HeightMap, path: &Path) -> Result<OnDisk, String> {
+        let bytes = map.to_bytes();
+        bayleaf_core::files::write(path, &bytes).map_err(|e| e.to_string())?;
+        Ok(OnDisk::written(path, &bytes))
+    }
+
+    /// What the file of the map held at `path` held when it was read or written.
+    fn disk_of(session: &Session, path: &Path) -> Option<OnDisk> {
+        lock(&session.terrain.maps).get(path).and_then(|held| held.as_ref().ok()).and_then(|held| held.disk)
+    }
+
     /// Runs `f` on the map at `path`, read first if the session does not hold it yet.
     fn with_map<R>(session: &Session, path: &Path, f: impl FnOnce(&mut Held) -> R) -> Result<R, CommandError> {
         let mut maps = lock(&session.terrain.maps);
         let entry = maps.entry(path.to_path_buf()).or_insert_with(|| {
-            HeightMap::load(path)
-                .map(|map| Held { map, generation: session.terrain.generation(), dirty: false })
+            read_map(path)
+                .map(|(map, disk)| Held { map, generation: session.terrain.generation(), dirty: false, disk: Some(disk) })
                 .map_err(|e| format!("{}: {e}", path.display()))
         });
         match entry {
@@ -400,8 +469,8 @@ mod imp {
         for (path, before) in kept.0 {
             match before.map(|bytes| HeightMap::from_bytes(&bytes)) {
                 Some(Ok(map)) => {
-                    let generation = session.terrain.generation();
-                    lock(&session.terrain.maps).insert(path, Ok(Held { map, generation, dirty: true }));
+                    let (generation, disk) = (session.terrain.generation(), disk_of(session, &path));
+                    lock(&session.terrain.maps).insert(path, Ok(Held { map, generation, dirty: true, disk }));
                 }
                 // As its file is: read again when next needed.
                 _ => {
@@ -427,8 +496,8 @@ mod imp {
         // A map the session let go of (a discarded prefab edit) is as its file is: read it, so the
         // opposite step has it to go back to. One whose file is gone leaves that step empty.
         let before = with_map(session, path, |held| held.map.to_bytes()).unwrap_or_default();
-        let generation = session.terrain.generation();
-        lock(&session.terrain.maps).insert(path.to_path_buf(), Ok(Held { map, generation, dirty: true }));
+        let (generation, disk) = (session.terrain.generation(), disk_of(session, path));
+        lock(&session.terrain.maps).insert(path.to_path_buf(), Ok(Held { map, generation, dirty: true, disk }));
         Ok(before)
     }
 
@@ -455,10 +524,77 @@ mod imp {
         for path in &dirty {
             let path = session.allowed(path, Access::Write)?;
             with_map(session, &path, |held| {
-                held.map.save(&path).map(|()| held.dirty = false).map_err(|e| CommandError::Failed(format!("{}: {e}", path.display())))
+                let disk = write_map(&held.map, &path).map_err(|e| CommandError::Failed(format!("{}: {e}", path.display())))?;
+                held.dirty = false;
+                held.disk = Some(disk);
+                Ok::<(), CommandError>(())
             })??;
         }
         Ok(dirty.len())
+    }
+
+    pub(crate) fn changed_maps(session: &Session) -> Vec<(PathBuf, bool, u64)> {
+        let mut maps = lock(&session.terrain.maps);
+        let mut out: Vec<(PathBuf, bool, u64)> = maps
+            .iter_mut()
+            .filter_map(|(path, held)| {
+                let held = held.as_mut().ok()?;
+                match held.disk.as_mut()?.check(path) {
+                    Since::Changed(version) => Some((path.clone(), held.dirty, version)),
+                    _ => None,
+                }
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    pub(crate) fn refuse_changed(session: &Session, only: Option<&[PathBuf]>) -> Result<(), CommandError> {
+        let changed = changed_maps(session);
+        match changed.iter().find(|(path, dirty, _)| *dirty && only.is_none_or(|only| only.contains(path))) {
+            Some((path, _, _)) => Err(CommandError::ChangedOnDisk(crate::msg!(
+                "the height map {file} changed on disk since it was read or last saved: another program wrote it. Read it again (edit.reloadFromDisk with kind terrain), or save with force to write over it",
+                file = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn reload_map(session: &mut Session, path: &Path) -> Result<(), CommandError> {
+        if lock(&session.terrain.maps).remove(path).is_none() {
+            return Err(CommandError::BadParams(format!("no height map {} is held", path.display())));
+        }
+        session.forget(|s| matches!(s, Snapshot::Terrain(maps) if maps.iter().any(|(p, _)| p == path)));
+        // What a prefab edit would put back on discarding is the file as it is now.
+        for edit in &mut session.prefab_edits {
+            edit.terrain.0.remove(path);
+        }
+        // Read again at once, so a map that does not read says so now.
+        with_map(session, path, |_| ())
+    }
+
+    pub(crate) fn keep_map(session: &mut Session, path: &Path) -> Result<(), CommandError> {
+        let (_, disk) = OnDisk::read(path).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?;
+        let mut maps = lock(&session.terrain.maps);
+        let Some(Ok(held)) = maps.get_mut(path) else { return Err(CommandError::BadParams(format!("no height map {} is held", path.display()))) };
+        held.disk = Some(disk);
+        // It differs from its file now: the next save writes it.
+        held.dirty = true;
+        drop(maps);
+        session.dirty = true;
+        Ok(())
+    }
+
+    pub(crate) fn kept_paths(session: &Session) -> Vec<PathBuf> {
+        session.prefab_edits.last().map(|edit| edit.terrain.0.keys().cloned().collect()).unwrap_or_default()
+    }
+
+    pub(crate) fn held_paths(session: &Session) -> Vec<PathBuf> {
+        lock(&session.terrain.maps).keys().cloned().collect()
+    }
+
+    pub(crate) fn map_dirty(session: &Session, path: &Path) -> Option<bool> {
+        lock(&session.terrain.maps).get(path).and_then(|held| held.as_ref().ok()).map(|held| held.dirty)
     }
 
     #[derive(Deserialize)]
@@ -520,10 +656,10 @@ mod imp {
             terrain.height = height;
         }
         session.scene.set(id, terrain).map_err(CommandError::from)?;
-        map.save(&full).map_err(|e| CommandError::Failed(format!("{relative}: {e}")))?;
+        let disk = write_map(&map, &full).map_err(|e| CommandError::Failed(format!("{relative}: {e}")))?;
         let resolution = map.resolution();
         let generation = session.terrain.generation();
-        lock(&session.terrain.maps).insert(full, Ok(Held { map, generation, dirty: false }));
+        lock(&session.terrain.maps).insert(full, Ok(Held { map, generation, dirty: false, disk: Some(disk) }));
         Ok(json!({ "id": id, "heights": relative, "resolution": resolution }))
     }
 
@@ -769,8 +905,9 @@ mod imp {
             }
             planned.push((x, z, relative, full, map));
         }
+        let mut disks = Vec::with_capacity(planned.len());
         for (_, _, relative, full, map) in &planned {
-            map.save(full).map_err(|e| CommandError::Failed(format!("{relative}: {e}")))?;
+            disks.push(write_map(map, full).map_err(|e| CommandError::Failed(format!("{relative}: {e}")))?);
         }
         let transform = session.scene.get::<Transform>(p.id).cloned().unwrap_or_default();
         let placing = transform.matrix();
@@ -779,7 +916,7 @@ mod imp {
         let count = p.tiles as f32;
         let size = [terrain.size[0] / count, terrain.size[1] / count];
         let mut made = Vec::with_capacity(planned.len());
-        for (x, z, relative, full, map) in planned {
+        for ((x, z, relative, full, map), disk) in planned.into_iter().zip(disks) {
             // The tile's middle in the object's space, then in its parent's.
             let middle =
                 DVec3::new(f64::from(-terrain.size[0] * 0.5 + (x as f32 + 0.5) * size[0]), 0.0, f64::from(-terrain.size[1] * 0.5 + (z as f32 + 0.5) * size[1]));
@@ -787,7 +924,7 @@ mod imp {
             session.scene.set(tile, Transform { position: placing.transform_point3(middle).to_array(), ..transform.clone() })?;
             session.scene.set(tile, Terrain { heights: relative.clone(), size, ..terrain.clone() })?;
             let generation = session.terrain.generation();
-            lock(&session.terrain.maps).insert(full, Ok(Held { map, generation, dirty: false }));
+            lock(&session.terrain.maps).insert(full, Ok(Held { map, generation, dirty: false, disk: Some(disk) }));
             made.push(json!({ "id": tile, "heights": relative }));
         }
         session.scene.remove_component(p.id, "terrain")?;
@@ -1261,6 +1398,34 @@ mod imp {
 
     pub(crate) fn save_all(_: &mut Session) -> Result<usize, CommandError> {
         Ok(0)
+    }
+
+    pub(crate) fn changed_maps(_: &Session) -> Vec<(std::path::PathBuf, bool, u64)> {
+        Vec::new()
+    }
+
+    pub(crate) fn refuse_changed(_: &Session, _: Option<&[std::path::PathBuf]>) -> Result<(), CommandError> {
+        Ok(())
+    }
+
+    pub(crate) fn reload_map(_: &mut Session, _: &std::path::Path) -> Result<(), CommandError> {
+        Err(none())
+    }
+
+    pub(crate) fn keep_map(_: &mut Session, _: &std::path::Path) -> Result<(), CommandError> {
+        Err(none())
+    }
+
+    pub(crate) fn kept_paths(_: &Session) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
+
+    pub(crate) fn held_paths(_: &Session) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
+
+    pub(crate) fn map_dirty(_: &Session, _: &std::path::Path) -> Option<bool> {
+        None
     }
 
     /// Without the module no prefab edit changes a map.

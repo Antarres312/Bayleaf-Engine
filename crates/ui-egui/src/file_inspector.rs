@@ -168,7 +168,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut make_sheet = None;
     let mut bake_font = false;
     let mut pack_changes = Vec::new();
-    let mut variant_changes = Vec::new();
+    let mut variant_changes = (Vec::new(), false);
     let images = if file.info.kind == "Tile Set" || file.lighting.is_some() || file.post.is_some() { editor.project.image_files() } else { Vec::new() };
     let tile_set = (file.info.kind == "Tile Set").then(|| editor.tiles.get(ui.ctx(), &editor.session.script_dir(), &file.path.to_string_lossy()));
     // The files a data file's fields may name, and the project's shapes.
@@ -1017,34 +1017,39 @@ fn markdown_contents(ui: &mut egui::Ui, file: &mut Inspected) {
 }
 
 /// Writes a variant's changes (`material.variant.set` without the path), one at a time, stopping
-/// at one refused.
-fn write_variant(editor: &mut Editor, path: &Path, changes: Vec<serde_json::Value>) {
+/// at one refused. Each is an undo step; a value dragged or typed is one until the gesture `ended`.
+fn write_variant(editor: &mut Editor, path: &Path, (changes, ended): (Vec<serde_json::Value>, bool)) {
     for mut params in changes {
+        let key = params["name"].as_str().map(|name| format!("variant:{}:{name}:{}", path.display(), editor.gesture));
         params["path"] = serde_json::json!(path);
-        if editor.dispatch("material.variant.set", &params, None).is_none() {
-            return;
+        if editor.dispatch("material.variant.set", &params, key.as_deref()).is_none() {
+            break;
         }
+    }
+    if ended {
+        editor.gesture += 1;
     }
 }
 
 /// A material variant's base, and the values it sets over the base's: each property of the base
 /// with the variant's own value or the base's (muted), and Reset where it has its own. Returns the
-/// changes to make, as `material.variant.set` takes them (without the path).
+/// changes to make, as `material.variant.set` takes them (without the path), and whether a drag or
+/// typing of a value ended.
 fn variant_section(
     editor: &mut Editor,
     ui: &mut egui::Ui,
     t: &theme::Tokens,
     path: &Path,
     variant: Option<&Result<bayleaf_engine::render::material::variant::MaterialVariant, String>>,
-) -> Vec<serde_json::Value> {
+) -> (Vec<serde_json::Value>, bool) {
     use serde_json::{Value, json};
-    let mut changes = Vec::new();
+    let (mut changes, mut ended) = (Vec::new(), false);
     let variant = match variant {
-        None => return changes,
+        None => return (changes, ended),
         Some(Ok(variant)) => variant,
         Some(Err(problem)) => {
             ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tf("Warning: {problem}", &[("problem", problem)])).color(t.warning)).wrap());
-            return changes;
+            return (changes, ended);
         }
     };
     let root = editor.session.script_dir();
@@ -1072,7 +1077,8 @@ fn variant_section(
             Ok(material) => {
                 let held = serde_json::to_value(&variant.values).unwrap_or(Value::Null);
                 let images = editor.project.image_files();
-                let (made, _) = crate::inspector::material_rows(ui, t, &material.properties, Some(&held), &images);
+                let (made, done) = crate::inspector::material_rows(ui, t, &material.properties, Some(&held), &images);
+                ended = done;
                 if let Some(Value::Object(made)) = made {
                     for property in &material.properties {
                         let (before, after) = (variant.values.get(&property.name), made.get(&property.name));
@@ -1090,5 +1096,5 @@ fn variant_section(
         }
     });
     ui.add_space(theme::SECTION_GAP);
-    changes
+    (changes, ended)
 }

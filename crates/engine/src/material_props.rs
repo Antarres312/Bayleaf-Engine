@@ -51,9 +51,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Change Material Variant",
             menu: "",
             shortcut: "",
-            params: "{path, base?, name?, value?}: in a material variant's file, its base (another .bmaterial: a material graph or a variant, not itself) and/or the value of property name (a number, three numbers, or an image's path, \"\" for none; null gives it the base's again); returns what material.variant.get does. Records no undo step",
+            params: "{path, base?, name?, value?}: in a material variant's file, its base (another .bmaterial: a material graph or a variant, not itself) and/or the value of property name (a number, three numbers, or an image's path, \"\" for none; null gives it the base's again); returns what material.variant.get does. One undo step puts the file back as it was (none in play mode)",
             prompt: Prompt::None,
-            mutates: Mutates::No,
+            mutates: Mutates::File,
             enabled: always,
             run: variant_set,
         },
@@ -401,19 +401,11 @@ fn variant_set(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         return Err(CommandError::BadParams("name the property the value is for".to_owned()));
     }
     variant.check().map_err(CommandError::BadParams)?;
-    // Written to a trial first: a base that does not make a material (one made from the variant
-    // itself) leaves the file as it was.
-    let before =
-        bayleaf_core::files::read_to_string(&full).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = full.display(), e = e)))?;
-    let write = |text: &str| std::fs::write(&full, text).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = full.display(), e = e)));
-    write(&variant.to_json())?;
-    match variant_json(session, &full, &variant) {
-        Ok(out) => Ok(out),
-        Err(e) => {
-            write(&before)?;
-            Err(e)
-        }
-    }
+    // Written first, then made: a base that does not make a material (one made from the variant
+    // itself) fails the command, which puts the file back as it was.
+    session.wrote_file(&full);
+    std::fs::write(&full, variant.to_json()).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = full.display(), e = e)))?;
+    variant_json(session, &full, &variant)
 }
 
 /// The material variant in the file at `full`, or `None` when the file is not one (a material

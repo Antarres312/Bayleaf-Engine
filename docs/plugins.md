@@ -277,7 +277,9 @@ editor's merged gesture, `execute_merging` with one key) add only the files they
 time, as a brush over the tiles beside each other does. A failed command's kept files go back at
 once. A file kept unsaved is not also written with `write_file` until it is saved (refused, with the
 reason), and plugins keep at most 1 GB unsaved at once. `plugins/ground`'s Sculpt Ground raises every
-patch its points reach and keeps their maps this way.
+patch its points reach and keeps their maps this way. A kept file another program then writes is
+listed by `edit.changedOnDisk` (kind `pluginFile`), and saving refuses to write over it unless forced
+(`docs/automation.md`, "Files changed on disk"); Reload from Disk lets go of the kept copy.
 
 **The network.** `reach.network` asks to make web requests (HTTP and HTTPS), and `reach.hosts` may
 name the hosts the plugin needs. The person grants it with `grant: {network: true, hosts: [...]}`
