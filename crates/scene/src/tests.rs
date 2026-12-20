@@ -486,6 +486,39 @@ fn transform_writes_since_a_mark_are_listed_and_a_mark_too_old_says_so() {
 }
 
 #[test]
+fn changes_since_a_mark_name_the_objects_and_say_when_they_cannot() {
+    let (mut scene, [a, child, _, b]) = tree();
+    let (mark, order) = (scene.change_mark(), scene.order());
+    scene.set(a, crate::components::Transform { position: [1.0, 2.0, 3.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+    assert_eq!(scene.changed_since(mark), Some(&[][..]), "a transform is not a change of the object's own");
+    scene.set(child, crate::components::Name("Renamed".to_owned())).unwrap();
+    scene.set_component(b, "pointLight", json!({"color": [1, 1, 1], "intensity": 2, "range": 4})).unwrap_err();
+    scene.add_component(b, "pointLight").unwrap();
+    scene.set_component(b, "pointLight", json!({"color": [1, 1, 1], "intensity": 2, "range": 4})).unwrap();
+    assert_eq!(scene.changed_since(mark), Some(&[child, b, b][..]), "each change, in order");
+    assert_eq!(scene.order(), order, "the same objects in the same places");
+    let c = scene.create_object(Some(b), "C").unwrap();
+    assert!(scene.changed_since(mark).is_some_and(|changed| changed.ends_with(&[c])) && scene.order() != order, "a new object");
+    let order = scene.order();
+    scene.reparent(c, None, None).unwrap();
+    assert!(scene.changed_since(mark).is_some_and(|changed| changed.ends_with(&[c])) && scene.order() != order, "an object moved in the hierarchy");
+    let order = scene.order();
+    scene.delete_object(c).unwrap();
+    assert_ne!(scene.order(), order, "an object gone");
+    assert_eq!(scene.changed_since(scene.change_mark()), Some(&[][..]), "nothing since now");
+    assert_eq!(Scene::new().changed_since(mark), None, "another scene's mark");
+    let now = scene.change_mark();
+    scene.note_changed();
+    assert_eq!(scene.changed_since(now), None, "a change in place that names no objects");
+    // Many more changes than objects: the log starts again, and the first mark no longer reaches.
+    let now = scene.change_mark();
+    for i in 0..5000 {
+        scene.set(a, crate::components::Name(format!("A {i}"))).unwrap();
+    }
+    assert_eq!(scene.changed_since(now), None);
+}
+
+#[test]
 fn data_files_read_their_values_where_they_fit_and_the_shape_defaults_elsewhere() {
     use crate::data::{DataField, DataFile, DataShape};
     let mut health = DataField::new("health", PropertyType::Number, PropertyShape::Single);

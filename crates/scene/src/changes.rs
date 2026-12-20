@@ -305,6 +305,7 @@ impl Scene {
             self.settings = settings.clone();
         }
         self.structure += 1;
+        self.changed_everything();
         // Put back as if opened again: Reflection Volumes draw it again.
         self.reflection_captures += 1;
         self.picture_refreshes += 1;

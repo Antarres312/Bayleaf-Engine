@@ -67,6 +67,13 @@ pub enum SceneError {
     Internal(String),
 }
 
+/// Where the log of object changes stood ([`Scene::change_mark`]): in which scene, and how far.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChangeMark {
+    scene: u64,
+    at: u64,
+}
+
 /// Where an object is kept in its scene ([`Scene::key`]), to reach it without a lookup by id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ObjectKey {
@@ -91,6 +98,14 @@ pub struct Scene {
     /// ([`Scene::transforms_written_since`]); the first one's place in every write so far.
     transform_log: Vec<StableId>,
     transform_log_start: u64,
+    /// The objects whose names, components other than transforms or places in the hierarchy
+    /// changed, in order ([`Scene::changed_since`]); the first one's place in every change so far.
+    /// `origin` tells this scene's marks from another's.
+    change_log: Vec<StableId>,
+    change_log_start: u64,
+    origin: u64,
+    /// Counts the times objects came, went or changed places in the hierarchy ([`Scene::order`]).
+    order: u64,
     /// The camera a cutscene cut to, shown in place of the first one; never saved.
     live_camera: Option<LiveCamera>,
     /// Objects a cutscene turned off: they and everything under them are not drawn; never saved.
@@ -129,6 +144,7 @@ fn first_structure() -> u64 {
 
 impl Default for Scene {
     fn default() -> Self {
+        let structure = first_structure();
         Self {
             world: World::new(),
             registry: ComponentRegistry::builtin(),
@@ -136,9 +152,13 @@ impl Default for Scene {
             parents: IdMap::default(),
             children: IdMap::default(),
             settings: lighting::SceneSettings::default(),
-            structure: first_structure(),
+            structure,
             transform_log: Vec::new(),
             transform_log_start: 0,
+            change_log: Vec::new(),
+            change_log_start: 0,
+            origin: structure,
+            order: 0,
             live_camera: None,
             off: std::collections::BTreeSet::new(),
             post_keys: post::PostKeys::default(),
@@ -210,6 +230,7 @@ impl Scene {
         let changed = if off { self.contains(id) && self.off.insert(id) } else { self.off.remove(&id) };
         if changed {
             self.structure += 1;
+            self.changed(id);
         }
         changed
     }
@@ -348,6 +369,7 @@ impl Scene {
     /// [`Scene::world_mut`].
     pub fn note_changed(&mut self) {
         self.structure += 1;
+        self.changed_everything();
     }
 
     /// A number that changes whenever anything but a transform does: an object comes or goes, is
@@ -381,6 +403,62 @@ impl Scene {
         self.transform_log.push(id);
     }
 
+    /// Where the log of object changes stands now; give it to [`Scene::changed_since`] later to
+    /// learn which objects changed in between.
+    pub fn change_mark(&self) -> ChangeMark {
+        ChangeMark { scene: self.origin, at: self.change_log_start + self.change_log.len() as u64 }
+    }
+
+    /// The objects whose names, components other than transforms, or places in the hierarchy
+    /// changed since `mark`, in the order changed (an object once per change; deleted objects are
+    /// not listed, nor is what changed under an object that moved in the hierarchy). `None` when
+    /// the mark is another scene's, the log no longer reaches back that far, or something changed
+    /// in place without saying which objects ([`Scene::note_changed`]), so the caller looks at
+    /// every object. With [`Scene::order`], what was kept about the objects then can be brought up
+    /// to date by looking at these alone.
+    pub fn changed_since(&self, mark: ChangeMark) -> Option<&[StableId]> {
+        if mark.scene != self.origin {
+            return None;
+        }
+        let from = usize::try_from(mark.at.checked_sub(self.change_log_start)?).ok()?;
+        self.change_log.get(from..)
+    }
+
+    /// A number that changes whenever objects come, go or change places in the hierarchy: while it
+    /// stays the same, the scene has the same objects in the same order.
+    pub fn order(&self) -> u64 {
+        self.order
+    }
+
+    fn changed(&mut self, id: StableId) {
+        // As for the transform log: past twice the objects, looking at every object is cheaper.
+        if self.change_log.len() >= 2 * self.entities.len() + 1024 {
+            self.change_log_start += self.change_log.len() as u64;
+            self.change_log.clear();
+        }
+        self.change_log.push(id);
+    }
+
+    /// Starts the change log again so that no mark from before reaches back: something changed
+    /// without saying which objects.
+    pub(crate) fn changed_everything(&mut self) {
+        self.change_log_start += self.change_log.len() as u64 + 1;
+        self.change_log.clear();
+        self.order += 1;
+    }
+
+    /// Every object's id, parents before children in hierarchy order: the order of
+    /// [`Scene::world_matrices`], without working out the matrices.
+    pub fn ids_in_order(&self) -> Vec<StableId> {
+        let mut out = Vec::with_capacity(self.entities.len());
+        let mut stack: Vec<StableId> = self.children(None).iter().rev().copied().collect();
+        while let Some(id) = stack.pop() {
+            out.push(id);
+            stack.extend(self.children(Some(id)).iter().rev());
+        }
+        out
+    }
+
     pub fn object_count(&self) -> usize {
         self.entities.len()
     }
@@ -404,6 +482,12 @@ impl Scene {
         self.world.get::<Name>(entity).map(|n| n.0.as_str())
     }
 
+    /// Whether any object has a `T`: a system that looks through the objects for those with one can
+    /// stop at once when none has, without walking the scene.
+    pub fn any_has<T: bayleaf_ecs::Component>(&self) -> bool {
+        self.world.query::<T>().next().is_some()
+    }
+
     /// Typed read access to one component of an object.
     pub fn get<T: bayleaf_ecs::Component>(&self, id: StableId) -> Option<&T> {
         let entity = *self.entities.get(&id)?;
@@ -413,10 +497,14 @@ impl Scene {
     /// Typed write of one component, checked like a value from a file or command.
     pub fn set<T: components::SceneComponent>(&mut self, id: StableId, value: T) -> Result<(), SceneError> {
         value.validate().map_err(|message| SceneError::InvalidValue { component: T::NAME.to_owned(), message })?;
-        if T::NAME != <Transform as components::SceneComponent>::NAME {
+        let transform = T::NAME == <Transform as components::SceneComponent>::NAME;
+        if !transform {
             self.structure += 1;
         }
         let entity = self.entity(id)?;
+        if !transform {
+            self.changed(id);
+        }
         self.touch(id);
         self.world.insert(entity, value).map_err(|e| SceneError::Internal(e.to_string()))?;
         if T::NAME == <Transform as components::SceneComponent>::NAME {
@@ -506,6 +594,7 @@ impl Scene {
         self.touch_tree(id);
         let parent = self.parent(id);
         self.structure += 1;
+        self.order += 1;
         if let Some(siblings) = self.children.get_mut(&parent) {
             siblings.retain(|c| *c != id);
         }
@@ -535,6 +624,8 @@ impl Scene {
         }
         self.touch(id);
         self.structure += 1;
+        self.order += 1;
+        self.changed(id);
         let old_parent = self.parent(id);
         if let Some(siblings) = self.children.get_mut(&old_parent) {
             siblings.retain(|c| *c != id);
@@ -635,6 +726,7 @@ impl Scene {
             return Err(SceneError::DuplicateComponent { object: id, component: component.to_owned() });
         }
         self.touch(id);
+        self.changed(id);
         kind.add_default(&mut self.world, entity).map_err(SceneError::Internal)
     }
 
@@ -646,6 +738,7 @@ impl Scene {
             }
             self.touch(id);
             self.structure += 1;
+            self.changed(id);
             if let Some(kept) = self.world.get_mut::<PluginComponents>(entity) {
                 kept.0.remove(component);
             }
@@ -657,6 +750,7 @@ impl Scene {
         }
         self.touch(id);
         self.structure += 1;
+        self.changed(id);
         if kind.remove(&mut self.world, entity) { Ok(()) } else { Err(SceneError::MissingComponent { object: id, component: component.to_owned() }) }
     }
 
@@ -842,6 +936,8 @@ impl Scene {
         }
         self.touch(id);
         self.structure += 1;
+        self.order += 1;
+        self.changed(id);
         let entity = self.world.spawn().map_err(|e| SceneError::Internal(e.to_string()))?;
         self.world.insert(entity, id).map_err(|e| SceneError::Internal(e.to_string()))?;
         self.entities.insert(id, entity);
@@ -856,6 +952,7 @@ impl Scene {
             // A plugin's component no registered type stands for: kept as written.
             self.touch(id);
             self.structure += 1;
+            self.changed(id);
             let mut kept = self.world.get::<PluginComponents>(entity).cloned().unwrap_or_default();
             kept.0.insert(component.to_owned(), value);
             return self.world.insert(entity, kept).map_err(|e| SceneError::Internal(e.to_string()));
@@ -864,6 +961,7 @@ impl Scene {
         self.touch(id);
         if kind.name != <Transform as components::SceneComponent>::NAME {
             self.structure += 1;
+            self.changed(id);
         }
         kind.set(&mut self.world, entity, value).map_err(|message| SceneError::InvalidValue { component: component.to_owned(), message })?;
         if kind.name == <Transform as components::SceneComponent>::NAME {
