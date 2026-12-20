@@ -3,6 +3,7 @@
 use bayleaf_core::StableId;
 use bayleaf_core::math::{DMat4, DVec3, Mat4, Vec2, Vec3, Vec4};
 use bayleaf_scene::Scene;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bayleaf_scene::components::{
@@ -1099,7 +1100,7 @@ impl Frame {
 }
 
 /// Options for [`extract`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct FrameOptions {
     pub show_grid: bool,
     pub selected: Option<StableId>,
@@ -1109,6 +1110,42 @@ pub struct FrameOptions {
     pub shadows: ShadowSettings,
     /// Which post-processing applies.
     pub effects: Effects,
+    /// Objects left out of the picture with everything under them: their shapes, lights, decals
+    /// and the rest (the Scene view's Hidden in Scene View; empty everywhere else).
+    pub hidden: BTreeSet<StableId>,
+}
+
+impl FrameOptions {
+    /// The plain picture of the scene at time 0: no grid or selection, the default shadows and
+    /// every effect allowed. Literals name what differs and take the rest from here.
+    pub const DEFAULT: FrameOptions =
+        FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT, hidden: BTreeSet::new() };
+
+    /// True when `id` or an object above it is one of [`FrameOptions::hidden`].
+    pub fn hides(&self, scene: &Scene, id: StableId) -> bool {
+        is_hidden(scene, &self.hidden, id)
+    }
+}
+
+/// True when `id` or an object above it is in `hidden`.
+pub fn is_hidden(scene: &Scene, hidden: &BTreeSet<StableId>, id: StableId) -> bool {
+    if hidden.is_empty() {
+        return false;
+    }
+    let mut at = Some(id);
+    while let Some(object) = at {
+        if hidden.contains(&object) {
+            return true;
+        }
+        at = scene.parent(object);
+    }
+    false
+}
+
+impl Default for FrameOptions {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 /// Which post-processing a view shows: whether at all, which effects the project allows, and the
@@ -1713,8 +1750,11 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     let mut still = std::collections::HashMap::new();
     // Cameras that draw into pictures, in hierarchy order.
     let mut picture_cameras = Vec::new();
-    // What is switched off, or a cutscene turned off, is not drawn.
+    // What is switched off, or a cutscene turned off, is not drawn; nor what the view hides.
     for (id, scene_world) in followed_worlds(scene, options.time, assets) {
+        if options.hides(scene, id) {
+            continue;
+        }
         let world = camera.relative(scene_world);
         if let Some(decal) = scene.get::<Decal>(id) {
             decals.push(crate::decal::Placed { id, world: scene_world, decal });
@@ -1941,7 +1981,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     light_mapped(&mut items, &still, &baked_lights, assets);
     let mirrors = crate::mirrors::of_scene(scene, &mut items, &camera);
     let (pictures, pictures_left_out) = crate::pictures::place(picture_cameras, camera.origin, scene, assets, |id, eye, assets| {
-        let options = FrameOptions { effects: Effects { camera: Some(id), ..options.effects }, ..options };
+        let options = FrameOptions { effects: Effects { camera: Some(id), ..options.effects }, ..options.clone() };
         frame_post(scene, &options, assets, eye)
     });
     // Half of what lies fogDistance away is hidden: 1 - exp(-density * distance) = 0.5.
@@ -2164,8 +2204,7 @@ pub fn object_bounds(scene: &Scene, id: StableId) -> Option<(DVec3, f32)> {
 fn world_bounds(scene: &Scene, only: Option<StableId>) -> Option<(DVec3, f32)> {
     let origin = scene.world_matrices().first().map_or(DVec3::ZERO, |(_, m)| m.w_axis.truncate());
     let camera = CameraView { origin, ..CameraView::look_at(Vec3::ONE, Vec3::ZERO, 60.0, 1.0) };
-    let frame =
-        extract(scene, camera, FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT });
+    let frame = extract(scene, camera, FrameOptions::DEFAULT);
     let (center, radius) = item_bounds(frame.items.iter().filter(|i| only.is_none_or(|id| i.object == id)))?;
     Some((origin + center.as_dvec3(), radius))
 }

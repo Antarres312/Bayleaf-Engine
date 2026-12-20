@@ -93,7 +93,7 @@ pub(crate) fn target(view: &SceneView, editor: &Editor) -> Option<(StableId, Spr
     if editor.session.is_playing() || !view.orbit.flat || crate::scene_tools::current(view, editor) != crate::scene_tools::Tool::Bounds {
         return None;
     }
-    let id = editor.selected?;
+    let id = editor.selected_in_scene_view()?;
     let scene = editor.session.scene();
     let sprite = scene.get::<Sprite>(id).filter(|s| s.slices.cut())?.clone();
     Some((id, sprite, scene.world_matrix(id)?))

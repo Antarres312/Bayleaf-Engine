@@ -806,8 +806,7 @@ mod tests {
 
     /// A frame with `items` and `lights`, a sky light of `up` from above and none from below.
     fn frame(scene: &bayleaf_scene::Scene, up: Vec3) -> Frame {
-        let options =
-            crate::FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: crate::ShadowSettings::DEFAULT, effects: crate::Effects::DEFAULT };
+        let options = crate::FrameOptions::DEFAULT;
         let mut frame = crate::extract(scene, CameraView::look_at(Vec3::new(0.0, 0.0, 10.0), Vec3::ZERO, 60.0, 1.0), options);
         frame.ambient = up;
         frame.ambient_ground = Vec3::ZERO;

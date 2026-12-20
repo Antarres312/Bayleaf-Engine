@@ -65,7 +65,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Render Image…",
             menu: "",
             shortcut: "",
-            params: "{path?, width?, height?, camera?, view?, mode?, grid?, time?, overlays?}; writes a PNG, or without a path returns it as {png: base64} \
+            params: "{path?, width?, height?, camera?, view?, mode?, grid?, time?, overlays?, withoutHidden?}; writes a PNG, or without a path returns it as {png: base64} \
                      (at most 2048 on a side), with the scene's particles and interfaces. camera: an object with a camera \
                      component; view: the name of a Scene view camera the scene keeps (scene.view.list); default: the \
                      first camera in the scene, else a view framing every object. mode: how the shapes are drawn, as the \
@@ -73,7 +73,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                      but the lit ones without post-processing). time: the moment drawn, in seconds (0 to 600); default: \
                      the game's while it plays, else 0. overlays: true draws every physics shape's lines and every point and spot \
                      light's reach over the picture, as the Scene view draws them, the parts behind a surface fainter and \
-                     dashed, and returns how many parts showed in each look as {overlays: {seen, hidden}}. While the game \
+                     dashed, and returns how many parts showed in each look as {overlays: {seen, hidden}}. withoutHidden: \
+                     true leaves out what the Scene view hides (scene.view.hide), as the Scene view does; by default every \
+                     object is drawn. While the game \
                      plays, the images and models a picture reads are kept for the next as a game's view keeps them, within \
                      the project's memory budgets (pack.status's memory says what is kept)",
             prompt: Prompt::None,
@@ -481,6 +483,9 @@ struct RenderParams {
     time: Option<f64>,
     #[serde(default)]
     overlays: bool,
+    /// Leaves out what the Scene view hides, as it does.
+    #[serde(default, rename = "withoutHidden")]
+    without_hidden: bool,
 }
 
 /// Latest moment `scene.render` draws, in seconds: the particles are run up to it.
@@ -621,7 +626,16 @@ fn draw_scene_from(session: &mut Session, p: &RenderParams, cache: &mut bayleaf_
         None => bayleaf_render::camera_object(scene),
     };
     let effects = bayleaf_render::Effects { show: true, allowed: graphics.effects.render(), camera: camera_object };
-    let options = bayleaf_render::FrameOptions { show_grid: p.grid, selected: None, time: time as f32, shadows: graphics.shadows(), effects };
+    // Every object, unless asked to leave out what the Scene view hides.
+    let hidden = if p.without_hidden { session.hidden_in_scene_view().clone() } else { std::collections::BTreeSet::new() };
+    let options = bayleaf_render::FrameOptions {
+        show_grid: p.grid,
+        time: time as f32,
+        shadows: graphics.shadows(),
+        effects,
+        hidden,
+        ..bayleaf_render::FrameOptions::DEFAULT
+    };
     let mut frame = {
         let mut posed = crate::animation::Posed::new(&mut assets, session);
         bayleaf_render::extract_with(scene, camera, options, &mut posed)
@@ -650,6 +664,10 @@ fn draw_scene_from(session: &mut Session, p: &RenderParams, cache: &mut bayleaf_
         None if has_interfaces(&session.scene) => warnings.push("the scene's interfaces are not in the picture: this program cannot draw them".to_owned()),
         None => {}
     }
+    // The particles and interfaces of what the Scene view hides go too.
+    if p.without_hidden {
+        frame.items.retain(|item| !session.is_hidden_in_scene_view(item.object));
+    }
     let rendered = render_frame(session, &frame, (p.width, p.height), p.overlays, &mut warnings);
     let rendered = match rendered {
         Ok(rendered) => rendered,
@@ -662,7 +680,7 @@ fn draw_scene_from(session: &mut Session, p: &RenderParams, cache: &mut bayleaf_
     session.interface_painter = painter;
     let mut image = rendered.image;
     let drawn = rendered.depth.map(|depth| {
-        let lines = overlay_lines(session, cache, frame.camera.origin);
+        let lines = overlay_lines(session, cache, frame.camera.origin, p.without_hidden);
         let drawn = bayleaf_render::overlay::draw_lines(&mut image, &frame.camera, Some(&depth), &lines);
         json!({ "seen": drawn.seen, "hidden": drawn.hidden })
     });
@@ -707,6 +725,7 @@ fn overlay_lines(
     session: &Session,
     cache: &mut bayleaf_render::assets::AssetCache,
     origin: bayleaf_core::math::DVec3,
+    without_hidden: bool,
 ) -> Vec<bayleaf_render::overlay::OverlayLine> {
     use bayleaf_render::overlay::{COLLIDER_COLOR, REACH_COLOR, TRIGGER_COLOR, collider_wire, light_reach};
     let scene = &session.scene;
@@ -719,6 +738,9 @@ fn overlay_lines(
     };
     let mut lines = Vec::new();
     for (id, world) in scene.active_world_matrices() {
+        if without_hidden && session.is_hidden_in_scene_view(id) {
+            continue;
+        }
         if let Some(wire) = collider_wire(scene, id, world, &mut model_box) {
             lines.extend(wire.overlay_lines(origin, if wire.trigger { TRIGGER_COLOR } else { COLLIDER_COLOR }, 2.0));
         }

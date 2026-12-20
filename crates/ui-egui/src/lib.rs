@@ -560,6 +560,12 @@ impl Editor {
         }
     }
 
+    /// The primary selection, unless the Scene view hides it (Hidden in Scene View): what the
+    /// view's handles and tools act on. The Hierarchy and the Inspector still have it.
+    pub(crate) fn selected_in_scene_view(&self) -> Option<StableId> {
+        self.selected.filter(|id| !self.session.is_hidden_in_scene_view(*id))
+    }
+
     /// The selected objects that are not inside another selected object, the primary one first.
     pub(crate) fn selection_roots(&self) -> Vec<StableId> {
         let all = self.selection();

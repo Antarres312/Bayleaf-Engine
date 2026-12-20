@@ -248,9 +248,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::extract::{CameraView, Effects, FrameOptions, ShadowSettings, extract};
+    use crate::extract::{CameraView, FrameOptions, extract};
 
-    const OPTIONS: FrameOptions = FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT };
+    const OPTIONS: FrameOptions = FrameOptions::DEFAULT;
 
     fn shape(scene: &mut Scene, shape: &str, color: [f32; 4], still: bool, position: [f64; 3]) -> StableId {
         let id = scene.create_object(None, shape).unwrap();

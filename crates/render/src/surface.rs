@@ -145,11 +145,11 @@ pub fn items_box<'a>(items: impl IntoIterator<Item = &'a DrawItem>) -> Option<(V
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CameraView, Effects, FrameOptions, ShadowSettings, extract};
+    use crate::{CameraView, FrameOptions, extract};
     use bayleaf_scene::Scene;
     use serde_json::json;
 
-    const OPTIONS: FrameOptions = FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT };
+    const OPTIONS: FrameOptions = FrameOptions::DEFAULT;
 
     fn cube(scene: &mut Scene, position: [f32; 3], rotation: [f32; 3], scale: [f32; 3]) -> StableId {
         let id = scene.create_object(None, "Cube").unwrap();

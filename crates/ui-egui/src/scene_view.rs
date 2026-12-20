@@ -541,7 +541,9 @@ fn frame_options(view: &mut SceneView, editor: &mut Editor, aspect: f32) -> (Cam
     // The ground grid lies on the XZ plane, edge on in 2D; through a cutscene's camera the picture
     // is the game's, without it.
     let show_grid = view.overlays.grid && !view.orbit.flat && through.is_none();
-    (seen_from, through, FrameOptions { show_grid, selected: editor.selected, time, shadows: graphics.shadows(), effects })
+    // What the Hierarchy hides in the Scene view is left out, with everything under it.
+    let hidden = editor.session.hidden_in_scene_view().clone();
+    (seen_from, through, FrameOptions { show_grid, selected: editor.selected, time, shadows: graphics.shadows(), effects, hidden })
 }
 
 /// The view's name for screen readers: saying the cutscene camera it looks through.
@@ -726,10 +728,10 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     let mut skeletons = Vec::new();
     let mut frame = {
         let mut posed = bayleaf_engine::animation::Posed::new(&mut assets, &editor.session);
-        let frame = bayleaf_render::extract_with(editor.session.scene(), seen_from, options, &mut posed);
+        let frame = bayleaf_render::extract_with(editor.session.scene(), seen_from, options.clone(), &mut posed);
         let scene = editor.session.scene();
         for (id, world) in scene.world_matrices() {
-            let shown = view.overlays.skeletons || editor.selected == Some(id) || editor.also_selected.contains(&id);
+            let shown = (view.overlays.skeletons || editor.selected == Some(id) || editor.also_selected.contains(&id)) && !options.hides(scene, id);
             if shown && let Some(lines) = bayleaf_render::skeleton_lines(scene, id, options.time, &mut posed) {
                 skeletons.push((world, lines));
             }
@@ -753,6 +755,8 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     let parts =
         crate::world_interface::View { gpu, renderer: &mut gpu_view.renderer, camera: &frame.camera, pointer: &no_pointer, interactive: false, rect: picture };
     editor.world_scene.prepare(parts, &mut editor.session, &mut editor.game_interfaces, &mut frame.items);
+    // The particles and interfaces of what the view hides go too, so nothing of it is drawn or picked.
+    frame.items.retain(|item| !options.hides(editor.session.scene(), item.object));
     gpu_view.renderer.render(&gpu.device, &gpu.queue, &gpu_view.target, &frame);
     // Scene Reflections wait for the scene to keep still after an edit, then are drawn again.
     if gpu_view.renderer.stats().scene_waiting {
@@ -777,9 +781,9 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
             };
             gpu_view.preview = Some((target, texture));
         }
-        // The selected camera's view, with its own post-processing.
+        // The selected camera's view, with its own post-processing, and everything the game shows.
         let effects = bayleaf_render::Effects { camera: editor.selected, ..options.effects };
-        let options = FrameOptions { show_grid: false, selected: None, effects, ..options };
+        let options = FrameOptions { time: options.time, shadows: options.shadows, effects, ..FrameOptions::DEFAULT };
         let mut preview_frame = bayleaf_render::extract_with(editor.session.scene(), camera, options, &mut assets);
         graphics.reflect_scene(&mut preview_frame);
         if let Some((target, texture)) = &gpu_view.preview {
@@ -841,7 +845,8 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         origin: frame.camera.origin,
         depth: depth.as_deref(),
     };
-    let target = editor.selected.filter(|_| !editor.session.is_playing()).and_then(|id| {
+    // Nothing of what the view hides: no handles on it, and it does not follow a drag.
+    let target = editor.selected_in_scene_view().filter(|_| !editor.session.is_playing()).and_then(|id| {
         let scene = editor.session.scene();
         let world = scene.world_matrix(id)?;
         let parent = scene.parent(id).and_then(|p| scene.world_matrix(p)).unwrap_or(bayleaf_core::math::DMat4::IDENTITY);
@@ -869,7 +874,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         // The other selected objects follow the primary one (objects inside a selected object move with it).
         let mut objects = vec![gizmo::Start { object: id, local, world, parent }];
         let scene = editor.session.scene();
-        for other in editor.selection_roots().into_iter().filter(|o| *o != id) {
+        for other in editor.selection_roots().into_iter().filter(|o| *o != id && !editor.session.is_hidden_in_scene_view(*o)) {
             if let (Some(world), Some(local)) = (scene.world_matrix(other), scene.get::<bayleaf_engine::scene::components::Transform>(other)) {
                 let parent = scene.parent(other).and_then(|p| scene.world_matrix(p)).unwrap_or(bayleaf_core::math::DMat4::IDENTITY);
                 objects.push(gizmo::Start { object: other, local: local.clone(), world, parent });
@@ -1047,7 +1052,7 @@ fn tile_target(view: &SceneView, editor: &Editor) -> Option<(bayleaf_core::Stabl
     if !view.orbit.flat || !editor.tiles.brush.painting || editor.session.is_playing() {
         return None;
     }
-    let id = editor.selected?;
+    let id = editor.selected_in_scene_view()?;
     let scene = editor.session.scene();
     Some((id, scene.get::<bayleaf_engine::scene::components::TileMap>(id)?.clone(), scene.world_matrix(id)?))
 }
@@ -1316,11 +1321,20 @@ struct Icon {
     toward: Option<Vec3>,
 }
 
+/// Every object's world matrix in hierarchy order, without what the view hides (Hidden in Scene
+/// View) and what is under it.
+fn shown_worlds(editor: &Editor) -> Vec<(bayleaf_core::StableId, bayleaf_core::math::DMat4)> {
+    let mut worlds = editor.session.scene().world_matrices();
+    if !editor.session.hidden_in_scene_view().is_empty() {
+        worlds.retain(|(id, _)| !editor.session.is_hidden_in_scene_view(*id));
+    }
+    worlds
+}
+
 fn scene_icons(editor: &Editor, projector: &gizmo::Projector) -> Vec<Icon> {
     use bayleaf_engine::scene::components::{Camera, DirectionalLight, Light2d, LightKind2d, PointLight, SpotLight};
     let scene = editor.session.scene();
-    scene
-        .world_matrices()
+    shown_worlds(editor)
         .into_iter()
         .filter_map(|(id, world)| {
             let kind = if scene.get::<Camera>(id).is_some() {
@@ -1357,7 +1371,7 @@ fn paint_camera_views(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Project
     let t = crate::theme::tokens(ui);
     let scene = editor.session.scene();
     let painter = ui.painter().with_clip_rect(clip);
-    for (id, world) in scene.world_matrices() {
+    for (id, world) in shown_worlds(editor) {
         let Some(camera) = scene.get::<Camera>(id) else { continue };
         // A size in the scene, the same at any zoom, like the objects around it.
         let reach = CAMERA_VIEW_REACH;
@@ -1417,7 +1431,7 @@ fn paint_effects_areas(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projec
     let t = crate::theme::tokens(ui);
     let scene = editor.session.scene();
     let painter = ui.painter().with_clip_rect(clip);
-    for (id, world) in scene.world_matrices() {
+    for (id, world) in shown_worlds(editor) {
         if editor.selected != Some(id) && !editor.also_selected.contains(&id) {
             continue;
         }
@@ -1463,7 +1477,7 @@ fn paint_light_reaches(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projec
     let t = crate::theme::tokens(ui);
     let scene = editor.session.scene();
     let painter = ui.painter().with_clip_rect(clip);
-    for (id, world) in scene.world_matrices() {
+    for (id, world) in shown_worlds(editor) {
         if editor.selected != Some(id) && !editor.also_selected.contains(&id) {
             continue;
         }
@@ -1482,7 +1496,7 @@ fn paint_lights_2d(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector,
     let t = crate::theme::tokens(ui);
     let scene = editor.session.scene();
     let painter = ui.painter().with_clip_rect(clip);
-    for (id, world) in scene.world_matrices() {
+    for (id, world) in shown_worlds(editor) {
         if editor.selected != Some(id) && !editor.also_selected.contains(&id) {
             continue;
         }
@@ -1520,7 +1534,7 @@ fn paint_colliders(ui: &egui::Ui, editor: &Editor, models: &mut bayleaf_render::
     let t = crate::theme::tokens(ui);
     let scene = editor.session.scene();
     let painter = ui.painter().with_clip_rect(clip);
-    for (id, world) in scene.world_matrices() {
+    for (id, world) in shown_worlds(editor) {
         if !all && editor.selected != Some(id) && !editor.also_selected.contains(&id) {
             continue;
         }

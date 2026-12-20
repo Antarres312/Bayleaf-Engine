@@ -159,6 +159,21 @@ pitch, distance, flat?}` keeps a Scene view camera with the scene (in its settin
 scene keeps it), replacing one of the same name; `scene.view.list` gives them in order (the
 editor's Ctrl+1 to Ctrl+9 go to the first nine) and `scene.view.delete {name}` forgets one.
 
+Hidden in Scene View: `scene.view.hide {ids: [id], hidden: true | false}` (at most 10,000) hides
+objects in the Scene view, with everything under them, or shows them again, and returns `{changed,
+hidden}`; `scene.view.hidden` lists the objects hidden themselves, and `scene.view.showAll` shows
+them all again (`{shown}`; refused while nothing is hidden). Only the Scene view leaves them out: it
+does not draw them (their shapes, lights, particles and the rest), a click or a selection rectangle
+goes through them, and they get no handles, icons, outlines or tool grips; the Hierarchy still
+selects them and the Inspector still edits them. It is the editor's choice for this session, not
+the scene's: it is not kept in the scene file, records no undo step and leaves the scene unmodified;
+the game, the Game view, the selected camera's preview, exports and `scene.render` draw everything,
+and `scene.render {withoutHidden: true}` leaves the hidden objects out (and their physics shapes and
+light reaches with `overlays`), as the Scene view does. Another scene, or a new one, starts with
+nothing hidden (the same file read again keeps it); a prefab opened on its own starts with nothing
+hidden and gives the scene's back when it closes; a deleted object is not listed, and undo brings it
+back hidden.
+
 To add it to Claude Code, put this in the project's `.mcp.json` (paths are examples):
 
 ```json

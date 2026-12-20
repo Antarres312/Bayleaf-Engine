@@ -217,6 +217,6 @@ fn scene_frame(session: &Session, camera: bayleaf_render::CameraView) -> bayleaf
     let mut assets = bayleaf_render::FileAssets::new(session.script_dir(), &mut materials, &mut cache, &allow);
     let graphics = crate::project_cmds::settings_of(session).graphics;
     let effects = bayleaf_render::Effects { show: false, allowed: graphics.effects.render(), camera: None };
-    let options = bayleaf_render::FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: graphics.shadows(), effects };
+    let options = bayleaf_render::FrameOptions { shadows: graphics.shadows(), effects, ..bayleaf_render::FrameOptions::DEFAULT };
     bayleaf_render::extract_with(&session.scene, camera, options, &mut assets)
 }

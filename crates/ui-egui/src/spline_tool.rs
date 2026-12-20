@@ -63,6 +63,11 @@ pub(crate) fn module_on(editor: &Editor) -> bool {
 }
 
 /// The selected object's spline and where it is, while the module is on.
+/// Whether the Scene view shows `id` (not Hidden in Scene View): only then are its line and grips there.
+fn shown(editor: &Editor, id: StableId) -> bool {
+    editor.selected_in_scene_view() == Some(id)
+}
+
 pub(crate) fn selected(editor: &Editor) -> Option<(StableId, Spline, DMat4)> {
     let id = editor.selected?;
     if !module_on(editor) {
@@ -74,7 +79,7 @@ pub(crate) fn selected(editor: &Editor) -> Option<(StableId, Spline, DMat4)> {
 
 /// The selected spline while Edit Spline is in use.
 pub(crate) fn target(view: &SceneView, editor: &Editor) -> Option<(StableId, Spline, DMat4)> {
-    (crate::scene_tools::current(view, editor) == crate::scene_tools::Tool::Spline).then(|| selected(editor)).flatten()
+    (crate::scene_tools::current(view, editor) == crate::scene_tools::Tool::Spline).then(|| selected(editor)).flatten().filter(|(id, ..)| shown(editor, *id))
 }
 
 /// Where a part of point `index` is, in the world.
@@ -303,7 +308,7 @@ pub(crate) fn keys(view: &mut SceneView, editor: &mut Editor, ui: &egui::Ui) {
 /// covered look where a surface covers it; the points and handles are the tool's controls and
 /// show whole.
 pub(crate) fn paint(ui: &egui::Ui, view: &SceneView, editor: &Editor, projector: &Projector, clip: Rect) {
-    let Some((id, spline, world)) = selected(editor) else { return };
+    let Some((id, spline, world)) = selected(editor).filter(|(id, ..)| shown(editor, *id)) else { return };
     let t = theme::tokens(ui);
     let painter = ui.painter().with_clip_rect(clip);
     let points: Vec<Vec3> = line(&spline, world).into_iter().map(|p| (p - projector.origin).as_vec3()).collect();

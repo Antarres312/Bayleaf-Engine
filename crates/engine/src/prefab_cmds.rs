@@ -182,6 +182,8 @@ pub(crate) struct PrefabEdit {
     points: (Option<u64>, Option<u64>),
     /// What the prefab's own file held when it was opened or last saved ([`crate::disk_changes`]).
     pub(crate) disk: Option<OnDisk>,
+    /// What the scene underneath hides in the Scene view; the prefab starts with nothing hidden.
+    hidden: std::collections::BTreeSet<StableId>,
 }
 
 /// The base of a variant open on its own.
@@ -253,6 +255,7 @@ fn prefab_open(session: &mut Session, params: &Value) -> Result<Value, CommandEr
             session.swap_scene_points((Some(fresh), Some(fresh)))
         },
         disk,
+        hidden: session.take_hidden_in_scene_view(),
     };
     session.prefab_edits.push(edit);
     let problems = follow_inside(session, &source, root);
@@ -400,6 +403,7 @@ fn prefab_close(session: &mut Session, params: &Value) -> Result<Value, CommandE
     session.undo = edit.undo;
     session.redo = edit.redo;
     session.swap_scene_points(edit.points);
+    session.give_back_hidden_in_scene_view(edit.hidden);
     // The copies underneath follow the file, keeping their own changes.
     let mut problems = refresh_all(session);
     // A variant underneath is edited against its base with the copies in it as they now are.

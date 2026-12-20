@@ -50,13 +50,7 @@ fn script(file: &std::path::Path, chains: &[Chain]) {
 /// The objects drawn in the scene now, as the renderer gathers them.
 fn drawn(session: &Session) -> Vec<StableId> {
     let camera = bayleaf_render::CameraView::framing(bayleaf_core::math::DVec3::ZERO, 10.0, 1.0);
-    let options = bayleaf_render::FrameOptions {
-        show_grid: false,
-        selected: None,
-        time: 0.0,
-        shadows: bayleaf_render::ShadowSettings::DEFAULT,
-        effects: bayleaf_render::Effects::DEFAULT,
-    };
+    let options = bayleaf_render::FrameOptions::DEFAULT;
     bayleaf_render::extract(session.scene(), camera, options).items.iter().map(|i| i.object).collect()
 }
 

@@ -124,13 +124,7 @@ fn boxes(session: &Session, ids: &[StableId]) -> Vec<(DVec3, DVec3)> {
     let mut assets = bayleaf_render::FileAssets::new(session.script_dir(), &mut materials, &mut cache, &allow);
     let origin = scene.world_matrices().first().map_or(DVec3::ZERO, |(_, m)| m.w_axis.truncate());
     let camera = bayleaf_render::CameraView { origin, ..bayleaf_render::CameraView::look_at(Vec3::ONE, Vec3::ZERO, 60.0, 1.0) };
-    let options = bayleaf_render::FrameOptions {
-        show_grid: false,
-        selected: None,
-        time: 0.0,
-        shadows: bayleaf_render::ShadowSettings::DEFAULT,
-        effects: bayleaf_render::Effects::DEFAULT,
-    };
+    let options = bayleaf_render::FrameOptions::DEFAULT;
     let frame = bayleaf_render::extract_with(scene, camera, options, &mut assets);
     ids.iter()
         .map(|id| {

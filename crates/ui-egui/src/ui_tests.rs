@@ -5374,9 +5374,11 @@ fn personalization_turns_the_hierarchys_lines_to_nested_objects_and_its_striped_
     harness.run_steps(3);
     let inner = harness.get_by_label("Inner A").rect();
     let last = harness.get_by_label("Inner B").rect();
-    // Left of the last child's name, where the line from its parent turns to it (an unstriped row);
-    // and the far end of the second object row, which is striped.
-    let lane = egui::Rect::from_x_y_ranges(last.left() - 28.0..=last.left() - 1.0, last.y_range());
+    // The last child's row begins at its Active switch, before its name.
+    let begins = harness.get_by_label("Active: Inner B").rect().left();
+    // Left of where the last child's row begins, where the line from its parent turns to it (an
+    // unstriped row); and the far end of the second object row, which is striped.
+    let lane = egui::Rect::from_x_y_ranges(begins - 28.0..=begins - 1.0, last.y_range());
     let row_end = egui::Rect::from_x_y_ranges(inner.right() - 12.0..=inner.right() - 2.0, inner.y_range().shrink(2.0));
     let shade = |picture: &Picture| {
         let (x, y) = (row_end.center().x as u32, row_end.center().y as u32);
@@ -10995,5 +10997,55 @@ fn the_active_switch_in_the_hierarchy_and_the_inspector_turns_an_object_and_what
     harness.state_mut().dispatch("edit.undo", &json!({}), None);
     harness.run_steps(2);
     assert!(!harness.state().session.scene().is_active(room), "undo switches it off again");
+    harness.check_accessibility();
+}
+
+/// Hidden in Scene View: the eye on each Hierarchy row, in a column at the panel's left edge
+/// whatever the row's depth. Flipped from the keyboard, it hides the object and what is under it in the Scene view only: the rows say so in
+/// words, the status bar reads it out, the object stays selected, and the scene is neither changed
+/// nor given an undo step. Show All, above the tree, brings everything back.
+#[test]
+fn the_eye_in_a_hierarchy_row_hides_an_object_and_what_is_under_it_in_the_scene_view_only() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+    let mut harness = harness();
+    create_named(&mut harness, "Room");
+    let room = harness.state().selected.unwrap();
+    let lamp = harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Lamp", "parent": room }), None).unwrap();
+    let lamp = bayleaf_core::StableId::parse_hex(lamp["id"].as_str().unwrap()).unwrap();
+    harness.state_mut().select_only(Some(room));
+    harness.run_steps(2);
+    let (doc, steps) = (harness.state().session.scene().to_doc(), harness.state().session.history().len());
+    let toggled = |harness: &Harness<'static, Editor>, label: &str| harness.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled();
+    assert_eq!(toggled(&harness, "Hidden in Scene View: Room"), Some(Toggled::False));
+    assert!(harness.query_by_label_contains("hidden in the Scene view").is_none(), "no Show All line while nothing is hidden");
+    // The eyes line up at the left whatever the depth; the Lamp's row, under the Room, is indented.
+    let left = |harness: &Harness<'static, Editor>, label: &str| harness.get_by_label(label).rect().left();
+    assert_eq!(left(&harness, "Hidden in Scene View: Room"), left(&harness, "Hidden in Scene View: Lamp"));
+    assert!(left(&harness, "Hidden in Scene View: Lamp") < left(&harness, "Active: Room"), "the eyes come before the rows");
+    assert!(left(&harness, "Active: Lamp") > left(&harness, "Active: Room"));
+
+    harness.get_by_role_and_label(Role::CheckBox, "Hidden in Scene View: Room").focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    let session = &harness.state().session;
+    assert!(session.is_hidden_in_scene_view(room) && session.is_hidden_in_scene_view(lamp), "Space hides the Room and the Lamp under it");
+    assert_eq!((session.scene().to_doc(), session.history().len()), (doc, steps), "the scene is not changed and no undo step is made");
+    assert_eq!(toggled(&harness, "Hidden in Scene View: Room"), Some(Toggled::True));
+    assert_eq!(toggled(&harness, "Hidden in Scene View: Lamp"), Some(Toggled::False), "the Lamp is not hidden itself");
+    assert!(harness.query_by_label("Room hidden").is_some(), "the Room's row says it is hidden");
+    assert!(harness.query_by_label("Lamp parent hidden").is_some(), "and the Lamp's, that it is hidden by its parent");
+    let said = harness.get_by_label("Room hidden in the Scene view, with what is under it");
+    assert_eq!(said.accesskit_node().live(), egui::accesskit::Live::Polite, "the change is read out");
+    assert_eq!(harness.state().selected, Some(room), "it stays selected, for the Inspector");
+    assert!(harness.query_by_label("1 object hidden in the Scene view").is_some());
+    harness.check_accessibility();
+
+    harness.get_by_label("Show All in Scene View").click();
+    harness.run_steps(2);
+    assert!(!harness.state().session.is_hidden_in_scene_view(lamp), "Show All brings everything back");
+    assert_eq!(toggled(&harness, "Hidden in Scene View: Room"), Some(Toggled::False));
+    assert!(harness.query_by_label("Lamp").is_some(), "the Lamp's row is plain again");
     harness.check_accessibility();
 }

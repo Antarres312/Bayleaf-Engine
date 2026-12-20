@@ -14,7 +14,6 @@ use std::sync::Arc;
 
 use bayleaf_graph::{Graph, Link, PinRef};
 
-use bayleaf_render::Effects;
 use bayleaf_render::material::{CATALOG, compile};
 use bayleaf_render::{CameraView, FrameOptions, HeadlessGpu, RenderError, ShadowSettings, extract, extract_with, pick};
 
@@ -31,7 +30,7 @@ fn mesh(scene: &mut Scene, shape: &str, position: [f32; 3]) -> StableId {
     object(scene, "mesh", json!({"model": model, "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5}), position, [0.0; 3])
 }
 
-const OPTIONS: FrameOptions = FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT };
+const OPTIONS: FrameOptions = FrameOptions::DEFAULT;
 
 /// Renders on the GPU when one is available. Set `BAYLEAF_GPU_REQUIRED=1` to fail instead of skip.
 fn gpu() -> Option<HeadlessGpu> {

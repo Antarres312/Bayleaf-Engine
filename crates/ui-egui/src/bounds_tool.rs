@@ -243,7 +243,7 @@ pub(crate) fn target(view: &SceneView, editor: &Editor, frame: &bayleaf_render::
     if editor.session.is_playing() || crate::scene_tools::current(view, editor) != crate::scene_tools::Tool::Bounds {
         return None;
     }
-    let id = editor.selected?;
+    let id = editor.selected_in_scene_view()?;
     let scene = editor.session.scene();
     let world = scene.world_matrix(id)?;
     let local = scene.get::<Transform>(id)?.clone();

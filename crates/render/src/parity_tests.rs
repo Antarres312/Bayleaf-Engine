@@ -103,7 +103,7 @@ fn frame_summary(path: &Path) -> String {
     let allow = |p: &Path| Ok(p.to_path_buf());
     let mut assets = crate::FileAssets::new(asset_base(path), &mut materials, &mut cache, &allow);
     let effects = crate::Effects { show: true, allowed: crate::EffectsAllowed::ALL, camera: crate::camera_object(&scene) };
-    let options = crate::FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: crate::ShadowSettings::DEFAULT, effects };
+    let options = crate::FrameOptions { effects, ..crate::FrameOptions::DEFAULT };
     let frame = crate::extract_with(&scene, camera, options, &mut assets);
     let items: Vec<serde_json::Value> = frame
         .items

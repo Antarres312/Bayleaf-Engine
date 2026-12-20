@@ -62,6 +62,7 @@ pub mod project_cmds;
 mod save_games;
 pub mod saved;
 mod scene_cmds;
+mod scene_view_hidden;
 pub mod script_debug;
 pub mod sequence_cmds;
 pub mod sheets;
@@ -433,6 +434,9 @@ pub struct Session {
     pub(crate) packs_as_exported: bool,
     /// The project's plugins (`docs/plugins.md`): what each adds and whether it runs.
     plugins: plugins::Plugins,
+    /// The objects hidden in the Scene view themselves (Hidden in Scene View): the editor's, for
+    /// this session, not the scene's ([`scene_view_hidden`]).
+    scene_view_hidden: std::collections::BTreeSet<bayleaf_core::StableId>,
 }
 
 /// Paints the game's interfaces for `scene.render`. They are drawn by the editor's layer, which
@@ -923,6 +927,11 @@ impl Session {
     /// Prefab copies update from their files; the problems with files that cannot be read are
     /// returned.
     fn replace_scene(&mut self, scene: Scene, path: Option<PathBuf>, disk: Option<bayleaf_core::files::OnDisk>) -> Vec<String> {
+        // Another scene, or a new one, starts with nothing hidden in the Scene view; the same file
+        // read again keeps what is hidden.
+        if path.is_none() || path != self.scene_path {
+            self.take_hidden_in_scene_view();
+        }
         self.scene = scene;
         self.scene_disk = disk;
         // Its height maps are read again from their files, as are the files plugins kept.
@@ -1332,6 +1341,7 @@ impl CommandRegistry {
         commands.extend(modules::commands());
         commands.extend(layers::commands());
         commands.extend(active::commands());
+        commands.extend(scene_view_hidden::commands());
         commands.extend(terrain_cmds::commands());
         commands.extend(spline_cmds::commands());
         commands.extend(drawings::commands());
