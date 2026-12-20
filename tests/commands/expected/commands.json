@@ -246,6 +246,15 @@
     "enabled": true
   },
   {
+    "id": "scene.component.get",
+    "label": "Get Component Value",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, component}; returns {value}: the component's fields as scene.component.set takes them (an engine component's or a plugin's). Fails, saying why, when there is no such object, no such component type, or the object lacks it",
+    "prompt": "selectedObject",
+    "enabled": true
+  },
+  {
     "id": "scene.component.set",
     "label": "Set Component Value",
     "menu": "",

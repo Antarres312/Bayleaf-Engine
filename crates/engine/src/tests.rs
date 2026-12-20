@@ -235,6 +235,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"id": real, "element": "", "visible": "yes", "text": "x".repeat(5000)}),
         json!({"id": real, "name": "a:b", "what": "x".repeat(600), "into": "../../etc"}),
         json!({"id": real, "name": "Part", "what": "../../outside.bui", "into": "Nobody"}),
+        // scene.component.get: a component name past any type's.
+        json!({"id": real, "component": "x".repeat(10_000)}),
         // project.files.bringIn: a path of the wrong type, and a folder for one.
         json!({"path": ["C:/\\/bayleaf-no-such-folder/x.png"]}),
         json!({"path": {"folder": "assets/imported"}}),
@@ -620,6 +622,27 @@ fn reset_puts_a_component_or_one_script_back_to_its_defaults_in_one_undo_step() 
         assert!(registry.execute(&mut session, "scene.component.reset", &bad).is_err(), "{bad} is refused");
     }
     assert_eq!(session.scene().to_doc(), before);
+}
+
+#[test]
+fn get_reads_one_component_as_set_takes_it_and_says_why_it_cannot() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let light = json!({"color": [1, 0.5, 0.25], "intensity": 3, "range": 12});
+    let id = create(&registry, &mut session, json!({"name": "Lamp", "components": {"pointLight": light}}));
+    let got = registry.execute(&mut session, "scene.component.get", &json!({"id": id, "component": "pointLight"})).unwrap();
+    let inspected = registry.execute(&mut session, "scene.object.inspect", &json!({"id": id})).unwrap();
+    assert_eq!(got["value"], inspected["components"]["pointLight"], "the same fields inspect shows");
+    // What it gives, set back, changes nothing.
+    let before = session.scene().to_doc();
+    registry.execute(&mut session, "scene.component.set", &json!({"id": id, "component": "pointLight", "value": got["value"]})).unwrap();
+    assert_eq!(session.scene().to_doc(), before);
+
+    let said = |session: &mut Session, params: Value| registry.execute(session, "scene.component.get", &params).unwrap_err().to_string();
+    assert!(said(&mut session, json!({"id": id, "component": "mesh"})).contains("has no \"mesh\" component"));
+    assert!(said(&mut session, json!({"id": id, "component": "noSuchThing"})).contains("unknown component"));
+    assert!(said(&mut session, json!({"id": "0".repeat(32), "component": "pointLight"})).contains("object"));
+    assert!(registry.execute(&mut session, "scene.component.get", &json!({"id": id})).is_err(), "the component is named");
 }
 
 fn node(registry: &CommandRegistry, session: &mut Session, kind: &str) -> u64 {

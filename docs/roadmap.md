@@ -1310,6 +1310,7 @@ Asked for or left open while building the Escape Room game; not started.
 - **Material variants:** a change to a variant's values has no undo step; the variant's Inspector
   edits only values, its base graph needs Open Base.
 - **`scene.component.get`**: no command reads one component; agents use `scene.object.inspect`.
+  (Done on `fix/engine-gaps`.)
 - **Images in materials** ignore a model's glTF texture transform and second UV set.
 - **Game interfaces:** focus sync for interfaces standing in the world is untested; `aspectRatio`
   cannot take the image's own proportions.

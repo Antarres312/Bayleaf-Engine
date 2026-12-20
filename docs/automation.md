@@ -70,7 +70,10 @@ are marked read-only. A failed command returns a tool result with `isError: true
 `scene.component.set` (`{id, component, value, add?}`) sets a component the object has; with
 `add: true` it adds one the object lacks first, set to `value`, in the same undo step (a value that
 does not fit adds nothing). Without `add` a missing component is an error, so a set aimed at the
-wrong object does not quietly give it a component.
+wrong object does not quietly give it a component. `scene.component.get` (`{id, component}`) reads
+one component back as `{value}`, its fields as `scene.component.set` takes them, so an agent need not
+read the whole object with `scene.object.inspect`; it fails, saying which, for an object the scene
+lacks, a component type there is none of, or a component the object does not have.
 
 A scene's path given with no project open (`--scene`, or `scene.open` before any project) may be
 relative to the folder the program runs in, as `bayleaf-cli batch steps.json --scene

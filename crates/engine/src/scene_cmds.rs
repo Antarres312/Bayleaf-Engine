@@ -282,6 +282,18 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             run: object_reparent,
         },
         CommandSpec {
+            id: "scene.component.get",
+            label: "Get Component Value",
+            menu: "",
+            shortcut: "",
+            params: "{id, component}; returns {value}: the component's fields as scene.component.set takes them (an engine component's or a plugin's). \
+                     Fails, saying why, when there is no such object, no such component type, or the object lacks it",
+            prompt: Prompt::SelectedObject,
+            mutates: Mutates::No,
+            enabled: always,
+            run: component_get,
+        },
+        CommandSpec {
             id: "scene.component.set",
             label: "Set Component Value",
             menu: "",
@@ -1100,6 +1112,14 @@ fn object_reparent(session: &mut Session, params: &Value) -> Result<Value, Comma
         session.scene.reparent(p.id, p.parent, p.index)?;
     }
     Ok(json!({}))
+}
+
+/// One component of one object, as `scene.component.set` takes it, so an agent need not read the
+/// whole object with `scene.object.inspect`.
+fn component_get(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: ComponentParams = parse(params)?;
+    let value = session.scene.component(p.id, &p.component)?;
+    Ok(json!({ "value": value }))
 }
 
 fn component_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
