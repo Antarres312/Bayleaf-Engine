@@ -5992,6 +5992,94 @@ fn light_bake_writes_each_area_s_light_beside_the_scene_names_it_and_stays_insid
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A scene baked before a relative scene path was read from the project folder names its baked
+/// light from the scene's folder (`yard light.bbake` for `scenes/yard light.bbake`). Opened, it
+/// reads the file it meant, says so, and keeps the mended name when saved; a name no file
+/// answers to falls back to the one a bake gives beside the scene.
+#[test]
+fn a_baked_light_named_from_the_scene_s_folder_is_found_beside_the_scene_and_saved_mended() {
+    let registry = CommandRegistry::with_builtins();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap_or_else(|e| panic!("{id}: {e}"));
+    let project = std::env::temp_dir().join(format!("bayleaf-mend-bake-{}", std::process::id()));
+    std::fs::remove_dir_all(&project).ok();
+    let mut session = Session::default();
+    run(&mut session, "project.new", json!({"path": project}));
+    run(&mut session, "scene.new", json!({}));
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Floor", "components": {"mesh": {"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1}}}),
+    );
+    let small = json!({"size": [2, 1, 2], "spacing": 1, "bounces": 1, "rays": 16, "baked": ""});
+    let area = create(&registry, &mut session, json!({"name": "Yard Light", "components": {"bakedLightArea": small}}));
+    let area = bayleaf_core::StableId::parse_hex(&area).unwrap();
+    std::fs::create_dir_all(project.join("scenes")).unwrap();
+    let scene = project.join("scenes").join("yard.bscene");
+    run(&mut session, "scene.saveAs", json!({"path": scene}));
+    run(&mut session, "light.bake", json!({}));
+    let named = |session: &Session| session.scene().get::<bayleaf_scene::components::BakedLightArea>(area).unwrap().baked.clone();
+    let right = named(&session);
+    assert_eq!(right, "scenes/yard light.bbake", "baked beside the scene, named from the project folder");
+
+    let saved_name = || {
+        let text = std::fs::read_to_string(&scene).unwrap();
+        let doc: Value = serde_json::from_str(&text).unwrap();
+        let mut found = Vec::new();
+        let mut stack = vec![doc];
+        while let Some(value) = stack.pop() {
+            match value {
+                Value::Object(map) => {
+                    if let Some(baked) = map.get("bakedLightArea").and_then(|a| a.get("baked")).and_then(Value::as_str) {
+                        found.push(baked.to_owned());
+                    }
+                    stack.extend(map.into_iter().map(|(_, v)| v));
+                }
+                Value::Array(list) => stack.extend(list),
+                _ => {}
+            }
+        }
+        found
+    };
+    for wrong in ["yard light.bbake", "old folder/yard light.bbake"] {
+        run(
+            &mut session,
+            "scene.component.set",
+            json!({"id": area, "component": "bakedLightArea", "value": {"size": [2, 1, 2], "spacing": 1, "bounces": 1, "rays": 16, "baked": wrong}}),
+        );
+        run(&mut session, "scene.save", json!({"force": true}));
+        assert_eq!(saved_name(), [wrong], "the scene names the wrong file");
+
+        let mut editor = Session::default();
+        let opened = run(&mut editor, "scene.open", json!({"path": scene}));
+        assert_eq!(named(&editor), right, "{wrong}: the area reads the file beside the scene");
+        let said = opened["warnings"].to_string();
+        assert!(said.contains(wrong) && said.contains(&right), "{wrong}: scene.open says what it read in its place: {said}");
+        assert!(editor.console().iter().any(|line| line.text.contains(&right)), "{wrong}: the console says so too");
+        assert!(editor.is_dirty(), "{wrong}: the mended name is a change to save");
+        run(&mut editor, "scene.save", json!({}));
+        assert_eq!(saved_name(), [right.clone()], "{wrong}: saving keeps the mended name");
+
+        let mut again = Session::default();
+        let reopened = run(&mut again, "scene.open", json!({"path": scene}));
+        assert_eq!(reopened["warnings"], json!([]), "{wrong}: a mended scene opens without a word");
+        assert!(!again.is_dirty());
+    }
+
+    // A name no file answers to, with no light beside the scene either, stays as it is.
+    std::fs::remove_file(project.join(&right)).unwrap();
+    run(
+        &mut session,
+        "scene.component.set",
+        json!({"id": area, "component": "bakedLightArea", "value": {"size": [2, 1, 2], "spacing": 1, "bounces": 1, "rays": 16, "baked": "gone.bbake"}}),
+    );
+    run(&mut session, "scene.save", json!({"force": true}));
+    let mut editor = Session::default();
+    run(&mut editor, "scene.open", json!({"path": scene}));
+    assert_eq!(named(&editor), "gone.bbake");
+    assert!(!editor.is_dirty());
+    std::fs::remove_dir_all(&project).ok();
+}
+
 /// The relative path of the scene `a_scene_opened_from_its_project_folder_by_a_relative_path_bakes_where_the_editor_finds_it`
 /// has a process of its own open, bake and save, from the project folder.
 const RELATIVE_SCENE: &str = "BAYLEAF_TEST_RELATIVE_SCENE";
