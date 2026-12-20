@@ -1301,7 +1301,7 @@ Asked for or left open while building the Escape Room game; not started.
 - **Stopped unfinished on 2026-12-19, not merged or checked** (each on its own branch):
   `fix/reflection-artefacts` (combs, dotted horizons and texel steps in Object Reflections; more
   than 8 shiny objects no longer taking turns; the flaky test and the kept-pictures cache were not
-  done) and `fix/variant-double-click` (double-clicking a material variant selects its base; a WIP commit).
+  done).
 - **Hierarchy row controls in fixed columns.** The Active checkbox sits in a column pinned to
   the left edge of the Hierarchy for every object, not after the indent and the fold arrow, so
   the boxes line up, as the Hidden in Scene View eye already does. Above the list, a menu chooses which of these columns show, since more will come; the
