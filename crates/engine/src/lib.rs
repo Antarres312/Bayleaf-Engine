@@ -1609,6 +1609,8 @@ mod each_light_tests;
 #[cfg(test)]
 mod font_tests;
 #[cfg(test)]
+mod lit_surface_tests;
+#[cfg(test)]
 mod node_kind_tests;
 #[cfg(test)]
 mod picture_tests;

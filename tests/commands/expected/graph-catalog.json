@@ -78,7 +78,7 @@
         },
         {
           "category": "Output",
-          "description": "The colour the surface shows, worked out by the graph itself (with the Lights nodes) instead of the engine's lighting.",
+          "description": "The colour the surface shows, worked out by the graph itself (with the Lights nodes and Lit Surface) instead of the engine's lighting. Normal, when linked or set, turns the surface the way a normal map says, as the Material Output's does, before the rest of the graph reads it: the Lights nodes, This Light's N·L, Lit Surface and the Normal node all follow the bumps (what leads into Normal reads the surface unbent, and no light).",
           "inputs": [
             {
               "label": "Color",
@@ -89,6 +89,11 @@
               "label": "Opacity",
               "name": "alpha",
               "type": "float"
+            },
+            {
+              "label": "Normal",
+              "name": "normal",
+              "type": "vec3"
             }
           ],
           "kind": "customLighting",
@@ -285,6 +290,71 @@
               "name": "strength",
               "type": "float"
             }
+          ],
+          "settings": [],
+          "version": 1
+        },
+        {
+          "category": "Lights",
+          "description": "The surface lit as the engine lights it with a Material Output (the light from all around, each light with its shadow, reflections of the surroundings), to work on in a Custom Lighting Output: the colour (with Emission added), the light it sends back evenly (Diffuse) and the light it mirrors (Specular) apart, and how bright the light reaching it is as one number (what a white matte surface there would show), to cut into bands. It faces the surface's normal, which the Custom Lighting Output's Normal bends. Meshes only: sprites get their colour unlit.",
+          "inputs": [
+            {
+              "label": "Base Color",
+              "name": "baseColor",
+              "type": "color"
+            },
+            {
+              "label": "Metallic",
+              "name": "metallic",
+              "type": "float"
+            },
+            {
+              "label": "Roughness",
+              "name": "roughness",
+              "type": "float"
+            },
+            {
+              "label": "Emission",
+              "name": "emissive",
+              "type": "color"
+            },
+            {
+              "label": "Occlusion",
+              "name": "occlusion",
+              "type": "float"
+            }
+          ],
+          "kind": "litSurface",
+          "label": "Lit Surface",
+          "outputs": [
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            },
+            {
+              "label": "Diffuse",
+              "name": "diffuse",
+              "type": "color"
+            },
+            {
+              "label": "Specular",
+              "name": "specular",
+              "type": "color"
+            },
+            {
+              "label": "Strength",
+              "name": "strength",
+              "type": "float"
+            }
+          ],
+          "search": [
+            "standard",
+            "lit",
+            "shaded",
+            "pbr",
+            "physically based",
+            "toon"
           ],
           "settings": [],
           "version": 1

@@ -33,6 +33,10 @@ fn bl_each_light(s: SurfaceIn, light: LightIn) -> vec3<f32> {
     let n24_result = (n23_result * vec3<f32>(n22_result));
     return n24_result;
 }
+const BENT_NORMAL: bool = false;
+fn bl_surface_normal(s: SurfaceIn) -> vec3<f32> {
+    return s.normal;
+}
 const USES_LIGHTS: bool = true;
 const CUSTOM_LIGHTING: bool = true;
 const OUTLINE: vec4<f32> = vec4<f32>(vec3<f32>(0.04f, 0.03f, 0.06f), 0.04f);

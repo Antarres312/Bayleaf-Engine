@@ -1418,6 +1418,97 @@ fn every_light_is_banded_through_all_lights_and_each_light_where_other_lights_is
     assert!(right.iter().any(red) && left.iter().any(blue), "both lights in the bands: {posterized:?}");
 }
 
+/// A wide block facing the camera, lit from the upper left by the sun, drawn with `material`:
+/// the middle row of pixels across its face. With `BAYLEAF_PICTURES` set, the picture is written
+/// there as `name`.png.
+fn block_face_row(gpu: &HeadlessGpu, material: Arc<bayleaf_render::CompiledMaterial>, name: &str) -> Vec<[u8; 4]> {
+    let mut scene = Scene::new();
+    let block = object(
+        &mut scene,
+        "mesh",
+        json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5, "material": "m.bmaterial"}),
+        [0.0; 3],
+        [0.0; 3],
+    );
+    scene.set_component(block, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [2.4, 2.4, 0.4]})).unwrap();
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 2}), [0.0; 3], [-30.0, -40.0, 0.0]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 50.0, 1.0);
+    let frame = extract_with(&scene, camera, OPTIONS, &mut Materials(Some("m.bmaterial"), material));
+    let image = gpu.render(&frame, 64, 64).unwrap();
+    if let Some(dir) = std::env::var_os("BAYLEAF_PICTURES") {
+        image.write_png(&std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
+    }
+    (14..50).map(|x| image.pixel(x, 32).unwrap()).collect()
+}
+
+/// A toon material: `light`'s Strength (Lit Surface's or All Lights') cut into 3 bands as its
+/// colour, with a normal map of ridges across it into the Custom Lighting Output's Normal when
+/// `bumpy`.
+fn banded_toon(light: &str, bumpy: bool) -> Arc<bayleaf_render::CompiledMaterial> {
+    let mut g = Graph::empty(&CATALOG);
+    let out = g.add_node(&CATALOG, "customLighting", [0.0, 0.0]).unwrap();
+    let source = g.add_node(&CATALOG, light, [0.0, 0.0]).unwrap();
+    let bands = g.add_node(&CATALOG, "posterize", [0.0, 0.0]).unwrap();
+    g.set_value(&CATALOG, bands, "steps", json!(3.0)).unwrap();
+    link(&mut g, source, "strength", bands, "value");
+    link(&mut g, bands, "result", out, "color");
+    if bumpy {
+        // Ridges along y: the map's red swings with the position across the face.
+        let position = g.add_node(&CATALOG, "position", [0.0, 0.0]).unwrap();
+        let split = g.add_node(&CATALOG, "split", [0.0, 0.0]).unwrap();
+        link(&mut g, position, "position", split, "vector");
+        let often = g.add_node(&CATALOG, "multiply", [0.0, 0.0]).unwrap();
+        g.set_value(&CATALOG, often, "b", json!(12.0)).unwrap();
+        link(&mut g, split, "x", often, "a");
+        let wave = g.add_node(&CATALOG, "sine", [0.0, 0.0]).unwrap();
+        link(&mut g, often, "result", wave, "value");
+        let half = g.add_node(&CATALOG, "multiply", [0.0, 0.0]).unwrap();
+        g.set_value(&CATALOG, half, "b", json!(0.45)).unwrap();
+        link(&mut g, wave, "result", half, "a");
+        let red = g.add_node(&CATALOG, "add", [0.0, 0.0]).unwrap();
+        g.set_value(&CATALOG, red, "b", json!(0.5)).unwrap();
+        link(&mut g, half, "result", red, "a");
+        let color = g.add_node(&CATALOG, "vector", [0.0, 0.0]).unwrap();
+        g.set_value(&CATALOG, color, "y", json!(0.5)).unwrap();
+        g.set_value(&CATALOG, color, "z", json!(1.0)).unwrap();
+        link(&mut g, red, "result", color, "x");
+        let map = g.add_node(&CATALOG, "normalMap", [0.0, 0.0]).unwrap();
+        link(&mut g, color, "vector", map, "color");
+        link(&mut g, map, "normal", out, "normal");
+    }
+    Arc::new(compile(&g).unwrap_or_else(|p| panic!("{p:?}")))
+}
+
+/// A toon material bands a normal-mapped surface: with ridges in the Custom Lighting Output's
+/// Normal, the face that takes one band flat takes several, through Lit Surface and through All
+/// Lights alike; and Lit Surface with a flat normal lights the surface as the engine does.
+#[test]
+fn a_toon_material_bands_the_bumps_of_its_normal_map_and_lit_surface_lights_the_standard_way() {
+    let Some(gpu) = gpu() else { return };
+    for light in ["litSurface", "allLights"] {
+        let flat = block_face_row(&gpu, banded_toon(light, false), &format!("toon-{light}-flat"));
+        let bumpy = block_face_row(&gpu, banded_toon(light, true), &format!("toon-{light}-bumpy"));
+        assert!(brightness(flat[flat.len() / 2]) > 0, "{light}: the face is lit: {flat:?}");
+        assert!(colours(&flat) <= 2, "{light}: flat, the face is one band: {flat:?}");
+        assert!(colours(&bumpy) > colours(&flat), "{light}: the ridges cross bands: {bumpy:?}");
+        assert_ne!(flat, bumpy, "{light}: the normal map changes the bands");
+    }
+
+    // Lit Surface's colour with the block's own values: as the Material Output draws it.
+    let mut g = Graph::empty(&CATALOG);
+    let out = g.add_node(&CATALOG, "customLighting", [0.0, 0.0]).unwrap();
+    let lit = g.add_node(&CATALOG, "litSurface", [0.0, 0.0]).unwrap();
+    link(&mut g, lit, "color", out, "color");
+    let custom = block_face_row(&gpu, Arc::new(compile(&g).unwrap()), "lit-surface-color");
+    let mut standard = Graph::new(&CATALOG);
+    let output = standard.nodes[0].id;
+    standard.set_value(&CATALOG, output, "baseColor", json!([0.8, 0.8, 0.8])).unwrap();
+    let engine = block_face_row(&gpu, Arc::new(compile(&standard).unwrap()), "material-output");
+    for (own, drawn) in custom.iter().zip(&engine) {
+        assert!((0..3).all(|c| own[c].abs_diff(drawn[c]) <= 6), "Lit Surface lights it as the engine does: {own:?} against {drawn:?}");
+    }
+}
+
 /// The floor in a cube's shadow from the sun, with `material`: (under the cube, away from it).
 fn shadowed_floor(gpu: &HeadlessGpu, material: Arc<bayleaf_render::CompiledMaterial>) -> ([u8; 4], [u8; 4]) {
     let sun = ("directionalLight", json!({"color": [1, 1, 1], "intensity": 1.5, "shadows": true}), [0.0, 5.0, 0.0], [-90.0, 0.0, 0.0]);

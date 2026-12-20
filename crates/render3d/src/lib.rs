@@ -111,7 +111,10 @@ impl Path3d {
         let shadow_pipeline = shadow_pipeline(device, &shadow_pass_layout, &shadow_shader);
         let mesh_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("bayleaf mesh shader"),
-            source: wgpu::ShaderSource::Wgsl(mesh_source(device, &format!("{DEFAULT_SURFACE}{}", bayleaf_render::material::NO_EACH_LIGHT)).into()),
+            source: wgpu::ShaderSource::Wgsl(
+                mesh_source(device, &format!("{DEFAULT_SURFACE}{}{}", bayleaf_render::material::NO_EACH_LIGHT, bayleaf_render::material::NO_BENT_NORMAL))
+                    .into(),
+            ),
         });
         let layout = layouts.scene;
         let mut pipelines = HashMap::new();
