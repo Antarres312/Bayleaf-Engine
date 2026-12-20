@@ -701,6 +701,70 @@ fn an_aspect_ratio_keeps_width_over_height_as_the_box_changes() {
     assert!((tall.w - 20.0).abs() < 0.01 && (tall.h - 40.0).abs() < 0.01, "its width from its height: {tall:?}");
 }
 
+/// Text whose width `maxWidth` (or `minWidth`) changes wraps at the width it ends up with, and its box
+/// is as tall as its lines are there: in the flow and lying over its parent, with the limit in `px`
+/// or `%`. It was measured at the width before the limit, a line short (or long).
+#[test]
+fn text_limited_by_max_or_min_width_is_as_tall_as_its_lines_at_that_width() {
+    let line = "The sergeant waits by the door. He says the clock stopped at noon and nobody has touched it since.";
+    let needed = |p: &Placed<'_>| {
+        let border = p.style.border_width * 2.0;
+        let inner = p.rect.w - p.style.padding[1] - p.style.padding[3] - border;
+        Monospace.text(&p.element.text, &p.style, Some(inner))[1] + p.style.padding[0] + p.style.padding[2] + border
+    };
+    let limits: [&[(&str, &str)]; 5] = [
+        &[("width", "80%"), ("maxWidth", "200px")],
+        &[("maxWidth", "200px")],
+        &[("maxWidth", "25%")],
+        &[("width", "80%"), ("maxWidth", "30%")],
+        &[("width", "100px"), ("minWidth", "300px")],
+    ];
+    for limit in limits {
+        for overlay in [false, true] {
+            let mut screen = element(Kind::Column, "Screen", &[("width", "100%"), ("height", "100%"), ("alignItems", "center")]);
+            let mut style = vec![("padding", "6px"), ("borderWidth", "2px")];
+            style.extend_from_slice(limit);
+            if overlay {
+                style.extend([("position", "overlay"), ("anchor", "bottom")]);
+            }
+            let mut message = element(Kind::Text, "Message", &style);
+            message.text = line.to_owned();
+            screen.children.push(message);
+            let all = layout(&screen, &[], [800.0, 600.0], 1.0, &Monospace);
+            let shown = placed(&all, "Message");
+            assert!(needed(shown) > 18.0 * 1.25 * 2.0, "{limit:?}: the text takes several lines");
+            assert!((shown.rect.h - needed(shown)).abs() < 0.01, "{limit:?}, overlay {overlay}: {:?} is as tall as its lines, {}", shown.rect, needed(shown));
+        }
+    }
+}
+
+/// `aspectRatio: image` keeps an image element's own proportions whatever width it is given; on
+/// an element without a picture it is `auto`.
+#[test]
+fn an_aspect_ratio_of_image_keeps_the_picture_s_own_proportions() {
+    // Monospace's images are 64 by 32: twice as wide as high.
+    let mut column = element(Kind::Column, "Screen", &[("width", "100%"), ("height", "100%"), ("alignItems", "start")]);
+    let mut picture = element(Kind::Image, "Picture", &[("width", "50%"), ("aspectRatio", "image")]);
+    picture.image = "ui/portrait.png".to_owned();
+    let mut tall = element(Kind::Image, "Tall", &[("height", "90px"), ("aspectRatio", "image")]);
+    tall.image = "ui/portrait.png".to_owned();
+    let mut plain = element(Kind::Text, "Plain", &[("width", "100px"), ("aspectRatio", "image")]);
+    plain.text = "Hi".to_owned();
+    column.children = vec![picture, tall, plain];
+    for screen in [[400.0, 900.0], [1000.0, 900.0]] {
+        let all = layout(&column, &[], screen, 1.0, &Monospace);
+        let picture = placed(&all, "Picture").rect;
+        assert!((picture.w - screen[0] / 2.0).abs() < 0.01, "its width is its own: {picture:?}");
+        assert!((picture.w / picture.h - 2.0).abs() < 0.01, "and its height follows the picture's proportions: {picture:?}");
+        let tall = placed(&all, "Tall").rect;
+        assert!((tall.w - 180.0).abs() < 0.01 && (tall.h - 90.0).abs() < 0.01, "only the height set, the width follows it: {tall:?}");
+        let plain = placed(&all, "Plain").rect;
+        assert!(plain.h < 30.0, "no picture, no ratio: as tall as its text: {plain:?}");
+    }
+    assert!(check_property("aspectRatio", "image").is_ok());
+    assert!(check_property("aspectRatio", "picture").is_err());
+}
+
 #[test]
 fn a_mirrored_grid_starts_on_the_right_and_an_overlay_changes_sides() {
     let mut screen = element(Kind::Panel, "Screen", &[("width", "100%"), ("height", "100%")]);
