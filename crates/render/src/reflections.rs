@@ -229,6 +229,13 @@ pub fn is_shiny(item: &crate::DrawItem) -> bool {
 /// each turn drawing the newcomer's six pictures and switching both reflections.
 pub const OBJECT_REFLECTION_HOLD: f32 = 1.25;
 
+/// How many frames a renderer keeps an object's pictures after the last that showed them, so the
+/// object does not draw them again if it comes back that soon, and two views drawn by turns (the
+/// editor's camera preview after its Scene view) keep both their objects' pictures: at most
+/// [`MAX_OBJECT_REFLECTIONS`] a frame that many frames back, in the layers the reflection maps have
+/// (20 at most).
+pub const OBJECT_KEEP_FRAMES: u64 = 3;
+
 /// The shiny objects of `frame` that reflect pictures of their own (Object Reflections), those the
 /// camera sees largest first, up to `most`; and the shiny objects left out, with why. None when the
 /// frame has Object Reflections off or shows no effects. For a single picture; a renderer drawing
@@ -351,8 +358,10 @@ fn layers_for(count: usize) -> u32 {
     [2, 4, 8, 10, 16, 20].into_iter().find(|n| *n as usize >= count).unwrap_or(20)
 }
 
-/// [`Probes::place`] over the layers' `slots`; layers no volume of the frame holds are let go.
-fn place_in(slots: &mut [Option<(StableId, u64)>], volumes: &[ReflectionVolumeItem]) -> Vec<(u32, bool)> {
+/// [`Probes::place`] over the layers' `slots`; layers no volume of the frame holds are let go,
+/// but for those of objects in `keep`, most wanted first, which a new volume takes only when no
+/// other layer is free (the least wanted first).
+fn place_in(slots: &mut [Option<(StableId, u64)>], volumes: &[ReflectionVolumeItem], keep: &[StableId]) -> Vec<(u32, bool)> {
     let mut placed: Vec<Option<(u32, bool)>> = volumes
         .iter()
         .map(|v| {
@@ -362,12 +371,21 @@ fn place_in(slots: &mut [Option<(StableId, u64)>], volumes: &[ReflectionVolumeIt
         })
         .collect();
     let held: Vec<u32> = placed.iter().flatten().map(|(layer, _)| *layer).collect();
-    let mut free = (0..slots.len() as u32).filter(|layer| !held.contains(layer));
+    // Free layers first, then those kept for other objects, the least wanted first.
+    let kept_by = |layer: u32| slots[layer as usize].and_then(|(object, _)| keep.iter().position(|k| *k == object));
+    let (mut free, mut kept): (Vec<u32>, Vec<u32>) = (0..slots.len() as u32).filter(|layer| !held.contains(layer)).partition(|layer| kept_by(*layer).is_none());
+    kept.sort_by_key(|layer| std::cmp::Reverse(kept_by(*layer)));
+    free.extend(kept);
+    let mut free = free.into_iter();
+    let mut fresh = Vec::new();
     for spot in placed.iter_mut().filter(|p| p.is_none()) {
         *spot = free.next().map(|layer| (layer, true));
+        fresh.extend(spot.map(|(layer, _)| layer));
     }
+    let keeps: Vec<bool> = (0..slots.len() as u32).map(|layer| kept_by(layer).is_some()).collect();
     for (layer, slot) in slots.iter_mut().enumerate() {
-        if !held.contains(&(layer as u32)) {
+        // A layer a new volume took holds nothing until it is drawn.
+        if fresh.contains(&(layer as u32)) || !(held.contains(&(layer as u32)) || keeps[layer]) {
             *slot = None;
         }
     }
@@ -569,14 +587,15 @@ impl Probes {
         self.levels.saturating_sub(1) as f32
     }
 
-    /// Makes the maps fit `volumes` (as large as the sharpest one asks, a layer for each), anew when
-    /// they do not; returns whether they were made anew (and so every volume must be drawn again).
-    pub(crate) fn fit(&mut self, device: &wgpu::Device, volumes: &[ReflectionVolumeItem]) -> bool {
+    /// Makes the maps fit `volumes` (as large as the sharpest one asks, a layer for each) and
+    /// `spare` more (pictures kept for objects the frame does not show), anew when they do not;
+    /// returns whether they were made anew (and so every volume must be drawn again).
+    pub(crate) fn fit(&mut self, device: &wgpu::Device, volumes: &[ReflectionVolumeItem], spare: usize) -> bool {
         let size = map_size(volumes.iter().map(|v| v.resolution).max().unwrap_or(16));
-        if self.size == size && self.slots.len() >= volumes.len() {
+        if self.size == size && self.slots.len() >= (volumes.len() + spare).min(layers_for(usize::MAX) as usize) {
             return false;
         }
-        let mut made = Self::new(device, size, layers_for(volumes.len()));
+        let mut made = Self::new(device, size, layers_for(volumes.len() + spare));
         made.capture = self.capture.take();
         made.filter = self.filter.take();
         made.distance = self.distance.take();
@@ -584,10 +603,11 @@ impl Probes {
         true
     }
 
-    /// Gives each of `volumes` a layer: the one it had, else one no volume of the frame holds.
+    /// Gives each of `volumes` a layer: the one it had, else one no volume of the frame holds,
+    /// keeping those of the objects in `keep` (most wanted first) while others are free.
     /// Returns each one's layer and whether it must be drawn now.
-    pub(crate) fn place(&mut self, volumes: &[ReflectionVolumeItem]) -> Vec<(u32, bool)> {
-        place_in(&mut self.slots, volumes)
+    pub(crate) fn place(&mut self, volumes: &[ReflectionVolumeItem], keep: &[StableId]) -> Vec<(u32, bool)> {
+        place_in(&mut self.slots, volumes, keep)
     }
 
     /// The layer holding `object`'s pictures, once they are drawn.
@@ -906,7 +926,7 @@ mod tests {
         };
         let mut slots = vec![None; 2];
         let mut place = |volumes: &[ReflectionVolumeItem]| {
-            let placed = place_in(&mut slots, volumes);
+            let placed = place_in(&mut slots, volumes, &[]);
             // Drawn: each placed layer now holds its volume.
             for ((layer, _), v) in placed.iter().zip(volumes) {
                 slots[*layer as usize] = Some((v.object, v.version));
@@ -921,5 +941,40 @@ mod tests {
         assert_eq!((again[0].0, again[1].0), (first[1].0, first[0].0), "each keeps its layer");
         let changed = place(&[volume(1, 8), volume(2, 7)]);
         assert!(changed[0].1 && !changed[1].1, "only the changed one is drawn again");
+    }
+
+    #[test]
+    fn a_kept_object_s_layer_outlasts_its_frame_and_is_given_up_last() {
+        let volume = |object: u128| ReflectionVolumeItem {
+            object: StableId::from_u128(object),
+            to_box: Mat4::IDENTITY,
+            capture: Vec3::splat(0.5),
+            extent: Vec3::ONE,
+            blend_distance: 0.0,
+            intensity: 1.0,
+            resolution: 64,
+            every_frame: false,
+            version: 7,
+        };
+        let id = StableId::from_u128;
+        let mut slots = vec![None; 4];
+        let mut place = |volumes: &[ReflectionVolumeItem], keep: &[StableId]| {
+            let placed = place_in(&mut slots, volumes, keep);
+            for ((layer, _), v) in placed.iter().zip(volumes) {
+                slots[*layer as usize] = Some((v.object, v.version));
+            }
+            placed
+        };
+        let first = place(&[volume(1), volume(2)], &[]);
+        // Another view's frame: 1 and 2 kept, 1 the more wanted.
+        place(&[volume(3), volume(4)], &[id(1), id(2)]);
+        let back = place(&[volume(1), volume(2)], &[id(3), id(4)]);
+        let layers = |placed: &[(u32, bool)]| placed.iter().map(|(layer, _)| *layer).collect::<Vec<_>>();
+        assert!(back.iter().all(|(_, stale)| !stale) && layers(&back) == layers(&first), "kept pictures are not drawn again, in their layers: {back:?}");
+        // With no layer free, a newcomer takes the least wanted kept one.
+        let new = place(&[volume(5), volume(1), volume(2)], &[id(3), id(4)]);
+        assert!(new[0].1 && !new[1].1 && !new[2].1, "{new:?}");
+        let after = place(&[volume(3), volume(4)], &[]);
+        assert!(!after[0].1 && after[1].1, "the more wanted kept its pictures, the least wanted is drawn again: {after:?}");
     }
 }

@@ -588,6 +588,12 @@ pub struct Renderer {
     /// they show; those of the frame being drawn as volumes, in the same order.
     object_places: Vec<crate::reflections::ObjectPlace>,
     object_volumes: Vec<crate::extract::ReflectionVolumeItem>,
+    /// Objects whose pictures are kept, most lately shown first, with the render that last showed
+    /// them: those of the last few frames, so views drawn by turns (the editor's camera preview
+    /// after its Scene view) do not draw each other's out.
+    object_kept: Vec<(crate::reflections::ObjectPlace, u64)>,
+    /// Frames rendered.
+    renders: u64,
     /// Objects whose pictures the last frame drew again.
     objects_captured: u32,
     /// The sizes the frame being drawn needs of its large images, so that the faces of a volume
@@ -939,6 +945,8 @@ impl Renderer {
             scene_waiting: false,
             object_places: Vec::new(),
             object_volumes: Vec::new(),
+            object_kept: Vec::new(),
+            renders: 0,
             objects_captured: 0,
             seen_needs: HashMap::new(),
             joints,
@@ -1125,15 +1133,22 @@ impl Renderer {
     }
 
     /// Object Reflections for `frame`: the shiny objects it shows best, keeping those of the last
-    /// frame unless others show clearly larger ([`crate::reflections::choose_objects_held`]), each placed where its pictures were last drawn while
-    /// the scene is unchanged or has not kept still since it changed (as Scene Reflections), else
-    /// at its middle now; an object new to them at once.
+    /// few frames unless others show clearly larger ([`crate::reflections::choose_objects_held`]),
+    /// each placed where its pictures were last drawn while the scene is unchanged or has not kept
+    /// still since it changed (as Scene Reflections), else at its middle now; an object new to them
+    /// at once.
     fn object_volumes_of(&mut self, frame: &Frame, still: bool) -> Vec<crate::extract::ReflectionVolumeItem> {
+        self.renders += 1;
+        let now = self.renders;
+        if !frame.object_reflections {
+            self.object_kept.clear();
+        }
+        self.object_kept.retain(|(_, shown)| now - shown <= crate::reflections::OBJECT_KEEP_FRAMES);
         let held = self.reflecting_objects();
         let (picks, _) = crate::reflections::choose_objects_held(frame, crate::reflections::MAX_OBJECT_REFLECTIONS, &held);
         let mut places = Vec::with_capacity(picks.len());
         for pick in &picks {
-            let place = match self.object_places.iter().find(|p| p.object == pick.object) {
+            let place = match self.object_kept.iter().map(|(p, _)| p).find(|p| p.object == pick.object) {
                 Some(place) if place.version == frame.scene_version => *place,
                 Some(place) if !still => {
                     self.scene_waiting = true;
@@ -1143,6 +1158,8 @@ impl Renderer {
             };
             places.push(place);
         }
+        let others = std::mem::take(&mut self.object_kept).into_iter().filter(|(p, _)| !places.iter().any(|q| q.object == p.object));
+        self.object_kept = places.iter().map(|p| (*p, now)).chain(others).collect();
         self.object_places = places;
         self.object_places.iter().map(|p| p.volume(frame.camera.origin, frame.object_reflection_size)).collect()
     }
@@ -1151,10 +1168,13 @@ impl Renderer {
     /// Reflections, then Object Reflections) that needs it into its faces, and makes its layer of
     /// the reflection maps from them.
     fn capture_reflections(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, volumes: &[crate::extract::ReflectionVolumeItem]) {
-        if self.probes.fit(device, volumes) {
+        // Pictures kept for objects this frame does not show keep their layers while others are free.
+        let keep: Vec<bayleaf_core::StableId> =
+            self.object_kept.iter().map(|(p, _)| p.object).filter(|o| !self.object_places.iter().any(|p| p.object == *o)).collect();
+        if self.probes.fit(device, volumes, keep.len()) {
             self.regroup(device);
         }
-        let placed = self.probes.place(volumes);
+        let placed = self.probes.place(volumes, &keep);
         let objects_from = volumes.len() - self.object_volumes.len();
         for (index, (volume, (layer, stale))) in volumes.iter().zip(placed).enumerate() {
             if !stale {
@@ -1457,11 +1477,11 @@ impl Renderer {
         self.object_volumes.iter().filter(|v| self.probes.layer_of(v.object).is_some()).enumerate().map(|(i, v)| (v.object, i as u8 + 1)).collect()
     }
 
-    /// The objects that reflected pictures of their own (Object Reflections) in the last frame: the
-    /// next one keeps them unless the camera sees others clearly larger
+    /// The objects whose pictures of their own (Object Reflections) the last few frames showed,
+    /// most lately first: the next frame keeps them unless its camera sees others clearly larger
     /// ([`crate::choose_objects_held`]).
     pub fn reflecting_objects(&self) -> Vec<bayleaf_core::StableId> {
-        self.object_places.iter().map(|p| p.object).collect()
+        self.object_kept.iter().map(|(p, _)| p.object).collect()
     }
 
     /// What the last frame drew and what the renderer keeps on the GPU, for the profiler.

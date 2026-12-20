@@ -535,7 +535,11 @@ its distance in front of the eye). Frame after frame, an object that reflects pi
 keeps them until another looks 1.25 times larger than it (`OBJECT_REFLECTION_HOLD`), so with more
 than 8 shiny objects in view two seen about as large do not take turns as the camera moves (each
 turn would draw the newcomer's six pictures and switch both reflections, a flicker); a single
-picture (`scene.render`) chooses afresh. An object reaching more than 3 units from its middle
+picture (`scene.render`) chooses afresh. A renderer keeps an object's pictures for 3 frames after
+the last that showed it (`OBJECT_KEEP_FRAMES`), in the reflection maps' spare layers, so one that
+comes back that soon is not drawn again, and the editor's camera preview, drawn after the Scene view
+by the same renderer, does not draw the Scene view's objects' pictures out (nor they its): the maps
+then grow to hold both views' objects (up to 20 layers). An object reaching more than 3 units from its middle
 (`LARGEST_OBJECT_REFLECTION`, a shiny floor) or inside a Reflection Volume, and those past the 8,
 keep Scene Reflections or the volume's, and `scene.render` names each shiny object outside volumes
 that does so, and why, in its `warnings` (the Inspector says so on its Mesh card, for what the Scene

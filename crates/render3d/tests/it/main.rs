@@ -36,7 +36,12 @@ const OPTIONS: FrameOptions = FrameOptions { show_grid: false, selected: None, t
 /// Renders on the GPU when one is available. Set `BAYLEAF_GPU_REQUIRED=1` to fail instead of skip.
 fn gpu() -> Option<HeadlessGpu> {
     match HeadlessGpu::new().map(|gpu| gpu.with_paths(PATHS)) {
-        Ok(gpu) => Some(gpu),
+        Ok(gpu) => {
+            // A device the driver lost fails whatever the test does next, often with an error
+            // about the first thing made after (wgpu reports nothing when it is lost): say so.
+            gpu.device.set_device_lost_callback(|reason, message| eprintln!("the GPU device was lost ({reason:?}: {message}); rerun the test"));
+            Some(gpu)
+        }
         Err(RenderError::NoGpu(reason)) if std::env::var_os("BAYLEAF_GPU_REQUIRED").is_none() => {
             eprintln!("skipped: no graphics adapter ({reason})");
             None
@@ -4146,4 +4151,27 @@ fn shiny_objects_past_the_most_do_not_take_turns_as_the_camera_sways() {
     assert_eq!(captured[0] as usize, bayleaf_render::MAX_OBJECT_REFLECTIONS, "the first frame draws each one's pictures");
     let again: u32 = captured[1..].iter().sum();
     assert!(again <= 1, "pictures drawn again as the camera swayed, frame by frame: {captured:?}");
+}
+
+/// Two views of the ring drawn by turns with one renderer, as the editor draws its camera preview
+/// after the Scene view, each showing best shiny objects the other does not: once both have drawn
+/// their objects' pictures (and the maps have grown to hold both), neither draws the other's out.
+#[test]
+fn two_views_drawn_by_turns_keep_both_their_shiny_objects_pictures() {
+    let Some(gpu) = gpu() else { return };
+    let scene = ring_of_mirror_balls();
+    let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 64, 64);
+    let front = extract(&scene, CameraView::look_at(Vec3::new(0.0, 2.5, 13.0), Vec3::new(0.0, 0.5, 0.0), 60.0, 1.0), OPTIONS);
+    let back = extract(&scene, CameraView::look_at(Vec3::new(0.0, 2.5, -13.0), Vec3::new(0.0, 0.5, 0.0), 60.0, 1.0), OPTIONS);
+    let mut captured = Vec::new();
+    for _ in 0..6 {
+        for frame in [&front, &back] {
+            renderer.render(&gpu.device, &gpu.queue, &target, frame);
+            captured.push(renderer.stats().objects_captured);
+        }
+    }
+    assert!(captured[0] > 0 && captured[1] > 0, "each view draws its objects' pictures first: {captured:?}");
+    // The maps grow once to hold both views' pictures, which may draw some of them again.
+    assert!(captured[4..].iter().all(|n| *n == 0), "then neither draws them again: {captured:?}");
 }
