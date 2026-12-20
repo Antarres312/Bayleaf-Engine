@@ -841,6 +841,8 @@ pub(crate) struct PropertyRow<'a> {
     /// paths from the project folder; each field lists those of its kind.
     pub(crate) files: &'a [String],
     pub(crate) layout: Option<&'a bayleaf_engine::scene::inspector::PropertyLayout>,
+    /// The longest text a text field takes, in bytes: a script property's, or a data file's (longer).
+    pub(crate) text_limit: usize,
 }
 
 pub(crate) fn named_property(
@@ -869,7 +871,10 @@ pub(crate) fn named_property(
                 }
                 let field_width = (ui.available_width() - 1.0).max(40.0);
                 // A read-only value shows, greyed, and takes no edits.
-                ui.add_enabled_ui(!read_only, |ui| property_field(ui, property.ty, value, (property.objects, property.files), label, field_width, layout)).inner
+                ui.add_enabled_ui(!read_only, |ui| {
+                    property_field(ui, property.ty, value, (property.objects, property.files, property.text_limit), label, field_width, layout)
+                })
+                .inner
             })
             .inner
         })
@@ -948,7 +953,7 @@ pub(crate) fn shaped_property(
                                         gone = Some(i);
                                     }
                                     let width = (ui.available_width() - 1.0).max(40.0);
-                                    outcome.merge(property_field(ui, ty, item, (property.objects, property.files), label, width, None));
+                                    outcome.merge(property_field(ui, ty, item, (property.objects, property.files, property.text_limit), label, width, None));
                                 });
                             });
                         });
@@ -986,7 +991,7 @@ pub(crate) fn shaped_property(
                                         gone = Some(key.clone());
                                     }
                                     let width = (ui.available_width() - 1.0).max(40.0);
-                                    outcome.merge(property_field(ui, ty, item, (property.objects, property.files), field.id, width, None));
+                                    outcome.merge(property_field(ui, ty, item, (property.objects, property.files, property.text_limit), field.id, width, None));
                                 });
                             });
                         });
@@ -1113,7 +1118,7 @@ fn property_field(
     ui: &mut egui::Ui,
     ty: PropertyType,
     value: &mut PropertyValue,
-    (objects, files): (&[(bayleaf_core::StableId, String)], &[String]),
+    (objects, files, text_limit): (&[(bayleaf_core::StableId, String)], &[String], usize),
     label: egui::Id,
     width: f32,
     layout: Option<&bayleaf_engine::scene::inspector::PropertyLayout>,
@@ -1177,7 +1182,7 @@ fn property_field(
             Outcome { changed: response.changed(), ended: response.changed() }
         }
         (PropertyType::Text, PropertyValue::Text(text)) => {
-            let response = ui.add_sized([width, ROW_HEIGHT], egui::TextEdit::singleline(text).char_limit(MAX_PROPERTY_TEXT)).labelled_by(label);
+            let response = ui.add_sized([width, ROW_HEIGHT], egui::TextEdit::singleline(text).char_limit(text_limit)).labelled_by(label);
             Outcome::from_response(&response)
         }
         (PropertyType::Object, PropertyValue::Text(chosen)) => {

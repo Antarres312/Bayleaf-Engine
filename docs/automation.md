@@ -722,7 +722,13 @@ and version 2 since `menu` and `description`; older versions still read. `data.g
 field of its shape as it reads (`fields: [{name, type, value, set}]`) and what does not read as
 written (`problems`); `data.set` (`{path, data}`) writes a whole data file and `data.field.set`
 (`{path, name, value}`) one field, refusing a name the shape lacks or a value that does not fit it
-(`value: null` returns the field to its default). All of them stay inside the read and write roots,
+(`value: null` returns the field to its default). Values are written as `data.get` shows them; a
+list or map may also be a plain array or object (`{}` for an empty map), in a shape's defaults
+(`data.shape.set`) and in the values of a field the shape has. A text holds up to 65536 bytes (a
+map's keys 1024). A value that is refused says which, and why: the field and its type, the item or
+key, and a text's length against the limit (`value nodes (map:text:text): the value under "start":
+the text is 70000 bytes; the limit is 65536`). Data files are version 2 and shapes version 5 since
+the longer text; older versions still read. All of them stay inside the read and write roots,
 and none records an undo step. Play reads every data file when it starts and never writes them.
 
 Enums (`.benum`) are named lists of choices a whole project shares, such as a difficulty's Easy,

@@ -9771,6 +9771,7 @@ fn a_ranged_number_fills_a_bar_to_its_value_and_only_an_overridable_one_keeps_a_
                     objects: &[],
                     files: &[],
                     layout: Some(layout),
+                    text_limit: bayleaf_engine::scene::components::MAX_PROPERTY_TEXT,
                 };
                 crate::value_editor::named_property(ui, &row, value, i);
             }

@@ -1316,6 +1316,9 @@ Asked for or left open while building the Escape Room game; not started.
   cannot take the image's own proportions.
 - **Active switch:** Cutscene Players and Keyframe Animations of objects off when play starts do
   not start when switched on later. (Done on `fix/engine-gaps`.)
+- **Data files:** text was limited to 1024 bytes with an error that did not say so, and a map's
+  default had to be `{"map": {}}`. (Done on `fix/engine-gaps`: 64 KiB, errors that name the value
+  and the reason, plain arrays and objects taken.)
 - **Files changed on disk:** terrain height maps and plugin files saved with the scene, and
   intermediate nested prefabs, are not checked.
 - **Script cost:** a field change, spawn or destroy every step still rebuilds the scripts' whole

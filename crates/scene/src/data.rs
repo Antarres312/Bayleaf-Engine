@@ -26,11 +26,19 @@ pub const DATA_EXTENSION: &str = "bdata";
 pub const SHAPE_FORMAT: &str = "bayleaf.shape";
 /// `format` of data files.
 pub const DATA_FORMAT: &str = "bayleaf.data";
-/// Current version of data files.
-pub const VERSION: u32 = 1;
+/// Current version of data files: 2 lets text be up to [`MAX_TEXT`] bytes (1024 before).
+pub const VERSION: u32 = 2;
 /// Current version of shape files: 2 adds the Create menu path (`menu`) and `description`, 3 a
-/// field's `choicesFrom`, 4 a ranged field's `overridable`.
-pub const SHAPE_VERSION: u32 = 4;
+/// field's `choicesFrom`, 4 a ranged field's `overridable`, 5 defaults with text up to
+/// [`MAX_TEXT`] bytes (1024 before), and a list's or map's default written as a plain array or
+/// object.
+pub const SHAPE_VERSION: u32 = 5;
+/// Longest text one value of a data file (or a field's default) holds, in bytes: a text field, or
+/// a text item of a list or map. Longer than a script property's text
+/// ([`MAX_PROPERTY_TEXT`](crate::components::MAX_PROPERTY_TEXT)), so a file can hold a dialogue's
+/// lines or a description; a map's keys and objects' names keep that limit, and a whole file is at
+/// most [`MAX_FILE_BYTES`].
+pub const MAX_TEXT: usize = 64 * 1024;
 /// Most fields a shape declares.
 pub const MAX_FIELDS: usize = 256;
 /// Largest shape or data file read, in bytes.
@@ -42,7 +50,7 @@ pub const MAX_HINT: usize = 512;
 
 /// One field of a shape.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, try_from = "FieldText")]
 pub struct DataField {
     /// 1 to 64 bytes, no `:`; unique in the shape.
     pub name: String,
@@ -77,6 +85,57 @@ pub struct DataField {
     pub choices_from: Option<String>,
 }
 
+/// A field as written: its default as plain JSON until its type is known, so a list's or map's
+/// default may be a plain array or object as well as `{"list": [...]}` or `{"map": {...}}`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FieldText {
+    name: String,
+    #[serde(rename = "type")]
+    code: String,
+    default: serde_json::Value,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    hint: String,
+    #[serde(default)]
+    range: Option<[f64; 2]>,
+    #[serde(default)]
+    slider: bool,
+    #[serde(default)]
+    overridable: bool,
+    #[serde(default)]
+    group: Option<String>,
+    #[serde(default)]
+    choices_from: Option<String>,
+}
+
+impl TryFrom<FieldText> for DataField {
+    type Error = String;
+
+    fn try_from(f: FieldText) -> Result<Self, String> {
+        let default = match PropertyShape::parse(&f.code) {
+            Some((ty, shape)) => {
+                PropertyValue::read_as(&f.default, ty, shape, MAX_TEXT).map_err(|why| format!("field {}'s default is not a {}: {why}", f.name, f.code))?
+            }
+            // An unknown type is refused when the shape is checked, by its name.
+            None => PropertyValue::from_json(&f.default).map_err(|why| format!("field {}'s default: {why}", f.name))?,
+        };
+        Ok(Self {
+            name: f.name,
+            code: f.code,
+            default,
+            label: f.label,
+            hint: f.hint,
+            range: f.range,
+            slider: f.slider,
+            overridable: f.overridable,
+            group: f.group,
+            choices_from: f.choices_from,
+        })
+    }
+}
+
 impl DataField {
     /// A field of this type and shape with the type's zero as its default.
     pub fn new(name: &str, ty: PropertyType, shape: PropertyShape) -> Self {
@@ -105,6 +164,22 @@ impl DataField {
         Some(DeclaredProperty { name: self.name.clone(), ty, shape, default: self.default.clone() })
     }
 
+    /// Why `value` cannot be this field's (naming the item or key that does not fit, and a text's
+    /// length against [`MAX_TEXT`]); `None` when it can.
+    pub fn misfit(&self, value: &PropertyValue) -> Option<String> {
+        match self.kind() {
+            Some((ty, shape)) => value.misfit(ty, shape, MAX_TEXT),
+            None => Some(format!("the field's type {:?} is unknown", self.code)),
+        }
+    }
+
+    /// A value for this field from JSON, written as `data.get` shows values or, for a list or map,
+    /// as a plain array or object; else why not.
+    pub fn read(&self, value: &serde_json::Value) -> Result<PropertyValue, String> {
+        let (ty, shape) = self.kind().ok_or_else(|| format!("the field's type {:?} is unknown", self.code))?;
+        PropertyValue::read_as(value, ty, shape, MAX_TEXT)
+    }
+
     fn validate(&self) -> Result<(), String> {
         if self.name.is_empty() || self.name.len() > MAX_NAME || self.name.contains(':') || self.name.chars().any(char::is_control) {
             return Err(format!("field name {:?} must be 1 to {MAX_NAME} bytes without : or control characters", self.name));
@@ -112,8 +187,8 @@ impl DataField {
         let Some((ty, shape)) = self.kind() else {
             return Err(format!("field {} has an unknown type {:?}", self.name, self.code));
         };
-        if !self.default.fits_shape(ty, shape) {
-            return Err(format!("field {}'s default does not fit its type {}", self.name, self.code));
+        if let Some(why) = self.default.misfit(ty, shape, MAX_TEXT) {
+            return Err(format!("field {}'s default does not fit its type {}: {why}", self.name, self.code));
         }
         let short = |what: &str, text: &str, max: usize| {
             if text.len() <= max && !text.chars().any(char::is_control) {
@@ -345,9 +420,8 @@ impl DataFile {
             if name.is_empty() || name.len() > MAX_NAME || name.contains(':') {
                 return Err(format!("value name {name:?} must be 1 to {MAX_NAME} bytes without :"));
             }
-            let fits_any = PropertyShape::all().any(|shape| PropertyType::ALL.iter().any(|ty| value.fits_shape(*ty, shape)));
-            if !fits_any {
-                return Err(format!("value {name} is not a value any field holds"));
+            if !holdable(value) {
+                return Err(format!("value {name} is not a value any field holds: {}", unfit(value)));
             }
         }
         Ok(())
@@ -361,7 +435,7 @@ impl DataFile {
             .iter()
             .filter_map(|f| {
                 let (ty, kind) = f.kind()?;
-                let value = self.values.get(&f.name).filter(|v| v.fits_shape(ty, kind)).unwrap_or(&f.default).clone();
+                let value = self.values.get(&f.name).filter(|v| v.fits_shape_within(ty, kind, MAX_TEXT)).unwrap_or(&f.default).clone();
                 Some((f.name.clone(), ResolvedField { ty, shape: kind, value }))
             })
             .collect()
@@ -372,12 +446,13 @@ impl DataFile {
     pub fn problems(&self, shape: &DataShape) -> Vec<String> {
         let mut out = Vec::new();
         for (name, value) in &self.values {
-            match shape.field(name).and_then(|f| Some((f, f.kind()?))) {
+            match shape.field(name).filter(|f| f.kind().is_some()) {
                 None => out.push(format!("{name} is not a field of the shape; it is kept but not read")),
-                Some((f, (ty, kind))) if !value.fits_shape(ty, kind) => {
-                    out.push(format!("{name} does not fit its field's type {}; it reads as the default", f.code));
+                Some(f) => {
+                    if let Some(why) = f.misfit(value) {
+                        out.push(format!("{name} does not fit its field's type {} ({why}); it reads as the default", f.code));
+                    }
                 }
-                Some(_) => {}
             }
         }
         out
@@ -411,6 +486,51 @@ impl DataFile {
     pub fn save(&self, path: &Path) -> Result<(), SceneError> {
         self.validate().map_err(SceneError::Format)?;
         write_replacing(path, &self.to_text())
+    }
+}
+
+/// Whether some field could hold `value`: a value of a data file is kept, even when its field's
+/// type changed since, when it is.
+pub fn holdable(value: &PropertyValue) -> bool {
+    PropertyShape::all().any(|shape| PropertyType::ALL.iter().any(|ty| value.fits_shape_within(*ty, shape, MAX_TEXT)))
+}
+
+/// Why a value of a data file is none any field holds, with no shape to check it against: a text
+/// too long (anywhere in it), too many items, or no form a value has.
+fn unfit(value: &PropertyValue) -> String {
+    fn longest(value: &PropertyValue) -> usize {
+        match value {
+            PropertyValue::Text(t) => t.len(),
+            PropertyValue::List { list } => list.iter().map(longest).max().unwrap_or(0),
+            PropertyValue::Map { map } => map.values().map(longest).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+    let items = match value {
+        PropertyValue::List { list } => list.len(),
+        PropertyValue::Map { map } => map.len(),
+        _ => 0,
+    };
+    let key = match value {
+        PropertyValue::Map { map } => map.keys().map(String::len).max().unwrap_or(0),
+        _ => 0,
+    };
+    let nested = match value {
+        PropertyValue::List { list } => list.iter().any(|v| matches!(v, PropertyValue::List { .. } | PropertyValue::Map { .. })),
+        PropertyValue::Map { map } => map.values().any(|v| matches!(v, PropertyValue::List { .. } | PropertyValue::Map { .. })),
+        _ => false,
+    };
+    let text = longest(value);
+    if text > MAX_TEXT {
+        format!("a text in it is {text} bytes; the limit is {MAX_TEXT}")
+    } else if items > crate::components::MAX_PROPERTY_ITEMS {
+        format!("it holds {items} items; the most is {}", crate::components::MAX_PROPERTY_ITEMS)
+    } else if key > crate::components::MAX_PROPERTY_TEXT {
+        format!("a key is {key} bytes; the limit is {}", crate::components::MAX_PROPERTY_TEXT)
+    } else if nested {
+        "a list or map holds single values, not lists or maps".to_owned()
+    } else {
+        "its text holds a null character, or its numbers are not finite".to_owned()
     }
 }
 

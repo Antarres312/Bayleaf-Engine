@@ -5015,6 +5015,48 @@ fn enums_are_made_read_and_written_inside_the_roots_and_give_a_property_its_choi
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// engine-issues 24: through the commands, a data file's text goes past a script property's 1024
+/// bytes, a list or map may be written as a plain array or object, and a refused value says which
+/// and why; a path outside the roots is refused.
+#[test]
+fn data_commands_take_long_text_and_plain_maps_and_say_why_a_value_is_refused() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-data-long-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);
+    let fields = json!([{"name": "start", "type": "text", "default": "start"}, {"name": "nodes", "type": "map:text:text", "default": {}}]);
+    run(&mut session, "data.shape.set", json!({"path": "dialogue.bshape", "shape": {"fields": fields}})).unwrap();
+    let shape = run(&mut session, "data.shape.get", json!({"path": "dialogue.bshape"})).unwrap();
+    assert_eq!(shape["shape"]["fields"][1]["default"], json!({"map": {}}), "a plain {{}} default is an empty map");
+
+    let long = "ą".repeat(600);
+    run(&mut session, "data.set", json!({"path": "kowal.bdata", "data": {"shape": "dialogue.bshape", "values": {"nodes": {"start": long}}}})).unwrap();
+    let read = run(&mut session, "data.get", json!({"path": "kowal.bdata"})).unwrap();
+    assert_eq!(read["fields"][1]["value"]["map"]["start"], json!(long), "a 1200-byte line is kept: {read}");
+    assert_eq!(read["problems"], json!([]));
+    run(&mut session, "data.field.set", json!({"path": "kowal.bdata", "name": "nodes", "value": {"map": {"start": "Hi", "end": long}}})).unwrap();
+
+    let too_long = "x".repeat(bayleaf_scene::data::MAX_TEXT + 1);
+    let refused = run(&mut session, "data.set", json!({"path": "kowal.bdata", "data": {"shape": "dialogue.bshape", "values": {"nodes": {"start": too_long}}}}));
+    let said = refused.unwrap_err().to_string();
+    assert!(said.contains("nodes") && said.contains("bytes") && said.contains(&bayleaf_scene::data::MAX_TEXT.to_string()), "{said}");
+    let said = run(&mut session, "data.field.set", json!({"path": "kowal.bdata", "name": "nodes", "value": {"start": 5}})).unwrap_err().to_string();
+    assert!(said.contains("nodes") && said.contains("\"start\""), "the key whose value does not fit is named: {said}");
+    assert_eq!(
+        run(&mut session, "data.get", json!({"path": "kowal.bdata"})).unwrap()["fields"][1]["value"]["map"]["start"],
+        "Hi",
+        "a refused change writes nothing"
+    );
+
+    // Outside the roots, refused.
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&dir)).unwrap()));
+    assert!(run(&mut session, "data.set", json!({"path": "../outside.bdata", "data": {"shape": "", "values": {}}})).is_err());
+    assert!(!dir.parent().unwrap().join("outside.bdata").exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn data_files_change_through_commands_and_play_reads_them_as_saved_never_writing() {
     let (registry, mut session, id, dir) = scripted_scene("data", &data_reader_wasm());
