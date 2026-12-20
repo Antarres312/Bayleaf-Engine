@@ -1079,16 +1079,62 @@ struct Subscription {
 /// Most subscriptions one game keeps.
 pub const MAX_SUBSCRIPTIONS: usize = 65_536;
 
+/// What scripts see of one object that comes from its own name and components alone: read from
+/// the scene when the object comes or changes, and otherwise kept.
+#[derive(Clone)]
+struct Seen {
+    /// Where the scene keeps the object, to write its transform back without a lookup.
+    key: Option<bayleaf_scene::ObjectKey>,
+    name: Arc<str>,
+    /// Whether it is a placed copy of a prefab (it has a [`Prefab`](bayleaf_scene::components::Prefab) link).
+    prefab_copy: bool,
+    /// What it is for searches (`kind_key`s of its components, tags and scripts).
+    kinds: Arc<[String]>,
+    /// Its scripts' names, as search keys.
+    script_names: Arc<[String]>,
+    /// What rays and areas can meet on it, while it is on in the world.
+    shape: Option<ShapeSpec>,
+    layer: u8,
+    /// Whether it is switched on itself (its Active component).
+    active: bool,
+    /// Whether it has Player Control.
+    control: bool,
+}
+
+impl Seen {
+    fn read(scene: &Scene, id: StableId, files: &ShapeFiles) -> Self {
+        Self {
+            key: scene.key(id),
+            name: Arc::from(scene.name(id).unwrap_or_default()),
+            prefab_copy: scene.get::<bayleaf_scene::components::Prefab>(id).is_some(),
+            kinds: object_kinds(scene, id).into(),
+            script_names: scene
+                .get::<bayleaf_scene::components::Scripts>(id)
+                .map(|s| s.0.iter().map(|script| kind_key(&script.display_name())).collect())
+                .unwrap_or_default(),
+            shape: shape_spec(scene, id, files),
+            layer: bayleaf_scene::components::Layer::of(scene, id),
+            active: scene.is_active_self(id),
+            control: scene.get::<bayleaf_scene::components::PlayerControl>(id).is_some(),
+        }
+    }
+}
+
 /// What scripts see of the scene that changes only with its structure (`Scene::structure`): each
 /// object's id, name, parent, what it is for searches, its scripts' names, whether it is a player
 /// and what rays can hit on it, by its place in hierarchy order. Kept from step to step while the
-/// structure stays.
+/// structure stays, and brought up to date by the objects that changed when it does not
+/// ([`Layout::current`]).
+#[derive(Clone)]
 struct Layout {
     structure: u64,
+    /// Where the scene's log of changed objects stood when this was made or last brought up to
+    /// date, and the scene's order then.
+    mark: bayleaf_scene::ChangeMark,
+    order: u64,
     ids: Vec<StableId>,
-    /// Where the scene keeps each object, to write its transform back without a lookup.
-    keys: Vec<Option<bayleaf_scene::ObjectKey>>,
-    names: Vec<Arc<str>>,
+    /// What each object's own components say.
+    objects: Vec<Seen>,
     /// Each object's parent's place; parents come before their children.
     parents: Vec<Option<usize>>,
     /// Each object's children's places, in hierarchy order.
@@ -1099,57 +1145,60 @@ struct Layout {
     by_name: bayleaf_core::hash::IdMap<Arc<str>, usize>,
     /// Every object of each name more than one object has, in hierarchy order.
     shared_names: bayleaf_core::hash::IdMap<Arc<str>, Vec<usize>>,
-    /// Whether each object is a placed copy of a prefab (it has a [`Prefab`](bayleaf_scene::components::Prefab) link).
-    prefab_copies: Vec<bool>,
-    kinds: Vec<Vec<String>>,
     players: Vec<StableId>,
-    script_names: Vec<Vec<String>>,
-    shapes: Vec<Option<ShapeSpec>>,
-    /// Each object's layer.
-    layers: Vec<u8>,
-    /// Whether each object itself is switched on (its Active component), and whether it is on in
-    /// the world: it and every object above it switched on. Only objects on in the world run their
-    /// scripts and meet rays and areas.
-    active: Vec<bool>,
+    /// Whether each object is on in the world: it and every object above it switched on. Only
+    /// objects on in the world run their scripts and meet rays and areas.
     on: Vec<bool>,
 }
 
+/// What changed in a layout brought up to date ([`Layout::current`]).
+enum Refreshed {
+    /// The same objects in the same places: these places were read again, or went on or off.
+    Places(Vec<usize>),
+    /// Objects came, went or moved in the hierarchy: each place's object's place before, if it was
+    /// there, and the places read again (objects that came or changed).
+    Order(Vec<Option<usize>>, Vec<usize>),
+}
+
 impl Layout {
-    /// The layout `kept` holds while the scene's structure is the same, else a new one (kept too).
-    fn current(scene: &Scene, kept: &mut Option<Arc<Layout>>, files: &ShapeFiles) -> Arc<Layout> {
+    /// The layout `kept` holds while the scene's structure is the same; else one brought up to date
+    /// from it by the objects that changed since, when the scene still says which; else a new one
+    /// (kept too). Each gives what [`Layout::of`] would. With it, what changed, when it was brought
+    /// up to date rather than made anew or kept.
+    fn current(scene: &Scene, kept: &mut Option<Arc<Layout>>, files: &ShapeFiles) -> (Arc<Layout>, Option<Refreshed>) {
         match kept {
-            Some(layout) if layout.structure == scene.structure() && layout.ids.len() == scene.object_count() => Arc::clone(layout),
+            Some(layout) if layout.structure == scene.structure() && layout.ids.len() == scene.object_count() => (Arc::clone(layout), None),
+            Some(layout) if scene.changed_since(layout.mark).is_some() => {
+                let changed = scene.changed_since(layout.mark).unwrap_or_default();
+                let refreshed = if layout.order == scene.order() && layout.ids.len() == scene.object_count() {
+                    // Changed in place: the kept one is copied only if something else still holds it.
+                    let places = Arc::make_mut(layout).refresh(scene, changed, files);
+                    Refreshed::Places(places)
+                } else {
+                    let (fresh, from, read) = layout.reordered(scene, changed, files);
+                    *layout = Arc::new(fresh);
+                    Refreshed::Order(from, read)
+                };
+                (Arc::clone(layout), Some(refreshed))
+            }
             _ => {
-                let ids: Vec<StableId> = scene.world_matrices().into_iter().map(|(id, _)| id).collect();
+                let ids = scene.ids_in_order();
                 let layout = Arc::new(Layout::of(scene, ids, files));
                 *kept = Some(Arc::clone(&layout));
-                layout
+                (layout, None)
             }
         }
     }
 
     fn of(scene: &Scene, ids: Vec<StableId>, files: &ShapeFiles) -> Self {
-        let names: Vec<Arc<str>> = ids.iter().map(|id| Arc::from(scene.name(*id).unwrap_or_default())).collect();
-        let mut by_name = bayleaf_core::hash::IdMap::with_capacity_and_hasher(names.len(), Default::default());
-        let mut shared_names: bayleaf_core::hash::IdMap<Arc<str>, Vec<usize>> = Default::default();
-        for (i, name) in names.iter().enumerate() {
-            match by_name.entry(Arc::clone(name)) {
-                std::collections::hash_map::Entry::Vacant(free) => {
-                    free.insert(i);
-                }
-                std::collections::hash_map::Entry::Occupied(first) => shared_names.entry(Arc::clone(name)).or_insert_with(|| vec![*first.get()]).push(i),
-            }
-        }
+        let objects = ids.iter().map(|id| Seen::read(scene, *id, files)).collect();
+        Self::assemble(scene, ids, objects)
+    }
+
+    /// The layout of the objects `ids`, in hierarchy order, with what their own components say.
+    fn assemble(scene: &Scene, ids: Vec<StableId>, objects: Vec<Seen>) -> Self {
         let index: bayleaf_core::hash::IdMap<StableId, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
         let parents: Vec<Option<usize>> = ids.iter().map(|id| scene.parent(*id).and_then(|p| index.get(&p).copied())).collect();
-        let active: Vec<bool> = ids.iter().map(|id| scene.is_active_self(*id)).collect();
-        // Parents come before their children, so each parent's answer is there first.
-        let mut on: Vec<bool> = Vec::with_capacity(ids.len());
-        for (i, own) in active.iter().enumerate() {
-            let above = parents[i].and_then(|p| on.get(p).copied()).unwrap_or(true);
-            on.push(*own && above);
-        }
-        let on_at = |i: usize| on.get(i).copied().unwrap_or(true);
         // Objects come in hierarchy order, so each parent's children come in theirs.
         let mut children = vec![Vec::new(); ids.len()];
         for (child, parent) in parents.iter().enumerate() {
@@ -1157,39 +1206,118 @@ impl Layout {
                 list.push(child);
             }
         }
-        Self {
+        let mut layout = Self {
             structure: scene.structure(),
-            keys: ids.iter().map(|id| scene.key(*id)).collect(),
+            mark: scene.change_mark(),
+            order: scene.order(),
+            index,
             parents,
             children,
-            index,
-            by_name,
-            shared_names,
-            prefab_copies: ids.iter().map(|id| scene.get::<bayleaf_scene::components::Prefab>(*id).is_some()).collect(),
-            names,
-            kinds: ids.iter().map(|id| object_kinds(scene, *id)).collect(),
-            players: ids
-                .iter()
-                .enumerate()
-                .filter(|(i, id)| on_at(*i) && scene.get::<bayleaf_scene::components::PlayerControl>(**id).is_some())
-                .map(|(_, id)| *id)
-                .collect(),
-            script_names: ids
-                .iter()
-                .map(|id| {
-                    scene
-                        .get::<bayleaf_scene::components::Scripts>(*id)
-                        .map(|s| s.0.iter().map(|script| kind_key(&script.display_name())).collect())
-                        .unwrap_or_default()
-                })
-                .collect(),
-            // What is off in the world has no shape for rays and areas to meet.
-            shapes: ids.iter().enumerate().map(|(i, id)| if on_at(i) { shape_spec(scene, *id, files) } else { None }).collect(),
-            layers: ids.iter().map(|id| bayleaf_scene::components::Layer::of(scene, *id)).collect(),
+            by_name: Default::default(),
+            shared_names: Default::default(),
+            players: Vec::new(),
+            on: Vec::new(),
             ids,
-            active,
-            on,
+            objects,
+        };
+        layout.find_names();
+        layout.find_on();
+        layout.find_players();
+        layout
+    }
+
+    /// The first object of each name, and every object of names more than one has.
+    fn find_names(&mut self) {
+        let mut by_name = bayleaf_core::hash::IdMap::with_capacity_and_hasher(self.objects.len(), Default::default());
+        let mut shared_names: bayleaf_core::hash::IdMap<Arc<str>, Vec<usize>> = Default::default();
+        for (i, object) in self.objects.iter().enumerate() {
+            match by_name.entry(Arc::clone(&object.name)) {
+                std::collections::hash_map::Entry::Vacant(free) => {
+                    free.insert(i);
+                }
+                std::collections::hash_map::Entry::Occupied(first) => {
+                    shared_names.entry(Arc::clone(&object.name)).or_insert_with(|| vec![*first.get()]).push(i);
+                }
+            }
         }
+        (self.by_name, self.shared_names) = (by_name, shared_names);
+    }
+
+    /// Which objects are on in the world. Parents come before their children, so each parent's
+    /// answer is there first.
+    fn find_on(&mut self) {
+        let mut on: Vec<bool> = Vec::with_capacity(self.objects.len());
+        for (i, object) in self.objects.iter().enumerate() {
+            let above = self.parents.get(i).copied().flatten().and_then(|p| on.get(p).copied()).unwrap_or(true);
+            on.push(object.active && above);
+        }
+        self.on = on;
+    }
+
+    /// The players: objects on in the world with Player Control, in hierarchy order.
+    fn find_players(&mut self) {
+        self.players = self.objects.iter().zip(&self.on).zip(&self.ids).filter(|((object, on), _)| **on && object.control).map(|(_, id)| *id).collect();
+    }
+
+    /// Reads again the objects `changed` (the scene has the same objects in the same places as when
+    /// this was made). Gives the places read again, and those that went on or off with them.
+    fn refresh(&mut self, scene: &Scene, changed: &[StableId], files: &ShapeFiles) -> Vec<usize> {
+        let mut places: Vec<usize> = changed.iter().filter_map(|id| self.index.get(id).copied()).collect();
+        places.sort_unstable();
+        places.dedup();
+        let (mut names, mut switched, mut controls) = (false, false, false);
+        for &place in &places {
+            let Some(id) = self.ids.get(place).copied() else { continue };
+            let own = Seen::read(scene, id, files);
+            let Some(slot) = self.objects.get_mut(place) else { continue };
+            names |= slot.name != own.name;
+            switched |= slot.active != own.active;
+            controls |= slot.control != own.control;
+            *slot = own;
+        }
+        if names {
+            self.find_names();
+        }
+        if switched {
+            let before = std::mem::take(&mut self.on);
+            self.find_on();
+            places.extend(before.iter().zip(&self.on).enumerate().filter(|(_, (was, now))| was != now).map(|(place, _)| place));
+            places.sort_unstable();
+            places.dedup();
+        }
+        if switched || controls {
+            self.find_players();
+        }
+        self.structure = scene.structure();
+        self.mark = scene.change_mark();
+        places
+    }
+
+    /// The layout of the scene after objects came, went or moved in the hierarchy: what this one
+    /// has of each object still there and not in `changed` is kept, the others are read. With it,
+    /// each place's object's place in this one, if it was there, and the places read.
+    fn reordered(&self, scene: &Scene, changed: &[StableId], files: &ShapeFiles) -> (Self, Vec<Option<usize>>, Vec<usize>) {
+        let changed: HashSet<StableId> = changed.iter().copied().collect();
+        let ids = scene.ids_in_order();
+        let from: Vec<Option<usize>> = ids.iter().map(|id| self.index.get(id).copied()).collect();
+        let mut read = Vec::new();
+        let objects = ids
+            .iter()
+            .zip(&from)
+            .enumerate()
+            .map(|(place, (id, before))| match before.and_then(|b| self.objects.get(b)) {
+                Some(own) if !changed.contains(id) => own.clone(),
+                _ => {
+                    read.push(place);
+                    Seen::read(scene, *id, files)
+                }
+            })
+            .collect();
+        (Self::assemble(scene, ids, objects), from, read)
+    }
+
+    fn name(&self, index: usize) -> Option<&Arc<str>> {
+        self.objects.get(index).map(|o| &o.name)
     }
 }
 
@@ -1202,8 +1330,11 @@ struct WorldView {
     transforms: Vec<[f32; 9]>,
     /// Each object's position in double precision.
     positions: Vec<[f64; 3]>,
-    /// Each object's world matrix, worked out from the transforms the first time a ray needs one.
-    worlds: std::sync::OnceLock<Vec<DMat4>>,
+    /// Each object's world matrix and the tree of boxes around the colliders, made from the
+    /// transforms the first time a ray or an area needs them and then kept up to date.
+    spatial: std::sync::OnceLock<spatial::Spatial>,
+    /// The places whose transforms or shapes changed since `spatial` was last brought up to date.
+    stale: Vec<usize>,
     /// The fields of each object's readable components (`visual::COMPONENTS`), by the same index;
     /// empty unless a loaded script reads or sets component fields.
     fields: Vec<Vec<(&'static str, serde_json::Value)>>,
@@ -1227,7 +1358,7 @@ impl WorldView {
     /// `kept` is the layout of an earlier step, used again while the scene's structure is the same,
     /// and replaced when it is not.
     fn of(scene: &Scene, scripts: Option<HashMap<StableId, Vec<ScriptValues>>>, kept: &mut Option<Arc<Layout>>, files: &ShapeFiles) -> Self {
-        let layout = Layout::current(scene, kept, files);
+        let (layout, _) = Layout::current(scene, kept, files);
         let mut view = Self {
             transforms: vec![[0.0; 9]; layout.ids.len()],
             positions: vec![[0.0; 3]; layout.ids.len()],
@@ -1270,21 +1401,52 @@ impl WorldView {
     fn set(&mut self, index: usize, values: [f32; 9], position: [f64; 3]) {
         if let (Some(v), Some(p)) = (self.transforms.get_mut(index), self.positions.get_mut(index)) {
             (*v, *p) = (values, position);
-            self.worlds.take();
+            self.touched(index);
         }
     }
 
-    /// Each object's world matrix, by its place.
-    fn worlds(&self) -> &[DMat4] {
-        self.worlds.get_or_init(|| {
-            let parents = self.layout().map_or(&[][..], |l| l.parents.as_slice());
-            let mut out: Vec<DMat4> = Vec::with_capacity(self.transforms.len());
-            for (i, (values, position)) in self.transforms.iter().zip(&self.positions).enumerate() {
-                let local = transform_from(values, *position).matrix();
-                let parent = parents.get(i).copied().flatten().and_then(|p| out.get(p)).copied();
-                out.push(parent.map_or(local, |m| m * local));
-            }
-            out
+    /// Notes that the world matrix or the shape of the object at `index` may have changed.
+    fn touched(&mut self, index: usize) {
+        if self.spatial.get().is_some() {
+            self.stale.push(index);
+        }
+    }
+
+    /// Brings the world matrices and the colliders' boxes up to date with what changed, or lets
+    /// them go to be made again when a ray or an area next needs them.
+    fn settle(&mut self) {
+        let (Some(layout), Some(spatial)) = (self.layout.clone(), self.spatial.get_mut()) else {
+            self.stale.clear();
+            return;
+        };
+        if !spatial.settle(&layout, &self.transforms, &self.positions, &mut self.stale) {
+            self.spatial.take();
+        }
+        self.stale.clear();
+    }
+
+    /// The objects came, went or moved in the hierarchy: `from` gives each place's object's place
+    /// before, if it was there. What was kept of each goes to its new place; the others are empty,
+    /// to be read.
+    fn reorder(&mut self, layout: Arc<Layout>, from: &[Option<usize>]) {
+        self.settle();
+        self.transforms = from.iter().map(|b| b.and_then(|b| self.transforms.get(b)).copied().unwrap_or_default()).collect();
+        self.positions = from.iter().map(|b| b.and_then(|b| self.positions.get(b)).copied().unwrap_or_default()).collect();
+        if !self.fields.is_empty() {
+            let mut old = std::mem::take(&mut self.fields);
+            self.fields = from.iter().map(|b| b.and_then(|b| old.get_mut(b)).map(std::mem::take).unwrap_or_default()).collect();
+        }
+        if let Some(spatial) = self.spatial.get_mut() {
+            spatial.reorder(from);
+        }
+        self.layout = Some(layout);
+    }
+
+    /// The world matrices and the colliders' tree.
+    fn spatial(&self) -> &spatial::Spatial {
+        self.spatial.get_or_init(|| match self.layout() {
+            Some(layout) => spatial::Spatial::of(layout, &self.transforms, &self.positions),
+            None => spatial::Spatial::default(),
         })
     }
 
@@ -1321,7 +1483,7 @@ impl WorldView {
         };
         let scopes = std::iter::successors(Some(at), |place| layout.parents.get(*place).copied().flatten())
             .enumerate()
-            .filter(|(depth, place)| *depth == 0 || layout.prefab_copies.get(*place).copied().unwrap_or(false))
+            .filter(|(depth, place)| *depth == 0 || layout.objects.get(*place).is_some_and(|o| o.prefab_copy))
             .map(|(_, place)| place);
         for scope in scopes {
             if let Some(found) = all.iter().copied().find(|place| within(*place, scope)) {
@@ -1346,30 +1508,35 @@ impl WorldView {
         self.hits(origin, direction, radius.max(0.0), max, skip, u32::MAX).first().copied()
     }
 
-    /// Each collider's shape (a character's capsule, a collider's, a Tile Map's solid tiles) in a
-    /// pose that only moves and turns, other than `skip`'s: its index, the pose's inverse, the pose
-    /// and the shape.
-    /// Only objects on the layers `layers` has bits for count.
-    fn colliders(&self, skip: StableId, layers: u32) -> impl Iterator<Item = (usize, DMat4, DMat4, RayShape)> + '_ {
-        let layout = self.layout();
-        let worlds = self.worlds();
-        layout.into_iter().flat_map(move |layout| {
-            layout.shapes.iter().enumerate().filter_map(move |(index, spec)| {
-                let spec = spec.as_ref()?;
-                let on = layout.layers.get(index).and_then(|l| 1u32.checked_shl(u32::from(*l))).unwrap_or(0);
-                if layout.ids.get(index) == Some(&skip) || on & layers == 0 {
-                    return None;
-                }
-                let (pose, shape) = spec.placed(*worlds.get(index)?);
-                (pose.determinant().abs() >= 1e-12).then(|| (index, pose.inverse(), pose, shape))
-            })
-        })
+    /// The collider (a character's capsule, a collider's shape, a Tile Map's solid tiles) of the
+    /// object at `index`, if it has one, is on in the world, is not `skip` and is on one of the
+    /// layers `layers` has bits for: in a pose that only moves and turns, its index, the pose's
+    /// inverse, the pose and the shape.
+    fn collider(&self, index: usize, skip: StableId, layers: u32) -> Option<(usize, DMat4, DMat4, RayShape)> {
+        let layout = self.layout()?;
+        // What is off in the world has no shape for rays and areas to meet.
+        if !layout.on.get(index).copied().unwrap_or(false) {
+            return None;
+        }
+        let object = layout.objects.get(index)?;
+        let spec = object.shape.as_ref()?;
+        let on = 1u32.checked_shl(u32::from(object.layer)).unwrap_or(0);
+        if layout.ids.get(index) == Some(&skip) || on & layers == 0 {
+            return None;
+        }
+        let (pose, shape) = spec.placed(*self.spatial().worlds().get(index)?);
+        (pose.determinant().abs() >= 1e-12).then(|| (index, pose.inverse(), pose, shape))
     }
 
     /// The colliders (not triggers) that `area` touches or holds,
     /// other than `skip`'s, on the layers `layers` has bits for: their indices, in hierarchy order.
     fn overlap(&self, area: &Area, skip: StableId, layers: u32) -> Vec<usize> {
-        self.colliders(skip, layers)
+        // Areas meet shapes within a little of them (`Area::meets`).
+        let (lo, hi) = area.bounds();
+        let mut near = self.spatial().within(lo - DVec3::splat(1e-3), hi + DVec3::splat(1e-3));
+        near.sort_unstable();
+        near.into_iter()
+            .filter_map(|index| self.collider(index, skip, layers))
             .filter(|(_, inverse, _, shape)| {
                 let area = area.moved(*inverse);
                 match shape {
@@ -1386,7 +1553,10 @@ impl WorldView {
     /// first touched, nearest first. Only colliders on the layers `layers` has bits for count.
     fn hits(&self, origin: DVec3, direction: DVec3, radius: f64, max: f64, skip: StableId, layers: u32) -> Vec<(usize, f64, DVec3)> {
         let mut hits: Vec<(usize, f64, DVec3)> = self
-            .colliders(skip, layers)
+            .spatial()
+            .along(origin, direction, radius, max)
+            .into_iter()
+            .filter_map(|index| self.collider(index, skip, layers))
             .filter_map(|(index, inverse, pose, shape)| {
                 let (o, d) = (inverse.transform_point3(origin), inverse.transform_vector3(direction));
                 let t = if radius > 0.0 { shape.swept_hit(o, d, radius) } else { shape.hit(o, d) }.filter(|t| *t <= max)?;
@@ -1401,12 +1571,12 @@ impl WorldView {
     /// Whether the object at `index` is switched on itself (`own`), or on in the world: it and every
     /// object above it switched on.
     fn active(&self, index: usize, own: bool) -> bool {
-        self.layout().and_then(|l| if own { l.active.get(index) } else { l.on.get(index) }).copied().unwrap_or(true)
+        self.layout().and_then(|l| if own { l.objects.get(index).map(|o| &o.active) } else { l.on.get(index) }).copied().unwrap_or(true)
     }
 
     /// The layer of the object at `index`.
     fn layer(&self, index: usize) -> u8 {
-        self.layout().and_then(|l| l.layers.get(index)).copied().unwrap_or(0)
+        self.layout().and_then(|l| l.objects.get(index)).map_or(0, |o| o.layer)
     }
 
     /// The number of the layer named `name` (letter case aside).
@@ -1422,8 +1592,8 @@ impl WorldView {
         let key = kind_key(kind);
         self.layout()
             .into_iter()
-            .flat_map(|l| l.kinds.iter().enumerate())
-            .filter(move |(_, kinds)| !key.is_empty() && kinds.contains(&key))
+            .flat_map(|l| l.objects.iter().enumerate())
+            .filter(move |(_, object)| !key.is_empty() && object.kinds.contains(&key))
             .map(|(i, _)| i as i32 + 1)
     }
 
@@ -1448,13 +1618,13 @@ impl WorldView {
     fn script_is(&self, handle: i32, place: i32, name: &str) -> bool {
         let Some((_, index)) = self.object(handle) else { return false };
         let Some(place) = usize::try_from(place).ok().and_then(|p| p.checked_sub(1)) else { return false };
-        let Some(key) = self.layout().and_then(|l| l.script_names.get(index)?.get(place).cloned()) else { return false };
+        let Some(key) = self.layout().and_then(|l| l.objects.get(index)?.script_names.get(place).cloned()) else { return false };
         is_or_derives(&self.bases, &key, &kind_key(name))
     }
 
     /// How many scripts the object with `handle` has; 0 for none.
     fn script_count(&self, handle: i32) -> i32 {
-        self.object(handle).and_then(|(_, index)| self.layout()?.script_names.get(index)).map_or(0, |names| i32::try_from(names.len()).unwrap_or(0))
+        self.object(handle).and_then(|(_, index)| self.layout()?.objects.get(index)).map_or(0, |o| i32::try_from(o.script_names.len()).unwrap_or(0))
     }
 
     /// The place (plus one) of the first script named `name` on the object with `handle`; 0 for none.
@@ -1462,7 +1632,7 @@ impl WorldView {
         let key = kind_key(name);
         self.object(handle)
             .and_then(|(_, index)| {
-                let names = self.layout()?.script_names.get(index)?;
+                let names = &self.layout()?.objects.get(index)?.script_names;
                 // The script of that name, else the first deriving from it.
                 names.iter().position(|k| *k == key).or_else(|| names.iter().position(|k| is_or_derives(&self.bases, k, &key)))
             })
@@ -1473,7 +1643,7 @@ impl WorldView {
     fn get(&self, handle: i32) -> Option<(StableId, &Arc<str>)> {
         let index = usize::try_from(handle).ok()?.checked_sub(1)?;
         let layout = self.layout()?;
-        Some((*layout.ids.get(index)?, layout.names.get(index)?))
+        Some((*layout.ids.get(index)?, layout.name(index)?))
     }
 }
 
@@ -2486,6 +2656,19 @@ enum AreaKind {
 }
 
 impl Area {
+    /// The box around the area in the space of its pose's parent.
+    fn bounds(&self) -> (DVec3, DVec3) {
+        let half = match self.kind {
+            AreaKind::Ball(r) => DVec3::splat(r),
+            AreaKind::Box(half) => half,
+            AreaKind::Capsule(half, r) => DVec3::new(r, half + r, r),
+        }
+        .abs();
+        let center = self.pose.w_axis.truncate();
+        let reach = DVec3::from_array(std::array::from_fn(|j| (0..3).map(|k| self.pose.col(k)[j].abs() * half[k]).sum()));
+        (center - reach, center + reach)
+    }
+
     /// The same area in the space `to` takes it into (a pose that only moves and turns).
     fn moved(&self, to: DMat4) -> Area {
         Area { kind: self.kind, pose: to * self.pose }
@@ -2758,4 +2941,5 @@ mod interpreted;
 #[cfg(test)]
 mod parity_tests;
 mod runtime;
+mod spatial;
 pub use runtime::{Runtime, ScriptHost};

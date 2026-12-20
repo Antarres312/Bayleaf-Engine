@@ -390,6 +390,9 @@ pub struct ScriptHost {
     /// of transform writes stood when it last caught up.
     view: Arc<WorldView>,
     view_mark: u64,
+    /// Makes every view anew, as when the scene's log of changes does not reach back: what scripts
+    /// see is the same either way, which tests check.
+    fresh_views: bool,
     /// How many times the host read an object from the scene for the view (its transform, and its
     /// fields when scripts read them): what a step costs besides the scripts' own calls.
     objects_read: u64,
@@ -477,6 +480,7 @@ impl ScriptHost {
             property_writes: Vec::new(),
             view: Arc::default(),
             view_mark: 0,
+            fresh_views: false,
             objects_read: 0,
             poses: Poses::default(),
             placed: Default::default(),
@@ -1235,46 +1239,87 @@ impl ScriptHost {
         self.groups = groups;
     }
 
-    /// The view of the objects for a call: the one kept from the last, with what moved since read
-    /// again (and, when scripts read component fields, those objects' fields and every script's
-    /// properties); a new one when the scene's structure changed (any component but a transform
-    /// changes it), the scene no longer remembers that far back, or the kept view lacks the fields
-    /// scripts now read. So a step reads the objects that moved, not every object.
+    /// The view of the objects for a call: the one kept from the last, with what changed since read
+    /// again: the objects that moved, and when the scene's structure changed (any component but a
+    /// transform changes it), the objects whose components changed, came or went, as the scene's
+    /// log of changes says (with, when scripts read component fields, those objects' fields and
+    /// every script's properties). A new one when the scene no longer remembers that far back or
+    /// the kept view lacks the fields scripts now read. So a step reads the objects that changed,
+    /// not every object, and sees what a new view would show.
     fn world_view(&mut self, scene: &Scene) -> Arc<WorldView> {
-        let values = self.script_values();
-        let same = self.view.layout.as_ref().is_some_and(|l| l.structure == scene.structure() && l.ids.len() == scene.object_count());
-        let has_fields = values.is_none() || self.view.has_fields();
-        match scene.transforms_written_since(self.view_mark) {
-            Some(moved) if same && has_fields => {
-                if !moved.is_empty() || values.is_some() {
-                    let view = Arc::make_mut(&mut self.view);
-                    if let Some(layout) = view.layout.clone() {
-                        for id in moved {
-                            if let Some(index) = layout.index.get(id) {
-                                view.read(scene, *index);
-                                self.objects_read += 1;
-                            }
-                        }
-                    }
-                    if let Some(values) = values {
-                        view.scripts = values;
-                    }
-                }
+        let mut values = self.script_values();
+        if !self.follow_changes(scene, &mut values) {
+            self.objects_read += scene.object_count() as u64;
+            if self.fresh_views {
+                self.layout = None;
             }
-            _ => {
-                self.objects_read += scene.object_count() as u64;
-                let mut view = WorldView::of(scene, values, &mut self.layout, &self.shape_files);
-                view.layer_names = Arc::clone(&self.layer_names);
-                view.lighting = Arc::clone(&self.lighting);
-                view.gravity = self.gravity;
-                self.view = Arc::new(view);
-            }
+            let mut view = WorldView::of(scene, values, &mut self.layout, &self.shape_files);
+            view.layer_names = Arc::clone(&self.layer_names);
+            view.lighting = Arc::clone(&self.lighting);
+            view.gravity = self.gravity;
+            self.view = Arc::new(view);
         }
         if !Arc::ptr_eq(&self.view.bases, &self.bases) {
             Arc::make_mut(&mut self.view).bases = Arc::clone(&self.bases);
         }
         self.view_mark = scene.transform_mark();
         Arc::clone(&self.view)
+    }
+
+    /// Brings the kept view up to date with what changed since it was made; false when it cannot,
+    /// and a new one is made.
+    fn follow_changes(&mut self, scene: &Scene, values: &mut Option<HashMap<StableId, Vec<ScriptValues>>>) -> bool {
+        if self.fresh_views || (values.is_some() && !self.view.has_fields()) {
+            return false;
+        }
+        let (Some(moved), Some(kept)) = (scene.transforms_written_since(self.view_mark), self.view.layout.as_ref()) else { return false };
+        let same = kept.structure == scene.structure() && kept.ids.len() == scene.object_count();
+        // The host keeps the view's layout, to bring it up to date by the objects the scene says changed.
+        let followed = same || (scene.changed_since(kept.mark).is_some() && self.layout.as_ref().is_some_and(|l| Arc::ptr_eq(l, kept)));
+        if !followed {
+            return false;
+        }
+        if same && moved.is_empty() && values.is_none() && self.view.stale.is_empty() {
+            return true;
+        }
+        let view = Arc::make_mut(&mut self.view);
+        if !same {
+            view.settle();
+            // Let go of the view's layout, so the one kept is brought up to date in place.
+            view.layout = None;
+            let (layout, refreshed) = crate::Layout::current(scene, &mut self.layout, &self.shape_files);
+            let read = match refreshed {
+                Some(crate::Refreshed::Places(places)) => {
+                    view.layout = Some(layout);
+                    places
+                }
+                Some(crate::Refreshed::Order(from, read)) => {
+                    view.reorder(layout, &from);
+                    read
+                }
+                None => {
+                    self.layout = None;
+                    return false;
+                }
+            };
+            for index in read {
+                view.read(scene, index);
+                self.objects_read += 1;
+            }
+        }
+        if let Some(layout) = view.layout.clone() {
+            for id in moved {
+                if let Some(index) = layout.index.get(id) {
+                    view.read(scene, *index);
+                    self.objects_read += 1;
+                }
+            }
+        }
+        if let Some(values) = values.take() {
+            view.scripts = values;
+        }
+        view.settle();
+        true
     }
 
     /// Writes the transforms scripts set this step to the scene, each object once, and keeps them in
@@ -1291,7 +1336,7 @@ impl ScriptHost {
             let (values, position) = (self.poses.values[index], self.poses.positions[index]);
             self.poses.set[index] = false;
             // The host functions already refused non-finite numbers.
-            if layout.keys.get(index).copied().flatten().is_some_and(|key| scene.set_transform(key, transform_from(&values, position))) {
+            if layout.objects.get(index).and_then(|o| o.key).is_some_and(|key| scene.set_transform(key, transform_from(&values, position))) {
                 view.set(index, values, position);
                 view.read_fields(scene, index);
             }
@@ -1722,6 +1767,14 @@ impl ScriptHost {
     /// structure changed. What a step costs besides the scripts' own calls follows it.
     pub fn objects_read(&self) -> u64 {
         self.objects_read
+    }
+
+    /// Makes what scripts see anew for every call, as when the scene no longer says what changed,
+    /// instead of bringing it up to date (`true`); for checking that both show the same.
+    #[doc(hidden)]
+    pub fn set_fresh_views(&mut self, on: bool) {
+        self.fresh_views = on;
+        self.view = Arc::default();
     }
 
     /// Spawns and destroys scripts asked for since the last call, in order.

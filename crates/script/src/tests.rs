@@ -341,8 +341,9 @@ fn scripts_move_other_objects_read_the_mouse_and_ask_for_spawns_and_destroys() {
 }
 
 /// The objects the host reads in a step of a scene of `still` objects that never move and one script
-/// that turns its object and reads a component field (so scripts see every object's fields).
-fn objects_read_per_step(still: usize) -> u64 {
+/// that turns its object and reads a component field (so scripts see every object's fields). With
+/// `changes`, between steps one still object is renamed, one comes and the one before goes.
+fn objects_read_per_step(still: usize, changes: bool) -> u64 {
     let text = r#"(module
         (import "bayleaf" "transform_get" (func $get (param i32)))
         (import "bayleaf" "transform_set" (func $set (param i32)))
@@ -358,15 +359,20 @@ fn objects_read_per_step(still: usize) -> u64 {
           (f32.store (i32.const 16) (f32.add (f32.load (i32.const 16)) (f32.load (i32.const 64))))
           (call $set (i32.const 0))))"#;
     let (mut scene, id, script) = setup(&[]);
-    for i in 0..still {
-        scene.create_object(None, &format!("Wall {i}")).unwrap();
-    }
+    let walls: Vec<StableId> = (0..still).map(|i| scene.create_object(None, &format!("Wall {i}")).unwrap()).collect();
     let mut host = super::test_host();
     load(&mut host, &mut scene, id, &script, &wat::parse_str(text).unwrap()).unwrap();
     let input = Arc::new(Input::default());
     host.update(&mut scene, 0.1, 0.0, &input);
     let before = (host.objects_read(), rotation_y(&scene, id));
-    for _ in 0..10 {
+    let mut spark = None;
+    for step in 0..10 {
+        if changes {
+            scene.set(walls[still / 2], bayleaf_scene::components::Name(format!("Wall {step}"))).unwrap();
+            if let Some(old) = spark.replace(scene.create_object(None, "Spark").unwrap()) {
+                scene.delete_object(old).unwrap();
+            }
+        }
         host.update(&mut scene, 0.1, 0.0, &input);
     }
     assert!(host.take_faults().is_empty());
@@ -376,10 +382,137 @@ fn objects_read_per_step(still: usize) -> u64 {
 
 #[test]
 fn a_step_reads_the_objects_that_moved_not_the_scene() {
-    let small = objects_read_per_step(10);
-    let large = objects_read_per_step(1000);
+    let small = objects_read_per_step(10, false);
+    let large = objects_read_per_step(1000, false);
     assert_eq!(small, large, "objects that never move cost a step nothing");
     assert!(large < 10, "a step reads about the one object that moves: {large}");
+}
+
+#[test]
+fn a_step_reads_the_objects_that_changed_came_or_went_not_the_scene() {
+    let small = objects_read_per_step(10, true);
+    let large = objects_read_per_step(1000, true);
+    assert_eq!(small, large, "objects that never change cost a step nothing");
+    assert!(large < 10, "a step reads about the objects that moved, changed or came: {large}");
+}
+
+/// Each step, a script on `Probe` asks what most queries see and puts the answers in its transform:
+/// what a ray along +X from (-1, 0, 0) hits first and how far, the first object named `Box 7`, how
+/// many objects have a Point Light, the first of them and its intensity, how many colliders a ball
+/// around (4, 0, 0) touches and the first of them, and how many children the first object has.
+const PROBE: &str = r#"(module
+    (import "bayleaf" "transform_set" (func $set (param i32)))
+    (import "bayleaf" "find" (func $find (param i32 i32) (result i32)))
+    (import "bayleaf" "count_with" (func $count (param i32 i32) (result i32)))
+    (import "bayleaf" "find_with" (func $with (param i32 i32 i32) (result i32)))
+    (import "bayleaf" "component_get" (func $field (param i32 i32 i32 i32 i32 i32) (result i32)))
+    (import "bayleaf" "raycast" (func $ray (param f32 f32 f32 f32 f32 f32 f32 i32) (result i32)))
+    (import "bayleaf" "overlap" (func $overlap (param i32 i32 i32 i32 i32) (result i32)))
+    (import "bayleaf" "child_count" (func $children (param i32) (result i32)))
+    (memory (export "memory") 1)
+    (data (i32.const 100) "Box 7")
+    (data (i32.const 120) "pointLight")
+    (data (i32.const 140) "intensity")
+    (data (i32.const 300) "\00\00\80\40\00\00\00\00\00\00\00\00\00\00\20\40\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00")
+    (func (export "bayleaf_abi") (result i32) i32.const 1)
+    (func (export "bayleaf_update") (param $dt f32)
+      (local $light i32)
+      (f32.store (i32.const 0) (f32.convert_i32_s
+        (call $ray (f32.const -1) (f32.const 0) (f32.const 0) (f32.const 1) (f32.const 0) (f32.const 0) (f32.const 100) (i32.const 200))))
+      (f32.store (i32.const 4) (f32.load (i32.const 200)))
+      (f32.store (i32.const 8) (f32.convert_i32_s (call $find (i32.const 100) (i32.const 5))))
+      (f32.store (i32.const 12) (f32.convert_i32_s (call $count (i32.const 120) (i32.const 10))))
+      (local.set $light (call $with (i32.const 120) (i32.const 10) (i32.const 0)))
+      (f32.store (i32.const 16) (f32.convert_i32_s (local.get $light)))
+      (drop (call $field (local.get $light) (i32.const 120) (i32.const 10) (i32.const 140) (i32.const 9) (i32.const 500)))
+      (f32.store (i32.const 20) (f32.load (i32.const 500)))
+      (i32.store (i32.const 400) (i32.const 0))
+      (f32.store (i32.const 24) (f32.convert_i32_s (call $overlap (i32.const 0) (i32.const -1) (i32.const 300) (i32.const 400) (i32.const 16))))
+      (f32.store (i32.const 28) (f32.convert_i32_s (i32.load (i32.const 400))))
+      (f32.store (i32.const 32) (f32.convert_i32_s (call $children (i32.const 1))))
+      (call $set (i32.const 0))))"#;
+
+fn probe_answers(scene: &Scene, probe: StableId) -> [f32; 9] {
+    let t = scene.get::<Transform>(probe).cloned().unwrap_or_default();
+    [t.position[0] as f32, t.position[1] as f32, t.position[2] as f32, t.rotation[0], t.rotation[1], t.rotation[2], t.scale[0], t.scale[1], t.scale[2]]
+}
+
+fn box_at(scene: &mut Scene, parent: Option<StableId>, name: &str, x: f64) -> StableId {
+    let id = scene.create_object(parent, name).unwrap();
+    scene.set(id, Transform { position: [x, 0.0, 0.0], ..Transform::default() }).unwrap();
+    scene.set(id, bayleaf_scene::components::Collider { shape: bayleaf_scene::components::ColliderShape::Box, size: [1.0; 3], ..Default::default() }).unwrap();
+    id
+}
+
+/// What the probe saw at each step of a scene that changes between steps as games change it:
+/// fields set, objects coming, going, moving in the hierarchy, switched off and renamed. With
+/// `fresh`, the host makes what scripts see anew each step instead of following the changes.
+fn probed(fresh: bool) -> Vec<[f32; 9]> {
+    let mut scene = Scene::new();
+    let probe = scene.create_object(None, "Probe").unwrap();
+    let light = scene.create_object(None, "Light").unwrap();
+    scene.add_component(light, "pointLight").unwrap();
+    let boxes: Vec<StableId> = (0..30).map(|i| box_at(&mut scene, None, &format!("Box {i}"), 2.0 * f64::from(i) + 2.0)).collect();
+    let script = ScriptRef { module: "probe.wasm".into(), properties: BTreeMap::new() };
+    let mut host = super::test_host();
+    host.set_fresh_views(fresh);
+    host.load_bytes(probe, 0, Path::new("probe.wasm"), None, &wat::parse_str(PROBE).unwrap(), &script, &mut scene, 0.0, &Arc::new(Input::default())).unwrap();
+    let input = Arc::new(Input::default());
+    let mut seen = Vec::new();
+    let mut spark = None;
+    for step in 0..48 {
+        let k = step as f64;
+        scene.set_component(light, "pointLight", serde_json::json!({"color": [1, 1, 1], "intensity": k + 1.0, "range": 8})).unwrap();
+        // Some steps change which objects there are or where they are in the hierarchy, others
+        // only what objects have.
+        match step % 6 {
+            0 => spark = Some(box_at(&mut scene, None, &format!("Spark {step}"), 0.0)),
+            1 => {
+                if let Some(old) = spark.take() {
+                    scene.delete_object(old).unwrap();
+                }
+            }
+            2 => {
+                let name = if scene.name(boxes[7]) == Some("Box 7") { "Box 7b" } else { "Box 7" };
+                scene.set(boxes[7], bayleaf_scene::components::Name(name.to_owned())).unwrap();
+            }
+            3 => {
+                let (moved, under) = (boxes[step % 10 + 3], boxes[(step + 1) % 10 + 3]);
+                let parent = if scene.parent(moved).is_some() { None } else { Some(under) };
+                if !parent.is_some_and(|p| scene.is_inside(p, moved)) {
+                    scene.reparent(moved, parent, None).unwrap();
+                }
+            }
+            4 => {
+                let on = scene.is_active_self(boxes[0]);
+                scene.set_active(boxes[0], !on).unwrap();
+                if scene.has_component(boxes[1], "pointLight") {
+                    scene.remove_component(boxes[1], "pointLight").unwrap();
+                } else {
+                    scene.add_component(boxes[1], "pointLight").unwrap();
+                }
+            }
+            _ => {}
+        }
+        scene.set(boxes[2], Transform { position: [6.0 + 0.25 * k, 0.0, 0.0], ..Transform::default() }).unwrap();
+        host.update(&mut scene, 0.1, k * 0.1, &input);
+        seen.push(probe_answers(&scene, probe));
+    }
+    assert!(host.take_faults().is_empty());
+    seen
+}
+
+#[test]
+fn what_scripts_see_follows_fields_objects_and_hierarchy_changes_as_a_new_view_would_show() {
+    let followed = probed(false);
+    assert_eq!(followed, probed(true), "following the scene's changes shows what making the view anew shows");
+    for (step, seen) in followed.iter().enumerate() {
+        assert_eq!(seen[5], step as f32 + 1.0, "the light's intensity set before step {step} is read in it");
+    }
+    // A spark comes in front of the boxes on some steps and goes on the next.
+    let (with_spark, without) = (followed[6], followed[7]);
+    assert!(with_spark[1] < without[1], "the ray meets the spark that came, and not after it went: {with_spark:?} {without:?}");
+    assert!(followed.iter().any(|s| s[2] == 0.0) && followed.iter().any(|s| s[2] > 0.0), "Box 7 is found by its name only while it has it");
 }
 
 #[test]
