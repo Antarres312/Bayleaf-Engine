@@ -7,6 +7,10 @@ use bayleaf_scene::components::{GameRules, PlayerControl, PlayerStart, Transform
 
 /// The scene's Game Rules: those of the first object switched on in the hierarchy that has them.
 pub fn rules(scene: &Scene) -> Option<GameRules> {
+    // Asked each step: a scene without Game Rules is not walked.
+    if !scene.any_has::<GameRules>() {
+        return None;
+    }
     scene.active_world_matrices().into_iter().find_map(|(id, _)| scene.get::<GameRules>(id).cloned())
 }
 

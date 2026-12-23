@@ -58,6 +58,10 @@ pub fn body(scene: &Scene, object: StableId) -> Option<Body> {
 /// directions follow where the scene's first camera looks, flattened onto the ground, and without
 /// a camera forward is -Z. `dt` paces the turn to face the walk.
 pub fn drive(scene: &Scene, heading: Option<f32>, dt: f32, value: &dyn Fn(StableId, &str) -> f32, pressed: &dyn Fn(StableId, &str) -> bool) -> Vec<Command> {
+    // Asked each step, as is `followed`: a scene without Player Controls is not walked.
+    if !scene.any_has::<PlayerControl>() {
+        return Vec::new();
+    }
     let forward = heading.map_or_else(|| camera_forward(scene), heading_forward);
     let right = Vec3::new(-forward.z, 0.0, forward.x);
     scene
@@ -109,6 +113,9 @@ fn camera_forward(scene: &Scene) -> Vec3 {
 
 /// The first object switched on with Player Control set to have the camera follow it.
 pub fn followed(scene: &Scene) -> Option<StableId> {
+    if !scene.any_has::<PlayerControl>() {
+        return None;
+    }
     scene.active_world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.get::<PlayerControl>(*id).is_some_and(|c| c.camera == CameraFollow::Follow))
 }
 

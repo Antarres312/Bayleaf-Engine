@@ -53,6 +53,11 @@ mod imp {
     impl Curves {
         /// Brings the curves up to date with `scene`.
         fn refresh(&mut self, scene: &Scene) {
+            // A scene without splines is not walked each step.
+            if !scene.any_has::<Spline>() {
+                self.0.clear();
+                return;
+            }
             let mut seen = HashSet::new();
             for (id, world) in scene.world_matrices() {
                 let Some(spline) = scene.get::<Spline>(id) else { continue };
@@ -129,8 +134,12 @@ mod imp {
         let Some(play) = session.play.as_mut() else { return };
         let state = &mut play.splines;
         state.curves.refresh(&session.scene);
-        let followers: Vec<(StableId, FollowSpline)> =
-            session.scene.world_matrices().into_iter().filter_map(|(id, _)| Some((id, session.scene.get::<FollowSpline>(id)?.clone()))).collect();
+        // A scene without Follow Splines is not walked.
+        let followers: Vec<(StableId, FollowSpline)> = if session.scene.any_has::<FollowSpline>() {
+            session.scene.world_matrices().into_iter().filter_map(|(id, _)| Some((id, session.scene.get::<FollowSpline>(id)?.clone()))).collect()
+        } else {
+            Vec::new()
+        };
         state.travel.retain(|id, _| followers.iter().any(|(f, _)| f == id));
         state.starts.retain(|id, _| followers.iter().any(|(f, _)| f == id));
         let mut problems = Vec::new();

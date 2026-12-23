@@ -59,10 +59,15 @@ const SPLIT_FIELDS: &[PromptField] = &[
     PromptField { name: "folder", label: "Folder", default: "cells", number: false },
 ];
 
-/// The Streamed Areas and the cameras' places in `scene`, of objects switched on.
+/// The Streamed Areas and the cameras' places in `scene`, of objects switched on; neither when there
+/// are no areas for the cameras to come near.
 fn gather(scene: &Scene) -> (Vec<(StableId, DVec3, StreamedArea)>, Vec<DVec3>) {
     let mut areas = Vec::new();
     let mut cameras = Vec::new();
+    // Asked each step: a scene without Streamed Areas is not walked.
+    if !scene.any_has::<StreamedArea>() {
+        return (areas, cameras);
+    }
     for (id, matrix) in scene.active_world_matrices() {
         let at = matrix.w_axis.truncate();
         if let Some(area) = scene.get::<StreamedArea>(id) {
@@ -422,7 +427,7 @@ mod imp {
         if !crate::modules::is_on(session, "streaming") {
             return;
         }
-        let any = session.scene.world_matrices().into_iter().any(|(id, _)| session.scene.get::<StreamedArea>(id).is_some());
+        let any = session.scene.any_has::<StreamedArea>();
         if any
             && let Some(play) = session.play.as_mut()
             && !std::mem::replace(&mut play.told_streaming, true)
