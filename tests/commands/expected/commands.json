@@ -246,6 +246,15 @@
     "enabled": true
   },
   {
+    "id": "scene.component.get",
+    "label": "Get Component Value",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, component}; returns {value}: the component's fields as scene.component.set takes them (an engine component's or a plugin's). Fails, saying why, when there is no such object, no such component type, or the object lacks it",
+    "prompt": "selectedObject",
+    "enabled": true
+  },
+  {
     "id": "scene.component.set",
     "label": "Set Component Value",
     "menu": "",
@@ -904,7 +913,7 @@
     "label": "Change Data Shape",
     "menu": "",
     "shortcut": "",
-    "params": "{path, shape}: writes a data shape (all of it, as data.shape.get returns it); every data file that names it reads its fields from then on: a value that no longer fits reads as the field's default and is reported by data.get",
+    "params": "{path, shape}: writes a data shape (all of it, as data.shape.get returns it; a list's or map's default may also be a plain array or object, as in a script's description); every data file that names it reads its fields from then on: a value that no longer fits reads as the field's default and is reported by data.get",
     "prompt": "none",
     "enabled": true
   },
@@ -931,7 +940,7 @@
     "label": "Change Data File",
     "menu": "",
     "shortcut": "",
-    "params": "{path, data: {shape, values}}: writes a data file (all of it): the shape it names (.bshape, relative to the project folder; empty for none) and the values that differ from the shape's defaults, by field name",
+    "params": "{path, data: {shape, values}}: writes a data file (all of it): the shape it names (.bshape, relative to the project folder; empty for none) and the values that differ from the shape's defaults, by field name, as data.get shows them (a list or map of a field of the shape may also be a plain array or object). Text is at most 65536 bytes; a value that is none says why",
     "prompt": "none",
     "enabled": true
   },
@@ -940,7 +949,7 @@
     "label": "Change Data Field",
     "menu": "",
     "shortcut": "",
-    "params": "{path, name, value}: sets one field of a data file to a value that fits the field in its shape (as data.get shows values); value null returns it to the shape's default. Refuses names the shape lacks",
+    "params": "{path, name, value}: sets one field of a data file to a value that fits the field in its shape (as data.get shows values; a list or map may also be a plain array or object; text at most 65536 bytes); value null returns it to the shape's default. Refuses names the shape lacks, and a value that does not fit, saying why",
     "prompt": "none",
     "enabled": true
   },
@@ -2197,7 +2206,7 @@
     "label": "Material Graph from Model",
     "menu": "",
     "shortcut": "",
-    "params": "{id, part?}: the own material of the model the object's mesh draws (of part `part`, counted from 0; the first when left out) becomes a material graph beside the model, which the mesh then uses; the material's images are written beside it as PNG files. Returns {material, images, leftOut}: leftOut names what the graph cannot do yet (a normal map, occlusion, cutting out by alpha, hidden back faces, unlit, second texture coordinates)",
+    "params": "{id, part?}: the own material of the model the object's mesh draws (of part `part`, counted from 0; the first when left out) becomes a material graph beside the model, which the mesh then uses; the material's images are written beside it as PNG files. Returns {material, images, leftOut}: leftOut names what the graph cannot do yet (a normal map, occlusion, cutting out by alpha, hidden back faces, unlit); its images read the texture coordinates the model gives them (the first set or the second, moved by its texture transform)",
     "prompt": "none",
     "enabled": true
   },

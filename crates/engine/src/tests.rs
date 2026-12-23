@@ -235,6 +235,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"id": real, "element": "", "visible": "yes", "text": "x".repeat(5000)}),
         json!({"id": real, "name": "a:b", "what": "x".repeat(600), "into": "../../etc"}),
         json!({"id": real, "name": "Part", "what": "../../outside.bui", "into": "Nobody"}),
+        // scene.component.get: a component name past any type's.
+        json!({"id": real, "component": "x".repeat(10_000)}),
         // project.files.bringIn: a path of the wrong type, and a folder for one.
         json!({"path": ["C:/\\/bayleaf-no-such-folder/x.png"]}),
         json!({"path": {"folder": "assets/imported"}}),
@@ -620,6 +622,27 @@ fn reset_puts_a_component_or_one_script_back_to_its_defaults_in_one_undo_step() 
         assert!(registry.execute(&mut session, "scene.component.reset", &bad).is_err(), "{bad} is refused");
     }
     assert_eq!(session.scene().to_doc(), before);
+}
+
+#[test]
+fn get_reads_one_component_as_set_takes_it_and_says_why_it_cannot() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let light = json!({"color": [1, 0.5, 0.25], "intensity": 3, "range": 12});
+    let id = create(&registry, &mut session, json!({"name": "Lamp", "components": {"pointLight": light}}));
+    let got = registry.execute(&mut session, "scene.component.get", &json!({"id": id, "component": "pointLight"})).unwrap();
+    let inspected = registry.execute(&mut session, "scene.object.inspect", &json!({"id": id})).unwrap();
+    assert_eq!(got["value"], inspected["components"]["pointLight"], "the same fields inspect shows");
+    // What it gives, set back, changes nothing.
+    let before = session.scene().to_doc();
+    registry.execute(&mut session, "scene.component.set", &json!({"id": id, "component": "pointLight", "value": got["value"]})).unwrap();
+    assert_eq!(session.scene().to_doc(), before);
+
+    let said = |session: &mut Session, params: Value| registry.execute(session, "scene.component.get", &params).unwrap_err().to_string();
+    assert!(said(&mut session, json!({"id": id, "component": "mesh"})).contains("has no \"mesh\" component"));
+    assert!(said(&mut session, json!({"id": id, "component": "noSuchThing"})).contains("unknown component"));
+    assert!(said(&mut session, json!({"id": "0".repeat(32), "component": "pointLight"})).contains("object"));
+    assert!(registry.execute(&mut session, "scene.component.get", &json!({"id": id})).is_err(), "the component is named");
 }
 
 fn node(registry: &CommandRegistry, session: &mut Session, kind: &str) -> u64 {
@@ -4992,6 +5015,48 @@ fn enums_are_made_read_and_written_inside_the_roots_and_give_a_property_its_choi
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// engine-issues 24: through the commands, a data file's text goes past a script property's 1024
+/// bytes, a list or map may be written as a plain array or object, and a refused value says which
+/// and why; a path outside the roots is refused.
+#[test]
+fn data_commands_take_long_text_and_plain_maps_and_say_why_a_value_is_refused() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-data-long-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);
+    let fields = json!([{"name": "start", "type": "text", "default": "start"}, {"name": "nodes", "type": "map:text:text", "default": {}}]);
+    run(&mut session, "data.shape.set", json!({"path": "dialogue.bshape", "shape": {"fields": fields}})).unwrap();
+    let shape = run(&mut session, "data.shape.get", json!({"path": "dialogue.bshape"})).unwrap();
+    assert_eq!(shape["shape"]["fields"][1]["default"], json!({"map": {}}), "a plain {{}} default is an empty map");
+
+    let long = "ą".repeat(600);
+    run(&mut session, "data.set", json!({"path": "kowal.bdata", "data": {"shape": "dialogue.bshape", "values": {"nodes": {"start": long}}}})).unwrap();
+    let read = run(&mut session, "data.get", json!({"path": "kowal.bdata"})).unwrap();
+    assert_eq!(read["fields"][1]["value"]["map"]["start"], json!(long), "a 1200-byte line is kept: {read}");
+    assert_eq!(read["problems"], json!([]));
+    run(&mut session, "data.field.set", json!({"path": "kowal.bdata", "name": "nodes", "value": {"map": {"start": "Hi", "end": long}}})).unwrap();
+
+    let too_long = "x".repeat(bayleaf_scene::data::MAX_TEXT + 1);
+    let refused = run(&mut session, "data.set", json!({"path": "kowal.bdata", "data": {"shape": "dialogue.bshape", "values": {"nodes": {"start": too_long}}}}));
+    let said = refused.unwrap_err().to_string();
+    assert!(said.contains("nodes") && said.contains("bytes") && said.contains(&bayleaf_scene::data::MAX_TEXT.to_string()), "{said}");
+    let said = run(&mut session, "data.field.set", json!({"path": "kowal.bdata", "name": "nodes", "value": {"start": 5}})).unwrap_err().to_string();
+    assert!(said.contains("nodes") && said.contains("\"start\""), "the key whose value does not fit is named: {said}");
+    assert_eq!(
+        run(&mut session, "data.get", json!({"path": "kowal.bdata"})).unwrap()["fields"][1]["value"]["map"]["start"],
+        "Hi",
+        "a refused change writes nothing"
+    );
+
+    // Outside the roots, refused.
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&dir)).unwrap()));
+    assert!(run(&mut session, "data.set", json!({"path": "../outside.bdata", "data": {"shape": "", "values": {}}})).is_err());
+    assert!(!dir.parent().unwrap().join("outside.bdata").exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn data_files_change_through_commands_and_play_reads_them_as_saved_never_writing() {
     let (registry, mut session, id, dir) = scripted_scene("data", &data_reader_wasm());
@@ -5609,6 +5674,103 @@ fn settings_with(settings: &Value, import: Value) -> Value {
     settings
 }
 
+/// A square 2 by 2 facing +Z, `models/<name>.gltf` in `project`, whose base colour image (red on
+/// the left, blue on the right) reads its second texture coordinates, the first turned a quarter
+/// (u' = 1 - v, v' = u), with `transform` (KHR_texture_transform) when given.
+fn square_reading_second_coordinates(project: &std::path::Path, name: &str, transform: Option<Value>) {
+    let folder = project.join("models");
+    std::fs::create_dir_all(&folder).unwrap();
+    bayleaf_render::Image { width: 2, height: 1, pixels: vec![255, 0, 0, 255, 0, 0, 255, 255] }.write_png(&folder.join("stripes.png")).unwrap();
+    let positions: [[f32; 3]; 4] = [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]];
+    let uvs: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+    let mut bin: Vec<u8> = positions.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
+    bin.extend([[0.0f32, 0.0, 1.0]; 4].iter().flatten().flat_map(|f| f.to_le_bytes()));
+    bin.extend(uvs.iter().flatten().flat_map(|f| f.to_le_bytes()));
+    bin.extend(uvs.map(|[u, v]| [1.0 - v, u]).iter().flatten().flat_map(|f| f.to_le_bytes()));
+    for i in [0u16, 1, 2, 0, 2, 3] {
+        bin.extend(i.to_le_bytes());
+    }
+    std::fs::write(folder.join(format!("{name}.bin")), &bin).unwrap();
+    let mut texture = json!({"index": 0, "texCoord": 1});
+    if let Some(transform) = transform {
+        texture["extensions"] = json!({"KHR_texture_transform": transform});
+    }
+    let gltf = json!({
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "extensionsUsed": ["KHR_texture_transform"],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2, "TEXCOORD_1": 3}, "indices": 4, "material": 0}]}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorTexture": texture, "metallicFactor": 0.0, "roughnessFactor": 1.0}}],
+        "textures": [{"source": 0}],
+        "images": [{"uri": "stripes.png"}],
+        "buffers": [{"uri": format!("{name}.bin"), "byteLength": bin.len()}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 48},
+            {"buffer": 0, "byteOffset": 48, "byteLength": 48},
+            {"buffer": 0, "byteOffset": 96, "byteLength": 32},
+            {"buffer": 0, "byteOffset": 128, "byteLength": 32},
+            {"buffer": 0, "byteOffset": 160, "byteLength": 12}
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-1, -1, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC2"},
+            {"bufferView": 3, "componentType": 5126, "count": 4, "type": "VEC2"},
+            {"bufferView": 4, "componentType": 5123, "count": 6, "type": "SCALAR"}
+        ]
+    });
+    std::fs::write(folder.join(format!("{name}.gltf")), gltf.to_string()).unwrap();
+}
+
+/// Material Graph from Model reads each image at the texture coordinates the model gives it: the
+/// second set when the image names it, moved by the model's texture transform when that moves the
+/// set; the graph's square looks as the model's own material draws it.
+#[test]
+fn a_model_s_material_as_a_graph_reads_its_second_texture_coordinates_moved_as_the_file_says() {
+    let registry = CommandRegistry::with_builtins();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap_or_else(|e| panic!("{id}: {e}"));
+    let project = std::env::temp_dir().join(format!("bayleaf-model-material-coordinates-{}", std::process::id()));
+    std::fs::remove_dir_all(&project).ok();
+    let mut session = Session::default();
+    run(&mut session, "project.new", json!({"path": project}));
+    run(&mut session, "scene.new", json!({}));
+    let lens = json!({"projection": "perspective", "fov": 60, "size": 5, "near": 0.05, "far": 100});
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Eye", "components": {"camera": lens, "transform": {"position": [0, 0, 3], "rotation": [0, 0, 0], "scale": [1, 1, 1]}}}),
+    );
+    // Read the second set as it is: turned a quarter. Moved back by a transform of that set: as the first.
+    let back = json!({"rotation": -std::f32::consts::FRAC_PI_2, "offset": [0.0, 1.0], "texCoord": 1});
+    for (name, transform, turned) in [("second", None, true), ("moved back", Some(back), false)] {
+        square_reading_second_coordinates(&project, name, transform);
+        let placed = run(&mut session, "scene.file.place", json!({"path": format!("models/{name}.gltf")}));
+        let id = bayleaf_core::StableId::parse_hex(placed["id"].as_str().unwrap()).unwrap();
+        // Red (0) or blue (2) at the square's top left, top right, bottom left and bottom right.
+        let corners = |session: &mut Session, what: &str| -> Option<[usize; 4]> {
+            let png = project.join(format!("{name} {what}.png"));
+            registry.execute(session, "scene.render", &json!({"path": png, "width": 64, "height": 64})).ok()?;
+            let image = bayleaf_render::assets::load_image(&png).unwrap();
+            Some([(23, 23), (41, 23), (23, 41), (41, 41)].map(|(x, y)| {
+                let at = ((y * image.width + x) * 4) as usize;
+                if image.rgba[at] > image.rgba[at + 2] { 0 } else { 2 }
+            }))
+        };
+        let own = corners(&mut session, "own");
+        let made = run(&mut session, "scene.mesh.materialGraph", json!({"id": id}));
+        assert!(!made["leftOut"].to_string().contains("texture coordinates"), "{name}: nothing of the coordinates is left out: {made}");
+        let graph = std::fs::read_to_string(project.join(made["material"].as_str().unwrap())).unwrap();
+        assert!(graph.contains("\"Second\""), "{name}: the graph reads the second set: {graph}");
+        let Some(own) = own else {
+            assert!(std::env::var_os("BAYLEAF_GPU_REQUIRED").is_none(), "scene.render drew nothing");
+            continue; // no GPU here
+        };
+        assert_eq!(own, if turned { [2, 2, 0, 0] } else { [0, 2, 0, 2] }, "{name}: the model's own material");
+        assert_eq!(corners(&mut session, "graph"), Some(own), "{name}: the graph draws the square as the model's own material does");
+        run(&mut session, "scene.object.delete", json!({"id": id}));
+    }
+    std::fs::remove_dir_all(&project).ok();
+}
+
 #[test]
 fn a_model_s_material_becomes_a_graph_beside_it_with_its_images_and_what_it_leaves_out() {
     let registry = CommandRegistry::with_builtins();
@@ -5636,7 +5798,7 @@ fn a_model_s_material_becomes_a_graph_beside_it_with_its_images_and_what_it_leav
     assert!(opened["problems"].as_array().unwrap().is_empty(), "{opened}");
     assert!(opened.to_string().contains(&images[0]), "the graph reads the image");
     let left_out = made["leftOut"].to_string();
-    for what in ["occlusion", "cutting out", "back faces", "second texture coordinates"] {
+    for what in ["occlusion", "cutting out", "back faces"] {
         assert!(left_out.contains(what), "{what} is named as left out: {left_out}");
     }
     // One undo step puts the mesh back on the model's own material.
@@ -5990,6 +6152,94 @@ fn light_bake_writes_each_area_s_light_beside_the_scene_names_it_and_stays_insid
     assert!(registry.execute(&mut session, "light.bake", &json!({})).is_err());
     assert!(!dir.join(&path).exists(), "a refused bake writes nothing");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A scene baked before a relative scene path was read from the project folder names its baked
+/// light from the scene's folder (`yard light.bbake` for `scenes/yard light.bbake`). Opened, it
+/// reads the file it meant, says so, and keeps the mended name when saved; a name no file
+/// answers to falls back to the one a bake gives beside the scene.
+#[test]
+fn a_baked_light_named_from_the_scene_s_folder_is_found_beside_the_scene_and_saved_mended() {
+    let registry = CommandRegistry::with_builtins();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap_or_else(|e| panic!("{id}: {e}"));
+    let project = std::env::temp_dir().join(format!("bayleaf-mend-bake-{}", std::process::id()));
+    std::fs::remove_dir_all(&project).ok();
+    let mut session = Session::default();
+    run(&mut session, "project.new", json!({"path": project}));
+    run(&mut session, "scene.new", json!({}));
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Floor", "components": {"mesh": {"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1}}}),
+    );
+    let small = json!({"size": [2, 1, 2], "spacing": 1, "bounces": 1, "rays": 16, "baked": ""});
+    let area = create(&registry, &mut session, json!({"name": "Yard Light", "components": {"bakedLightArea": small}}));
+    let area = bayleaf_core::StableId::parse_hex(&area).unwrap();
+    std::fs::create_dir_all(project.join("scenes")).unwrap();
+    let scene = project.join("scenes").join("yard.bscene");
+    run(&mut session, "scene.saveAs", json!({"path": scene}));
+    run(&mut session, "light.bake", json!({}));
+    let named = |session: &Session| session.scene().get::<bayleaf_scene::components::BakedLightArea>(area).unwrap().baked.clone();
+    let right = named(&session);
+    assert_eq!(right, "scenes/yard light.bbake", "baked beside the scene, named from the project folder");
+
+    let saved_name = || {
+        let text = std::fs::read_to_string(&scene).unwrap();
+        let doc: Value = serde_json::from_str(&text).unwrap();
+        let mut found = Vec::new();
+        let mut stack = vec![doc];
+        while let Some(value) = stack.pop() {
+            match value {
+                Value::Object(map) => {
+                    if let Some(baked) = map.get("bakedLightArea").and_then(|a| a.get("baked")).and_then(Value::as_str) {
+                        found.push(baked.to_owned());
+                    }
+                    stack.extend(map.into_iter().map(|(_, v)| v));
+                }
+                Value::Array(list) => stack.extend(list),
+                _ => {}
+            }
+        }
+        found
+    };
+    for wrong in ["yard light.bbake", "old folder/yard light.bbake"] {
+        run(
+            &mut session,
+            "scene.component.set",
+            json!({"id": area, "component": "bakedLightArea", "value": {"size": [2, 1, 2], "spacing": 1, "bounces": 1, "rays": 16, "baked": wrong}}),
+        );
+        run(&mut session, "scene.save", json!({"force": true}));
+        assert_eq!(saved_name(), [wrong], "the scene names the wrong file");
+
+        let mut editor = Session::default();
+        let opened = run(&mut editor, "scene.open", json!({"path": scene}));
+        assert_eq!(named(&editor), right, "{wrong}: the area reads the file beside the scene");
+        let said = opened["warnings"].to_string();
+        assert!(said.contains(wrong) && said.contains(&right), "{wrong}: scene.open says what it read in its place: {said}");
+        assert!(editor.console().iter().any(|line| line.text.contains(&right)), "{wrong}: the console says so too");
+        assert!(editor.is_dirty(), "{wrong}: the mended name is a change to save");
+        run(&mut editor, "scene.save", json!({}));
+        assert_eq!(saved_name(), std::slice::from_ref(&right), "{wrong}: saving keeps the mended name");
+
+        let mut again = Session::default();
+        let reopened = run(&mut again, "scene.open", json!({"path": scene}));
+        assert_eq!(reopened["warnings"], json!([]), "{wrong}: a mended scene opens without a word");
+        assert!(!again.is_dirty());
+    }
+
+    // A name no file answers to, with no light beside the scene either, stays as it is.
+    std::fs::remove_file(project.join(&right)).unwrap();
+    run(
+        &mut session,
+        "scene.component.set",
+        json!({"id": area, "component": "bakedLightArea", "value": {"size": [2, 1, 2], "spacing": 1, "bounces": 1, "rays": 16, "baked": "gone.bbake"}}),
+    );
+    run(&mut session, "scene.save", json!({"force": true}));
+    let mut editor = Session::default();
+    run(&mut editor, "scene.open", json!({"path": scene}));
+    assert_eq!(named(&editor), "gone.bbake");
+    assert!(!editor.is_dirty());
+    std::fs::remove_dir_all(&project).ok();
 }
 
 /// The relative path of the scene `a_scene_opened_from_its_project_folder_by_a_relative_path_bakes_where_the_editor_finds_it`

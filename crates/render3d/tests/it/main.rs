@@ -2627,6 +2627,48 @@ fn ambient_light_is_dark_inside_a_closed_baked_box_and_bright_in_the_open() {
     assert!(open.abs_diff(closed) < 30, "a fixed shade ignores the box: {open} and {closed}");
 }
 
+/// A cube standing on a floor under an even sky and no lights, both drawn with `material`, seen
+/// from in front and above: the brightness of the floor at the cube's foot, without ambient
+/// occlusion and with it.
+fn floor_at_a_cube_s_foot(gpu: &HeadlessGpu, material: Arc<bayleaf_render::CompiledMaterial>) -> (u32, u32) {
+    let mut scene = Scene::new();
+    let floor = mesh(&mut scene, "plane", [0.0; 3]);
+    let shade = json!({"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "material": "m.bmaterial"});
+    scene.set_component(floor, "mesh", shade).unwrap();
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [8, 1, 8]})).unwrap();
+    let cube = mesh(&mut scene, "cube", [0.0, 0.5, 0.0]);
+    scene
+        .set_component(cube, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "material": "m.bmaterial"}))
+        .unwrap();
+    let env = json!({"skyColor": [1, 1, 1], "horizonColor": [1, 1, 1], "groundColor": [1, 1, 1], "ambient": 1, "showSky": false});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 2.0, 2.6), Vec3::new(0.0, 0.3, 0.0), 60.0, 1.0);
+    let mut frame = extract_with(&scene, camera, OPTIONS, &mut Materials(Some("m.bmaterial"), material));
+    frame.lights.clear();
+    let foot = camera_pixel(&frame.camera, Vec3::new(0.0, 0.0, 0.55), 64);
+    let plain = brightness(gpu.render(&frame, 64, 64).unwrap().pixel(foot.0, foot.1).unwrap());
+    frame.post.occlusion = 1.0;
+    frame.post.occlusion_radius = 0.6;
+    let occluded = brightness(gpu.render(&frame, 64, 64).unwrap().pixel(foot.0, foot.1).unwrap());
+    (plain, occluded)
+}
+
+#[test]
+fn ambient_occlusion_darkens_the_ambient_light_node_as_it_darkens_the_engine_s_light_from_around() {
+    let Some(gpu) = gpu() else { return };
+    let ambient = Arc::new(compile(&showing_light("ambientLight", "color", 0.5).0).unwrap_or_else(|p| panic!("{p:?}")));
+    let (plain, occluded) = floor_at_a_cube_s_foot(&gpu, ambient);
+    assert!(occluded + 30 < plain, "occlusion darkens the Ambient Light at the cube's foot: {plain} without, {occluded} with");
+    // The engine's own shading darkens there too, by much the same.
+    let standard = Arc::new(compile(&Graph::new(&CATALOG)).unwrap());
+    let (lit, lit_occluded) = floor_at_a_cube_s_foot(&gpu, standard);
+    assert!(lit_occluded + 30 < lit, "the standard shading darkens there: {lit} and {lit_occluded}");
+    // A fixed shade, which no light from around gives, stays.
+    let fixed = Arc::new(compile(&showing_light("objectColor", "color", 0.5).0).unwrap());
+    let (plain, occluded) = floor_at_a_cube_s_foot(&gpu, fixed);
+    assert!(plain.abs_diff(occluded) < 6, "occlusion leaves a fixed shade: {plain} and {occluded}");
+}
+
 #[test]
 fn a_decal_colours_the_floor_inside_its_box_only_and_takes_the_light_where_it_lies() {
     let Some(gpu) = gpu() else { return };
@@ -4045,6 +4087,114 @@ fn tinted_material() -> Graph {
     g
 }
 
+/// `name.gltf` in `dir`: a 2 x 2 square facing +Z whose own material is `material` (its image 0 is
+/// `stripes.png`, red on the left, blue on the right), with texture coordinates across it and a
+/// second set that is the first turned a quarter (u' = 1 - v, v' = u), as a texture transform of
+/// rotation a quarter and offset (1, 0) turns them.
+fn two_set_square(dir: &std::path::Path, name: &str, material: serde_json::Value) {
+    let positions: [[f32; 3]; 4] = [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]];
+    let uvs: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+    let turned = uvs.map(|[u, v]| [1.0 - v, u]);
+    let mut bin: Vec<u8> = positions.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
+    bin.extend(uvs.iter().flatten().flat_map(|f| f.to_le_bytes()));
+    bin.extend(turned.iter().flatten().flat_map(|f| f.to_le_bytes()));
+    for i in [0u16, 1, 2, 0, 2, 3] {
+        bin.extend(i.to_le_bytes());
+    }
+    std::fs::write(dir.join(format!("{name}.bin")), &bin).unwrap();
+    let gltf = json!({
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "extensionsUsed": ["KHR_texture_transform"],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1, "TEXCOORD_1": 2}, "indices": 3, "material": 0}]}],
+        "materials": [material],
+        "textures": [{"source": 0}],
+        "images": [{"uri": "stripes.png"}],
+        "buffers": [{"uri": format!("{name}.bin"), "byteLength": bin.len()}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 48},
+            {"buffer": 0, "byteOffset": 48, "byteLength": 32},
+            {"buffer": 0, "byteOffset": 80, "byteLength": 32},
+            {"buffer": 0, "byteOffset": 112, "byteLength": 12}
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-1, -1, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC2"},
+            {"bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC2"},
+            {"bufferView": 3, "componentType": 5123, "count": 6, "type": "SCALAR"}
+        ]
+    });
+    std::fs::write(dir.join(format!("{name}.gltf")), gltf.to_string()).unwrap();
+}
+
+/// A material graph's image property taking the model's base colour map reads it where the
+/// model's own material does: at the second set of texture coordinates when the map names it, and
+/// moved by the model's texture transform. An Image node of the same material, reading a file of
+/// the project, keeps the first set as it is.
+#[test]
+fn a_model_s_map_in_a_material_reads_its_second_texture_coordinates_and_its_texture_transform() {
+    let Some(gpu) = gpu() else { return };
+    let dir = asset_folder("model-map-coordinates");
+    // Green on the left, black on the right: the project's own image.
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header().unwrap().write_image_data(&[0, 255, 0, 255, 0, 0, 0, 255]).unwrap();
+    }
+    std::fs::write(dir.join("green.png"), bytes).unwrap();
+    // Glows in the model's base colour map plus the green image, on black.
+    let mut g = Graph::new(&CATALOG);
+    let out = g.nodes[0].id;
+    g.set_value(&CATALOG, out, "baseColor", json!([0, 0, 0])).unwrap();
+    g.add_property("baseMap", bayleaf_graph::VariableType::Image, None).unwrap();
+    g.properties[0].from_model = Some(bayleaf_graph::ModelMap::BaseColor);
+    let map = g.add_node(&CATALOG, "property", [0.0, 0.0]).unwrap();
+    g.set_value(&CATALOG, map, "name", json!("baseMap")).unwrap();
+    g.set_value(&CATALOG, map, "item", json!(["image"])).unwrap();
+    let green = g.add_node(&CATALOG, "texture", [0.0, 0.0]).unwrap();
+    g.set_value(&CATALOG, green, "image", json!("green.png")).unwrap();
+    let sum = g.add_node(&CATALOG, "add", [0.0, 0.0]).unwrap();
+    link(&mut g, map, "color", sum, "a");
+    link(&mut g, green, "color", sum, "b");
+    link(&mut g, sum, "result", out, "emissive");
+    std::fs::write(dir.join("both.bmaterial"), g.to_json()).unwrap();
+
+    let quarter = json!({"rotation": std::f32::consts::FRAC_PI_2, "offset": [1.0, 0.0]});
+    let unlit = |texture: serde_json::Value| json!({"pbrMetallicRoughness": {"baseColorTexture": texture, "metallicFactor": 0.0}});
+    two_set_square(&dir, "moved", unlit(json!({"index": 0, "extensions": {"KHR_texture_transform": quarter}})));
+    two_set_square(&dir, "second", unlit(json!({"index": 0, "texCoord": 1})));
+    // The second set turned back by the transform: the first set's place again.
+    let back = json!({"rotation": -std::f32::consts::FRAC_PI_2, "offset": [0.0, 1.0], "texCoord": 1});
+    two_set_square(&dir, "second moved back", unlit(json!({"index": 0, "texCoord": 0, "extensions": {"KHR_texture_transform": back}})));
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, 40.0, 1.0);
+    let draw = |model: &str| {
+        let mut scene = Scene::new();
+        let mesh = json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": format!("{model}.gltf"), "material": "both.bmaterial"});
+        object(&mut scene, "mesh", mesh, [0.0; 3], [0.0; 3]);
+        let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+        keep_picture(&image, &format!("model map {model}"));
+        [(24, 24), (40, 24), (24, 40), (40, 40)].map(|(x, y)| image.pixel(x, y).unwrap())
+    };
+    for (model, turned) in [("moved", true), ("second", true), ("second moved back", false)] {
+        let [top_left, top_right, bottom_left, bottom_right] = draw(model);
+        // The model's map (red where the channel is 0, blue where 2): turned, its blue half on top
+        // and its red half below; else as it is, red on the left.
+        let expected = if turned { [2, 2, 0, 0] } else { [0, 2, 0, 2] };
+        for ((at, pixel), channel) in
+            [("top left", top_left), ("top right", top_right), ("bottom left", bottom_left), ("bottom right", bottom_right)].into_iter().zip(expected)
+        {
+            assert!(u32::from(pixel[channel]) > u32::from(pixel[2 - channel]) + 100, "{model}: the model's map at the {at}: {pixel:?}");
+        }
+        // The project's image stays as it is: green on the left only.
+        assert!(
+            top_left[1].min(bottom_left[1]) > top_right[1].max(bottom_right[1]) + 100,
+            "{model}: the project's image is green on the left only: {top_left:?} {bottom_left:?}, {top_right:?} {bottom_right:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// The folder of a project for the material property pictures: `tinted.bmaterial`, the cube's file
 /// and the squares `red.gltf` and `blue.gltf`, each with its own base colour image.
 fn property_folder(name: &str) -> std::path::PathBuf {
@@ -4156,6 +4306,11 @@ fn a_material_variant_draws_with_its_own_values() {
 /// glossy floor under the sky, with Object Reflections on, seen at 1280 by 720 from `eye` toward
 /// `target`.
 fn mirror_among_cubes(eye: Vec3, target: Vec3) -> bayleaf_render::Frame {
+    mirror_among_cubes_with(eye, target, true)
+}
+
+/// [`mirror_among_cubes`], with or without its red cube.
+fn mirror_among_cubes_with(eye: Vec3, target: Vec3, with_red: bool) -> bayleaf_render::Frame {
     let mut scene = Scene::new();
     let env = json!({"skyColor": [0.25, 0.45, 0.85], "horizonColor": [0.75, 0.8, 0.88], "groundColor": [0.25, 0.22, 0.2], "ambient": 1, "showSky": true});
     object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
@@ -4166,7 +4321,9 @@ fn mirror_among_cubes(eye: Vec3, target: Vec3) -> bayleaf_render::Frame {
     put(&mut scene, "shapes/Plane.glb", [0.45, 0.45, 0.47, 1.0], 0.0, 0.15, [0.0; 3], 0.0, [30.0, 1.0, 30.0]);
     put(&mut scene, "shapes/Cube.glb", [1.0; 4], 1.0, 0.0, [0.0, 1.0, 0.0], 45.0, [2.0; 3]);
     put(&mut scene, "shapes/Sphere.glb", [1.0; 4], 1.0, 0.02, [-3.2, 0.8, 2.2], 0.0, [1.6; 3]);
-    put(&mut scene, "shapes/Cube.glb", [0.9, 0.08, 0.08, 1.0], 0.0, 0.6, [3.2, 0.75, 0.0], 0.0, [1.5; 3]);
+    if with_red {
+        put(&mut scene, "shapes/Cube.glb", [0.9, 0.08, 0.08, 1.0], 0.0, 0.6, [3.2, 0.75, 0.0], 0.0, [1.5; 3]);
+    }
     put(&mut scene, "shapes/Cube.glb", [0.1, 0.8, 0.15, 1.0], 0.0, 0.6, [-3.2, 0.75, -1.0], 0.0, [1.5; 3]);
     put(&mut scene, "shapes/Cube.glb", [0.1, 0.2, 0.9, 1.0], 0.0, 0.6, [0.0, 0.75, -3.5], 0.0, [1.5; 3]);
     put(&mut scene, "shapes/Cube.glb", [0.9, 0.8, 0.1, 1.0], 0.0, 0.6, [-1.4, 0.4, 3.6], 0.0, [0.8; 3]);
@@ -4241,6 +4398,33 @@ fn a_close_up_of_a_reflected_edge_runs_straight() {
     let slope = edge.iter().map(|e| (e.0 - mx) * (e.1 - my)).sum::<f64>() / edge.iter().map(|e| (e.0 - mx).powi(2)).sum::<f64>();
     let rms = (edge.iter().map(|e| (e.1 - my - slope * (e.0 - mx)).powi(2)).sum::<f64>() / n).sqrt();
     assert!(rms < 0.6, "the edge strays {rms} pixels on average from a straight line: {edge:?}");
+}
+
+/// Seen close, the floor that the mirror cube's middle cannot see behind the red cube (where the
+/// rays pass behind it) is guessed: it keeps close to the floor that shows there with the red cube
+/// taken away, rather than a lighter wedge beside the cube's reflection.
+#[test]
+fn the_floor_a_mirror_cube_s_middle_cannot_see_behind_a_cube_keeps_close_to_the_floor_there() {
+    let Some(gpu) = gpu() else { return };
+    let (eye, target) = (Vec3::new(1.0, 1.35, 1.75), Vec3::new(0.95, 1.3, 0.45));
+    let image = gpu.render(&mirror_among_cubes(eye, target), 1280, 720).unwrap();
+    keep_picture(&image, "mirror_among_cubes_hidden_floor");
+    let without = gpu.render(&mirror_among_cubes_with(eye, target, false), 1280, 720).unwrap();
+    // Left of the red cube's reflection, below where its top shows: the floor behind it, and the
+    // floor the middle sees in front of it.
+    let mut differences: Vec<u32> = Vec::new();
+    for y in (470..650).step_by(2) {
+        for x in (470..572).step_by(2) {
+            let (with, bare) = (image.pixel(x, y).unwrap(), without.pixel(x, y).unwrap());
+            if !red(with) {
+                differences.push((0..3).map(|c| u32::from(with[c].abs_diff(bare[c]))).max().unwrap_or(0));
+            }
+        }
+    }
+    assert!(differences.len() > 2000, "the floor shows: {}", differences.len());
+    differences.sort_unstable();
+    let most = differences[differences.len() * 9 / 10];
+    assert!(most <= 6, "nine in ten of the floor's pixels there are within {most} levels of the floor without the cube");
 }
 
 /// Twelve mirror balls in a ring, seen from outside it: more shiny objects than reflect pictures

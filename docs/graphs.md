@@ -117,7 +117,9 @@ it is. **Main Light**, **Other Lights**, **All Lights**, **Each Light Sum**, **A
 sprites do not take: a sprite whose material uses them is drawn without it, and the Inspector and
 `scene.render` say why.
 The **Image** node reads a PNG or JPEG file (relative to the project folder) by the surface's texture
-coordinates; **Texture Coordinates** gives them as a vector, to scale or move them. A material may
+coordinates; **Texture Coordinates** gives them as a vector, to scale or move them: its **Set** is the
+model's **First** set (the default) or its **Second** (the first again on a model without one; a
+still shape reading the second is not lit by a light map, which takes it). A material may
 use up to 4 images. Its **Wrap** says what lies past 0 and 1: the image again (**Repeat**, the
 default), its edge pixels (**Clamp**: a colour table read at u = 0 or 1 keeps its own end, where
 Repeat blends in the other end) or the image mirrored (**Mirror**). Its **Filter** blends between
@@ -186,8 +188,11 @@ Material Output shows its colour as it is: the graph does the lighting. A colour
 Light is that colour as the engine's lighting shows it in the shade, so a shadow band made so is
 dark in a closed tunnel and bright under the open sky, where a fixed shadow colour is as bright in
 both. Ambient Light is the same for every light, so it cannot lead into an Each Light Output (the
-compiler says so on the node); add it to the Each Light Sum instead. It does not take the screen's
-ambient occlusion, which darkens only the engine's own lighting.
+compiler says so on the node); add it to the Each Light Sum instead. The screen's ambient
+occlusion darkens the share of the colour that Ambient Light gives, as it darkens the engine's own
+light from all around: the shader works the colour out a second time with Ambient Light at zero (in
+the pass the screen effects read, and only for a material that reads it), and what that takes away
+is what occlusion may darken.
 
 **Lit Surface** lights a surface as the engine does with a Material Output, from its **Base Color**,
 **Metallic**, **Roughness**, **Emission** and **Occlusion** (which darkens only the light from all
@@ -278,7 +283,13 @@ the material's own. A property has a name (letters, digits and `_`), a type and 
   no such map the property's default is used, and without one a neutral image: white for Base Color
   and Roughness/Metallic, a flat normal (`[0.5, 0.5, 1]`) for Normal and black for Emission. An
   object's own image, or a variant's, goes before the model's map; an own value of `""` asks for the
-  neutral image.
+  neutral image. Read at the surface's texture coordinates (nothing linked into its UV), the
+  model's map reads them as the model's own material does: the second set when the map names it,
+  moved, turned and scaled by the model's texture transform (`KHR_texture_transform`) when that
+  moves the set (`bl_model_uv` in `material.wgsl`). The material's other images read the first set
+  as it is. **Material Graph from Model** (`scene.mesh.materialGraph`) builds the same into the
+  graph: each image's Texture Coordinates node reads the set the model names, through the nodes
+  that move it.
 
 The **Property** node reads one, by its **Name**; its output follows the property's type (a number,
 a vector, a colour, or for an image a colour and alpha read at the surface's texture coordinates,

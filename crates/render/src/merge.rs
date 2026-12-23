@@ -329,6 +329,7 @@ mod tests {
             values_key: 0,
             roughness: None,
             properties: Vec::new(),
+            reads_second_uvs: false,
         })
     }
 

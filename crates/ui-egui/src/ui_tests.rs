@@ -4653,6 +4653,102 @@ fn with_a_gpu_a_wall_keeps_the_pointer_from_a_world_panel_and_the_keyboard_types
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// An interface standing in the world keeps its focus with its scripts as the screen's does: a
+/// script's `ui_focus` and `play.ui.focus` move the drawn focus there and give that panel the
+/// gamepad, the D-pad moves on from it (the script hears `focused:<name>`), and the face button
+/// presses the button the focus is on, while a HUD on the screen draws too.
+#[test]
+fn with_a_gpu_a_script_focuses_a_world_panel_s_button_and_the_gamepad_drives_that_panel() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-world-focus-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let editor = harness.state_mut();
+    editor.dispatch("project.new", &json!({ "path": dir }), None);
+    let layout = json!({
+        "format": "bayleaf.interface", "version": 8,
+        "root": { "kind": "panel", "style": { "width": "100%", "height": "100%", "columns": "2", "gap": "12px", "background": "#203050ff" }, "children": [
+            { "kind": "text", "name": "Title", "text": "Pick one" },
+            { "kind": "text", "name": "Spacer", "text": "" },
+            { "kind": "button", "name": "Play", "text": "Play" },
+            { "kind": "button", "name": "Quit", "text": "Quit" }
+        ] }
+    });
+    editor.dispatch("ui.layout.set", &json!({ "path": "menu.bui", "layout": layout }), None);
+    let hud = json!({
+        "format": "bayleaf.interface", "version": 1,
+        "root": { "kind": "column", "children": [ { "kind": "text", "name": "Score", "text": "Score 0" } ] }
+    });
+    editor.dispatch("ui.layout.set", &json!({ "path": "hud.bui", "layout": hud }), None);
+    // On start, Play takes the focus; the title says when Quit gets it and when Play is pressed.
+    let script = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "message_is" (func $is (param i32 i32) (result i32)))
+            (import "bayleaf" "self_handle" (func $self (result i32)))
+            (import "bayleaf" "ui_set_text" (func $text (param i32 i32 i32 i32 i32) (result i32)))
+            (import "bayleaf" "ui_focus" (func $focus (param i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "focused:Quit")
+            (data (i32.const 120) "Title")
+            (data (i32.const 140) "On Quit")
+            (data (i32.const 160) "Play")
+            (data (i32.const 180) "pressed:Play")
+            (data (i32.const 200) "Played")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_start") (drop (call $focus (call $self) (i32.const 160) (i32.const 4))))
+            (func (export "bayleaf_update") (param f32))
+            (func (export "bayleaf_message") (param f32)
+              (if (call $is (i32.const 100) (i32.const 12))
+                (then (drop (call $text (call $self) (i32.const 120) (i32.const 5) (i32.const 140) (i32.const 7)))))
+              (if (call $is (i32.const 180) (i32.const 12))
+                (then (drop (call $text (call $self) (i32.const 120) (i32.const 5) (i32.const 200) (i32.const 6)))))))"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("menu.wasm"), script).unwrap();
+    let interface =
+        json!({ "layout": "menu.bui", "visible": true, "order": 0, "space": "world", "size": [2.4, 1.2], "pointsPerUnit": 200, "faceCamera": true });
+    let transform = json!({ "position": [0.0, 1.8, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0] });
+    let made = editor
+        .dispatch(
+            "scene.object.create",
+            &json!({ "name": "Menu", "components": { "transform": transform, "interface": interface, "scripts": [{ "module": "menu.wasm" }] } }),
+            None,
+        )
+        .unwrap();
+    let menu = made["id"].clone();
+    editor.dispatch(
+        "scene.object.create",
+        &json!({ "name": "Hud", "components": { "interface": { "layout": "hud.bui", "visible": true, "order": 0 } } }),
+        None,
+    );
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    harness.run_steps(4);
+    let state = |harness: &mut Harness<'static, Editor>| harness.state_mut().dispatch("play.ui.state", &json!({ "id": menu }), None).unwrap();
+    let title = |state: &serde_json::Value| state["elements"].as_array().unwrap().iter().find(|e| e["name"] == "Title").unwrap()["text"].clone();
+    assert_eq!(state(&mut harness)["focused"], "Play", "the script moved the focus");
+    let tap = |harness: &mut Harness<'static, Editor>, bit: u32| {
+        harness.state_mut().pad_for_tests = Some(bayleaf_engine::script::Pad { buttons: bit, ..Default::default() });
+        harness.run_steps(2);
+        harness.state_mut().pad_for_tests = Some(bayleaf_engine::script::Pad::default());
+        harness.run_steps(2);
+    };
+    // Right, from Play to Quit beside it in the panel's grid.
+    tap(&mut harness, 1 << 15);
+    let now = state(&mut harness);
+    assert_eq!(now["focused"], "Quit", "the D-pad drives the panel whose focus the script moved: {now}");
+    assert_eq!(title(&now), "On Quit", "the script heard focused:Quit");
+    // A command moves it back, and the face button presses what it is on.
+    harness.state_mut().dispatch("play.ui.focus", &json!({ "id": menu, "element": "Play" }), None).unwrap();
+    harness.run_steps(2);
+    tap(&mut harness, 1 << 0);
+    let now = state(&mut harness);
+    assert_eq!(now["focused"], "Play", "{now}");
+    assert_eq!(title(&now), "Played", "the face button pressed Play, where the command put the focus");
+    harness.state_mut().pad_for_tests = None;
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    harness.run_steps(2);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn dragging_a_row_in_the_interface_tree_moves_the_element_before_into_or_after_another() {
     let mut harness = harness();
@@ -9771,6 +9867,7 @@ fn a_ranged_number_fills_a_bar_to_its_value_and_only_an_overridable_one_keeps_a_
                     objects: &[],
                     files: &[],
                     layout: Some(layout),
+                    text_limit: bayleaf_engine::scene::components::MAX_PROPERTY_TEXT,
                 };
                 crate::value_editor::named_property(ui, &row, value, i);
             }

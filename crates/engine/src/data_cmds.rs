@@ -4,7 +4,7 @@
 //! reads every data file of the project as it was saved when play starts and never writes them;
 //! see [`load_all`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use bayleaf_scene::components::PropertyValue;
@@ -28,7 +28,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "data.shape.set",
             "Change Data Shape",
-            "{path, shape}: writes a data shape (all of it, as data.shape.get returns it); every data file that names it reads its fields from then on: a value that no longer fits reads as the field's default and is reported by data.get",
+            "{path, shape}: writes a data shape (all of it, as data.shape.get returns it; a list's or map's default may also be a plain array or object, as in a script's description); every data file that names it reads its fields from then on: a value that no longer fits reads as the field's default and is reported by data.get",
             shape_set,
         ),
         spec(
@@ -46,13 +46,13 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "data.set",
             "Change Data File",
-            "{path, data: {shape, values}}: writes a data file (all of it): the shape it names (.bshape, relative to the project folder; empty for none) and the values that differ from the shape's defaults, by field name",
+            "{path, data: {shape, values}}: writes a data file (all of it): the shape it names (.bshape, relative to the project folder; empty for none) and the values that differ from the shape's defaults, by field name, as data.get shows them (a list or map of a field of the shape may also be a plain array or object). Text is at most 65536 bytes; a value that is none says why",
             data_set,
         ),
         spec(
             "data.field.set",
             "Change Data Field",
-            "{path, name, value}: sets one field of a data file to a value that fits the field in its shape (as data.get shows values); value null returns it to the shape's default. Refuses names the shape lacks",
+            "{path, name, value}: sets one field of a data file to a value that fits the field in its shape (as data.get shows values; a list or map may also be a plain array or object; text at most 65536 bytes); value null returns it to the shape's default. Refuses names the shape lacks, and a value that does not fit, saying why",
             field_set,
         ),
     ]
@@ -128,14 +128,41 @@ fn data_get(session: &mut Session, params: &Value) -> Result<Value, CommandError
 #[serde(deny_unknown_fields)]
 struct DataSetParams {
     path: PathBuf,
-    data: DataFile,
+    data: DataText,
+}
+
+/// A data file as `data.set` takes it: its values as plain JSON until the shape says their types.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DataText {
+    #[serde(default)]
+    shape: String,
+    #[serde(default)]
+    values: BTreeMap<String, Value>,
 }
 
 fn data_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: DataSetParams = parse(params)?;
-    p.data.validate().map_err(CommandError::BadParams)?;
     let path = path_of(session, &p.path, DATA_EXTENSION, Access::Write)?;
-    p.data.save(&path)?;
+    // With its shape readable, each value of one of its fields is read as that field's type: a
+    // list or map may be a plain array or object, and one that is none says why.
+    let shape = Some(&p.data.shape).filter(|s| !s.is_empty()).and_then(|s| shape_of(session, &DataFile::new(s)).ok());
+    let mut data = DataFile::new(&p.data.shape);
+    for (name, value) in p.data.values {
+        let field = shape.as_ref().and_then(|s| s.field(&name)).filter(|f| f.kind().is_some());
+        let read = match field {
+            // One that does not fit its field is still kept, as before (data.get reports it), when
+            // it is a value at all.
+            Some(field) => field.read(&value).or_else(|why| match PropertyValue::from_json(&value) {
+                Ok(kept) if bayleaf_scene::data::holdable(&kept) => Ok(kept),
+                _ => Err(format!("value {name} ({}): {why}", field.code)),
+            }),
+            None => PropertyValue::from_json(&value).map_err(|why| format!("value {name}: {why}")),
+        };
+        data.values.insert(name, read.map_err(CommandError::BadParams)?);
+    }
+    data.validate().map_err(CommandError::BadParams)?;
+    data.save(&path)?;
     Ok(json!({ "path": path }))
 }
 
@@ -144,7 +171,7 @@ fn data_set(session: &mut Session, params: &Value) -> Result<Value, CommandError
 struct FieldSetParams {
     path: PathBuf,
     name: String,
-    value: Option<PropertyValue>,
+    value: Option<Value>,
 }
 
 fn field_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -158,10 +185,10 @@ fn field_set(session: &mut Session, params: &Value) -> Result<Value, CommandErro
             data.values.remove(&p.name);
         }
         Some(value) => {
-            let declared = field.declared().ok_or_else(|| CommandError::Said(crate::msg!("field {name} has an unknown type", name = p.name)))?;
-            if !declared.accepts(&value) {
-                return Err(CommandError::BadParams(format!("{} holds {}; that value is not one", p.name, field.code)));
+            if field.kind().is_none() {
+                return Err(CommandError::Said(crate::msg!("field {name} has an unknown type", name = p.name)));
             }
+            let value = field.read(&value).map_err(|why| CommandError::BadParams(format!("{} holds {}; that value is not one: {why}", p.name, field.code)))?;
             data.values.insert(p.name, value);
         }
     }

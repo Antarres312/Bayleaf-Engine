@@ -546,6 +546,52 @@ fn data_files_read_their_values_where_they_fit_and_the_shape_defaults_elsewhere(
     assert_eq!(DataFile::from_text(&data.to_text()).unwrap(), data);
 }
 
+/// engine-issues 24: a data file's text may be longer than a script property's, up to
+/// `data::MAX_TEXT`; past it, and for any value that is none, the error names the value and why.
+#[test]
+fn data_file_text_goes_past_a_property_s_limit_and_errors_say_which_value_and_why() {
+    use crate::components::MAX_PROPERTY_TEXT;
+    use crate::data::{DataFile, DataShape, MAX_TEXT};
+    // A map field's default written as a plain object, as a script's description writes one.
+    let shape_text = r#"{"format": "bayleaf.shape", "version": 4, "fields": [
+        {"name": "start", "type": "text", "default": "start"},
+        {"name": "nodes", "type": "map:text:text", "default": {}},
+        {"name": "steps", "type": "list:whole", "default": [1, 2]}]}"#;
+    let shape = DataShape::from_text(shape_text).unwrap();
+    assert_eq!(shape.fields[1].default, PropertyValue::Map { map: Default::default() }, "a plain {{}} is an empty map");
+    assert_eq!(shape.fields[2].default, PropertyValue::List { list: vec![PropertyValue::Number(1.0), PropertyValue::Number(2.0)] });
+    assert!(shape.to_text().contains("\"map\": {}"), "and is written as the scene keeps maps");
+    assert_eq!(DataShape::from_text(&shape.to_text()).unwrap(), shape);
+    let wrong = shape_text.replace(r#""default": {}"#, r#""default": 5"#);
+    let said = DataShape::from_text(&wrong).unwrap_err().to_string();
+    assert!(said.contains("nodes") && said.contains("map"), "a default that is no map says which field and what a map is: {said}");
+
+    // A line of 1214 bytes, past a script property's limit, is kept.
+    let long = "ą".repeat(607);
+    assert!(long.len() > MAX_PROPERTY_TEXT);
+    let mut data = DataFile::new("data/dialogue.bshape");
+    let nodes = PropertyValue::Map { map: [("start".to_owned(), PropertyValue::Text(long.clone()))].into() };
+    data.values.insert("nodes".to_owned(), nodes.clone());
+    data.validate().unwrap();
+    assert_eq!(DataFile::from_text(&data.to_text()).unwrap(), data, "it reads back as written");
+    assert_eq!(data.resolved(&shape)["nodes"].value, nodes, "and reads as its own value, not the default");
+    assert!(data.problems(&shape).is_empty(), "{:?}", data.problems(&shape));
+
+    // Past the data file's limit, the error says which value, how long and the limit.
+    let too_long = PropertyValue::Map { map: [("start".to_owned(), PropertyValue::Text("x".repeat(MAX_TEXT + 1)))].into() };
+    data.values.insert("nodes".to_owned(), too_long.clone());
+    let said = data.validate().unwrap_err();
+    assert!(said.contains("nodes") && said.contains(&(MAX_TEXT + 1).to_string()) && said.contains(&MAX_TEXT.to_string()), "{said}");
+    let why = shape.fields[1].misfit(&too_long).unwrap();
+    assert!(why.contains("\"start\"") && why.contains("bytes"), "against its field, the key that does not fit is named: {why}");
+    // A script property keeps its own, shorter limit.
+    assert!(!PropertyValue::Text(long).fits(PropertyType::Text), "a script property's text stays at most {MAX_PROPERTY_TEXT} bytes");
+
+    // A value that is none says what values are.
+    let plain = serde_json::from_value::<PropertyValue>(json!({"start": "Hello"})).unwrap_err().to_string();
+    assert!(plain.contains("{\"map\""), "a plain object as a kept value says how a map is written: {plain}");
+}
+
 #[test]
 fn enums_read_back_as_written_and_refuse_names_that_cannot_be_chosen() {
     use crate::enums::{EnumList, MAX_FLAGS, MAX_VALUES};

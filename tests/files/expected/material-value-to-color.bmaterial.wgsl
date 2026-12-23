@@ -37,4 +37,6 @@ fn bl_surface_normal(s: SurfaceIn) -> vec3<f32> {
 }
 const USES_LIGHTS: bool = true;
 const CUSTOM_LIGHTING: bool = true;
+const READS_AMBIENT: bool = false;
+const MODEL_UV: bool = false;
 const OUTLINE: vec4<f32> = vec4<f32>(vec3<f32>(0.0f, 0.0f, 0.0f), 0.0f);

@@ -235,7 +235,12 @@ imports name a data file by its path from the project folder (`data/goblin.bdata
 `/`) and a field by its name. Every data file of the project is read when play starts, as it was
 saved; a field the file does not set, or sets to a value that no longer fits it, reads as the
 shape's default. Play never writes data files, and a file changed while playing is read at the next
-start. A file the project lacks, or a field its shape lacks, reads as nothing (`0`, `-1`). Rust:
+start. A file the project lacks, or a field its shape lacks, reads as nothing (`0`, `-1`). A text of
+a data file (a text field, or a text item of a list or map, and a field's default) holds up to
+65536 bytes (64 KiB), longer than a script property's 1024, so a file can keep a dialogue's lines;
+a map's keys and objects' names keep 1024 bytes, and a whole file at most 4 MiB (data file version
+2 and shape version 5; older files still read). The `data_*_text` imports give the whole text's
+length, so a script asks again with room for all of it. Rust:
 `data(path)` and `property_data(name)` give a `Data`, whose `number`, `whole`, `flag`, `vector`,
 `text`, `data`, `len`, `number_at`, `text_at`, `key_at`, `number_for` and `text_for` read fields.
 

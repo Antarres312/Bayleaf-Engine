@@ -220,3 +220,49 @@ fn scene_frame(session: &Session, camera: bayleaf_render::CameraView) -> bayleaf
     let options = bayleaf_render::FrameOptions { shadows: graphics.shadows(), effects, ..bayleaf_render::FrameOptions::DEFAULT };
     bayleaf_render::extract_with(&session.scene, camera, options, &mut assets)
 }
+
+/// Mends the baked light files the open scene's areas name that are not there, as a scene baked
+/// before a relative scene path was read from the project folder names them: from the scene's
+/// folder (`lab light.bbake` for `scenes/lab light.bbake`). The file is looked for there, then
+/// beside the scene under the name a bake gives it (`<scene> light.bbake`, when no other area
+/// names that); each area found is pointed at its file from the project folder. Returns what it
+/// mended, for the console and `scene.open`'s warnings; the scene is changed then, so its next
+/// save keeps the names. A file that is nowhere is left to the drawing's own warning.
+pub(crate) fn mend_names(session: &mut Session) -> Vec<bayleaf_core::message::Message> {
+    let Some(scene) = session.scene_path().map(Path::to_path_buf) else { return Vec::new() };
+    let folder = scene.parent().unwrap_or(Path::new("")).to_path_buf();
+    let stem = scene.file_stem().map_or_else(|| "Scene".to_owned(), |s| s.to_string_lossy().into_owned());
+    let base = session.script_dir();
+    let there = |session: &Session, path: &Path| session.allowed(path, Access::Read).is_ok_and(|path| path.is_file());
+    let relative = |full: &Path| full.strip_prefix(&base).unwrap_or(full).to_string_lossy().replace('\\', "/");
+    let areas: Vec<(StableId, BakedLightArea)> =
+        session.scene.world_matrices().into_iter().filter_map(|(id, _)| session.scene.get::<BakedLightArea>(id).map(|area| (id, area.clone()))).collect();
+    let mut mended = Vec::new();
+    for (id, area) in &areas {
+        if area.baked.is_empty() || there(session, &base.join(bayleaf_core::files::tidy_named(&area.baked))) {
+            continue;
+        }
+        let from_scene = folder.join(bayleaf_core::files::tidy_named(&area.baked));
+        let by_bake = folder.join(format!("{stem} light.{}", bayleaf_scene::baked::EXTENSION));
+        let named_elsewhere = |name: &str| areas.iter().any(|(other, a)| other != id && a.baked == name);
+        let found = if there(session, &from_scene) {
+            Some(relative(&from_scene))
+        } else if there(session, &by_bake) && !named_elsewhere(&relative(&by_bake)) {
+            Some(relative(&by_bake))
+        } else {
+            None
+        };
+        let Some(found) = found.filter(|found| *found != area.baked) else { continue };
+        let Ok(value) = serde_json::to_value(BakedLightArea { baked: found.clone(), ..area.clone() }) else { continue };
+        if session.scene.set_component(*id, "bakedLightArea", value).is_ok() {
+            let name = session.scene.name(*id).unwrap_or("Object").to_owned();
+            mended.push(crate::msg!(
+                "{name}: its baked light {named} is not in the project folder; {found} is read in its place. Save the scene to keep the new name.",
+                name = name,
+                named = area.baked,
+                found = found,
+            ));
+        }
+    }
+    mended
+}

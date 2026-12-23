@@ -962,6 +962,12 @@ impl Session {
             self.log(level, message.clone());
             problems.push(message);
         }
+        // An older bake named from the scene's folder is pointed at its file; the scene is then changed.
+        for message in bake_cmds::mend_names(self) {
+            self.dirty = true;
+            problems.push(message.to_string());
+            self.say(Level::Info, message);
+        }
         self.forget(|s| matches!(s, Snapshot::Scene(_)));
         if !self.dirty {
             self.mark_saved(Doc::Scene);

@@ -283,6 +283,11 @@ impl WorldInterfaces {
         if interactive && pointer.ndc.is_some() && pointer.buttons.iter().any(|(_, pressed)| *pressed) {
             self.keyboard = nearest.map(|(_, id, _)| id);
         }
+        // A script or a command moving an interface's focus moves the keyboard and the gamepad
+        // with it: to the world panel it moved it in, or back to the screen.
+        if interactive && let Some(moved) = focus_moved(session, cache) {
+            self.keyboard = moved;
+        }
         if self.keyboard.is_some_and(|id| !self.panels.contains_key(&id) && !placed.iter().any(|(p, ..)| *p == id)) {
             self.keyboard = None;
         }
@@ -315,6 +320,7 @@ impl WorldInterfaces {
             let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
             let mut blocks_here = false;
             cache.taking = Some(Vec::new());
+            cache.panel = Some(id);
             let output = panel.ctx.run_ui(input, |ui| {
                 let one = vec![(id, component.clone())];
                 // Only the panel that has the keyboard follows the gamepad.
@@ -328,6 +334,7 @@ impl WorldInterfaces {
                 });
             });
             panel.taking = cache.taking.take().unwrap_or_default();
+            cache.panel = None;
             blocked |= blocks_here && over.is_some();
             if let Some(update) = &output.platform_output.accesskit_update {
                 self.accessible.extend(world_nodes(update, id, points, model, camera, rect));
@@ -343,6 +350,17 @@ impl WorldInterfaces {
 /// How many points wide and high a panel's picture is.
 pub(crate) fn panel_points(component: &Interface) -> [u32; 2] {
     component.size.map(|s| (s * component.points_per_unit).clamp(16.0, MAX_PANEL_POINTS).round() as u32)
+}
+
+/// Where a script or a command last moved an interface's focus, when one did since it was
+/// followed: `Some(Some(id))` in the world panel of object `id`, `Some(None)` on the screen.
+fn focus_moved(session: &Session, cache: &GameInterfaces) -> Option<Option<StableId>> {
+    let scene = session.scene();
+    scene.active_world_matrices().into_iter().find_map(|(id, _)| {
+        let component = scene.get::<Interface>(id).filter(|c| !c.layout.is_empty())?;
+        session.interface_state(id).filter(|s| s.visible.unwrap_or(component.visible) && cache.focus_moved(id, s))?;
+        Some((component.space == "world").then_some(id))
+    })
 }
 
 /// The interfaces standing in the world that show now, with their objects' matrices.

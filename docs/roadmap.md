@@ -1301,7 +1301,14 @@ Asked for or left open while building the Escape Room game; not started.
 - **Object Reflections leftovers:** where the object's middle cannot see, the fill is a guess (a
   faint wedge and a 1-px line where it meets the floor's reflection); some reflected edges wobble
   by 1-2 px with 4x MSAA; the Inspector's note does not mention that a chosen object keeps its
-  pictures until another shows 1.25 times larger.
+  pictures until another shows 1.25 times larger. (Done on `fix/render-gaps`: the Inspector's note,
+  and the fill guessed where the ray meets the surface taken as flat, so the lighter wedge beside a
+  cube's reflection is gone. Left open: just below a cube's top, where three points beside the
+  outline are not one surface, the fill keeps the old guess; a ray that goes behind a cube's top
+  with the sky past it shows the sky's reflection where the floor behind would be; the 1-px line
+  is the floor at the cube's foot as the pictures show it, tinted by the floor's own reflection of
+  the cube; and reflected edges still step in and out by a pixel where a ray meets a shape at its
+  outline or passes it, a yes-or-no per pixel, which the pictures' MSAA shares do not cause.)
 - **Hierarchy row controls in fixed columns.** The Active checkbox sits in a column pinned to
   the left edge of the Hierarchy for every object, not after the indent and the fold arrow, so
   the boxes line up, as the Hidden in Scene View eye already does. Above the list, a menu chooses which of these columns show, since more will come; the
@@ -1313,11 +1320,20 @@ Asked for or left open while building the Escape Room game; not started.
   `material.variant.set` is an undo step that puts the file back, a drag one step; the Inspector
   still edits only values.)
 - **`scene.component.get`**: no command reads one component; agents use `scene.object.inspect`.
-- **Images in materials** ignore a model's glTF texture transform and second UV set.
+  (Done on `fix/engine-gaps`.)
+- **Images in materials** ignore a model's glTF texture transform and second UV set. (Done on
+  `fix/render-gaps`: model maps, and Material Graph from Model, read both; the Texture
+  Coordinates node has a Set. The graph's Normal Map node still takes its tangent frame from the
+  first set.)
 - **Game interfaces:** focus sync for interfaces standing in the world is untested; `aspectRatio`
-  cannot take the image's own proportions.
+  cannot take the image's own proportions. (Done on `fix/engine-gaps`: tested, a script's or a
+  command's focus gives the panel the gamepad; `aspectRatio: image`; and text limited by `maxWidth`
+  is as tall as its lines.)
 - **Active switch:** Cutscene Players and Keyframe Animations of objects off when play starts do
-  not start when switched on later.
+  not start when switched on later. (Done on `fix/engine-gaps`.)
+- **Data files:** text was limited to 1024 bytes with an error that did not say so, and a map's
+  default had to be `{"map": {}}`. (Done on `fix/engine-gaps`: 64 KiB, errors that name the value
+  and the reason, plain arrays and objects taken.)
 - **Files changed on disk:** terrain height maps and plugin files saved with the scene, and
   intermediate nested prefabs, are not checked. (Done on `fix/editor-gaps`: `edit.changedOnDisk`
   lists them as `terrain`, `pluginFile` and `prefab` with a `depth`; scene and prefab saves refuse
@@ -1334,7 +1350,8 @@ Asked for or left open while building the Escape Room game; not started.
   `physics.raycast` outside play builds a physics world for each call.)
 - **Baked light:** a scene naming its bake file from the wrong folder (baked before the
   relative-path fix) is not found; it needs a rebake or a rename. Ambient Light is not darkened by
-  screen-space ambient occlusion.
+  screen-space ambient occlusion. (Done on `fix/render-gaps`: such a name is mended when the scene
+  opens and saved with it; Ambient Light follows ambient occlusion.)
 
 ## Later
 

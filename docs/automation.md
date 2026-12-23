@@ -70,7 +70,10 @@ are marked read-only. A failed command returns a tool result with `isError: true
 `scene.component.set` (`{id, component, value, add?}`) sets a component the object has; with
 `add: true` it adds one the object lacks first, set to `value`, in the same undo step (a value that
 does not fit adds nothing). Without `add` a missing component is an error, so a set aimed at the
-wrong object does not quietly give it a component.
+wrong object does not quietly give it a component. `scene.component.get` (`{id, component}`) reads
+one component back as `{value}`, its fields as `scene.component.set` takes them, so an agent need not
+read the whole object with `scene.object.inspect`; it fails, saying which, for an object the scene
+lacks, a component type there is none of, or a component the object does not have.
 
 A scene's path given with no project open (`--scene`, or `scene.open` before any project) may be
 relative to the folder the program runs in, as `bayleaf-cli batch steps.json --scene
@@ -565,8 +568,11 @@ reach or more), and the sky's reflection where they show something near (2 times
 a blend) or, on a smooth surface, the sky (a rough one shows the pictures' blurred sky), since
 it passes that by. What the middle cannot see (behind another shape's
 outline, as seen from it) the ray cannot meet: a ray that went behind an outline with a surface
-past it (the floor behind a cube) and met nothing shows that surface just past the outline, the
-nearest guess, so where a cube stands on the floor its reflection meets the floor's in one edge.
+past it (the floor behind a cube) and met nothing shows a guess of that surface: taken as flat
+through what the pictures show just in front of the outline and at two points beside it, met by
+the ray, its colour carried on from those three as it changes across them (where they are not one
+surface, the colour just in front of the outline). So where a cube stands on the floor its
+reflection meets the floor's in one edge, and the floor behind it keeps close to the floor beside.
 So a cube beside a mirror cube shows in it at its true place and size, and the floor meets the
 mirror where it does.
 Shiny means a lit, solid 3D shape (not a sprite, text, an unlit or see-through shape, nor a Flat
@@ -730,7 +736,13 @@ and version 2 since `menu` and `description`; older versions still read. `data.g
 field of its shape as it reads (`fields: [{name, type, value, set}]`) and what does not read as
 written (`problems`); `data.set` (`{path, data}`) writes a whole data file and `data.field.set`
 (`{path, name, value}`) one field, refusing a name the shape lacks or a value that does not fit it
-(`value: null` returns the field to its default). All of them stay inside the read and write roots,
+(`value: null` returns the field to its default). Values are written as `data.get` shows them; a
+list or map may also be a plain array or object (`{}` for an empty map), in a shape's defaults
+(`data.shape.set`) and in the values of a field the shape has. A text holds up to 65536 bytes (a
+map's keys 1024). A value that is refused says which, and why: the field and its type, the item or
+key, and a text's length against the limit (`value nodes (map:text:text): the value under "start":
+the text is 70000 bytes; the limit is 65536`). Data files are version 2 and shapes version 5 since
+the longer text; older versions still read. All of them stay inside the read and write roots,
 and none records an undo step. Play reads every data file when it starts and never writes them.
 
 Enums (`.benum`) are named lists of choices a whole project shares, such as a difficulty's Easy,
