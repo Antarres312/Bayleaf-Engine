@@ -371,6 +371,8 @@ const SKY_DISTANCE: f32 = 60000.0;
 // they are seen, then halvings of the step where it went behind what the pictures show.
 const OBJECT_STEPS: u32 = 20u;
 const OBJECT_HALVINGS: u32 = 7u;
+// How many pixels wide the outline of what a ray met fades.
+const OBJECT_OUTLINE_FADE: f32 = 2.0;
 
 // What an object's pictures show in one direction: the colour, and how far from their middle it
 // lies.
@@ -542,6 +544,20 @@ fn bl_object_hidden(layer: i32, start: vec3<f32>, dir: vec3<f32>, at: vec3<f32>,
     return max(seen.color + (s1.color - seen.color) * u + (s2.color - seen.color) * v, vec3<f32>(0.0));
 }
 
+// How a reflected ray changes from a pixel to the next, across and down the screen: its start and
+// its direction. Taken before any branch, as browsers refuse to ask for it inside one; all 0 where
+// that is not known, and then outlines do not fade.
+struct RaySpread {
+    start_dx: vec3<f32>,
+    start_dy: vec3<f32>,
+    dir_dx: vec3<f32>,
+    dir_dy: vec3<f32>,
+};
+
+fn bl_ray_spread(pos: vec3<f32>, dir: vec3<f32>) -> RaySpread {
+    return RaySpread(dpdx(pos), dpdy(pos), dpdx(dir), dpdy(dir));
+}
+
 // What an object's own pictures show a point `pos` of its surface looking along `dir` (unit
 // length), as rough as `roughness`, for an item whose look's x (`look`) carries its place plus 1
 // among the frame's Object Reflections above bit 10; w 0 for an item that has none, else 1 plus how
@@ -555,7 +571,7 @@ fn bl_object_hidden(layer: i32, start: vec3<f32>, dir: vec3<f32>, at: vec3<f32>,
 // surface (the floor behind a cube) where the ray would meet it (bl_object_hidden). One that meets nothing
 // otherwise reads the pictures along its own direction where they show something far off, and
 // shows `beyond` (the sky's reflection) where they show something near or the sky.
-fn bl_object_reflected(look: u32, pos: vec3<f32>, dir: vec3<f32>, roughness: f32, beyond: vec3<f32>) -> vec4<f32> {
+fn bl_object_reflected(look: u32, pos: vec3<f32>, dir: vec3<f32>, roughness: f32, beyond: vec3<f32>, spread: RaySpread) -> vec4<f32> {
     let slot = (look >> 10u) & 15u;
     if (slot == 0u || slot > min(u32(globals.object_reflections.x), MAX_OBJECT_REFLECTIONS)) {
         return vec4<f32>(0.0);
@@ -564,6 +580,75 @@ fn bl_object_reflected(look: u32, pos: vec3<f32>, dir: vec3<f32>, roughness: f32
     let layer = i32(at.w);
     let reach = max(globals.object_reflection_reach[slot - 1u].x, 0.01);
     let start = pos - at.xyz;
+    let shown = bl_object_trace(layer, start, dir, reach, roughness, beyond);
+    // A pixel's ray meets a shape or passes its outline, a yes or no; so where it met one within
+    // OBJECT_OUTLINE_FADE pixels of its outline, the shape fades into what the pictures show just
+    // past it (near enough to what the next pixel's ray meets there, for so thin a line).
+    let off = bl_object_outline(layer, start, dir, shown.w - 1.0, spread);
+    if (off.z >= 1.0) {
+        return shown;
+    }
+    let ray = shown.w - 1.0;
+    let past = start + dir * ray + (spread.start_dx + spread.dir_dx * ray) * off.x + (spread.start_dy + spread.dir_dy * ray) * off.y;
+    let seen = bl_object_seen(layer, past / max(length(past), 1e-6));
+    let behind = select(seen.color, beyond, seen.far >= SKY_DISTANCE * 0.5);
+    return vec4<f32>(mix(behind, shown.rgb, off.z), shown.w);
+}
+
+// Whether the outline of what a ray met `met` along it lies within OBJECT_OUTLINE_FADE pixels, as
+// the pictures show it: xy the step in pixels (across or down) past it, z how far off it is, as a
+// share of that step (1 when it is further, or the ray met nothing).
+fn bl_object_outline(layer: i32, start: vec3<f32>, dir: vec3<f32>, met: f32, spread: RaySpread) -> vec3<f32> {
+    var nearest = vec3<f32>(0.0, 0.0, 1.0);
+    if (met <= 0.0 || met >= SKY_DISTANCE) {
+        return nearest;
+    }
+    let p = start + dir * met;
+    let px = spread.start_dx + spread.dir_dx * met;
+    let py = spread.start_dy + spread.dir_dy * met;
+    let size = i32(textureDimensions(reflection_maps, 0).x);
+    let apart = bl_object_apart(f32(size));
+    let at = bl_octahedral(p / max(length(p), 1e-6)) * f32(size);
+    for (var k = 0u; k < 4u; k = k + 1u) {
+        let sign = 1.0 - 2.0 * f32(k & 1u);
+        let step = select(vec2<f32>(0.0, sign), vec2<f32>(sign, 0.0), k < 2u);
+        let toward = (px * step.x + py * step.y) * OBJECT_OUTLINE_FADE;
+        // Most points are nowhere near an outline: one texel, a little further out, tells.
+        let q = p + toward;
+        let far = max(length(q), 1e-6);
+        let out = bl_octahedral(q / far) * f32(size);
+        let texel = bl_object_texel(layer, vec2<i32>(floor(out + 0.75 * (out - at) / max(length(out - at), 1e-4))), size);
+        if (bl_object_unpack_far(texel.a).x <= far * apart || !bl_object_past(layer, q, apart)) {
+            continue;
+        }
+        var lo = 0.0;
+        var hi = 1.0;
+        for (var h = 0u; h < 4u; h = h + 1u) {
+            let mid = (lo + hi) * 0.5;
+            if (bl_object_past(layer, p + toward * mid, apart)) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let off = (lo + hi) * 0.5;
+        if (off < nearest.z) {
+            nearest = vec3<f32>(step * OBJECT_OUTLINE_FADE, off);
+        }
+    }
+    return nearest;
+}
+
+// Whether the pictures show something much further off than the point `p` (from their middle) in
+// its direction: it lies past the outline of the surface beside it.
+fn bl_object_past(layer: i32, p: vec3<f32>, apart: f32) -> bool {
+    let far = length(p);
+    return bl_object_seen(layer, p / max(far, 1e-6)).far > far * apart;
+}
+
+// What `bl_object_reflected` shows along one ray from `start` (measured from the pictures' middle),
+// of the pictures in `layer` of an object of size `reach`.
+fn bl_object_trace(layer: i32, start: vec3<f32>, dir: vec3<f32>, reach: f32, roughness: f32, beyond: vec3<f32>) -> vec4<f32> {
     var seen_dir = dir;
     var met = SKY_DISTANCE;
     var before = bl_object_gap(layer, start, dir, reach, 0.0);
