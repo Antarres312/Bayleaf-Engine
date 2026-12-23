@@ -327,7 +327,7 @@ struct Standard {
     met: f32,
 };
 
-fn bl_standard(world_pos: vec3<f32>, n: vec3<f32>, geometric: vec3<f32>, v: vec3<f32>, base: vec3<f32>, metallic: f32, roughness: f32, occlusion_in: f32, sides: u32, uv2: vec2<f32>, look: u32, cluster: u32, lights: u32, unlit_view: bool, lighting_only: bool, spread: RaySpread) -> Standard {
+fn bl_standard(world_pos: vec3<f32>, n: vec3<f32>, geometric: vec3<f32>, v: vec3<f32>, base: vec3<f32>, metallic: f32, roughness: f32, occlusion_in: f32, sides: u32, uv2: vec2<f32>, look: u32, cluster: u32, lights: u32, unlit_view: bool, lighting_only: bool) -> Standard {
     let f0 = mix(vec3<f32>(0.04), base, metallic);
     let n_dot_v = max(dot(n, v), 1e-4);
     let r = roughness + 1.0;
@@ -359,7 +359,7 @@ fn bl_standard(world_pos: vec3<f32>, n: vec3<f32>, geometric: vec3<f32>, v: vec3
     // A shiny object with pictures of its own (Object Reflections): what they show along the ray,
     // at its true place. Else inside a Reflection Volume, what it drew around it: the shapes
     // nearby, not only the sky.
-    let own = bl_object_reflected(look, world_pos, mirror, roughness, env, spread);
+    let own = bl_object_reflected(look, world_pos, mirror, roughness, env);
     var met = SKY_DISTANCE;
     if (own.w > 0.0) {
         env = own.rgb;
@@ -429,9 +429,7 @@ fn bl_lit_surface(s: SurfaceIn, base: vec3<f32>, metallic: f32, roughness: f32, 
     let count = min(u32(globals.ambient.w), MAX_LIGHTS);
     let lights = select(count + bl_cluster_count(cluster), 0u, unlit_view);
     let n = normalize(s.normal);
-    // A material may ask for this anywhere, also inside a branch: outlines in reflections stay hard.
-    let none = vec3<f32>(0.0);
-    let lit = bl_standard(s.position, n, n, s.view, max(base, vec3<f32>(0.0)), clamp(metallic, 0.0, 1.0), clamp(roughness, 0.045, 1.0), occlusion, u32(s.look.w + 0.5), s.uv2, u32(s.look.x), cluster, lights, unlit_view, false, RaySpread(none, none, none, none));
+    let lit = bl_standard(s.position, n, n, s.view, max(base, vec3<f32>(0.0)), clamp(metallic, 0.0, 1.0), clamp(roughness, 0.045, 1.0), occlusion, u32(s.look.w + 0.5), s.uv2, u32(s.look.x), cluster, lights, unlit_view, false);
     return LitSurface(lit.color, lit.diffuse, lit.specular, lit.light);
 }
 
@@ -571,8 +569,6 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
         dark.ambient = vec3<f32>(0.0);
         without_ambient = max(surface(dark).emissive, vec3<f32>(0.0));
     }
-    // How the ray this pixel mirrors changes to the next pixels', for the edges of what it shows.
-    let spread = bl_ray_spread(in.world_pos, reflect(-v, normalize(s.normal)));
     // A one-sided model's back faces are left out (after the surface, whose images need every
     // pixel of a quad).
     if ((sides & 1u) != 0u && !facing) {
@@ -644,7 +640,7 @@ fn shade(in: VertexOut, front: bool, lit: bool) -> Shaded {
     let metallic = select(clamp(s.metallic, 0.0, 1.0), 0.0, lighting_only);
     let roughness = clamp(s.roughness, 0.045, 1.0);
     let lights = select(count + extra, 0u, unlit_view || !lit);
-    let lit_by = bl_standard(in.world_pos, n, geometric, v, base, metallic, roughness, s.occlusion, sides, in.uv2, u32(in.look.x), cluster, lights, unlit_view, lighting_only, spread);
+    let lit_by = bl_standard(in.world_pos, n, geometric, v, base, metallic, roughness, s.occlusion, sides, in.uv2, u32(in.look.x), cluster, lights, unlit_view, lighting_only);
     var color = lit_by.color;
     let darkened = lit_by.darkened;
     let weight = lit_by.weight;

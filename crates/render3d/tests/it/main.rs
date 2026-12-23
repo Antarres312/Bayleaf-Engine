@@ -4489,28 +4489,6 @@ fn a_close_up_of_a_reflected_edge_runs_straight() {
     assert!(rms < 0.6, "the edge strays {rms} pixels on average from a straight line: {edge:?}");
 }
 
-/// The red cube's upright edge in the mirror cube fades over a couple of pixels where the rays stop
-/// meeting it, so from row to row its place moves little: a yes or no for each pixel's ray made it
-/// step in and out by a pixel.
-#[test]
-fn a_reflected_edge_fades_instead_of_stepping_from_row_to_row() {
-    let Some(gpu) = gpu() else { return };
-    let image = gpu.render(&mirror_among_cubes(Vec3::new(0.2, 1.05, 4.5), Vec3::new(0.2, 1.3, 0.0)), 1280, 720).unwrap();
-    keep_picture(&image, "mirror_among_cubes_edge");
-    // Where the edge crosses each row, in parts of a pixel: how much of the row across it is red.
-    let columns = 694..716u32;
-    let places: Vec<f32> = (346..520u32)
-        .map(|y| {
-            let redness = |x: u32| image.pixel(x, y).map_or(0.0, |p| f32::from(p[0]) - f32::from(p[1]));
-            let (beside, cube) = (redness(columns.start), redness(columns.end - 1));
-            assert!(cube > beside + 60.0, "row {y} crosses the edge: {beside} {cube}");
-            columns.clone().map(|x| ((redness(x) - beside) / (cube - beside)).clamp(0.0, 1.0)).sum()
-        })
-        .collect();
-    let steps = places.windows(2).filter(|w| (w[1] - w[0]).abs() > 0.5).count();
-    assert!(steps <= 5, "the edge steps by more than half a pixel between {steps} pairs of rows of {}", places.len());
-}
-
 /// Seen close, the floor that the mirror cube's middle cannot see behind the red cube (where the
 /// rays pass behind it) is guessed: it keeps close to the floor that shows there with the red cube
 /// taken away, rather than a lighter wedge beside the cube's reflection.

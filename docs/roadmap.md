@@ -1308,7 +1308,18 @@ Asked for or left open while building the Escape Room game; not started.
   with the sky past it shows the sky's reflection where the floor behind would be; the 1-px line
   is the floor at the cube's foot as the pictures show it, tinted by the floor's own reflection of
   the cube; and reflected edges still step in and out by a pixel where a ray meets a shape at its
-  outline or passes it, a yes-or-no per pixel, which the pictures' MSAA shares do not cause.)
+  outline or passes it, a yes-or-no per pixel, which the pictures' MSAA shares do not cause. Tried on
+  `fix/leftover-gaps` (a6bdbaf2, taken out again by the commit after it): where a ray meets a shape
+  within two pixels of its outline, four looks at the pictures beside the point it met find how far
+  off the outline is, and the shape fades into what they show past it. The stepping is all but gone
+  on edges seen straight on (steps of over half a pixel from row to row: 22 before, 1 after) and
+  softer on slanted ones, whose outline waves by the pictures' texels. But every mirroring pixel
+  pays for the four looks: 0.9 ms of 10.4 and 2.7 ms of 16.3 a frame at 1920 by 1080 where mirrors
+  fill the view, measured on one laptop. A second whole ray in place of the pictures' colour past
+  the outline cost more and looked no better. To take it up again, find first which pixels are near
+  an outline without looking (kept in the pictures when they are drawn). For the fill below a cube's
+  top, taking the third point on the other side when the first is another surface changed nothing
+  that shows in three views.)
 - **Hierarchy row controls in fixed columns.** The Active checkbox sits in a column pinned to
   the left edge of the Hierarchy for every object, not after the indent and the fold arrow, so
   the boxes line up, as the Hidden in Scene View eye already does. Above the list, a menu chooses which of these columns show, since more will come; the
