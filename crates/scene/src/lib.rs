@@ -726,6 +726,7 @@ impl Scene {
             return Err(SceneError::DuplicateComponent { object: id, component: component.to_owned() });
         }
         self.touch(id);
+        self.structure += 1;
         self.changed(id);
         kind.add_default(&mut self.world, entity).map_err(SceneError::Internal)
     }

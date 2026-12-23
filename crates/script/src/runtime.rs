@@ -322,13 +322,6 @@ impl ScriptHost {
         each!(&self.0, host => host.objects_read())
     }
 
-    /// Makes what scripts see anew for every call instead of bringing it up to date; for checking
-    /// that both show the same.
-    #[doc(hidden)]
-    pub fn set_fresh_views(&mut self, on: bool) {
-        each!(&mut self.0, host => host.set_fresh_views(on))
-    }
-
     pub fn take_requests(&mut self) -> Vec<Request> {
         each!(&mut self.0, host => host.take_requests())
     }

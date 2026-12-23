@@ -2851,7 +2851,9 @@ impl ShapeSpec {
         use bayleaf_scene::components::ColliderShape;
         let unscaled = || {
             let (scale, rotation, translation) = world.to_scale_rotation_translation();
-            (DMat4::from_rotation_translation(rotation, translation), scale.abs())
+            // Under a parent scaled unevenly the matrix skews, and the rotation read from it is only
+            // close to a turn: made one, so distances and a ball's size stay the world's.
+            (DMat4::from_rotation_translation(rotation.normalize(), translation), scale.abs())
         };
         match *self {
             ShapeSpec::Character(height, r) => (unscaled().0, RayShape::Capsule((height * 0.5 - r).max(0.0), r)),

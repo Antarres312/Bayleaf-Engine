@@ -496,6 +496,9 @@ fn changes_since_a_mark_name_the_objects_and_say_when_they_cannot() {
     scene.add_component(b, "pointLight").unwrap();
     scene.set_component(b, "pointLight", json!({"color": [1, 1, 1], "intensity": 2, "range": 4})).unwrap();
     assert_eq!(scene.changed_since(mark), Some(&[child, b, b][..]), "each change, in order");
+    let structure = scene.structure();
+    scene.add_component(a, "pointLight").unwrap();
+    assert_ne!(scene.structure(), structure, "a component added");
     assert_eq!(scene.order(), order, "the same objects in the same places");
     let c = scene.create_object(Some(b), "C").unwrap();
     assert!(scene.changed_since(mark).is_some_and(|changed| changed.ends_with(&[c])) && scene.order() != order, "a new object");

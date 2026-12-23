@@ -455,7 +455,6 @@ fn probed(fresh: bool) -> Vec<[f32; 9]> {
     let boxes: Vec<StableId> = (0..30).map(|i| box_at(&mut scene, None, &format!("Box {i}"), 2.0 * f64::from(i) + 2.0)).collect();
     let script = ScriptRef { module: "probe.wasm".into(), properties: BTreeMap::new() };
     let mut host = super::test_host();
-    host.set_fresh_views(fresh);
     host.load_bytes(probe, 0, Path::new("probe.wasm"), None, &wat::parse_str(PROBE).unwrap(), &script, &mut scene, 0.0, &Arc::new(Input::default())).unwrap();
     let input = Arc::new(Input::default());
     let mut seen = Vec::new();
@@ -495,6 +494,9 @@ fn probed(fresh: bool) -> Vec<[f32; 9]> {
             _ => {}
         }
         scene.set(boxes[2], Transform { position: [6.0 + 0.25 * k, 0.0, 0.0], ..Transform::default() }).unwrap();
+        if fresh {
+            host.forget_view();
+        }
         host.update(&mut scene, 0.1, k * 0.1, &input);
         seen.push(probe_answers(&scene, probe));
     }
@@ -513,6 +515,177 @@ fn what_scripts_see_follows_fields_objects_and_hierarchy_changes_as_a_new_view_w
     let (with_spark, without) = (followed[6], followed[7]);
     assert!(with_spark[1] < without[1], "the ray meets the spark that came, and not after it went: {with_spark:?} {without:?}");
     assert!(followed.iter().any(|s| s[2] == 0.0) && followed.iter().any(|s| s[2] > 0.0), "Box 7 is found by its name only while it has it");
+}
+
+/// Numbers that look random and come out the same each run.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, below: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) as usize) % below.max(1)
+    }
+
+    fn pick(&mut self, scene: &Scene) -> Option<StableId> {
+        let ids = scene.ids_in_order();
+        (!ids.is_empty()).then(|| ids[self.roll(ids.len())])
+    }
+}
+
+/// One change of a kind a game or an editor makes to a scene, chosen by the dice.
+fn change(scene: &mut Scene, dice: &mut Dice) {
+    use bayleaf_scene::components::{Active, Layer, Name, Prefab, Tags};
+    let Some(id) = dice.pick(scene) else {
+        box_at(scene, None, "Fresh", 0.0);
+        return;
+    };
+    let other = dice.pick(scene).filter(|_| dice.roll(3) > 0);
+    let at = |dice: &mut Dice| Transform {
+        position: [dice.roll(20) as f64, dice.roll(3) as f64, dice.roll(3) as f64],
+        rotation: [0.0, dice.roll(4) as f32 * 30.0, 0.0],
+        scale: [1.0 + dice.roll(2) as f32, 1.0, 1.0],
+    };
+    let flip = |scene: &mut Scene, component: &str| {
+        if scene.has_component(id, component) {
+            scene.remove_component(id, component).unwrap();
+        } else {
+            scene.add_component(id, component).unwrap();
+        }
+    };
+    match dice.roll(22) {
+        0 => drop(box_at(scene, other, &format!("Box {}", dice.roll(9)), dice.roll(20) as f64)),
+        1 => drop(scene.delete_object(id).unwrap()),
+        2 => drop(scene.reparent(id, other, Some(dice.roll(3)))),
+        3 => drop(scene.reparent_keeping_world(id, other, None)),
+        4 | 5 => scene.set(id, at(dice)).unwrap(),
+        6 => assert!(scene.set_transform(scene.key(id).unwrap(), at(dice))),
+        7 => scene.set(id, Name(format!("Box {}", dice.roll(9)))).unwrap(),
+        8 | 9 => drop(scene.set_active(id, !scene.is_active_self(id)).unwrap()),
+        10 => scene.set(id, Active(dice.roll(2) == 0)).unwrap(),
+        11 => flip(scene, "collider"),
+        12 => flip(scene, "pointLight"),
+        13 => flip(scene, "playerControl"),
+        14 => scene.set(id, Tags(vec![format!("tag {}", dice.roll(4))])).unwrap(),
+        15 => scene.set(id, Layer(dice.roll(3) as u8)).unwrap(),
+        // A prefab's copy placed, or one of a pack or a scene loaded on top.
+        16 => {
+            let copied = scene.export(&[id]).unwrap();
+            let copies = scene.import(&copied, other, Some(dice.roll(3))).unwrap();
+            scene.set(copies[0], Prefab { source: "copy.bprefab".to_owned(), ..Prefab::default() }).unwrap();
+        }
+        // An object back with the id it had, as a save game puts it.
+        17 => {
+            let parent = scene.parent(id);
+            let copied = scene.export(&[id]).unwrap();
+            let ids: Vec<StableId> = copied.iter().map(|o| o.id).collect();
+            scene.delete_object(id).unwrap();
+            scene.import_as(&copied, parent, None, &ids).unwrap();
+        }
+        // Changed in place, as a plugin's systems do.
+        18 => {
+            let mut moved = Vec::new();
+            scene.world_mut().each_pair_mut::<StableId, Transform>(|_, id, place| {
+                place.position[0] += 1.0;
+                moved.push(*id);
+            });
+            scene.transforms_moved(moved);
+            if dice.roll(2) == 0 {
+                for (_, name) in scene.world_mut().query_mut::<Name>().take(3) {
+                    name.0.push('!');
+                }
+                scene.note_changed();
+            }
+        }
+        // Undone, and sometimes done again.
+        19 => {
+            if let Some(changes) = scene.take_changes() {
+                let redo = scene.undo_changes(&changes).unwrap();
+                if dice.roll(2) == 0 {
+                    scene.undo_changes(&redo).unwrap();
+                }
+            }
+            scene.record_changes();
+        }
+        // More changes than the scene keeps note of.
+        20 if dice.roll(6) == 0 => {
+            for i in 0..2 * scene.object_count() + 1100 {
+                scene.set(id, Name(format!("Box {}", i % 9))).unwrap();
+            }
+        }
+        // Another scene in its place, as play's stop and a scene load put one.
+        21 if dice.roll(3) == 0 => {
+            *scene = Scene::from_doc(&scene.to_doc()).unwrap();
+            scene.record_changes();
+        }
+        _ => {}
+    }
+}
+
+/// Fails unless what the host kept shows what a view made anew shows.
+fn assert_as_new(kept: &crate::WorldView, scene: &Scene, when: &str) {
+    let files = crate::ShapeFiles::default();
+    let new = crate::WorldView::of(scene, kept.has_fields().then(Default::default), &mut None, &files);
+    let (a, b) = (kept.layout().unwrap(), new.layout().unwrap());
+    assert_eq!((&a.ids, &a.parents, &a.children, &a.players, &a.on), (&b.ids, &b.parents, &b.children, &b.players, &b.on), "{when}: the objects");
+    assert_eq!((&a.index, &a.by_name, &a.shared_names), (&b.index, &b.by_name, &b.shared_names), "{when}: finding them");
+    assert_eq!((&kept.transforms, &kept.positions, &kept.fields), (&new.transforms, &new.positions, &new.fields), "{when}: transforms and fields");
+    assert_eq!(kept.spatial().worlds(), new.spatial().worlds(), "{when}: world matrices");
+    for (i, (x, y)) in a.objects.iter().zip(&b.objects).enumerate() {
+        assert_eq!(
+            (&x.key, &x.name, x.prefab_copy, &x.kinds, &x.script_names, x.layer, x.active, x.control),
+            (&y.key, &y.name, y.prefab_copy, &y.kinds, &y.script_names, y.layer, y.active, y.control),
+            "{when}: object {i}"
+        );
+        let shape = |o: &crate::Seen| o.shape.as_ref().map(|s| format!("{:?}", s.placed(new.spatial().worlds()[i])));
+        assert_eq!(shape(x), shape(y), "{when}: the shape of object {i}");
+    }
+    use bayleaf_core::math::{DMat4, DVec3};
+    let nobody = StableId::from_u128(0);
+    for i in 0..12 {
+        let from = DVec3::new(f64::from(i) * 2.0 - 2.0, 0.25, 0.25);
+        for (direction, radius) in [(DVec3::X, 0.0), (DVec3::Z, 0.3), (DVec3::NEG_Y, 0.0)] {
+            assert_eq!(
+                kept.hits(from, direction, radius, 100.0, nobody, u32::MAX),
+                new.hits(from, direction, radius, 100.0, nobody, u32::MAX),
+                "{when}: a ray"
+            );
+        }
+        let area = crate::Area { kind: crate::AreaKind::Ball(1.5), pose: DMat4::from_translation(from) };
+        assert_eq!(kept.overlap(&area, nobody, 0b101), new.overlap(&area, nobody, 0b101), "{when}: an area");
+    }
+}
+
+#[test]
+fn what_scripts_see_after_any_changes_is_what_a_new_view_shows() {
+    let input = Arc::new(Input::default());
+    for seed in 0..60 {
+        let mut dice = Dice(seed);
+        let mut scene = Scene::new();
+        let script = ScriptRef { module: "test.wasm".into(), properties: BTreeMap::new() };
+        // Two hosts that look at the scene at different times, one of them reading fields too.
+        let mut hosts = [super::test_host(), super::test_host()];
+        for i in 0..12 {
+            box_at(&mut scene, None, &format!("Box {i}"), 2.0 * f64::from(i));
+        }
+        let turning = scene.ids_in_order()[dice.roll(12)];
+        load(&mut hosts[0], &mut scene, turning, &script, &module(1, ROTATE)).unwrap();
+        load(&mut hosts[1], &mut scene, turning, &script, &wat::parse_str(PROBE).unwrap()).unwrap();
+        scene.record_changes();
+        for round in 0..40 {
+            for _ in 0..dice.roll(6) {
+                change(&mut scene, &mut dice);
+            }
+            for (which, host) in hosts.iter_mut().enumerate() {
+                if dice.roll(2) == 0 {
+                    continue;
+                }
+                if dice.roll(2) == 0 {
+                    host.update(&mut scene, 0.1, 0.0, &input);
+                }
+                assert_as_new(&host.world_view(&scene), &scene, &format!("seed {seed}, round {round}, host {which}"));
+            }
+        }
+    }
 }
 
 #[test]
@@ -1658,6 +1831,40 @@ fn updates_in_stages_give_what_updates_in_turn_give() {
     assert!(in_turn.iter().all(|t| t.position[0] > 9.0), "the second script of each object moved it");
     assert!(in_turn.iter().skip(1).all(|t| t.rotation[1] > 0.0), "and kept the turn the first one set");
     assert_eq!(run(true), in_turn, "the same, whether the updates run in turn or in stages");
+}
+
+#[test]
+fn rays_and_searches_in_stages_find_what_they_find_in_turn() {
+    // Many scripts ask at once, the first of them making the tree of colliders, as the scene changes.
+    let run = |staged: bool| {
+        let mut dice = Dice(11);
+        let mut scene = Scene::new();
+        let mut host = super::test_host();
+        host.set_parallel(staged);
+        let probes: Vec<StableId> = (0..64u128).map(|i| scene.create_object_as(StableId::from_u128(i + 1), None, &format!("Probe {i}")).unwrap()).collect();
+        for id in &probes {
+            let script = ScriptRef { module: "test.wasm".into(), properties: BTreeMap::new() };
+            load(&mut host, &mut scene, *id, &script, &wat::parse_str(PROBE).unwrap()).unwrap();
+        }
+        let boxes: Vec<StableId> = (0..40).map(|i| box_at(&mut scene, None, &format!("Box {i}"), 2.0 * f64::from(i))).collect();
+        let mut seen = Vec::new();
+        for _ in 0..12 {
+            for id in &boxes {
+                if dice.roll(8) > 0 {
+                    continue;
+                }
+                scene.set(*id, Transform { position: [dice.roll(60) as f64, dice.roll(2) as f64, 0.0], ..Transform::default() }).unwrap();
+                scene.set_active(*id, dice.roll(4) > 0).unwrap();
+            }
+            host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+            seen.extend(probes.iter().map(|id| probe_answers(&scene, *id)));
+        }
+        assert!(host.take_faults().is_empty());
+        seen
+    };
+    let in_turn = run(false);
+    assert!(in_turn.iter().any(|a| a[0] > 0.0) && in_turn.iter().any(|a| a[1] != in_turn[0][1]), "rays meet boxes, not always the same");
+    assert_eq!(run(true), in_turn);
 }
 
 /// A module that keeps `n` = 1 in the game's state, or reads `n` into its object's X; the reader

@@ -176,7 +176,9 @@ fn placed_box(layout: &Layout, worlds: &[DMat4], place: usize) -> Option<Option<
     }
     let spec = layout.objects.get(place)?.shape.as_ref()?;
     let (pose, shape) = spec.placed(*worlds.get(place)?);
-    if pose.determinant().abs() < 1e-12 {
+    // As `WorldView::collider` tells: also not a number, as of an object scaled to nothing.
+    let size = pose.determinant().abs();
+    if size.is_nan() || size < 1e-12 {
         return None;
     }
     Some(world_box(pose, &shape))
@@ -381,7 +383,9 @@ impl Spatial {
     /// The places whose colliders the part `0..=max` of the ray `o + t d`, or a ball of `radius`
     /// along it, may meet: every collider it meets is among them.
     pub(crate) fn along(&self, o: DVec3, d: DVec3, radius: f64, max: f64) -> Vec<usize> {
-        let pad = radius + 1e-6 * (1.0 + o.abs().max_element() + max * d.length());
+        // Room for rounding, which grows with how far out the ray starts and the shape is; the boxes
+        // have the shape's part in them. Not with `max`: games cast rays without an end.
+        let pad = radius + 1e-6 * (1.0 + o.abs().max_element());
         self.found(|bounds| bounds.grown(pad).meets_segment(o, d, max))
     }
 
@@ -426,9 +430,9 @@ fn world_at(layout: &Layout, worlds: &[DMat4], place: usize, values: &[f32; 9], 
 #[cfg(test)]
 mod tests {
     use bayleaf_core::StableId;
-    use bayleaf_core::math::DVec3;
+    use bayleaf_core::math::{DMat4, DQuat, DVec3};
     use bayleaf_scene::Scene;
-    use bayleaf_scene::components::{CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, Transform};
+    use bayleaf_scene::components::{CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, TileGrid, TileLayer, TileMap, Transform};
 
     use crate::{Area, AreaKind, RayShape, ShapeFiles, WorldView};
 
@@ -443,6 +447,14 @@ mod tests {
 
         fn between(&mut self, lo: f64, hi: f64) -> f64 {
             lo + (hi - lo) * self.next()
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            ((self.next() * n as f64) as usize).min(n - 1)
+        }
+
+        fn chance(&mut self, share: f64) -> bool {
+            self.next() < share
         }
     }
 
@@ -477,66 +489,196 @@ mod tests {
             .collect()
     }
 
-    /// A scene of colliders of every kind, turned, scaled and some under others.
-    fn scattered(dice: &mut Dice) -> Scene {
-        let mut scene = Scene::new();
-        let mut placed: Vec<StableId> = Vec::new();
-        for i in 0..300 {
-            let parent = (i % 5 == 4).then(|| placed[(dice.next() * placed.len() as f64) as usize]);
-            let id = scene.create_object(parent, &format!("Thing {i}")).unwrap();
-            let spread = if parent.is_some() { 3.0 } else { 40.0 };
-            let place = Transform {
-                position: [dice.between(-spread, spread), dice.between(-5.0, 5.0), dice.between(-spread, spread)],
-                rotation: [dice.between(-90.0, 90.0) as f32, dice.between(-180.0, 180.0) as f32, dice.between(-90.0, 90.0) as f32],
-                scale: [dice.between(0.5, 2.0) as f32, dice.between(0.5, 2.0) as f32, dice.between(0.5, 2.0) as f32],
-            };
-            scene.set(id, place).unwrap();
-            let size = [dice.between(0.2, 3.0) as f32, dice.between(0.2, 3.0) as f32, dice.between(0.2, 3.0) as f32];
-            match i % 7 {
-                0 | 1 => scene.set(id, Collider { shape: ColliderShape::Box, size, ..Collider::default() }).unwrap(),
-                2 => scene.set(id, Collider { shape: ColliderShape::Sphere, size, ..Collider::default() }).unwrap(),
-                3 => scene.set(id, Collider { shape: ColliderShape::Capsule, size, offset: [0.5, 0.0, 0.0], ..Collider::default() }).unwrap(),
-                4 => scene.set(id, CharacterBody::default()).unwrap(),
-                5 => scene.set(id, Collider2d { shape: ColliderShape2d::Circle, size: [size[0], size[1]], ..Collider2d::default() }).unwrap(),
-                _ => {}
+    /// The files the colliders of [`scattered`] name: a set of tiles and a pyramid's surface and
+    /// convex shape.
+    fn files() -> ShapeFiles {
+        use bayleaf_assets::collision::ColliderMesh;
+        use bayleaf_scene::tiles::TileSet;
+        let tiles = TileSet { solid: vec![1], ..TileSet::cut("tiles.png", 32, 16, [16, 16]).unwrap() };
+        let corners = [[-1.0, 0.0, -1.0], [1.0, 0.0, -1.0], [1.0, 0.0, 1.0], [-1.0, 0.0, 1.0], [0.0, 2.0, 0.0]];
+        let sides = [0, 1, 2, 0, 2, 3, 0, 4, 1, 1, 4, 2, 2, 4, 3, 3, 4, 0];
+        ShapeFiles {
+            tile_sets: [("tiles.btileset".to_owned(), std::sync::Arc::new(tiles))].into(),
+            models: [
+                ("mesh:rock.glb".to_owned(), ColliderMesh::surface(&corners, &sides).unwrap()),
+                ("convex:rock.glb".to_owned(), ColliderMesh::convex(&corners).unwrap()),
+            ]
+            .into(),
+        }
+    }
+
+    /// A place, turn and scale: often on a grid and straight, so shapes line up, touch and lie on
+    /// each other, sometimes turned any way and scaled unevenly, mirrored or to nothing.
+    fn placed(dice: &mut Dice, spread: f64) -> Transform {
+        let mut place = Transform { position: std::array::from_fn(|_| dice.between(-spread, spread)), ..Transform::default() };
+        place.position[1] *= 0.2;
+        if dice.chance(0.4) {
+            place.position = place.position.map(f64::round);
+        } else {
+            place.rotation = std::array::from_fn(|_| dice.between(-180.0, 180.0) as f32);
+            place.scale = std::array::from_fn(|_| dice.between(0.3, 2.5) as f32);
+        }
+        match dice.below(20) {
+            0 => place.scale = [0.0; 3],
+            1 => place.scale[dice.below(3)] = 0.0,
+            2 => place.scale[dice.below(3)] *= -1.0,
+            3 => place.scale = [1e-4; 3],
+            _ => {}
+        }
+        place
+    }
+
+    /// Gives an object a collider of a kind the dice choose, or none.
+    fn give_collider(scene: &mut Scene, id: StableId, dice: &mut Dice) {
+        let size: [f32; 3] = if dice.chance(0.4) { [1.0; 3] } else { std::array::from_fn(|_| dice.between(0.001, 3.0) as f32) };
+        let offset: [f32; 3] = if dice.chance(0.6) { [0.0; 3] } else { std::array::from_fn(|_| dice.between(-1.0, 1.0) as f32) };
+        let solid = |shape: ColliderShape| Collider { shape, size, offset, ..Collider::default() };
+        let flat = |shape: ColliderShape2d| Collider2d { shape, size: [size[0], size[1]], offset: [offset[0], offset[1]], ..Collider2d::default() };
+        match dice.below(14) {
+            0..=2 => scene.set(id, solid(ColliderShape::Box)).unwrap(),
+            3 => scene.set(id, solid(ColliderShape::Sphere)).unwrap(),
+            4 => scene.set(id, solid(ColliderShape::Capsule)).unwrap(),
+            5 => scene.set(id, solid(ColliderShape::Plane)).unwrap(),
+            6 => scene.set(id, Collider { model: "rock.glb".to_owned(), ..solid(ColliderShape::Mesh) }).unwrap(),
+            7 => scene.set(id, Collider { model: "rock.glb".to_owned(), ..solid(ColliderShape::Convex) }).unwrap(),
+            8 => scene.set(id, CharacterBody::default()).unwrap(),
+            9 => scene.set(id, flat([ColliderShape2d::Box, ColliderShape2d::Circle][dice.below(2)])).unwrap(),
+            10 => scene.set(id, flat([ColliderShape2d::Capsule, ColliderShape2d::Polygon][dice.below(2)])).unwrap(),
+            11 => {
+                let mut cells: Vec<[i32; 3]> = (0..12).map(|_| [dice.below(6) as i32, dice.below(4) as i32, dice.below(2) as i32]).collect();
+                cells.sort_unstable_by_key(|c| (c[1], c[0]));
+                cells.dedup_by_key(|c| (c[0], c[1]));
+                let grid = [TileGrid::Square, TileGrid::HexPointyTop][dice.below(2)];
+                scene
+                    .set(id, TileMap { tile_set: "tiles.btileset".to_owned(), grid, tile_layers: vec![TileLayer::new("Ground", cells)], ..TileMap::default() })
+                    .unwrap();
             }
-            placed.push(id);
+            12 => scene.set(id, Collider { trigger: true, ..solid(ColliderShape::Box) }).unwrap(),
+            _ => {}
+        }
+        if dice.chance(0.2) {
+            scene.set(id, bayleaf_scene::components::Layer(dice.below(3) as u8)).unwrap();
+        }
+    }
+
+    /// A scene of colliders of every kind, turned, scaled, some under others, some switched off,
+    /// around `middle`.
+    fn scattered(dice: &mut Dice, objects: usize, middle: DVec3) -> Scene {
+        let mut scene = Scene::new();
+        let mut ids: Vec<StableId> = Vec::new();
+        for i in 0..objects {
+            let parent = (!ids.is_empty() && dice.chance(0.3)).then(|| ids[dice.below(ids.len())]);
+            let id = scene.create_object(parent, &format!("Thing {i}")).unwrap();
+            let mut place = placed(dice, if parent.is_some() { 3.0 } else { 20.0 });
+            if parent.is_none() {
+                place.position = (DVec3::from(place.position) + middle).to_array();
+            }
+            scene.set(id, place).unwrap();
+            give_collider(&mut scene, id, dice);
+            if dice.chance(0.08) {
+                scene.set_active(id, false).unwrap();
+            }
+            ids.push(id);
         }
         scene
     }
 
-    fn compare(view: &WorldView, dice: &mut Dice) {
-        for _ in 0..400 {
-            let origin = DVec3::new(dice.between(-50.0, 50.0), dice.between(-8.0, 8.0), dice.between(-50.0, 50.0));
-            let direction = DVec3::new(dice.between(-1.0, 1.0), dice.between(-0.3, 0.3), dice.between(-1.0, 1.0)).normalize();
-            let radius = if dice.next() < 0.3 { dice.between(0.1, 2.0) } else { 0.0 };
-            let max = dice.between(1.0, 120.0);
-            let found = view.hits(origin, direction, radius, max, StableId::from_u128(0), u32::MAX);
-            assert_eq!(found, every_hit(view, origin, direction, radius, max), "a ray from {origin} along {direction}");
-            let kind = if dice.next() < 0.5 { AreaKind::Ball(dice.between(0.5, 6.0)) } else { AreaKind::Box(DVec3::splat(dice.between(0.5, 4.0))) };
-            let area = Area { kind, pose: bayleaf_core::math::DMat4::from_translation(origin) };
-            assert_eq!(view.overlap(&area, StableId::from_u128(0), u32::MAX), every_overlap(view, &area), "an area at {origin}");
+    /// Compares what `count` rays, balls and areas find with testing every collider; returns how
+    /// many of them met something, how many began inside a shape and how many met two at once.
+    fn compare(view: &WorldView, dice: &mut Dice, count: usize) -> [usize; 3] {
+        let mut seen = [0; 3];
+        let nobody = StableId::from_u128(0);
+        let middles: Vec<DVec3> = view.spatial().worlds().iter().map(|w| w.w_axis.truncate()).filter(|p| p.is_finite()).collect();
+        for _ in 0..count {
+            // From in or near an object, often exactly on the grid.
+            let mut origin = middles[dice.below(middles.len())];
+            if dice.chance(0.7) {
+                origin += DVec3::new(dice.between(-15.0, 15.0), dice.between(-4.0, 4.0), dice.between(-15.0, 15.0));
+            }
+            if dice.chance(0.4) {
+                origin = origin.round();
+            }
+            let direction = match dice.below(4) {
+                0 => [DVec3::X, DVec3::Y, DVec3::Z, DVec3::NEG_X, DVec3::NEG_Y, DVec3::NEG_Z][dice.below(6)],
+                1 => (middles[dice.below(middles.len())] - origin).normalize_or(DVec3::X),
+                _ => DVec3::new(dice.between(-1.0, 1.0), dice.between(-0.3, 0.3), dice.between(-1.0, 1.0)).normalize_or(DVec3::X),
+            };
+            let radius = if dice.chance(0.4) { dice.between(0.01, 2.0) } else { 0.0 };
+            let max = [0.0, 1.0, dice.between(0.5, 60.0), f64::from(f32::MAX)][dice.below(4)];
+            let found = view.hits(origin, direction, radius, max, nobody, u32::MAX);
+            assert_eq!(found, every_hit(view, origin, direction, radius, max), "a ray from {origin} along {direction}, {radius} wide, up to {max}");
+            seen[0] += usize::from(!found.is_empty());
+            seen[1] += usize::from(found.first().is_some_and(|h| h.1 == 0.0));
+            seen[2] += usize::from(found.windows(2).any(|w| w[0].1 == w[1].1));
+            // On some layers only, and not the one that asks: as those of all of them that count.
+            let (skip, layers) = (view.layout().unwrap().ids[dice.below(middles.len())], 0b101);
+            let counts = |i: usize| view.layer(i) != 1 && view.layout().unwrap().ids[i] != skip;
+            let some: Vec<_> = found.into_iter().filter(|h| counts(h.0)).collect();
+            assert_eq!(view.hits(origin, direction, radius, max, skip, layers), some);
+            let kind = match dice.below(3) {
+                0 => AreaKind::Ball(dice.between(0.0, 6.0)),
+                1 => AreaKind::Box(DVec3::new(dice.between(0.0, 4.0), dice.between(0.0, 4.0), dice.between(0.0, 4.0))),
+                _ => AreaKind::Capsule(dice.between(0.0, 3.0), dice.between(0.0, 2.0)),
+            };
+            let turn = if dice.chance(0.5) { DQuat::IDENTITY } else { DQuat::from_axis_angle(direction, dice.between(0.0, 6.0)) };
+            let area = Area { kind, pose: DMat4::from_rotation_translation(turn, origin) };
+            assert_eq!(view.overlap(&area, nobody, u32::MAX), every_overlap(view, &area), "an area {kind:?} at {origin}");
         }
+        seen
     }
 
     #[test]
     fn rays_and_areas_meet_what_testing_every_collider_meets_also_after_objects_move() {
-        let mut dice = Dice(7);
-        let scene = scattered(&mut dice);
-        let mut view = WorldView::of(&scene, None, &mut None, &ShapeFiles::default());
-        compare(&view, &mut dice);
-        assert!(view.hits(DVec3::new(-60.0, 0.0, 0.0), DVec3::X, 0.0, 200.0, StableId::from_u128(0), u32::MAX).len() > 1, "the scene is in the way");
-        // Objects move (some with others under them) as a step moves them: the tree follows.
-        for round in 0..6 {
-            for index in (round..view.transforms.len()).step_by(37) {
-                let mut values = view.transforms[index];
-                values[0] += dice.between(-10.0, 10.0) as f32;
-                values[4] += 30.0;
-                let position = [f64::from(values[0]), view.positions[index][1], view.positions[index][2]];
-                view.set(index, values, position);
+        let files = files();
+        let mut seen = [0; 3];
+        for seed in 0..60 {
+            let mut dice = Dice(seed);
+            let (objects, middle) = (1 + dice.below(160), [DVec3::ZERO, DVec3::new(20_000.0, 30.0, -50_000.0)][dice.below(2)]);
+            let scene = scattered(&mut dice, objects, middle);
+            let mut view = WorldView::of(&scene, None, &mut None, &files);
+            for _ in 0..4 {
+                let now = compare(&view, &mut dice, 40);
+                seen = std::array::from_fn(|i| seen[i] + now[i]);
+                // Objects move (some with others under them) as a step moves them: the tree follows.
+                for _ in 0..1 + dice.below(1 + objects / 10) {
+                    let index = dice.below(objects);
+                    let place = placed(&mut dice, 20.0);
+                    let near = if view.layout().unwrap().parents[index].is_none() { middle } else { DVec3::ZERO };
+                    view.set(index, crate::abi_transform(&place), (DVec3::from(place.position) + near).to_array());
+                }
+                view.settle();
             }
-            view.settle();
-            compare(&view, &mut dice);
         }
+        assert!(seen.iter().all(|n| *n > 100), "rays meet shapes, begin in them and meet two at once: {seen:?}");
+    }
+
+    #[test]
+    fn a_shape_whose_parent_is_scaled_unevenly_is_met_at_the_world_s_distances() {
+        // The parent's scale skews the turned child: its ball is still a ball where rays look for it.
+        let mut scene = Scene::new();
+        let parent = scene.create_object(None, "Parent").unwrap();
+        scene.set(parent, Transform { scale: [1.0, 6.0, 1.0], ..Transform::default() }).unwrap();
+        let child = scene.create_object(Some(parent), "Child").unwrap();
+        scene.set(child, Transform { rotation: [35.0, 20.0, 50.0], ..Transform::default() }).unwrap();
+        scene.set(child, Collider { shape: ColliderShape::Sphere, ..Collider::default() }).unwrap();
+        let view = WorldView::of(&scene, None, &mut None, &ShapeFiles::default());
+        let nobody = StableId::from_u128(0);
+        let sizes: Vec<f64> = [DVec3::X, DVec3::Y, DVec3::Z, DVec3::ONE.normalize(), DVec3::new(-1.0, 1.0, 0.5).normalize()]
+            .into_iter()
+            .map(|way| 50.0 - view.hits(way * 50.0, -way, 0.0, 100.0, nobody, u32::MAX)[0].1)
+            .collect();
+        assert!(sizes.iter().all(|r| (r - sizes[0]).abs() < 1e-6), "as wide from every side: {sizes:?}");
+    }
+
+    #[test]
+    fn objects_scaled_to_nothing_are_not_tested_by_every_query() {
+        let mut scene = Scene::new();
+        for i in 0..40 {
+            let id = scene.create_object(None, &format!("Hidden {i}")).unwrap();
+            scene.set(id, Transform { scale: [0.0; 3], ..Transform::default() }).unwrap();
+            scene.set(id, Collider::default()).unwrap();
+        }
+        let view = WorldView::of(&scene, None, &mut None, &ShapeFiles::default());
+        assert_eq!(view.spatial().along(DVec3::NEG_X, DVec3::X, 0.0, 10.0), Vec::<usize>::new());
     }
 }

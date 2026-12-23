@@ -390,9 +390,6 @@ pub struct ScriptHost {
     /// of transform writes stood when it last caught up.
     view: Arc<WorldView>,
     view_mark: u64,
-    /// Makes every view anew, as when the scene's log of changes does not reach back: what scripts
-    /// see is the same either way, which tests check.
-    fresh_views: bool,
     /// How many times the host read an object from the scene for the view (its transform, and its
     /// fields when scripts read them): what a step costs besides the scripts' own calls.
     objects_read: u64,
@@ -480,7 +477,6 @@ impl ScriptHost {
             property_writes: Vec::new(),
             view: Arc::default(),
             view_mark: 0,
-            fresh_views: false,
             objects_read: 0,
             poses: Poses::default(),
             placed: Default::default(),
@@ -1246,13 +1242,10 @@ impl ScriptHost {
     /// every script's properties). A new one when the scene no longer remembers that far back or
     /// the kept view lacks the fields scripts now read. So a step reads the objects that changed,
     /// not every object, and sees what a new view would show.
-    fn world_view(&mut self, scene: &Scene) -> Arc<WorldView> {
+    pub(super) fn world_view(&mut self, scene: &Scene) -> Arc<WorldView> {
         let mut values = self.script_values();
         if !self.follow_changes(scene, &mut values) {
             self.objects_read += scene.object_count() as u64;
-            if self.fresh_views {
-                self.layout = None;
-            }
             let mut view = WorldView::of(scene, values, &mut self.layout, &self.shape_files);
             view.layer_names = Arc::clone(&self.layer_names);
             view.lighting = Arc::clone(&self.lighting);
@@ -1269,7 +1262,7 @@ impl ScriptHost {
     /// Brings the kept view up to date with what changed since it was made; false when it cannot,
     /// and a new one is made.
     fn follow_changes(&mut self, scene: &Scene, values: &mut Option<HashMap<StableId, Vec<ScriptValues>>>) -> bool {
-        if self.fresh_views || (values.is_some() && !self.view.has_fields()) {
+        if values.is_some() && !self.view.has_fields() {
             return false;
         }
         let (Some(moved), Some(kept)) = (scene.transforms_written_since(self.view_mark), self.view.layout.as_ref()) else { return false };
@@ -1769,11 +1762,10 @@ impl ScriptHost {
         self.objects_read
     }
 
-    /// Makes what scripts see anew for every call, as when the scene no longer says what changed,
-    /// instead of bringing it up to date (`true`); for checking that both show the same.
-    #[doc(hidden)]
-    pub fn set_fresh_views(&mut self, on: bool) {
-        self.fresh_views = on;
+    /// Lets go of the kept view, so the next is made anew: what scripts see is the same either way.
+    #[cfg(test)]
+    pub(super) fn forget_view(&mut self) {
+        self.layout = None;
         self.view = Arc::default();
     }
 
