@@ -1,7 +1,12 @@
 //! Where the colliders scripts' rays and areas meet are ([`Spatial`]): each object's world matrix
 //! and a tree of boxes around the colliders, so a ray or an area looks only at the colliders near
 //! its way. The tree only picks which colliders to test; each is then tested exactly as it would be
-//! on its own, so what a query finds does not depend on it.
+//! on its own, so what a query finds does not depend on it. It is made once a few rays or areas
+//! were asked for: where most objects move each step, testing every collider for one ray costs less
+//! than making the tree anew.
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use bayleaf_core::math::{DMat4, DVec3};
 
@@ -9,6 +14,9 @@ use crate::{Layout, RayShape, transform_from};
 
 /// Colliders kept in one leaf of the tree.
 const LEAF: usize = 4;
+
+/// Queries that test every collider before the tree is made: making it costs about as much.
+const DIRECT: u32 = 2;
 
 /// No node, item or place.
 const NONE: u32 = u32::MAX;
@@ -153,10 +161,28 @@ enum Slot {
     Out,
 }
 
-/// Every object's world matrix, by its place, and the tree of boxes around the colliders.
+/// How many queries found no tree. Threads count together, so which of them makes the tree can
+/// differ from run to run; what each finds cannot.
+#[derive(Debug, Default)]
+struct Asked(AtomicU32);
+
+impl Clone for Asked {
+    fn clone(&self) -> Self {
+        Self(AtomicU32::new(self.0.load(Ordering::Relaxed)))
+    }
+}
+
+/// Every object's world matrix, by its place, and the tree of boxes around the colliders once made.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Spatial {
     worlds: Vec<DMat4>,
+    tree: OnceLock<Tree>,
+    asked: Asked,
+}
+
+/// The tree of boxes around the colliders.
+#[derive(Clone, Debug, Default)]
+struct Tree {
     items: Vec<Item>,
     nodes: Vec<Node>,
     /// Each item's leaf.
@@ -185,36 +211,116 @@ fn placed_box(layout: &Layout, worlds: &[DMat4], place: usize) -> Option<Option<
 }
 
 impl Spatial {
-    /// The world matrices and the tree for the objects of `layout` with these transforms.
+    /// The world matrices of the objects of `layout` with these transforms.
     pub(crate) fn of(layout: &Layout, transforms: &[[f32; 9]], positions: &[[f64; 3]]) -> Self {
         let mut worlds: Vec<DMat4> = Vec::with_capacity(transforms.len());
         for (i, (values, position)) in transforms.iter().zip(positions).enumerate() {
             worlds.push(world_at(layout, &worlds, i, values, *position));
         }
-        let mut spatial = Spatial { slots: vec![Slot::Out; worlds.len()], worlds, ..Spatial::default() };
-        for place in 0..spatial.worlds.len() {
-            match placed_box(layout, &spatial.worlds, place) {
+        Self { worlds, ..Self::default() }
+    }
+
+    pub(crate) fn worlds(&self) -> &[DMat4] {
+        &self.worlds
+    }
+
+    /// The tree, made when enough queries asked for it; `None` when this one tests every collider.
+    fn tree(&self, layout: &Layout) -> Option<&Tree> {
+        if self.tree.get().is_none() && self.asked.0.fetch_add(1, Ordering::Relaxed) < DIRECT {
+            return None;
+        }
+        Some(self.tree.get_or_init(|| Tree::of(layout, &self.worlds)))
+    }
+
+    /// The places of `layout` changed in the hierarchy: `from` gives each new place's old one, if
+    /// its object was there. World matrices and colliders follow their objects; what is gone leaves
+    /// the tree. The places that are new are left for [`Spatial::settle`].
+    pub(crate) fn reorder(&mut self, from: &[Option<usize>]) {
+        let old = self.worlds.len();
+        self.worlds = from.iter().map(|b| b.and_then(|b| self.worlds.get(b)).copied().unwrap_or(DMat4::IDENTITY)).collect();
+        if let Some(tree) = self.tree.get_mut() {
+            tree.reorder(from, old);
+        }
+    }
+
+    /// Works out again the world matrices of the places `stale` and everything under them, and
+    /// their colliders' boxes. False when so much changed that making it all again is better: the
+    /// caller drops it.
+    pub(crate) fn settle(&mut self, layout: &Layout, transforms: &[[f32; 9]], positions: &[[f64; 3]], stale: &mut Vec<usize>) -> bool {
+        if stale.is_empty() {
+            return true;
+        }
+        if self.worlds.len() != transforms.len() || stale.len() > transforms.len() / 4 + 16 {
+            return false;
+        }
+        // The stale places and everything under them, parents before children.
+        let mut dirty = vec![false; transforms.len()];
+        let mut todo = std::mem::take(stale);
+        while let Some(place) = todo.pop() {
+            if dirty.get(place).copied().unwrap_or(true) {
+                continue;
+            }
+            dirty[place] = true;
+            todo.extend(layout.children.get(place).into_iter().flatten());
+        }
+        let places: Vec<usize> = dirty.iter().enumerate().filter(|(_, d)| **d).map(|(p, _)| p).collect();
+        if places.len() > transforms.len() / 4 + 16 {
+            return false;
+        }
+        for &place in &places {
+            let world = world_at(layout, &self.worlds, place, &transforms[place], positions[place]);
+            self.worlds[place] = world;
+        }
+        if self.tree.get_mut().is_some_and(|tree| !tree.follow(layout, &self.worlds, &places)) {
+            self.tree.take();
+        }
+        true
+    }
+
+    /// The places whose colliders the part `0..=max` of the ray `o + t d`, or a ball of `radius`
+    /// along it, may meet: every collider it meets is among them.
+    pub(crate) fn along(&self, layout: &Layout, o: DVec3, d: DVec3, radius: f64, max: f64) -> Vec<usize> {
+        // Room for rounding, which grows with how far out the ray starts and the shape is; the boxes
+        // have the shape's part in them. Not with `max`: games cast rays without an end.
+        let pad = radius + 1e-6 * (1.0 + o.abs().max_element());
+        self.found(layout, |bounds| bounds.grown(pad).meets_segment(o, d, max))
+    }
+
+    /// The places whose colliders may touch the box from `lo` to `hi`: every collider within it is
+    /// among them.
+    pub(crate) fn within(&self, layout: &Layout, lo: DVec3, hi: DVec3) -> Vec<usize> {
+        let area = Aabb { lo, hi };
+        self.found(layout, |bounds| bounds.meets(&area))
+    }
+
+    fn found(&self, layout: &Layout, meets: impl Fn(&Aabb) -> bool) -> Vec<usize> {
+        self.tree(layout).map_or_else(|| (0..self.worlds.len()).collect(), |tree| tree.found(meets))
+    }
+}
+
+impl Tree {
+    /// The tree of the colliders of `layout`, its objects standing at `worlds`.
+    fn of(layout: &Layout, worlds: &[DMat4]) -> Self {
+        let mut tree = Tree { slots: vec![Slot::Out; worlds.len()], ..Tree::default() };
+        for place in 0..worlds.len() {
+            match placed_box(layout, worlds, place) {
                 Some(Some(bounds)) => {
                     let center = DVec3::from_array(std::array::from_fn(|j| {
                         let (a, b) = (bounds.lo[j], bounds.hi[j]);
                         if a.is_finite() && b.is_finite() { (a + b) * 0.5 } else { 0.0 }
                     }));
-                    spatial.slots[place] = Slot::Item(spatial.items.len() as u32);
-                    spatial.items.push(Item { place: place as u32, bounds: Some(bounds), center });
+                    tree.slots[place] = Slot::Item(tree.items.len() as u32);
+                    tree.items.push(Item { place: place as u32, bounds: Some(bounds), center });
                 }
                 Some(None) => {
-                    spatial.slots[place] = Slot::Loose;
-                    spatial.loose.push(place as u32);
+                    tree.slots[place] = Slot::Loose;
+                    tree.loose.push(place as u32);
                 }
                 None => {}
             }
         }
-        spatial.build();
-        spatial
-    }
-
-    pub(crate) fn worlds(&self) -> &[DMat4] {
-        &self.worlds
+        tree.build();
+        tree
     }
 
     /// Makes the tree over the items, splitting each run at the middle of the longest spread of
@@ -297,18 +403,14 @@ impl Spatial {
         }
     }
 
-    /// The places of `layout` changed in the hierarchy: `from` gives each new place's old one, if
-    /// its object was there. World matrices and items follow their objects; what is gone leaves the
-    /// tree. The places that are new are left for [`Spatial::settle`].
-    pub(crate) fn reorder(&mut self, from: &[Option<usize>]) {
-        let old = self.worlds.len();
+    /// As [`Spatial::reorder`], of `old` places before.
+    fn reorder(&mut self, from: &[Option<usize>], old: usize) {
         let mut to = vec![NONE; old];
         for (new, before) in from.iter().enumerate() {
             if let Some(b) = before.filter(|b| *b < old) {
                 to[b] = new as u32;
             }
         }
-        self.worlds = from.iter().map(|b| b.and_then(|b| self.worlds.get(b)).copied().unwrap_or(DMat4::IDENTITY)).collect();
         let mut slots = vec![Slot::Out; from.len()];
         let mut gone = Vec::new();
         for (index, item) in self.items.iter_mut().enumerate() {
@@ -332,36 +434,11 @@ impl Spatial {
         self.slots = slots;
     }
 
-    /// Works out again the world matrices of the places `stale` and everything under them, and
-    /// their colliders' boxes. False when so much changed (or so much is loose) that making it all
-    /// again is better: the caller drops it.
-    pub(crate) fn settle(&mut self, layout: &Layout, transforms: &[[f32; 9]], positions: &[[f64; 3]], stale: &mut Vec<usize>) -> bool {
-        if stale.is_empty() {
-            return true;
-        }
-        if self.worlds.len() != transforms.len() || self.slots.len() != transforms.len() || stale.len() > transforms.len() / 4 + 16 {
-            return false;
-        }
-        // The stale places and everything under them, parents before children.
-        let mut dirty = vec![false; transforms.len()];
-        let mut todo = std::mem::take(stale);
-        while let Some(place) = todo.pop() {
-            if dirty.get(place).copied().unwrap_or(true) {
-                continue;
-            }
-            dirty[place] = true;
-            todo.extend(layout.children.get(place).into_iter().flatten());
-        }
-        let places: Vec<usize> = dirty.iter().enumerate().filter(|(_, d)| **d).map(|(p, _)| p).collect();
-        if places.len() > transforms.len() / 4 + 16 {
-            return false;
-        }
-        for &place in &places {
-            let world = world_at(layout, &self.worlds, place, &transforms[place], positions[place]);
-            self.worlds[place] = world;
-        }
-        for &place in &places {
-            let found = placed_box(layout, &self.worlds, place);
+    /// Gives the colliders of `places` their boxes again. False when so much is loose that making
+    /// the tree again is better.
+    fn follow(&mut self, layout: &Layout, worlds: &[DMat4], places: &[usize]) -> bool {
+        for &place in places {
+            let found = placed_box(layout, worlds, place);
             match (self.slots[place], found) {
                 (Slot::Item(item), Some(Some(bounds))) => self.refit(item, Some(bounds)),
                 (Slot::Item(item), None) => self.refit(item, None),
@@ -378,22 +455,6 @@ impl Spatial {
             }
         }
         self.loose.len() <= 16 + self.items.len() / 8
-    }
-
-    /// The places whose colliders the part `0..=max` of the ray `o + t d`, or a ball of `radius`
-    /// along it, may meet: every collider it meets is among them.
-    pub(crate) fn along(&self, o: DVec3, d: DVec3, radius: f64, max: f64) -> Vec<usize> {
-        // Room for rounding, which grows with how far out the ray starts and the shape is; the boxes
-        // have the shape's part in them. Not with `max`: games cast rays without an end.
-        let pad = radius + 1e-6 * (1.0 + o.abs().max_element());
-        self.found(|bounds| bounds.grown(pad).meets_segment(o, d, max))
-    }
-
-    /// The places whose colliders may touch the box from `lo` to `hi`: every collider within it is
-    /// among them.
-    pub(crate) fn within(&self, lo: DVec3, hi: DVec3) -> Vec<usize> {
-        let area = Aabb { lo, hi };
-        self.found(|bounds| bounds.meets(&area))
     }
 
     fn found(&self, meets: impl Fn(&Aabb) -> bool) -> Vec<usize> {
@@ -679,6 +740,7 @@ mod tests {
             scene.set(id, Collider::default()).unwrap();
         }
         let view = WorldView::of(&scene, None, &mut None, &ShapeFiles::default());
-        assert_eq!(view.spatial().along(DVec3::NEG_X, DVec3::X, 0.0, 10.0), Vec::<usize>::new());
+        let tested: Vec<usize> = (0..=super::DIRECT).map(|_| view.spatial().along(view.layout().unwrap(), DVec3::NEG_X, DVec3::X, 0.0, 10.0).len()).collect();
+        assert_eq!(tested.last(), Some(&0), "none once there is a tree: {tested:?}");
     }
 }

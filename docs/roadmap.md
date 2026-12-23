@@ -1340,14 +1340,19 @@ Asked for or left open while building the Escape Room game; not started.
   them unless forced.)
 - **Script cost:** a field change, spawn or destroy every step still rebuilds the scripts' whole
   view (needs a per-object component-change log); `raycast` tests every collider (needs a spatial
-  index); other play systems still walk every object each step. (Done on `fix/script-cost`: the
-  scene keeps a log of the objects whose components changed and of objects coming, going or moving
-  in the hierarchy, and the scripts' view reads only those; script rays and areas look through a
-  tree of the colliders' bounds; the play systems for interfaces, lighting, Frame Targets,
-  animation, particles, behaviour trees and Input Maps, and the sound, Keyframe Animation and
-  cutscene starts a spawn asks for, skip the walk when no object has their component. Left:
-  physics still looks at every switched-on object each step for bodies to make, and
-  `physics.raycast` outside play builds a physics world for each call.)
+  index); other play systems still walk every object each step. (Done on `fix/script-cost-finish`,
+  which finishes `fix/script-cost`, stopped on 2026-12-20: the scene keeps a log of the objects whose
+  components changed and of objects coming, going or moving in the hierarchy, and the scripts' view
+  reads only those; from the third ray or area on, they look through a tree of the colliders' bounds;
+  the play systems for interfaces, lighting, Frame Targets, animation, particles, behaviour trees,
+  Input Maps, splines, Player Control, Game Rules and Streamed Areas, and the sound, Keyframe
+  Animation and cutscene starts a spawn asks for, skip the walk when no object has their component.
+  Left: an object coming, going or moving in the hierarchy still puts the whole view in order again
+  (cheap per object, no longer read from the scene), and a spawn walks the scene once for the scripts
+  to start; physics looks at every switched-on object each step for bodies to make; the sound update
+  and the search for the camera a Player Control's camera follows with walk the scene each step; a
+  system whose component any one object has walks it all; and `physics.raycast` outside play builds a
+  physics world for each call.)
 - **Baked light:** a scene naming its bake file from the wrong folder (baked before the
   relative-path fix) is not found; it needs a rebake or a rename. Ambient Light is not darkened by
   screen-space ambient occlusion. (Done on `fix/render-gaps`: such a name is mended when the scene

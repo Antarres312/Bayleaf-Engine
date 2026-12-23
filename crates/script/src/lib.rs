@@ -1330,8 +1330,8 @@ struct WorldView {
     transforms: Vec<[f32; 9]>,
     /// Each object's position in double precision.
     positions: Vec<[f64; 3]>,
-    /// Each object's world matrix and the tree of boxes around the colliders, made from the
-    /// transforms the first time a ray or an area needs them and then kept up to date.
+    /// Each object's world matrix, made from the transforms the first time a ray or an area needs
+    /// them, and the tree of boxes around the colliders; then kept up to date.
     spatial: std::sync::OnceLock<spatial::Spatial>,
     /// The places whose transforms or shapes changed since `spatial` was last brought up to date.
     stale: Vec<usize>,
@@ -1533,7 +1533,8 @@ impl WorldView {
     fn overlap(&self, area: &Area, skip: StableId, layers: u32) -> Vec<usize> {
         // Areas meet shapes within a little of them (`Area::meets`).
         let (lo, hi) = area.bounds();
-        let mut near = self.spatial().within(lo - DVec3::splat(1e-3), hi + DVec3::splat(1e-3));
+        let Some(layout) = self.layout() else { return Vec::new() };
+        let mut near = self.spatial().within(layout, lo - DVec3::splat(1e-3), hi + DVec3::splat(1e-3));
         near.sort_unstable();
         near.into_iter()
             .filter_map(|index| self.collider(index, skip, layers))
@@ -1552,9 +1553,10 @@ impl WorldView {
     /// along it, meets within `max`, other than `skip`'s: its index, the distance and where it
     /// first touched, nearest first. Only colliders on the layers `layers` has bits for count.
     fn hits(&self, origin: DVec3, direction: DVec3, radius: f64, max: f64, skip: StableId, layers: u32) -> Vec<(usize, f64, DVec3)> {
+        let Some(layout) = self.layout() else { return Vec::new() };
         let mut hits: Vec<(usize, f64, DVec3)> = self
             .spatial()
-            .along(origin, direction, radius, max)
+            .along(layout, origin, direction, radius, max)
             .into_iter()
             .filter_map(|index| self.collider(index, skip, layers))
             .filter_map(|(index, inverse, pose, shape)| {
