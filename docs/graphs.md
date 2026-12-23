@@ -336,7 +336,9 @@ shader. Its base may itself be a variant: the values of the variant nearest the 
 variant made from itself, or a chain more than 8 deep, is refused with a message saying so, and the
 objects using it draw as without a material. A variant shows in the Inspector, not as a graph (a
 click on it, or Open in Graph Editor): its Base, Open Base, and the base's properties with the
-variant's values over the base's, each with Reset. A double-click on a variant in the Project panel,
+variant's values over the base's, each with Reset. A value kept from before the base changed (it no
+longer declares that property, or as another type; `unused` in `material.variant.get`) is said there
+with Remove; a mesh's own values are said the same way on its card. A double-click on a variant in the Project panel,
 or Enter on it, selects its base there instead (its own base, when that is a variant too): the
 base's folder opens with it in view and the keyboard on it, the Inspector shows it, and a
 double-click on it opens its graph. A base that is missing or outside the project is said in the

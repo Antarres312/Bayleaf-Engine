@@ -1317,8 +1317,11 @@ Asked for or left open while building the Escape Room game; not started.
   Hierarchy Columns menu, kept with the editor's settings.)
 - **Material variants:** a change to a variant's values has no undo step; the variant's Inspector
   edits only values, its base graph needs Open Base. (The undo step is done on `fix/editor-gaps`:
-  `material.variant.set` is an undo step that puts the file back, a drag one step; the Inspector
-  still edits only values.)
+  `material.variant.set` is an undo step that puts the file back, a drag one step. The rest is as
+  meant: its base and its values are all a variant has, and its base's graph opens from it with Open
+  Base, or a double-click or Enter in the Project panel, then again on the base. Done on
+  `fix/leftover-gaps`: values the base no longer takes are said, with Remove, and the notes on a
+  variant's values speak of the variant and its base, not of an object.)
 - **`scene.component.get`**: no command reads one component; agents use `scene.object.inspect`.
   (Done on `fix/engine-gaps`.)
 - **Images in materials** ignore a model's glTF texture transform and second UV set. (Done on

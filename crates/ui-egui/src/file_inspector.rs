@@ -1071,19 +1071,20 @@ fn variant_section(
             editor.open_graph(&root.join(&variant.base));
         }
         match &base {
-            Ok(material) if material.properties.is_empty() => {
+            Ok(material) if material.properties.is_empty() && variant.values.is_empty() => {
                 ui.label(egui::RichText::new(tl("The base declares no properties to set.")).color(t.text_muted));
             }
             Ok(material) => {
                 let held = serde_json::to_value(&variant.values).unwrap_or(Value::Null);
                 let images = editor.project.image_files();
-                let (made, done) = crate::inspector::material_rows(ui, t, &material.properties, Some(&held), &images);
+                let (made, done) = crate::inspector::material_rows(ui, t, &material.properties, Some(&held), &images, true);
                 ended = done;
                 if let Some(Value::Object(made)) = made {
-                    for property in &material.properties {
-                        let (before, after) = (variant.values.get(&property.name), made.get(&property.name));
+                    let names: std::collections::BTreeSet<&String> = variant.values.keys().chain(made.keys()).collect();
+                    for name in names {
+                        let (before, after) = (variant.values.get(name), made.get(name));
                         if before != after {
-                            changes.push(json!({ "name": property.name, "value": after.cloned().unwrap_or(Value::Null) }));
+                            changes.push(json!({ "name": name, "value": after.cloned().unwrap_or(Value::Null) }));
                         }
                     }
                 }

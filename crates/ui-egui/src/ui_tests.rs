@@ -922,6 +922,64 @@ fn a_mesh_s_material_properties_show_as_rows_that_set_the_object_s_own_value_and
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A material variant's Inspector by the keyboard alone: a value set over the base's, undone and
+/// redone, given back with Reset; a value the base no longer declares said, with Remove; and Open
+/// Base, which opens the base's graph.
+#[test]
+fn a_material_variant_is_edited_undone_and_reset_by_keyboard_and_says_a_value_its_base_does_not_take() {
+    use bayleaf_engine::graph::{Graph, VariableType};
+    use bayleaf_engine::render::material::CATALOG;
+    use egui::accesskit::Role;
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-material-variant-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut graph = Graph::new(&CATALOG);
+    graph.add_property("shine", VariableType::Number, Some(json!(0.5))).unwrap();
+    graph.properties[0].inspector.range = Some([0.0, 1.0]);
+    std::fs::write(dir.join("toon.bmaterial"), graph.to_json()).unwrap();
+    let file = dir.join("red.bmaterial");
+    std::fs::write(&file, r#"{ "format": "bayleaf.materialVariant", "version": 1, "base": "toon.bmaterial", "values": { "gloss": 2.0 } }"#).unwrap();
+    let mut harness = harness();
+    harness.state_mut().dispatch("scene.saveAs", &json!({ "path": dir.join("s.bscene") }), None);
+    harness.state_mut().inspect_file(file.clone());
+    harness.run_steps(3);
+    let values = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&file).unwrap()).unwrap()["values"].clone();
+    let press = |harness: &mut Harness<'static, Editor>, label: &str| {
+        harness.get_by_role_and_label(Role::Button, label).focus();
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+    };
+
+    // The value the base does not take: said, and removed as an undo step.
+    assert!(harness.query_by_label_contains("gloss is not used: the base declares no such property").is_some());
+    harness.check_accessibility();
+    press(&mut harness, "Remove the kept value of gloss");
+    assert!(values().get("gloss").is_none(), "removed: {}", values());
+    assert!(harness.query_by_label_contains("gloss is not used").is_none());
+
+    harness.get_by_role_and_label(Role::SpinButton, "shine").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run_steps(3);
+    let set = values()["shine"].as_f64();
+    assert!(set.is_some_and(|s| s > 0.5), "the variant has a value of its own: {}", values());
+    harness.state_mut().dispatch("edit.undo", &json!({}), None).unwrap();
+    harness.run_steps(3);
+    assert!(values().get("shine").is_none(), "undone, the file is as it was: {}", values());
+    assert!(harness.query_by_label("Reset shine").is_none(), "and the Inspector shows the base's value");
+    harness.state_mut().dispatch("edit.redo", &json!({}), None).unwrap();
+    harness.run_steps(3);
+    assert_eq!(values()["shine"].as_f64(), set);
+    press(&mut harness, "Reset shine");
+    assert!(values().get("shine").is_none(), "reset, it takes the base's value: {}", values());
+
+    press(&mut harness, "Open Base");
+    let open: Vec<_> = harness.state().session.graphs().iter().filter_map(|g| g.path.clone()).collect();
+    assert!(open.iter().any(|p| p.ends_with("toon.bmaterial")), "the base's graph opens: {open:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn a_model_placed_as_objects_offers_reading_its_file_again_and_follows_it_when_exported_again() {
     let dir = std::env::temp_dir().join(format!("bayleaf-ui-model-objects-{}", std::process::id()));

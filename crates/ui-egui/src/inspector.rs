@@ -2391,7 +2391,7 @@ fn mesh_rows(
         asked = Some(Pending::Set { component: "mesh", value });
     };
     if !properties.is_empty() {
-        let (made, done) = material_rows(ui, t, properties, value.get("materialValues"), images);
+        let (made, done) = material_rows(ui, t, properties, value.get("materialValues"), images, false);
         ended |= done;
         if let Some(made) = made {
             set("materialValues", made);
@@ -2409,13 +2409,16 @@ fn mesh_rows(
 
 /// The rows of a mesh's material's properties: each shows the mesh's own value, or the
 /// material's (muted) where the mesh sets none, and Reset gives an own value back to the material.
-/// Returns the mesh's values when they changed, and whether a drag or edit ended.
+/// A value the material does not take (it declares no such property, or one of another type) is said,
+/// with Remove. A material variant's (`variant`) values over its base's are edited the same way.
+/// Returns the values when they changed, and whether a drag or edit ended.
 pub(crate) fn material_rows(
     ui: &mut egui::Ui,
     t: &crate::theme::Tokens,
     properties: &[bayleaf_render::material::MaterialProperty],
     held: Option<&Value>,
     images: &[String],
+    variant: bool,
 ) -> (Option<Value>, bool) {
     use bayleaf_engine::graph::VariableType;
     let mut held: serde_json::Map<String, Value> = held.and_then(Value::as_object).cloned().unwrap_or_default();
@@ -2431,11 +2434,13 @@ pub(crate) fn material_rows(
                     [110.0, crate::theme::ROW_HEIGHT],
                     egui::Label::new(egui::RichText::new(name).color(if own.is_some() { t.text } else { t.text_muted })).truncate(),
                 );
-                let hint = if own.is_some() {
-                    crate::i18n::tf("{name}: this object's own value, over the material's", &[("name", name)])
-                } else {
-                    crate::i18n::tf("{name}: the material's value; change it to give this object its own", &[("name", name)])
+                let hint = match (own.is_some(), variant) {
+                    (true, false) => "{name}: this object's own value, over the material's",
+                    (false, false) => "{name}: the material's value; change it to give this object its own",
+                    (true, true) => "{name}: this variant's own value, over the base's",
+                    (false, true) => "{name}: the base's value; change it to give this variant its own",
                 };
+                let hint = crate::i18n::tf(hint, &[("name", name)]);
                 let label = label.on_hover_text(hint);
                 let reset_room = if own.is_some() { 64.0 } else { 0.0 };
                 let width = (ui.available_width() - reset_room).max(48.0);
@@ -2481,7 +2486,8 @@ pub(crate) fn material_rows(
                 }
                 ended |= outcome.ended;
                 if own.is_some() {
-                    let reset = ui.button(tl("Reset")).on_hover_text(crate::i18n::tf("Give {name} back to the material", &[("name", name)]));
+                    let gives_back = if variant { "Give {name} the base's value again" } else { "Give {name} back to the material" };
+                    let reset = ui.button(tl("Reset")).on_hover_text(crate::i18n::tf(gives_back, &[("name", name)]));
                     ui.ctx().accesskit_node_builder(reset.id, |node| node.set_label(crate::i18n::tf("Reset {name}", &[("name", name)])));
                     if reset.clicked() {
                         held.remove(name);
@@ -2491,6 +2497,25 @@ pub(crate) fn material_rows(
                 }
             });
         });
+    }
+    // Values kept from before the material changed: drawing leaves them out, so they are said.
+    let unused: Vec<String> =
+        held.iter().filter(|(name, value)| !properties.iter().any(|p| p.name == **name && p.ty.fits(value))).map(|(n, _)| n.clone()).collect();
+    for name in unused {
+        let declared = properties.iter().any(|p| p.name == name);
+        let why = match (declared, variant) {
+            (false, false) => "{name} is not used: the material declares no such property",
+            (false, true) => "{name} is not used: the base declares no such property",
+            (true, _) => "The kept value of {name} is not used: it is not of the property's type",
+        };
+        ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tf(why, &[("name", &name)])).small().color(t.warning)).wrap());
+        let remove = ui.button(tl("Remove")).on_hover_text(crate::i18n::tf("Remove the kept value of {name}", &[("name", &name)]));
+        ui.ctx().accesskit_node_builder(remove.id, |node| node.set_label(crate::i18n::tf("Remove the kept value of {name}", &[("name", &name)])));
+        if remove.clicked() {
+            held.remove(&name);
+            changed = true;
+            ended = true;
+        }
     }
     (changed.then_some(Value::Object(held)), ended)
 }
