@@ -679,7 +679,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
 /// The fields of component `name` its card shows instead of the rows that edit values, taken out
 /// of `edited`: a tile map's layers of cells (painted, not typed: the card lists them), a
 /// Scatter's painted ones (placed by its brush) and a Saved Object's lists (check boxes, shown
-/// when it keeps only some). A Terrain's height map is a file field.
+/// when it keeps only some), and a Camera Picture's Every, which only Every Few Frames uses. A
+/// Terrain's height map is a file field.
 fn kept_from_editing(name: &str, edited: &mut Value) -> Vec<(&'static str, Value)> {
     let fields: &[&'static str] = match name {
         "tileMap" => &["tileLayers"],
@@ -687,6 +688,7 @@ fn kept_from_editing(name: &str, edited: &mut Value) -> Vec<(&'static str, Value
         "savedObject" => &["components", "properties"],
         // A mesh's own values of its material's properties have rows of their own.
         "mesh" => &["materialValues"],
+        "cameraPicture" if edited["refresh"] != "everyFewFrames" => &["every"],
         _ => &[],
     };
     let Some(object) = edited.as_object_mut() else { return Vec::new() };

@@ -676,10 +676,21 @@ fn draw_scene_from(session: &mut Session, p: &RenderParams, cache: &mut bayleaf_
     // The interfaces, by the painter the program installed: those in the world into the frame,
     // the screen's over the picture once it is drawn (its images may show Camera Pictures).
     let mut painter = session.interface_painter.take();
-    match painter.as_mut() {
-        Some(painter) => frame.items.extend(painter.world(session, &frame.camera)),
-        None if has_interfaces(&session.scene) => warnings.push("the scene's interfaces are not in the picture: this program cannot draw them".to_owned()),
-        None => {}
+    let panels = match painter.as_mut() {
+        Some(painter) => world_panels(session, painter.as_mut(), &frame, p.without_hidden),
+        None => {
+            if has_interfaces(&session.scene) {
+                warnings.push("the scene's interfaces are not in the picture: this program cannot draw them".to_owned());
+            }
+            Ok(Vec::new())
+        }
+    };
+    match panels {
+        Ok(panels) => frame.items.extend(panels),
+        Err(error) => {
+            session.interface_painter = painter;
+            return Err(error);
+        }
     }
     // The particles and interfaces of what the Scene view hides go too.
     if p.without_hidden {
@@ -705,6 +716,28 @@ fn draw_scene_from(session: &mut Session, p: &RenderParams, cache: &mut bayleaf_
         over(&mut image.pixels, &layer);
     }
     Ok(Drawing { image, pictures: rendered.pictures, overlays: drawn, time, source, mode, warnings })
+}
+
+/// The panels of the interfaces standing in the world of `frame`. Those that show Camera Pictures
+/// are painted once those are drawn: by a small frame first, in which the panels show them black.
+fn world_panels(
+    session: &mut Session,
+    painter: &mut dyn crate::InterfacePainter,
+    frame: &bayleaf_render::Frame,
+    without_hidden: bool,
+) -> Result<Vec<bayleaf_render::DrawItem>, CommandError> {
+    let panels = painter.world(session, &frame.camera, &[]);
+    if frame.pictures.is_empty() || !painter.world_names_pictures() {
+        return Ok(panels);
+    }
+    let mut first = frame.clone();
+    first.items.extend(panels);
+    if without_hidden {
+        first.items.retain(|item| !session.is_hidden_in_scene_view(item.object));
+    }
+    // What this frame has to say is said by the picture itself.
+    let drawn = render_frame(session, &first, (16, 16), false, &mut Vec::new())?;
+    Ok(painter.world(session, &frame.camera, &drawn.pictures))
 }
 
 /// The scene drawn as the game shows it (a small picture), for the Camera Pictures the frame draws:

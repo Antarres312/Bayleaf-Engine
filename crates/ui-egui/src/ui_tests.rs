@@ -11123,6 +11123,25 @@ fn a_camera_picture_s_card_offers_its_picture_files_and_draws_it_now() {
     let picture = harness.state().session.scene().get::<bayleaf_engine::scene::components::CameraPicture>(id).cloned().unwrap();
     assert_eq!(picture.picture, "monitor.bpicture");
     assert!(harness.query_by_label_contains("Choose the Camera Picture it draws into").is_none(), "no longer missing");
+    // How many frames apart shows only while it is drawn every few frames, and keeps its number.
+    let every = |harness: &Harness<'static, Editor>| harness.query_by_role_and_label(egui::accesskit::Role::SpinButton, "Every").is_some();
+    assert!(!every(&harness), "drawn every frame, Every does nothing");
+    let set = |harness: &mut Harness<'static, Editor>, refresh: &str| {
+        let value = json!({ "on": true, "picture": "monitor.bpicture", "refresh": refresh, "every": 7 });
+        harness.state_mut().dispatch("scene.component.set", &json!({ "id": id, "component": "cameraPicture", "value": value }), None).unwrap();
+        harness.run_steps(2);
+    };
+    set(&mut harness, "everyFewFrames");
+    assert!(every(&harness), "every few frames, it says how many");
+    set(&mut harness, "whenAsked");
+    assert!(!every(&harness), "nor when asked");
+    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "On").scroll_to_me();
+    harness.run();
+    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "On").click();
+    harness.run();
+    let picture = harness.state().session.scene().get::<bayleaf_engine::scene::components::CameraPicture>(id).cloned().unwrap();
+    assert!(!picture.on && picture.every == 7, "a change to another field keeps the number: {picture:?}");
+    set(&mut harness, "whenAsked");
     // Drawn again on request, by the button as by picture.refresh.
     let before = harness.state().session.scene().picture_refreshes(id);
     harness.get_by_role_and_label(egui::accesskit::Role::Button, "Draw Now").scroll_to_me();
@@ -11134,8 +11153,9 @@ fn a_camera_picture_s_card_offers_its_picture_files_and_draws_it_now() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// A camera drawing into a picture: the Scene view shows it on a plane while editing, and a game
-/// interface's image shows it over the game in play.
+/// A camera drawing into a picture: the Scene view shows it on a plane while editing, an interface
+/// standing in the world shows it there and in `scene.render`'s picture, and a game interface's
+/// image shows it over the game in play.
 #[test]
 fn with_a_gpu_a_camera_picture_shows_in_the_scene_view_while_editing_and_in_an_interface_in_play() {
     let Some((_turn, mut harness)) = gpu_harness() else { return };
@@ -11196,6 +11216,28 @@ fn with_a_gpu_a_camera_picture_shows_in_the_scene_view_while_editing_and_in_an_i
         ] }
     });
     std::fs::write(dir.join("hud.bui"), layout.to_string()).unwrap();
+    // On a panel standing in the world where the monitor was: in the Scene view while editing, and in
+    // the picture scene.render writes.
+    let monitor = named(&harness, "Monitor");
+    harness.state_mut().dispatch("scene.object.setActive", &json!({ "ids": [monitor], "active": false }), None).unwrap();
+    let sign = json!({ "layout": "hud.bui", "visible": true, "order": 0, "space": "world", "size": [3, 3], "pointsPerUnit": 80 });
+    let sign = json!({ "interface": sign, "transform": transform([0.0, 100.0, 0.0], [0.0; 3], [1.0; 3]) });
+    let sign = harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Sign", "components": sign }), None).unwrap()["id"].clone();
+    let viewer = json!({ "camera": lens, "transform": transform([0.0, 100.0, 5.0], [0.0; 3], [1.0; 3]) });
+    let viewer = harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Viewer", "components": viewer }), None).unwrap()["id"].clone();
+    harness.state_mut().select_only(None);
+    harness.run_steps(3);
+    let editing = picture(&mut harness);
+    keep_for_review(&editing, "camera-picture-world-panel");
+    assert!(red(&editing, view) > 500, "the panel shows the red cube in the Scene view: {} red", red(&editing, view));
+    let shot = dir.join("shot.png");
+    harness.state_mut().dispatch("scene.render", &json!({ "path": shot, "camera": viewer, "width": 320, "height": 320 }), None).unwrap();
+    let shot = bayleaf_render::assets::load_image(&shot).unwrap();
+    let reds = shot.rgba.as_chunks::<4>().0.iter().filter(|p| p[0] > 150 && p[1] < 90 && p[2] < 90).count();
+    assert!(reds > 1000, "the panel shows the red cube in scene.render's picture: {reds} red");
+    harness.state_mut().dispatch("scene.object.delete", &json!({ "id": sign }), None).unwrap();
+    harness.state_mut().dispatch("scene.object.delete", &json!({ "id": viewer }), None).unwrap();
+
     let hud = json!({ "interface": { "layout": "hud.bui", "visible": true, "order": 0 } });
     harness.state_mut().dispatch("scene.object.create", &json!({ "name": "HUD", "components": hud }), None).unwrap();
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);

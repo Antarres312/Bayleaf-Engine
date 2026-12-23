@@ -462,8 +462,19 @@ pub trait InterfacePainter: Send {
     /// `pictures` (its file as the camera names it, and its pixels) the frame drew.
     fn screen(&mut self, session: &mut Session, width: u32, height: u32, pictures: &[(String, bayleaf_render::Image)]) -> Option<Vec<u8>>;
     /// The interfaces standing in the world, each a panel showing its picture, for the frame
-    /// `camera` sees.
-    fn world(&mut self, session: &mut Session, camera: &bayleaf_render::CameraView) -> Vec<bayleaf_render::DrawItem>;
+    /// `camera` sees. Images showing a Camera Picture show the one of `pictures`, as on the screen,
+    /// and black without it.
+    fn world(
+        &mut self,
+        session: &mut Session,
+        camera: &bayleaf_render::CameraView,
+        pictures: &[(String, bayleaf_render::Image)],
+    ) -> Vec<bayleaf_render::DrawItem>;
+    /// Whether a panel [`Self::world`] last gave has an image naming a Camera Picture, so it is asked
+    /// for again once the pictures are drawn.
+    fn world_names_pictures(&self) -> bool {
+        false
+    }
 }
 
 /// How important a console line is.

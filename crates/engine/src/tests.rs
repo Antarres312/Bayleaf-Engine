@@ -3489,7 +3489,7 @@ impl crate::InterfacePainter for Banner {
         Some(layer)
     }
 
-    fn world(&mut self, _: &mut Session, _: &bayleaf_render::CameraView) -> Vec<bayleaf_render::DrawItem> {
+    fn world(&mut self, _: &mut Session, _: &bayleaf_render::CameraView, _: &[(String, bayleaf_render::Image)]) -> Vec<bayleaf_render::DrawItem> {
         Vec::new()
     }
 }

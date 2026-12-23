@@ -702,8 +702,8 @@ first time it shows, after each edit of the scene by a command, and when `pictur
 (`{id?}`; without `id`, every picture) asks, which is the Inspector's Draw Now (pictures are not
 drawn again while the game plays unless asked). A picture never shows itself as it is being drawn:
 inside its own picture (a monitor the camera sees), and inside pictures drawn before it, it shows
-as it was last drawn, black the first time, so there is no loop. World-space interface panels show
-a picture as black (they are drawn into pictures of their own before the frame). `picture.save`
+as it was last drawn, black the first time, so there is no loop. An interface standing in the world
+shows a picture as it is now too (its panel is painted once the pictures are drawn). `picture.save`
 (`{id, path}`) draws the scene and writes the picture the camera on `id` draws as a PNG, at the
 picture's size, so an agent sees what a monitor shows; the path is checked against the automation
 write folders. `scene.render`, the Scene view and the Game view show the pictures while editing,

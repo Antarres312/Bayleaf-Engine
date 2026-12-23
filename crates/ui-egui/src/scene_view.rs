@@ -753,12 +753,19 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     repaint_for_animated_tiles(ui.ctx(), assets.materials, editor);
     // Interfaces standing in the world show where they stand; here they do not answer the pointer.
     let no_pointer = crate::world_interface::PointerInput { ndc: None, buttons: Vec::new(), keys: Vec::new(), touches: Vec::new() };
-    let parts =
-        crate::world_interface::View { gpu, renderer: &mut gpu_view.renderer, camera: &frame.camera, pointer: &no_pointer, interactive: false, rect: picture };
+    let parts = crate::world_interface::View {
+        gpu,
+        renderer: &mut gpu_view.renderer,
+        camera: &frame.camera,
+        pictures: &frame.pictures,
+        pointer: &no_pointer,
+        interactive: false,
+        rect: picture,
+    };
     editor.world_scene.prepare(parts, &mut editor.session, &mut editor.game_interfaces, &mut frame.items);
     // The particles and interfaces of what the view hides go too, so nothing of it is drawn or picked.
     frame.items.retain(|item| !options.hides(editor.session.scene(), item.object));
-    gpu_view.renderer.render(&gpu.device, &gpu.queue, &gpu_view.target, &frame);
+    gpu_view.renderer.render_after_pictures(&gpu.device, &gpu.queue, &gpu_view.target, &frame, || editor.world_scene.pictures_drawn(gpu));
     // Scene Reflections wait for the scene to keep still after an edit, then are drawn again.
     if gpu_view.renderer.stats().scene_waiting {
         ui.ctx().request_repaint_after(bayleaf_render::SCENE_REFLECTION_SETTLE);

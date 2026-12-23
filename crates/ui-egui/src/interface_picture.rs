@@ -20,17 +20,30 @@ pub struct InterfacePictures {
     cache: GameInterfaces,
     /// The context's textures as it set them: the font atlas and the interfaces' images.
     textures: HashMap<TextureId, ColorImage>,
+    /// A panel in the world drawn last has an image naming a Camera Picture.
+    world_names_pictures: bool,
 }
 
 impl Default for InterfacePictures {
     fn default() -> Self {
         let ctx = egui::Context::default();
         crate::fonts::install_fonts(&ctx);
-        Self { ctx, cache: GameInterfaces::default(), textures: HashMap::new() }
+        Self { ctx, cache: GameInterfaces::default(), textures: HashMap::new(), world_names_pictures: false }
     }
 }
 
 impl InterfacePictures {
+    /// `pictures` (Camera Pictures a frame drew, each with its file) as textures of the context.
+    fn hold(&self, pictures: &[(String, bayleaf_render::Image)]) -> Vec<(String, egui::TextureHandle)> {
+        pictures
+            .iter()
+            .map(|(path, image)| {
+                let picture = ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.pixels);
+                (path.clone(), self.ctx.load_texture(format!("camera picture {path}"), picture, egui::TextureOptions::LINEAR))
+            })
+            .collect()
+    }
+
     /// Runs `show` on a screen `size` points wide and high and fills in what it drew: rows of
     /// premultiplied RGBA, a point a pixel.
     fn paint(&mut self, size: [u32; 2], mut show: impl FnMut(&mut egui::Ui, Rect, &mut GameInterfaces)) -> Vec<u8> {
@@ -69,13 +82,7 @@ impl bayleaf_engine::InterfacePainter for InterfacePictures {
             return None;
         }
         // The Camera Pictures the frame drew, as textures of this context for the images showing them.
-        let held: Vec<(String, egui::TextureHandle)> = pictures
-            .iter()
-            .map(|(path, image)| {
-                let picture = ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.pixels);
-                (path.clone(), self.ctx.load_texture(format!("camera picture {path}"), picture, egui::TextureOptions::LINEAR))
-            })
-            .collect();
+        let held = self.hold(pictures);
         self.cache.set_pictures(held.iter().map(|(path, texture)| (path.clone(), texture.id())));
         let painted = self.paint([width, height], |ui, screen, cache| {
             crate::game_interface::show(ui, screen, session, cache, false);
@@ -85,20 +92,30 @@ impl bayleaf_engine::InterfacePainter for InterfacePictures {
         Some(painted)
     }
 
-    fn world(&mut self, session: &mut Session, camera: &CameraView) -> Vec<DrawItem> {
+    fn world(&mut self, session: &mut Session, camera: &CameraView, pictures: &[(String, bayleaf_render::Image)]) -> Vec<DrawItem> {
+        let held = self.hold(pictures);
+        self.world_names_pictures = false;
         let eye = camera.origin + camera.position.as_dvec3();
         let mut items = Vec::new();
         for (id, component, world) in shown(session) {
             let points = panel_points(&component);
             let one = vec![(id, component.clone())];
+            let mut names = false;
             let rgba = self.paint(points, |ui, screen, cache| {
-                cache.without_pictures(|cache| crate::game_interface::show_list(ui, screen, 1.0, session, cache, false, one.clone()));
+                let shown = held.iter().map(|(path, texture)| (path.clone(), texture.id()));
+                let (_, named) = cache.with_pictures(shown, |cache| crate::game_interface::show_list(ui, screen, 1.0, session, cache, false, one.clone()));
+                names |= named;
             });
+            self.world_names_pictures |= names;
             let picture =
                 bayleaf_render::assets::Image { mipmaps: false, ..bayleaf_render::assets::Image::new(picture_id(id, points), points[0], points[1], rgba) };
             items.push(panel_item(id, camera.relative(panel_matrix(world, &component, eye)), Arc::new(picture)));
         }
         items
+    }
+
+    fn world_names_pictures(&self) -> bool {
+        self.world_names_pictures
     }
 }
 
@@ -295,7 +312,7 @@ mod tests {
         let panel = json!({ "layout": "menu.bui", "visible": true, "order": 0, "space": "world" });
         registry.execute(&mut session, "scene.object.create", &json!({ "name": "Sign", "components": { "interface": panel } })).unwrap();
         let camera = bayleaf_render::CameraView::framing(bayleaf_core::math::DVec3::ZERO, 2.0, 1.0);
-        let items = painter.world(&mut session, &camera);
+        let items = painter.world(&mut session, &camera, &[]);
         assert_eq!(items.len(), 1, "one panel stands in the world");
         let picture = items[0].textures[0].as_ref().unwrap();
         assert!(picture.rgba.as_chunks::<4>().0.iter().any(|p| p[3] > 0), "the panel shows the menu");

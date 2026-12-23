@@ -998,6 +998,13 @@ impl Renderer {
 
     /// Records and submits the commands that draw `frame` into `target`.
     pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &RenderTarget, frame: &Frame) {
+        self.render_after_pictures(device, queue, target, frame, || {});
+    }
+
+    /// As [`Self::render`], and runs `drawn` between drawing the frame's Camera Pictures, when any
+    /// was due, and drawing the frame: for textures the frame shows that themselves show a picture
+    /// (an interface standing in the world), so both show the picture as it is now.
+    pub fn render_after_pictures(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &RenderTarget, frame: &Frame, drawn: impl FnOnce()) {
         // Pipelines are made for one sample count: a target of another (multisampling turned on or
         // off) needs them made again, and the images and models are uploaded again with them.
         if target.samples() != self.samples {
@@ -1027,6 +1034,9 @@ impl Renderer {
             self.capture_reflections(device, queue, frame, &volumes);
         }
         self.draw_pictures(device, queue, frame);
+        if self.pictured > 0 {
+            drawn();
+        }
         self.draw_mirrors(device, queue, target, frame);
         self.draw_frame(device, queue, target, frame, Pass::Shown);
     }
@@ -1047,12 +1057,7 @@ impl Renderer {
             return;
         }
         for picture in frame.pictures.iter().take(crate::pictures::MAX_CAMERA_PICTURES) {
-            let (mut kept, made) = self.pictures.take(device, picture.image, picture.size, self.samples);
-            if made {
-                let view = kept.target.view().clone();
-                self.textures.insert(picture.image, GpuImage { texture: kept.target.texture().clone(), color_copy: None, color: view.clone(), raw: view });
-                self.texture_groups.retain(|key, _| !key.0.contains(&picture.image));
-            }
+            let mut kept = self.take_picture(device, picture);
             if picture.due(kept.drawn_at.map(|at| now.saturating_sub(at)), kept.asked) {
                 let seen = crate::pictures::picture_frame(frame, picture);
                 self.draw_frame(device, queue, &kept.target, &seen, Pass::Picture);
@@ -1060,6 +1065,27 @@ impl Renderer {
                 kept.asked = picture.asked;
                 self.pictured += 1;
             }
+            self.pictures.put(picture.image, kept);
+        }
+    }
+
+    /// Takes out `picture`'s texture to draw into (give it back to `pictures`), made anew when there
+    /// is none of its size; what shows the picture then reads the new one.
+    fn take_picture(&mut self, device: &wgpu::Device, picture: &crate::pictures::PictureItem) -> crate::pictures::Kept {
+        let (kept, made) = self.pictures.take(device, picture.image, picture.size, self.samples);
+        if made {
+            let view = kept.target.view().clone();
+            self.textures.insert(picture.image, GpuImage { texture: kept.target.texture().clone(), color_copy: None, color: view.clone(), raw: view });
+            self.texture_groups.retain(|key, _| !key.0.contains(&picture.image));
+        }
+        kept
+    }
+
+    /// Makes the textures of `pictures` (a frame's) that are not there yet, for showing them with
+    /// [`Self::picture`] before the frame that first draws them.
+    pub fn make_pictures(&mut self, device: &wgpu::Device, pictures: &[crate::pictures::PictureItem]) {
+        for picture in pictures.iter().take(crate::pictures::MAX_CAMERA_PICTURES) {
+            let kept = self.take_picture(device, picture);
             self.pictures.put(picture.image, kept);
         }
     }

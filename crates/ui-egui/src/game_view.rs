@@ -202,10 +202,18 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     // pointer meets one, its clicks are the panel's.
     let playing = editor.session.is_playing();
     let pointer = crate::world_interface::PointerInput::of(ui, rect);
-    let view_parts = crate::world_interface::View { gpu, renderer: &mut target.renderer, camera: &frame.camera, pointer: &pointer, interactive: playing, rect };
+    let view_parts = crate::world_interface::View {
+        gpu,
+        renderer: &mut target.renderer,
+        camera: &frame.camera,
+        pictures: &frame.pictures,
+        pointer: &pointer,
+        interactive: playing,
+        rect,
+    };
     let over_world_panel = editor.world_game.prepare(view_parts, &mut editor.session, &mut editor.game_interfaces, &mut frame.items);
     let drawing = std::time::Instant::now();
-    target.renderer.render(&gpu.device, &gpu.queue, &target.target, &frame);
+    target.renderer.render_after_pictures(&gpu.device, &gpu.queue, &target.target, &frame, || editor.world_game.pictures_drawn(gpu));
     target.pictures.update(gpu, &target.renderer, &frame.pictures, &mut editor.game_interfaces);
     // Cameras left out of drawing their pictures are said in the console, once while they stay out.
     if frame.pictures_left_out != view.pictures_left_out {

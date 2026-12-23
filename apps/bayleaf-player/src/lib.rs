@@ -208,11 +208,18 @@ impl Player {
         let extract = gathering.elapsed();
         // Interfaces standing in the world, answering the pointer where it meets them.
         let pointer = bayleaf_ui_egui::world_interface::PointerInput::of(ui, rect);
-        let parts =
-            bayleaf_ui_egui::world_interface::View { gpu, renderer: &mut view.renderer, camera: &frame.camera, pointer: &pointer, interactive: true, rect };
+        let parts = bayleaf_ui_egui::world_interface::View {
+            gpu,
+            renderer: &mut view.renderer,
+            camera: &frame.camera,
+            pictures: &frame.pictures,
+            pointer: &pointer,
+            interactive: true,
+            rect,
+        };
         let over_world_panel = self.world.prepare(parts, &mut self.session, &mut self.interfaces, &mut frame.items);
         let drawing = bayleaf_core::time::Instant::now();
-        view.renderer.render(&gpu.device, &gpu.queue, &view.target, &frame);
+        view.renderer.render_after_pictures(&gpu.device, &gpu.queue, &view.target, &frame, || self.world.pictures_drawn(gpu));
         view.pictures.update(gpu, &view.renderer, &frame.pictures, &mut self.interfaces);
         let stats = view.renderer.stats();
         let drawn = bayleaf_engine::profiler::DrawnStats {

@@ -35,6 +35,8 @@ pub struct GameInterfaces {
     /// The Camera Pictures the program drew this frame, by their file as the cameras name them
     /// (see [`GameInterfaces::set_pictures`]): the texture egui draws.
     pictures: HashMap<String, egui::TextureId>,
+    /// An image drawn since [`GameInterfaces::with_pictures`] began names a Camera Picture.
+    names_picture: bool,
     /// A text field's text while the player types, by object and element name.
     typing: HashMap<(StableId, String), String>,
     /// How far each list is scrolled, in points, by object and the list's name (or its place
@@ -116,13 +118,16 @@ impl GameInterfaces {
         self.pictures = pictures.into_iter().map(|(path, id)| (picture_key(&path), id)).collect();
     }
 
-    /// Draws with no Camera Pictures (a world panel's own context, where the program's textures
-    /// are not), then gives them back.
-    pub(crate) fn without_pictures<T>(&mut self, draw: impl FnOnce(&mut Self) -> T) -> T {
-        let pictures = std::mem::take(&mut self.pictures);
+    /// Draws with the Camera Pictures `pictures` in place of those set (a world panel draws in a
+    /// context of its own, where the program's textures are not), then gives those back. Says too
+    /// whether an image named a Camera Picture.
+    pub(crate) fn with_pictures<T>(&mut self, pictures: impl IntoIterator<Item = (String, egui::TextureId)>, draw: impl FnOnce(&mut Self) -> T) -> (T, bool) {
+        let before = std::mem::take(&mut self.pictures);
+        self.set_pictures(pictures);
+        self.names_picture = false;
         let out = draw(self);
-        self.pictures = pictures;
-        out
+        self.pictures = before;
+        (out, self.names_picture)
     }
 
     pub fn without_pad<T>(&mut self, draw: impl FnOnce(&mut Self) -> T) -> T {
@@ -948,6 +953,7 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
             painter.rect_filled(filled(rect, share, right_to_left), style.radius, fade(style.accent));
         }
         Kind::Image if element.shows_picture() => {
+            cache.names_picture = true;
             let size = cache.picture_sizes.get(&*bayleaf_core::files::stand_in(&base.join(&element.image))).and_then(|(_, size)| *size);
             match (cache.pictures.get(&picture_key(&element.image)), size) {
                 (Some(id), Some([w, h])) => draw_texture(&painter, (*id, egui::vec2(w as f32, h as f32)), inner, style, right_to_left && style.mirror_in_rtl),

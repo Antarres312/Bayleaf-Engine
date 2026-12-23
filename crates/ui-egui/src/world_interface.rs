@@ -18,6 +18,7 @@ use bayleaf_core::StableId;
 use bayleaf_core::math::{DMat4, DVec3, Vec2, Vec3, Vec4};
 use bayleaf_engine::Session;
 use bayleaf_engine::scene::components::{Interface, MAX_PANEL_POINTS};
+use bayleaf_render::pictures::PictureItem;
 use bayleaf_render::wgpu;
 use bayleaf_render::{CameraView, DrawItem, Renderer};
 
@@ -42,6 +43,13 @@ struct Panel {
     hovered: bool,
     /// The boxes of its elements that took the pointer last frame, in its points.
     taking: Vec<egui::Rect>,
+    /// The Camera Pictures as textures of its renderer, by the image id each shows as.
+    pictures: HashMap<u64, (wgpu::TextureView, egui::TextureId)>,
+    /// What it drew this frame, kept while it shows a Camera Picture: painted again once the
+    /// pictures are drawn ([`WorldInterfaces::pictures_drawn`]).
+    again: Option<Vec<egui::ClippedPrimitive>>,
+    /// Textures its context let go of, freed once nothing it drew uses them.
+    free: Vec<egui::TextureId>,
 }
 
 /// The world panels of the scene a view shows, and the renderer that draws their interfaces.
@@ -189,6 +197,8 @@ pub struct View<'a> {
     pub gpu: &'a egui_wgpu::RenderState,
     pub renderer: &'a mut Renderer,
     pub camera: &'a CameraView,
+    /// The frame's Camera Pictures, for the panels' images that show one.
+    pub pictures: &'a [PictureItem],
     pub pointer: &'a PointerInput,
     /// The panels answer the pointer (while the game plays).
     pub interactive: bool,
@@ -252,9 +262,11 @@ pub(crate) fn picture_id(object: StableId, points: [u32; 2]) -> u64 {
 impl WorldInterfaces {
     /// Draws every world interface of the scene into its picture and adds a panel showing it to
     /// `items`. With `interactive`, the pointer reaches the panel it points at. Returns whether the
-    /// pointer is over an element that takes it, so the game does not also get its clicks.
+    /// pointer is over an element that takes it, so the game does not also get its clicks. The frame
+    /// is then drawn with `Renderer::render_after_pictures` and [`Self::pictures_drawn`].
     pub fn prepare(&mut self, view: View<'_>, session: &mut Session, cache: &mut GameInterfaces, items: &mut Vec<DrawItem>) -> bool {
-        let View { gpu, renderer, camera, pointer, interactive, rect } = view;
+        let View { gpu, renderer, camera, pictures, pointer, interactive, rect } = view;
+        renderer.make_pictures(&gpu.device, pictures);
         self.accessible.clear();
         let list = shown(session);
         self.panels.retain(|id, _| list.iter().any(|(l, _, _)| l == id));
@@ -319,13 +331,15 @@ impl WorldInterfaces {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(points[0] as f32, points[1] as f32));
             let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
             let mut blocks_here = false;
+            let mut names_picture = false;
+            let shown = panel.pictures(gpu, renderer, pictures);
             cache.taking = Some(Vec::new());
             cache.panel = Some(id);
             let output = panel.ctx.run_ui(input, |ui| {
                 let one = vec![(id, component.clone())];
                 // Only the panel that has the keyboard follows the gamepad.
-                // The program's Camera Pictures are textures of its own context, not the panel's.
-                blocks_here = cache.without_pictures(|cache| {
+                // The program's Camera Pictures are textures of its own context: the panel has its own.
+                (blocks_here, names_picture) = cache.with_pictures(shown.iter().cloned(), |cache| {
                     if has_keyboard {
                         crate::game_interface::show_list(ui, screen, 1.0, session, cache, interactive, one)
                     } else {
@@ -339,11 +353,49 @@ impl WorldInterfaces {
             if let Some(update) = &output.platform_output.accesskit_update {
                 self.accessible.extend(world_nodes(update, id, points, model, camera, rect));
             }
-            paint(gpu, panel, output);
+            paint(gpu, panel, output, names_picture);
             renderer.set_texture(panel.image.id, panel.texture.clone(), panel.view.clone());
             items.push(panel_item(id, model, Arc::clone(&panel.image)));
         }
         blocked
+    }
+
+    /// Paints the panels that show a Camera Picture again, over what [`Self::prepare`] painted with
+    /// the pictures as they were: the pictures are drawn now, and the frame is not yet.
+    pub fn pictures_drawn(&mut self, gpu: &egui_wgpu::RenderState) {
+        for panel in self.panels.values_mut() {
+            if let Some(jobs) = panel.again.take() {
+                draw_jobs(gpu, panel, &jobs);
+            }
+        }
+    }
+}
+
+impl Panel {
+    /// The Camera Pictures `pictures` as textures of the panel's own renderer, each with its file:
+    /// `renderer`'s textures, so nothing is copied.
+    fn pictures(&mut self, gpu: &egui_wgpu::RenderState, renderer: &Renderer, pictures: &[PictureItem]) -> Vec<(String, egui::TextureId)> {
+        let mut kept = HashMap::new();
+        let mut shown = Vec::new();
+        for picture in pictures {
+            let Some(view) = renderer.picture(picture.image).map(|target| target.view()) else { continue };
+            let id = match self.pictures.remove(&picture.image) {
+                Some((before, id)) => {
+                    if before != *view {
+                        self.painter.update_egui_texture_from_wgpu_texture(&gpu.device, view, wgpu::FilterMode::Linear, id);
+                    }
+                    id
+                }
+                None => self.painter.register_native_texture(&gpu.device, view, wgpu::FilterMode::Linear),
+            };
+            kept.insert(picture.image, (view.clone(), id));
+            shown.push((picture.path.clone(), id));
+        }
+        for (_, (_, id)) in self.pictures.drain() {
+            self.painter.free_texture(&id);
+        }
+        self.pictures = kept;
+        shown
     }
 }
 
@@ -416,23 +468,34 @@ fn new_panel(device: &wgpu::Device, id: StableId, points: [u32; 2]) -> Panel {
     ctx.enable_accesskit();
     let image = Arc::new(bayleaf_render::assets::Image { mipmaps: false, ..bayleaf_render::assets::Image::new(picture_id(id, points), 1, 1, vec![0; 4]) });
     let painter = egui_wgpu::Renderer::new(device, FORMAT, egui_wgpu::RendererOptions::default());
-    Panel { ctx, painter, texture, view, points, image, hovered: false, taking: Vec::new() }
+    Panel { ctx, painter, texture, view, points, image, hovered: false, taking: Vec::new(), pictures: HashMap::new(), again: None, free: Vec::new() }
 }
 
-/// Puts what the panel's context drew into its picture.
-fn paint(gpu: &egui_wgpu::RenderState, panel: &mut Panel, mut output: egui::FullOutput) {
-    let painter = &mut panel.painter;
+/// Puts what the panel's context drew into its picture; with `again`, keeps it to paint again.
+fn paint(gpu: &egui_wgpu::RenderState, panel: &mut Panel, mut output: egui::FullOutput, again: bool) {
+    for id in std::mem::take(&mut panel.free) {
+        panel.painter.free_texture(&id);
+    }
     // The texture changes are taken out and applied: none is left behind.
     let mut textures = std::mem::take(&mut output.textures_delta);
     let jobs = panel.ctx.tessellate(std::mem::take(&mut output.shapes), output.pixels_per_point);
-    let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: panel.points, pixels_per_point: output.pixels_per_point };
     for (id, deltas) in textures.set.drain() {
         for delta in &deltas {
-            painter.update_texture(&gpu.device, &gpu.queue, id, delta);
+            panel.painter.update_texture(&gpu.device, &gpu.queue, id, delta);
         }
     }
+    draw_jobs(gpu, panel, &jobs);
+    panel.free.extend(textures.free.drain());
+    panel.again = again.then_some(jobs);
+}
+
+/// Draws `jobs` (what the panel's context drew, tessellated) into the panel's picture.
+fn draw_jobs(gpu: &egui_wgpu::RenderState, panel: &mut Panel, jobs: &[egui::ClippedPrimitive]) {
+    let painter = &mut panel.painter;
+    // A point is a pixel.
+    let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: panel.points, pixels_per_point: 1.0 };
     let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("bayleaf world interface") });
-    let extra = painter.update_buffers(&gpu.device, &gpu.queue, &mut encoder, &jobs, &screen);
+    let extra = painter.update_buffers(&gpu.device, &gpu.queue, &mut encoder, jobs, &screen);
     {
         let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("bayleaf world interface"),
@@ -448,10 +511,7 @@ fn paint(gpu: &egui_wgpu::RenderState, panel: &mut Panel, mut output: egui::Full
             multiview_mask: None,
         });
         let mut pass = pass.forget_lifetime();
-        painter.render(&mut pass, &jobs, &screen);
+        painter.render(&mut pass, jobs, &screen);
     }
     gpu.queue.submit(extra.into_iter().chain(std::iter::once(encoder.finish())));
-    for id in textures.free.drain() {
-        painter.free_texture(&id);
-    }
 }
