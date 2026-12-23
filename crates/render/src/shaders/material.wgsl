@@ -109,21 +109,46 @@ fn bl_model_uv(s: SurfaceIn, slot: u32) -> vec2<f32> {
 // (the cotangent frame of Schüler 2013, "Normal Mapping Without Precomputed Tangents"). Texture v
 // runs down the image, so the map's green (up) is the frame's minus v direction.
 fn bl_normal_map(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>, mapped: vec3<f32>) -> vec3<f32> {
+    let frame = bl_tangent_frame(n, p, uv);
+    let size = max(dot(frame[0], frame[0]), dot(frame[1], frame[1]));
+    if (size < 1e-20) {
+        return n;
+    }
+    let scale = inverseSqrt(size);
+    // Screen y runs down in wgpu, which turns this frame over: both directions change sign.
+    return normalize(-frame[0] * scale * mapped.x + frame[1] * scale * mapped.y + n * mapped.z);
+}
+
+// How texture u and v run along the surface facing n, not yet of any length (see bl_normal_map).
+fn bl_tangent_frame(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>) -> mat2x3<f32> {
     let dp1 = dpdx(p);
     let dp2 = dpdy(p);
     let duv1 = dpdx(uv);
     let duv2 = dpdy(uv);
     let dp2perp = cross(dp2, n);
     let dp1perp = cross(n, dp1);
-    let t = dp2perp * duv1.x + dp1perp * duv2.x;
-    let b = dp2perp * duv1.y + dp1perp * duv2.y;
-    let size = max(dot(t, t), dot(b, b));
+    return mat2x3<f32>(dp2perp * duv1.x + dp1perp * duv2.x, dp2perp * duv1.y + dp1perp * duv2.y);
+}
+
+// The tangent-space normal `mapped`, read at `uv`, as one read at the first set of texture
+// coordinates that bends the surface the same way: so normal maps read at different sets can be
+// blended. Flat where the first set does not spread over the surface.
+fn bl_normal_to_first(s: SurfaceIn, uv: vec2<f32>, mapped: vec3<f32>) -> vec3<f32> {
+    let bent = bl_normal_map(s.normal, s.position, uv, mapped);
+    let frame = bl_tangent_frame(s.normal, s.position, s.uv);
+    let size = max(dot(frame[0], frame[0]), dot(frame[1], frame[1]));
     if (size < 1e-20) {
-        return n;
+        return vec3<f32>(0.0, 0.0, 1.0);
     }
     let scale = inverseSqrt(size);
-    // Screen y runs down in wgpu, which turns this frame over: both directions change sign.
-    return normalize(-t * scale * mapped.x + b * scale * mapped.y + n * mapped.z);
+    let t = -frame[0] * scale;
+    let b = frame[1] * scale;
+    // Both lie in the surface, so bent = t x + b y + n z solves in it.
+    let area = dot(cross(t, b), s.normal);
+    if (abs(area) < 1e-6) {
+        return vec3<f32>(0.0, 0.0, 1.0);
+    }
+    return vec3<f32>(dot(cross(bent, b), s.normal) / area, dot(cross(t, bent), s.normal) / area, dot(bent, s.normal));
 }
 
 // Pattern helpers for material graphs: a hash of whole-number lattice points, and value noise made

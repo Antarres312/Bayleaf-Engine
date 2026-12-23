@@ -1323,8 +1323,8 @@ Asked for or left open while building the Escape Room game; not started.
   (Done on `fix/engine-gaps`.)
 - **Images in materials** ignore a model's glTF texture transform and second UV set. (Done on
   `fix/render-gaps`: model maps, and Material Graph from Model, read both; the Texture
-  Coordinates node has a Set. The graph's Normal Map node still takes its tangent frame from the
-  first set.)
+  Coordinates node has a Set. And on `fix/leftover-gaps`: a material graph's normal map bends the
+  surface along the set it is read with, as a model's own does.)
 - **Game interfaces:** focus sync for interfaces standing in the world is untested; `aspectRatio`
   cannot take the image's own proportions. (Done on `fix/engine-gaps`: tested, a script's or a
   command's focus gives the panel the gamepad; `aspectRatio: image`; and text limited by `maxWidth`

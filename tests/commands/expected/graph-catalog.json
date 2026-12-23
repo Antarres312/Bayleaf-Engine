@@ -1018,7 +1018,7 @@
         },
         {
           "category": "Inputs",
-          "description": "A normal map's colour (from an Image whose import settings read it as plain numbers) as the way the surface faces across it, for the Material Output's Normal: x along the image's right, y up it, z out of the surface. Strength tilts it more (above 1) or less (0 is flat).",
+          "description": "A normal map's colour (from an Image whose import settings read it as plain numbers) as the way the surface faces across it, for the Material Output's Normal: x along the image's right, y up it, z out of the surface, as the image lies at the texture coordinates it is read with. Strength tilts it more (above 1) or less (0 is flat).",
           "inputs": [
             {
               "label": "Color",

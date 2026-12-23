@@ -480,7 +480,7 @@ pub const CATALOG: Catalog = Catalog {
             "normalMap",
             "Normal Map",
             "Inputs",
-            "A normal map's colour (from an Image whose import settings read it as plain numbers) as the way the surface faces across it, for the Material Output's Normal: x along the image's right, y up it, z out of the surface. Strength tilts it more (above 1) or less (0 is flat).",
+            "A normal map's colour (from an Image whose import settings read it as plain numbers) as the way the surface faces across it, for the Material Output's Normal: x along the image's right, y up it, z out of the surface, as the image lies at the texture coordinates it is read with. Strength tilts it more (above 1) or less (0 is flat).",
             &[PinDef::with("color", "Color", Color, PinDefault::Color([0.5, 0.5, 1.0])), number("strength", "Strength", Float, 1.0)],
             &[pin("normal", "Normal", Vec3)],
         ),
@@ -879,6 +879,21 @@ struct Compiler<'g> {
     properties: Vec<MaterialProperty>,
     /// For each texture slot, the image property that fills it (`None`: an Image node's file).
     owners: Vec<Option<String>>,
+    /// What leads into the output's Normal reads images at different texture coordinates, so each
+    /// Normal Map gives its normal turned into the first set's frame, where they can be blended.
+    mixed_frames: bool,
+}
+
+/// The texture coordinates a tangent-space normal was read with: its x and y run along how these
+/// change across the surface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Frame {
+    /// The first set.
+    First,
+    /// The second set.
+    Second,
+    /// Where the model's own map in this image property is read (`bl_model_uv`).
+    Model(String),
 }
 
 /// A part of a material graph, compiled into a function of its own.
@@ -941,7 +956,9 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
         part: Part::Surface,
         properties: Vec::new(),
         owners: Vec::new(),
+        mixed_frames: false,
     };
+    compiler.mixed_frames = compiler.frames(output.id, "normal").len() > 1;
     for declared in &graph.properties {
         if !PROPERTY_TYPES.contains(&declared.ty) || !declared.shape.is_single() {
             return Err(vec![Problem::graph(format!(
@@ -990,7 +1007,7 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
     let bent = !custom && bends(graph, output.id);
     let normal = if bent {
         match compiler.input(output.id, "normal").and_then(|value| convert(value, Ty::V).map_err(|m| problem(output.id, &m))) {
-            Ok(mapped) => format!("bl_normal_map(s.normal, s.position, s.uv, normalize(({mapped}) + vec3<f32>(0.0, 0.0, 1e-6)))"),
+            Ok(mapped) => compiler.bent_by(output.id, &mapped),
             Err(p) => return Err(vec![p]),
         }
     } else {
@@ -1086,11 +1103,12 @@ fn bent_normal(graph: &Graph, output: u32, surface: &mut Compiler<'_>) -> Result
     surface.done = done;
     surface.sampled = sampled;
     let mapped = mapped.map_err(|p| vec![p])?;
+    let bent = surface.bent_by(output, &mapped);
     let mut code = String::from("const BENT_NORMAL: bool = true;\nfn bl_surface_normal(s: SurfaceIn) -> vec3<f32> {\n");
     for line in &own {
         let _ = writeln!(code, "    {line}");
     }
-    let _ = writeln!(code, "    return bl_normal_map(s.normal, s.position, s.uv, normalize(({mapped}) + vec3<f32>(0.0, 0.0, 1e-6)));\n}}");
+    let _ = writeln!(code, "    return {bent};\n}}");
     Ok(code)
 }
 
@@ -1136,6 +1154,7 @@ fn each_light(graph: &Graph, surface: &mut Compiler<'_>) -> Result<String, Vec<P
         part: Part::EachLight,
         properties: std::mem::take(&mut surface.properties),
         owners: Vec::new(),
+        mixed_frames: surface.mixed_frames,
     };
     let color = part.input_as(output, "color", Ty::V);
     surface.values = std::mem::take(&mut part.values);
@@ -1214,6 +1233,66 @@ fn vec4_lit(v: [f32; 4]) -> String {
 }
 
 impl Compiler<'_> {
+    /// The surface's normal bent by `mapped`, what the output's Normal gets, in the frame of the
+    /// texture coordinates it was read with.
+    fn bent_by(&self, output: u32, mapped: &str) -> String {
+        let frame = if self.mixed_frames { Frame::First } else { self.frame(output, "normal") };
+        format!("bl_normal_map(s.normal, s.position, {}, normalize(({mapped}) + vec3<f32>(0.0, 0.0, 1e-6)))", self.frame_uv(&frame))
+    }
+
+    /// The frame of the tangent-space value an input gets: that of the images leading into it when
+    /// they are read at the same coordinates, else the first set's.
+    fn frame(&self, node: u32, pin: &str) -> Frame {
+        match self.frames(node, pin).as_slice() {
+            [one] => one.clone(),
+            _ => Frame::First,
+        }
+    }
+
+    /// The different texture coordinates the images leading into an input are read at; without an
+    /// image, the sets its Texture Coordinates nodes give (a normal worked out from them).
+    fn frames(&self, node: u32, pin: &str) -> Vec<Frame> {
+        fn add(frames: &mut Vec<Frame>, frame: Frame) {
+            if !frames.contains(&frame) {
+                frames.push(frame);
+            }
+        }
+        let (mut images, mut coordinates) = (Vec::new(), Vec::new());
+        let mut open: Vec<u32> = self.graph.link_into(node, pin).map(|l| l.from.node).into_iter().collect();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(id) = open.pop() {
+            let Some(n) = self.graph.node(id).filter(|_| seen.insert(id)) else { continue };
+            let property = (n.kind == "property").then(|| self.graph.value(id, "name").and_then(|v| v.as_str()).unwrap_or_default());
+            let property = property.and_then(|name| self.graph.properties.iter().find(|p| p.name == name && p.ty == VariableType::Image));
+            match property {
+                Some(p) if p.from_model.is_some() && self.own_coordinates(id) => add(&mut images, Frame::Model(p.name.clone())),
+                Some(_) => add(&mut images, self.frame(id, "uv")),
+                None if n.kind == "texture" => add(&mut images, self.frame(id, "uv")),
+                None if n.kind == "uv" => add(&mut coordinates, if self.choice(id, "set", UV_SETS) == 1 { Frame::Second } else { Frame::First }),
+                None => open.extend(self.graph.links.iter().filter(|l| l.to.node == id).map(|l| l.from.node)),
+            }
+        }
+        if images.is_empty() { coordinates } else { images }
+    }
+
+    /// Whether an image node's Coordinates are left as they are.
+    fn own_coordinates(&self, node: u32) -> bool {
+        self.graph.link_into(node, "uv").is_none() && self.graph.value(node, "uv").is_none()
+    }
+
+    /// A frame's texture coordinates in the shader. What leads into the normal is compiled before,
+    /// so a model map has its texture slot by then.
+    fn frame_uv(&self, frame: &Frame) -> String {
+        match frame {
+            Frame::First => "s.uv".to_owned(),
+            Frame::Second => "s.uv2".to_owned(),
+            Frame::Model(name) => match self.owners.iter().position(|o| o.as_deref() == Some(name)) {
+                Some(slot) => format!("bl_model_uv(s, {slot}u)"),
+                None => "s.uv".to_owned(),
+            },
+        }
+    }
+
     /// The code and type of an input: its link, its stored value, or its default.
     fn input(&mut self, node: u32, pin: &str) -> Result<Code, Problem> {
         let graph = self.graph;
@@ -1453,7 +1532,13 @@ impl Compiler<'_> {
                 let strength = self.input_as(node, "strength", Ty::F)?;
                 let raw = name("raw");
                 self.lines.push(format!("let {raw} = ({color}) * 2.0 - vec3<f32>(1.0);"));
-                (format!("normalize(vec3<f32>({raw}.xy * max({strength}, 0.0), max({raw}.z, 1e-3)))"), Ty::V)
+                let mapped = format!("normalize(vec3<f32>({raw}.xy * max({strength}, 0.0), max({raw}.z, 1e-3)))");
+                let frame = self.frame(node, "color");
+                if self.mixed_frames && frame != Frame::First {
+                    (format!("bl_normal_to_first(s, {}, {mapped})", self.frame_uv(&frame)), Ty::V)
+                } else {
+                    (mapped, Ty::V)
+                }
             }
             "fresnel" => {
                 let power = self.input_as(node, "power", Ty::F)?;
@@ -1699,8 +1784,7 @@ impl Compiler<'_> {
             };
             // A model's map, its coordinates left as they are, reads the set the model gives it,
             // moved by the model's texture transform (bl_model_uv); the drawing says which.
-            let own_coordinates = self.graph.link_into(node, "uv").is_none() && self.graph.value(node, "uv").is_none();
-            let uv = if self.properties[index].from_model.is_some() && own_coordinates {
+            let uv = if self.properties[index].from_model.is_some() && self.own_coordinates(node) {
                 format!("vec3<f32>(bl_model_uv(s, {slot}u), 0.0)")
             } else {
                 self.input_as(node, "uv", Ty::V)?

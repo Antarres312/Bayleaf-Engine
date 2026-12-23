@@ -155,6 +155,10 @@ it as plain numbers, with a Strength (above 1 tilts more, 0 is flat). Left unlin
 surface keeps its own normal. Meshes are lit along the turned normal; a sprite with the material
 takes the light of 2D lights by it, as a sprite's own normal map turns it (the frame comes from how
 the surface and its texture coordinates change across the screen, so no tangents are stored).
+Right and up are those of the texture coordinates the map is read with: an Image that Texture
+Coordinates with Set at Second leads to bends the surface along the second set, and an image
+property that takes the model's own map along the set that map reads. Normal maps read with
+different sets each keep their own direction when blended.
 
 **Local Position** is where the pixel is in the object's own space, from its origin and before its
 rotation and scale, so a pattern made from it stays on the object as it moves, turns and grows;

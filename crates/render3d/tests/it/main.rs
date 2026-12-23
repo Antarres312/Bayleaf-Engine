@@ -4195,6 +4195,95 @@ fn a_model_s_map_in_a_material_reads_its_second_texture_coordinates_and_its_text
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A normal map bends the surface along the texture coordinates it is read with: on a square whose
+/// second set is the first turned a quarter, a map leaning to its right leans the surface right
+/// read at the first set, and up read at the second. So it is for the model's own material, for its
+/// map taken by an image property, for an Image node, and for two maps read at different sets and
+/// blended, which lean it both ways.
+#[test]
+fn a_normal_map_bends_the_surface_along_the_texture_coordinates_it_is_read_with() {
+    let Some(gpu) = gpu() else { return };
+    let dir = asset_folder("normal-second-set");
+    // The model's normal map, read as plain numbers: leaning to its right.
+    plain_png(&dir.join("stripes.png"), [255, 128, 128, 255]);
+    // The same leaning as an Image node reads it, as a colour (188 is a half).
+    plain_png(&dir.join("leaning.png"), [255, 188, 188, 255]);
+    for (name, set) in [("first", 0), ("second", 1)] {
+        let own = json!({"pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 1.0}, "normalTexture": {"index": 0, "texCoord": set}});
+        two_set_square(&dir, name, own);
+    }
+    let start = || {
+        let mut g = Graph::new(&CATALOG);
+        let out = g.nodes[0].id;
+        g.set_value(&CATALOG, out, "roughness", json!(1.0)).unwrap();
+        (g, out)
+    };
+    std::fs::write(dir.join("flat.bmaterial"), start().0.to_json()).unwrap();
+    let (mut g, out) = start();
+    g.add_property("bumps", bayleaf_graph::VariableType::Image, None).unwrap();
+    g.properties[0].from_model = Some(bayleaf_graph::ModelMap::Normal);
+    let image = g.add_node(&CATALOG, "property", [0.0, 0.0]).unwrap();
+    g.set_value(&CATALOG, image, "name", json!("bumps")).unwrap();
+    g.set_value(&CATALOG, image, "item", json!(["image"])).unwrap();
+    let map = g.add_node(&CATALOG, "normalMap", [0.0, 0.0]).unwrap();
+    link(&mut g, image, "color", map, "color");
+    link(&mut g, map, "normal", out, "normal");
+    std::fs::write(dir.join("property.bmaterial"), g.to_json()).unwrap();
+    // An Image read at `set` through a Normal Map.
+    let mapped = |g: &mut Graph, set: &str| {
+        let uv = g.add_node(&CATALOG, "uv", [0.0, 0.0]).unwrap();
+        g.set_value(&CATALOG, uv, "set", json!(set)).unwrap();
+        let image = g.add_node(&CATALOG, "texture", [0.0, 0.0]).unwrap();
+        g.set_value(&CATALOG, image, "image", json!("leaning.png")).unwrap();
+        let map = g.add_node(&CATALOG, "normalMap", [0.0, 0.0]).unwrap();
+        link(g, uv, "uv", image, "uv");
+        link(g, image, "color", map, "color");
+        map
+    };
+    for (name, set) in [("image first", "First"), ("image second", "Second")] {
+        let (mut g, out) = start();
+        let map = mapped(&mut g, set);
+        link(&mut g, map, "normal", out, "normal");
+        std::fs::write(dir.join(format!("{name}.bmaterial")), g.to_json()).unwrap();
+    }
+    let (mut g, out) = start();
+    let (one, two) = (mapped(&mut g, "First"), mapped(&mut g, "Second"));
+    let blend = g.add_node(&CATALOG, "blend", [0.0, 0.0]).unwrap();
+    link(&mut g, one, "normal", blend, "a");
+    link(&mut g, two, "normal", blend, "b");
+    link(&mut g, blend, "result", out, "normal");
+    std::fs::write(dir.join("both.bmaterial"), g.to_json()).unwrap();
+
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, 40.0, 1.0);
+    // How bright the square is lit from the right, and from above.
+    let lit = |model: &str, material: &str| {
+        [[0.0, 80.0, 0.0], [-80.0, 0.0, 0.0]].map(|light| {
+            let mut scene = Scene::new();
+            let mesh = json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": format!("{model}.gltf"), "material": material});
+            object(&mut scene, "mesh", mesh, [0.0; 3], [0.0; 3]);
+            object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3, "shadows": false}), [0.0; 3], light);
+            let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+            brightness(image.pixel(32, 32).unwrap())
+        })
+    };
+    let [flat_right, flat_above] = lit("first", "flat.bmaterial");
+    for (model, material, right, up) in [
+        ("first", "", true, false),
+        ("second", "", false, true),
+        ("first", "property.bmaterial", true, false),
+        ("second", "property.bmaterial", false, true),
+        ("first", "image first.bmaterial", true, false),
+        ("first", "image second.bmaterial", false, true),
+        ("first", "both.bmaterial", true, true),
+    ] {
+        let [from_right, from_above] = lit(model, material);
+        for (side, bright, flat, leans) in [("right", from_right, flat_right, right), ("above", from_above, flat_above, up)] {
+            assert_eq!(bright > flat + 40, leans, "{model} {material:?} lit from the {side}: {bright}, flat {flat}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// The folder of a project for the material property pictures: `tinted.bmaterial`, the cube's file
 /// and the squares `red.gltf` and `blue.gltf`, each with its own base colour image.
 fn property_folder(name: &str) -> std::path::PathBuf {
