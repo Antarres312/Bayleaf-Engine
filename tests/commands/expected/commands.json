@@ -3465,7 +3465,7 @@
     "label": "Show Plugin Card",
     "menu": "",
     "shortcut": "",
-    "params": "{id, component}; returns {plugin, component, label, running, failure, rows, error}: the Inspector card of the plugin component (its key) on object id, as the editor draws it: each row with its value (field rows the component's, value and list rows what the card's refresh command answers for {id}, buttons the command and params they run)",
+    "params": "{id, component}; returns {plugin, component, label, running, failure, rows, error}: the Inspector card of the plugin component (its key) on object id, as the editor draws it: each row with its value (field rows the component's, value and list rows what the card's refresh command answers for {id}, buttons the command and params they run). While the plugin does not run (running false, failure says why) the fields can still be set with scene.component.set; button, value and list rows then have unavailable: why, and value and list rows also when the refresh failed",
     "prompt": "none",
     "enabled": true
   },
@@ -3474,7 +3474,7 @@
     "label": "Show Plugin Panel",
     "menu": "",
     "shortcut": "",
-    "params": "{plugin, panel, fields?: {name: value}}; returns {plugin, panel, title, running, failure, fields, rows, error}: the plugin's panel as the editor draws it with these field values (checked; the missing at their defaults): each row with its value, value and list rows from what its refresh command answers, buttons with the command and params they run",
+    "params": "{plugin, panel, fields?: {name: value}}; returns {plugin, panel, title, running, failure, fields, rows, error}: the plugin's panel as the editor draws it with these field values (checked; the missing at their defaults): each row with its value, value and list rows from what its refresh command answers, buttons with the command and params they run; button, value and list rows that cannot work now have unavailable: why, as plugin.card.show gives",
     "prompt": "none",
     "enabled": true
   },

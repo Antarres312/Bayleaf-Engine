@@ -10669,6 +10669,58 @@ fn a_plugins_material_field_is_picked_from_the_projects_materials_and_edit_opens
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The card a plugin describes, while the plugin is isolated and not built: its fields take each
+/// change from the value they have now, and its button and value, which need the plugin's code, are
+/// shown as unavailable with the reason.
+#[test]
+fn a_plugins_card_edits_its_fields_and_disables_its_button_with_the_reason_while_it_is_not_built() {
+    use egui_kittest::kittest::NodeT;
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-plugin-unbuilt-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir, "start": "empty" }), None).unwrap();
+    let folder = dir.join("plugins").join("spinner");
+    std::fs::create_dir_all(&folder).unwrap();
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/spinner/plugin.json");
+    std::fs::copy(example, folder.join("plugin.json")).unwrap();
+    std::fs::write(folder.join("Cargo.toml"), "[package]\nname = \"spinner\"\nversion = \"0.1.0\"\nedition = \"2024\"\nlicense = \"MIT\"\n").unwrap();
+    let editor = harness.state_mut();
+    editor.dispatch("project.plugin.add", &json!({ "path": folder, "on": true }), None).unwrap();
+    editor.dispatch("scene.object.create", &json!({ "name": "Top", "components": { "example.spinner.spin": { "speed": 90 } } }), None).unwrap();
+    let top = named(&harness, "Top");
+    harness.state_mut().select_only(Some(top));
+    harness.state_mut().show_panel(crate::Panel::Inspector);
+    harness.run_steps(3);
+    let speed = |harness: &Harness<'static, Editor>| harness.state().session.scene().component(top, "example.spinner.spin").unwrap()["speed"].as_f64().unwrap();
+
+    // Arrow keys on the field, one after another: each goes on from the last.
+    harness.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Speed").focus();
+    harness.run_steps(3);
+    let mut before = speed(&harness);
+    for _ in 0..3 {
+        harness.key_press(egui::Key::ArrowUp);
+        harness.step();
+        harness.step();
+        assert!(speed(&harness) > before, "each press raises the speed: {before}, then {}", speed(&harness));
+        before = speed(&harness);
+    }
+    // A change made elsewhere shows at once.
+    harness.state_mut().dispatch("scene.component.set", &json!({ "id": top, "component": "example.spinner.spin", "value": { "speed": -30 } }), None);
+    harness.step();
+    harness.step();
+    let field = harness.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Speed").accesskit_node().numeric_value();
+    assert_eq!(field, Some(-30.0), "the field shows the component's value now");
+
+    let button = harness.get_by_role_and_label(egui::accesskit::Role::Button, "Reverse");
+    let node = button.accesskit_node();
+    assert!(node.is_disabled(), "the button needs the plugin's code");
+    assert!(node.description().is_some_and(|d| d.contains("not built")), "and says why: {:?}", node.description());
+    assert!(harness.query_by_label("Turns: Not available").is_some(), "so does the value");
+    assert!(harness.query_by_label_contains("This part's plugin does not run").is_some());
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A project with the example plugin added, on and isolated, built to WebAssembly in the plugins'
 /// own build folder; `None` when this computer cannot build it (a failure instead with
 /// `BAYLEAF_PLUGIN_WASM_REQUIRED=1`).

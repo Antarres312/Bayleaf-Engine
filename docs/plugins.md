@@ -415,13 +415,17 @@ deep at most).
   may answer `{"draw": [...]}` with the shapes scripts draw (`ui::Draw` builds them), shown while the
   tool is in use. They are the tool's handles and cursors, so like the editor's own tools' they show
   whole where a surface covers them, never fainter or dashed. A hover must change nothing.
+- While the plugin does not run (an isolated one not built yet, one turned off for its failure), its
+  cards still edit their fields, which are the component's own data; buttons are disabled and say
+  why, and values and lists say "Not available".
 - A refresh command must say it changes nothing (`changes: false`); every command a part names must
   be the plugin's. Both are checked when the plugin loads, as the rows are.
 
 The commands are the parts, so agents and the command line do everything a part does:
 `plugin.parts {plugin?}` lists them, `plugin.card.show {id, component}` and
 `plugin.panel.show {plugin, panel, fields?}` give their rows filled in (a button's command id and
-its full params, each field's value and description), and `plugin.tool.apply {plugin, tool, phase,
+its full params, each field's value and description; while the plugin does not run, its `failure`,
+with why in `unavailable` on each button, value and list row), and `plugin.tool.apply {plugin, tool, phase,
 ray, hit?, options?, selected?}` and `plugin.tool.hover` send a tool's pointer events (without a
 `hit`, the engine finds it from the ray).
 

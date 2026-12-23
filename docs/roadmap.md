@@ -1349,6 +1349,10 @@ Asked for or left open while building the Escape Room game; not started.
   relative-path fix) is not found; it needs a rebake or a rename. Ambient Light is not darkened by
   screen-space ambient occlusion. (Done on `fix/render-gaps`: such a name is mended when the scene
   opens and saved with it; Ambient Light follows ambient occlusion.)
+- **Plugin cards** of an isolated plugin that is not built yet did not react. (Done on
+  `fix/leftover-gaps`: their fields edit the component as any card's; buttons, values and lists,
+  which need the plugin's code, are shown as not available with the reason, also in
+  `plugin.card.show` and `plugin.panel.show`.)
 
 ## Later
 

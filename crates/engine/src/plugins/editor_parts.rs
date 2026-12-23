@@ -151,7 +151,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Show Plugin Card",
             menu: "",
             shortcut: "",
-            params: "{id, component}; returns {plugin, component, label, running, failure, rows, error}: the Inspector card of the plugin component (its key) on object id, as the editor draws it: each row with its value (field rows the component's, value and list rows what the card's refresh command answers for {id}, buttons the command and params they run)",
+            params: "{id, component}; returns {plugin, component, label, running, failure, rows, error}: the Inspector card of the plugin component (its key) on object id, as the editor draws it: each row with its value (field rows the component's, value and list rows what the card's refresh command answers for {id}, buttons the command and params they run). While the plugin does not run (running false, failure says why) the fields can still be set with scene.component.set; button, value and list rows then have unavailable: why, and value and list rows also when the refresh failed",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: crate::always,
@@ -162,7 +162,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Show Plugin Panel",
             menu: "",
             shortcut: "",
-            params: "{plugin, panel, fields?: {name: value}}; returns {plugin, panel, title, running, failure, fields, rows, error}: the plugin's panel as the editor draws it with these field values (checked; the missing at their defaults): each row with its value, value and list rows from what its refresh command answers, buttons with the command and params they run",
+            params: "{plugin, panel, fields?: {name: value}}; returns {plugin, panel, title, running, failure, fields, rows, error}: the plugin's panel as the editor draws it with these field values (checked; the missing at their defaults): each row with its value, value and list rows from what its refresh command answers, buttons with the command and params they run; button, value and list rows that cannot work now have unavailable: why, as plugin.card.show gives",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: crate::always,
@@ -276,7 +276,7 @@ pub fn tool_rows(tool: &ToolDesc) -> Vec<Row> {
 /// The rows of the tool `tool` of the plugin `plugin` with its options at `options`, filled in as
 /// a panel's are; the editor draws them while the tool is in use.
 pub fn tool_rows_shown(plugin: &str, tool: &ToolDesc, options: &Map<String, Value>) -> Value {
-    let filling = Filling { session: None, plugin, fields: &tool.options, values: options, answer: None, params: options };
+    let filling = Filling { session: None, plugin, fields: &tool.options, values: options, answer: None, params: options, failure: None, error: None };
     filling.rows(&tool_rows(tool))
 }
 
@@ -301,6 +301,11 @@ struct Filling<'a> {
     values: &'a Map<String, Value>,
     answer: Option<&'a Value>,
     params: &'a Map<String, Value>,
+    /// Why the plugin does not run, if it does not: its buttons do nothing, and its values and
+    /// lists have nothing to read.
+    failure: Option<&'a str>,
+    /// Why the refresh gave no answer, when the plugin runs.
+    error: Option<&'a str>,
 }
 
 impl Filling<'_> {
@@ -308,7 +313,21 @@ impl Filling<'_> {
         Value::Array(rows.iter().map(|row| self.row(row)).collect())
     }
 
+    /// A row filled in; one that cannot work now says why in `unavailable`.
     fn row(&self, row: &Row) -> Value {
+        let mut value = self.filled(row);
+        let why = match row {
+            Row::Button { .. } => self.failure,
+            Row::Value { .. } | Row::List { .. } => self.failure.or(self.error),
+            _ => None,
+        };
+        if let Some(why) = why {
+            value["unavailable"] = json!(why);
+        }
+        value
+    }
+
+    fn filled(&self, row: &Row) -> Value {
         match row {
             Row::Heading { text } => json!({"row": "heading", "text": text}),
             Row::Help { text } => json!({"row": "help", "text": text}),
@@ -376,6 +395,8 @@ fn card_show(session: &mut Session, params: &Value) -> Result<Value, CommandErro
     let (plugin, card, component) =
         card_of(session, &p.component).ok_or_else(|| CommandError::Failed(format!("no plugin of this project gives {} a card", p.component)))?;
     let (plugin_id, label, card, fields) = (plugin.entry.id.clone(), component.label.clone(), card.clone(), component.fields.clone());
+    // As its description fills it in: a field saved before it was added shows its default.
+    let value = component.check(&value).unwrap_or(value);
     let failure = not_running(plugin);
     let ids = json!({"id": p.id});
     let answer = if failure.is_none() { refresh(session, &plugin_id, &card.refresh, ids.clone()) } else { Ok(None) };
@@ -385,7 +406,16 @@ fn card_show(session: &mut Session, params: &Value) -> Result<Value, CommandErro
         Ok(answer) => (answer, None),
         Err(why) => (None, Some(why)),
     };
-    let filling = Filling { session: Some(session), plugin: &plugin_id, fields: &fields, values: &values, answer: answer.as_ref(), params: &params };
+    let filling = Filling {
+        session: Some(session),
+        plugin: &plugin_id,
+        fields: &fields,
+        values: &values,
+        answer: answer.as_ref(),
+        params: &params,
+        failure: failure.as_deref(),
+        error: error.as_deref(),
+    };
     Ok(json!({
         "plugin": plugin_id, "component": p.component, "label": label, "running": failure.is_none(), "failure": failure,
         "rows": filling.rows(&card.rows), "error": error,
@@ -413,7 +443,16 @@ fn panel_show(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         Ok(answer) => (answer, None),
         Err(why) => (None, Some(why)),
     };
-    let filling = Filling { session: Some(session), plugin: &p.plugin, fields: &panel.fields, values: &values, answer: answer.as_ref(), params: &values };
+    let filling = Filling {
+        session: Some(session),
+        plugin: &p.plugin,
+        fields: &panel.fields,
+        values: &values,
+        answer: answer.as_ref(),
+        params: &values,
+        failure: failure.as_deref(),
+        error: error.as_deref(),
+    };
     Ok(json!({
         "plugin": p.plugin, "panel": p.panel, "title": panel.title, "running": failure.is_none(), "failure": failure,
         "fields": values, "rows": filling.rows(&panel.rows), "error": error,

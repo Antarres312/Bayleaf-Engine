@@ -132,3 +132,29 @@ fn an_exported_game_builds_its_plugins_into_its_native_player() {
     assert_eq!(project_file["plugins"][0]["trusted"], true);
     std::fs::remove_dir_all(dir.parent().unwrap()).ok();
 }
+
+/// A plugin that is on and not built still has its card and its panel described: their fields work,
+/// and the buttons, values and lists, which need its code, each say why they cannot, as running the
+/// button's command does.
+#[test]
+fn a_part_of_a_plugin_that_is_not_built_says_what_cannot_work_and_why() {
+    let (registry, mut session, dir) = project("not-built");
+    plugin_folder(&dir, |_| {});
+    registry.execute(&mut session, "project.plugin.add", &json!({"path": "plugins/spinner", "on": true})).unwrap();
+    let spin = "example.spinner.spin";
+    let made = registry.execute(&mut session, "scene.object.create", &json!({"name": "Top", "components": {spin: {"speed": 45}}})).unwrap();
+    let shown = json!({"id": made["id"], "component": spin});
+    let card = registry.execute(&mut session, "plugin.card.show", &shown).unwrap();
+    let failure = card["failure"].as_str().unwrap();
+    let row = |card: &Value, kind: &str| card["rows"].as_array().unwrap().iter().find(|r| r["row"] == kind).cloned().unwrap();
+    for kind in ["button", "value"] {
+        assert_eq!(row(&card, kind)["unavailable"], failure, "a {kind} needs the plugin's code: {card}");
+    }
+    assert!(row(&card, "field").get("unavailable").is_none(), "a field is the component's: {card}");
+    let button = row(&card, "button");
+    let refused = registry.execute(&mut session, button["command"].as_str().unwrap(), &button["params"]).unwrap_err().to_string();
+    assert!(refused.contains("Spinner does not run"), "{refused}");
+    let panel = registry.execute(&mut session, "plugin.panel.show", &json!({"plugin": "example.spinner", "panel": "spinners"})).unwrap();
+    assert_eq!(row(&panel, "list")["unavailable"], panel["failure"], "{panel}");
+    std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+}

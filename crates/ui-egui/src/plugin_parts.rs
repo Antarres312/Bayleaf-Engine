@@ -35,24 +35,27 @@ pub(crate) struct PartsState {
 
 struct Shown {
     params: Value,
+    /// The component a card shows, as it was then (outside play).
+    of: Value,
     structure: u64,
     at: f64,
     value: Value,
 }
 
 /// What `command` (a part's show command) answers with `params`, asked again only when the scene's
-/// structure or the params changed, or [`KEEP`] went by.
-fn shown(editor: &mut Editor, key: String, command: &str, params: Value, now: f64) -> Value {
+/// structure, the params or the component it shows (`of`) changed, or [`KEEP`] went by.
+fn shown(editor: &mut Editor, key: String, command: &str, (params, of): (Value, Value), now: f64) -> Value {
     let structure = editor.session.scene().structure();
     if let Some(kept) = editor.parts.shown.get(&key)
         && kept.params == params
+        && kept.of == of
         && kept.structure == structure
         && (0.0..KEEP).contains(&(now - kept.at))
     {
         return kept.value.clone();
     }
     let value = editor.registry.execute(&mut editor.session, command, &params).unwrap_or_else(|e| json!({"error": crate::i18n::failure(&e)}));
-    editor.parts.shown.insert(key, Shown { params, structure, at: now, value: value.clone() });
+    editor.parts.shown.insert(key, Shown { params, of, structure, at: now, value: value.clone() });
     value
 }
 
@@ -107,7 +110,7 @@ fn one_row(ui: &mut egui::Ui, row: &Value, index: usize, choices: &Choices) -> O
         "field" => field_row(ui, row, choices),
         "value" => {
             let label = text_of(row, "label");
-            let shown = value_text(&row["value"], text_of(row, "unit"));
+            let shown = if row["unavailable"].is_string() { tl("Not available").to_owned() } else { value_text(&row["value"], text_of(row, "unit")) };
             value_editor::given_row(ui, t, label, |ui, _, width| {
                 ui.allocate_ui_with_layout(egui::vec2(width, ROW_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let value = ui.add(egui::Label::new(egui::RichText::new(&shown).color(t.text)).truncate());
@@ -120,7 +123,12 @@ fn one_row(ui: &mut egui::Ui, row: &Value, index: usize, choices: &Choices) -> O
         }
         "list" => list_row(ui, row, choices),
         "button" => {
-            let mut button = ui.button(text_of(row, "label"));
+            let unavailable = row["unavailable"].as_str();
+            let mut button = ui.add_enabled(unavailable.is_none(), egui::Button::new(text_of(row, "label")));
+            if let Some(why) = unavailable {
+                button = button.on_disabled_hover_text(why);
+                ui.ctx().accesskit_node_builder(button.id, |node| node.set_description(why));
+            }
             let hint = text_of(row, "hint");
             if !hint.is_empty() {
                 button = button.on_hover_text(hint);
@@ -171,6 +179,7 @@ fn list_row(ui: &mut egui::Ui, row: &Value, choices: &Choices) -> Option<Ask> {
     let items = row["items"].as_array().map_or(&[][..], Vec::as_slice);
     if items.is_empty() {
         let empty = match text_of(row, "empty") {
+            _ if row["unavailable"].is_string() => tl("Not available"),
             "" => tl("Nothing listed"),
             given => given,
         };
@@ -320,13 +329,33 @@ fn problems(ui: &mut egui::Ui, shown: &Value) {
 
 /// What the cards of the plugin components on object `id` that have one show, by component.
 pub(crate) fn cards_shown(editor: &mut Editor, id: StableId, components: &[(&'static str, Value)], now: f64) -> HashMap<&'static str, Value> {
-    let keys: Vec<&'static str> = components.iter().map(|(key, _)| *key).filter(|key| editor_parts::card_of(&editor.session, key).is_some()).collect();
-    keys.into_iter()
-        .map(|key| {
+    let described: Vec<&(&'static str, Value)> = components.iter().filter(|(key, _)| editor_parts::card_of(&editor.session, key).is_some()).collect();
+    // In play a component may change every frame, so there the plugin is asked only now and then.
+    let playing = editor.session.is_playing();
+    described
+        .into_iter()
+        .map(|(key, value)| {
             let params = json!({"id": id, "component": key});
-            (key, shown(editor, format!("card {id} {key}"), "plugin.card.show", params, now))
+            let of = if playing { Value::Null } else { value.clone() };
+            let mut card = shown(editor, format!("card {id} {key}"), "plugin.card.show", (params, of), now);
+            fields_now(&mut card["rows"], value);
+            (*key, card)
         })
         .collect()
+}
+
+/// Puts the component's values as they are now in `rows`' fields: what the plugin answered may be
+/// some moments old, and a field drawn at an old value would take every change from there.
+fn fields_now(rows: &mut Value, component: &Value) {
+    for row in rows.as_array_mut().into_iter().flatten() {
+        if row["row"] == "section" {
+            fields_now(&mut row["rows"], component);
+        } else if row["row"] == "field"
+            && let Some(value) = component.get(text_of(row, "field")).cloned()
+        {
+            row["value"] = value;
+        }
+    }
 }
 
 /// A plugin component's card body, from what the engine shows of it; gives what the person did.
@@ -366,7 +395,7 @@ pub(crate) fn show_panel(editor: &mut Editor, ui: &mut egui::Ui, key: u64) {
     };
     let now = ui.input(|i| i.time);
     let params = json!({"plugin": plugin_id, "panel": name, "fields": values});
-    let shown = shown(editor, format!("panel {key}"), "plugin.panel.show", params, now);
+    let shown = shown(editor, format!("panel {key}"), "plugin.panel.show", (params, Value::Null), now);
     let objects = scene_objects(editor);
     let files = editor.project.all_files();
     let choices = Choices { objects: &objects, files: &files, selected: editor.selected };
